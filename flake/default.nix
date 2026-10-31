@@ -1,1 +1,7 @@
-{ imports = [ ./nixos ]; }
+{
+  imports = [
+    ./nixos
+    ./overlay.nix
+    ./checks.nix
+  ];
+}

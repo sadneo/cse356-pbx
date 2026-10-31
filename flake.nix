@@ -27,7 +27,10 @@
       perSystem = { system, pkgs, ... }: {
         _module.args.pkgs = import inputs.nixpkgs {
           inherit system;
-          overlays = [ inputs.rust-overlay.overlays.default ];
+          overlays = [
+            inputs.rust-overlay.overlays.default
+            inputs.self.overlays.default
+          ];
         };
 
         devShells.default = pkgs.mkShell {

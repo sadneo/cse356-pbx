@@ -1,0 +1,33 @@
+--- a/mod_bcg729.c
++++ b/mod_bcg729.c
+@@ -101,6 +101,8 @@
+ 		uint8_t *edp = encoded_data;
+ 		int x;
+ 		int loops = (int) decoded_data_len / 160;
++
++		if (*encoded_data_len < (uint32_t) loops * 10) return SWITCH_STATUS_FALSE;
+ 
+ 		for (x = 0; x < loops && new_len < *encoded_data_len; x++) {
+ 			uint8_t frameSize;
+@@ -142,9 +144,10 @@
+     int16_t *ddp = decoded_data;
+ 
+     if (encoded_data_len == 0) {  /* Native PLC interpolation */
++        if (*decoded_data_len < 160) return SWITCH_STATUS_FALSE;
+         bcg729Decoder(context->decoder_object, NULL, 0, 1, 0, 0, ddp);
+ 	    ddp += 80; 
+-        decoded_data_len = (uint32_t *) 160;
++        *decoded_data_len = 160;
+ 	    switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "g729 zero length frame\n");
+         return SWITCH_STATUS_SUCCESS;
+     }
+@@ -153,7 +156,8 @@
+ 		uint8_t isSID = (encoded_data_len - x < 8) ? 1 : 0;
+         framesize = (isSID==1) ? 2 : 10;
+ 
+-        bcg729Decoder(context->decoder_object, edp, encoded_data_len, 0, isSID, 0, ddp);
++        if (encoded_data_len - x < framesize || *decoded_data_len - new_len < 160) return SWITCH_STATUS_FALSE;
++        bcg729Decoder(context->decoder_object, edp, framesize, 0, isSID, 0, ddp);
+ 	    ddp += 80;
+ 	    edp += framesize;
+ 	    new_len += 160;
