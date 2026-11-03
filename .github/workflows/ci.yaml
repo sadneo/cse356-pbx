@@ -16,8 +16,6 @@ jobs:
         include:
           - os: ubuntu-24.04
             system: x86_64-linux
-          - os: ubuntu-24.04-arm
-            system: aarch64-linux
 
     runs-on: ${{ matrix.os }}
 
@@ -28,6 +26,11 @@ jobs:
 
       - uses: NixOS/nix-installer-action@62c1943b776c509394b550f3f983adc14e9212d6 # v1.0.0
 
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: pbx
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+
       - name: Run flake checks
         run: nix flake check --accept-flake-config --print-build-logs --show-trace
 
@@ -37,7 +40,7 @@ jobs:
     if: ${{ always() }}
     needs: [check]
 
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Exit with error
