@@ -8,7 +8,7 @@
 }:
 
 let
-  withModules = callPackage ../../../lib/freeswitch-with-modules.nix {
+  withModules = callPackage ../../lib/freeswitch-with-modules.nix {
     inherit freeswitch;
     availableModules = callPackage "${nixpkgs}/pkgs/by-name/fr/freeswitch/modules.nix" { };
   };
