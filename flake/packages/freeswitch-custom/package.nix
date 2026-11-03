@@ -12,10 +12,12 @@ let
     inherit freeswitch;
     availableModules = callPackage "${nixpkgs}/pkgs/by-name/fr/freeswitch/modules.nix" { };
   };
+
   core = withModules {
-    modules = modules: [ modules.xml_int.curl ];
+    modules = m: [ m.xml_int.curl ];
     excludeModules = [ "codecs/mod_g729" ];
   };
+
   codec = callPackage ../mod-bcg729/package.nix { freeswitch = core; };
 in
 symlinkJoin {

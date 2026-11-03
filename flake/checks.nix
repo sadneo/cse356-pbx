@@ -17,5 +17,7 @@
 
       touch "$out"
     '';
+
+    checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
   };
 }
