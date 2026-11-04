@@ -12,7 +12,7 @@ let
   selected = modules availableModules;
 in
 freeswitch.overrideAttrs (prev: {
-  buildInputs = prev.buildInputs ++ lib.unique (lib.concatMap (module: module.inputs) selected);
+  buildInputs = prev.buildInputs ++ lib.unique (lib.concatMap (m: m.inputs) selected);
 
   postPatch = prev.postPatch + ''
     # ldns otherwise redefines _Bool before glibc's assert.h is re-included.

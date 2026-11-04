@@ -1,0 +1,5 @@
+<include>
+  <X-PRE-PROCESS cmd="set" data="domain=cattle-not-pets.cse356.compas.cs.stonybrook.edu"/>
+  <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA,G729,OPUS"/>
+  <X-PRE-PROCESS cmd="set" data="internal_sip_port=5060"/>
+</include>

@@ -1,0 +1,27 @@
+<document type="freeswitch/xml">
+  <section name="directory">
+    <domain name="{{ domain }}">
+      <params>
+        <param name="dial-string" value="{sip_invite_domain=${domain},presence_id=${dialed_user}@${dialed_domain}}${sofia_contact(*/${dialed_user}@${dialed_domain})}"/>
+      </params>
+      <groups>
+        <group name="default">
+          <users>
+            <user id="{{ username }}">
+              <params>
+                <param name="a1-hash" value="{{ a1_hash }}"/>
+              </params>
+              <variables>
+                <variable name="user_context" value="tenant_{{ tenant_id }}"/>
+                <variable name="accountcode" value="{{ account_id }}"/>
+                <variable name="tenant_id" value="{{ tenant_id }}"/>
+                <variable name="extension" value="{{ extension }}"/>
+                <variable name="effective_caller_id_number" value="{{ extension }}"/>
+              </variables>
+            </user>
+          </users>
+        </group>
+      </groups>
+    </domain>
+  </section>
+</document>

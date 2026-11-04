@@ -1,0 +1,23 @@
+[package]
+name = "pbx-freeswitch"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+askama.workspace = true
+axum.workspace = true
+md5.workspace = true
+pbx-common.workspace = true
+serde.workspace = true
+serde_qs.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+quick-xml.workspace = true
+serde_urlencoded.workspace = true
+tokio.workspace = true
+tower.workspace = true

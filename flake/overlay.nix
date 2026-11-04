@@ -1,12 +1,13 @@
-{ inputs, ... }:
+{ withSystem, inputs, ... }:
 
 {
   flake.overlays.default = (
-    final: _prev: {
+    final: prev:
+    {
       freeswitch-custom = final.callPackage ./packages/freeswitch-custom/package.nix {
         inherit (inputs) nixpkgs;
       };
     }
+    // withSystem prev.stdenv.hostPlatform.system ({ config, ... }: { inherit (config.packages) pbx; })
   );
-
 }

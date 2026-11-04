@@ -1,0 +1,29 @@
+<profile name="internal">
+  <aliases>
+    <alias name="$${domain}" />
+  </aliases>
+  <settings>
+    <param name="auth-calls" value="true" />
+    <!-- Force subscription requests to require authentication -->
+    <param name="auth-subscriptions" value="true" />
+    <param name="inbound-reg-force-matching-username" value="true" />
+    <param name="challenge-realm" value="$${domain}" />
+    <param name="force-register-domain" value="$${domain}" />
+    <param name="force-register-db-domain" value="$${domain}" />
+    <param name="force-subscription-domain" value="$${domain}" />
+
+    <param name="debug" value="0" />
+    <param name="sip-trace" value="no" />
+
+    <param name="dialplan" value="XML" />
+    <param name="context" value="public" />
+    <param name="inbound-codec-prefs" value="$${global_codec_prefs}" />
+    <param name="outbound-codec-prefs" value="$${global_codec_prefs}" />
+
+    <param name="rtp-ip" value="$${local_ip_v4}" />
+    <param name="sip-ip" value="$${local_ip_v4}" />
+    <param name="ext-rtp-ip" value="$${local_ip_v4}" />
+    <param name="ext-sip-ip" value="$${local_ip_v4}" />
+    <param name="sip-port" value="$${internal_sip_port}" />
+  </settings>
+</profile>

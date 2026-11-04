@@ -29,35 +29,45 @@
         "aarch64-linux"
       ];
 
-      perSystem = { system, pkgs, ... }: {
-        _module.args.pkgs = import inputs.nixpkgs {
-          inherit system;
-          overlays = [
-            inputs.rust-overlay.overlays.default
-            inputs.self.overlays.default
-          ];
-        };
-
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            just
-            rust-bin.stable.latest.default
-          ];
-
-          RUSTFLAGS = "";
-        };
-
-        treefmt.programs = {
-          # actionlint.enable = true;
-          deadnix.enable = true;
-          nixfmt = {
-            enable = true;
-            strict = true;
+      perSystem =
+        { system, pkgs, ... }:
+        let
+          rustToolchain = pkgs.rust-bin.nightly.latest.default.override { extensions = [ "rust-src" ]; };
+        in
+        {
+          _module.args.pkgs = import inputs.nixpkgs {
+            inherit system;
+            overlays = [
+              inputs.rust-overlay.overlays.default
+              inputs.self.overlays.default
+            ];
           };
-          oxfmt.enable = true;
-          rustfmt.enable = true;
-          # zizmor.enable = true;
+
+          devShells.default = pkgs.mkShell {
+            packages = with pkgs; [
+              just
+              rustToolchain
+            ];
+
+            RUSTFLAGS = "";
+          };
+
+          treefmt.programs = {
+            # actionlint.enable = true;
+            deadnix.enable = true;
+            nixfmt = {
+              enable = true;
+              strict = true;
+            };
+            oxfmt.enable = true;
+            rustfmt = {
+              enable = true;
+              package = rustToolchain;
+            };
+            # zizmor.enable = true;
+          };
+
+          packages.pbx = pkgs.callPackage ./backend/package.nix { };
         };
-      };
     };
 }

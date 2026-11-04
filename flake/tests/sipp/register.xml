@@ -4,11 +4,11 @@
     <![CDATA[
       REGISTER sip:[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:1000@[remote_ip]>;tag=[call_number]
-      To: <sip:1000@[remote_ip]>
+      From: <sip:[service]@[remote_ip]>;tag=[call_number]
+      To: <sip:[service]@[remote_ip]>
       Call-ID: [call_id]
       CSeq: 1 REGISTER
-      Contact: <sip:1000@[local_ip]:[local_port];transport=udp>
+      Contact: <sip:[service]@[local_ip]:[local_port];transport=udp>
       Max-Forwards: 70
       Expires: 60
       Content-Length: 0
@@ -22,14 +22,14 @@
     <![CDATA[
       REGISTER sip:[remote_ip]:[remote_port] SIP/2.0
       Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-      From: <sip:1000@[remote_ip]>;tag=[call_number]
-      To: <sip:1000@[remote_ip]>
+      From: <sip:[service]@[remote_ip]>;tag=[call_number]
+      To: <sip:[service]@[remote_ip]>
       Call-ID: [call_id]
       CSeq: 2 REGISTER
-      Contact: <sip:1000@[local_ip]:[local_port];transport=udp>
+      Contact: <sip:[service]@[local_ip]:[local_port];transport=udp>
       Max-Forwards: 70
       Expires: 60
-      [authentication username=1000 password=1234]
+      [authentication]
       Content-Length: 0
 
     ]]>
