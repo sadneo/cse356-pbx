@@ -19,14 +19,14 @@ export default async function DashboardLayout({ children }: { children: ReactNod
 
   return (
     <div className="flex min-h-screen">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white p-4">
+      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-slate-200 bg-white p-4">
         <p className="mb-4 text-2xl font-bold tracking-tight text-indigo-700">PBX</p>
         <TenantSwitcher
           action={switchBusinessAction}
           current={auth.tenant.id}
           options={auth.tenants.map((entry) => ({ id: entry.tenant.id, name: entry.tenant.name }))}
         />
-        <div className="mt-4 flex-1">
+        <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
           <SidebarNav
             items={[
               { href: '/dashboard', label: 'Overview' },
@@ -49,7 +49,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
             ]}
           />
         </div>
-        <div className="border-t border-slate-100 pt-3">
+        <div className="shrink-0 border-t border-slate-100 pt-3">
           <p className="truncate text-sm font-medium text-slate-900">{auth.user.name}</p>
           <p className="mb-2 truncate text-xs text-slate-500">
             {auth.user.email} · {auth.role}
