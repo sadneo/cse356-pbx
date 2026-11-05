@@ -1,6 +1,8 @@
 import {
   and,
+  asc,
   audioAssets,
+  count,
   desc,
   eq,
   getDatabase,
@@ -9,6 +11,7 @@ import {
   ivrFlows,
   phoneNumbers,
 } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import {
   type FlowDefinitionInput,
   buildBlankFlow,
@@ -54,9 +57,33 @@ export function presentFlow(
   return { ...presented, definition: extras.definition ?? null };
 }
 
-export async function listFlows(tenantId: string) {
-  const rows = await getDatabase().select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenantId));
-  return rows.map((row) => presentFlow(row, { includeDefinition: false }));
+export async function listFlows(tenantId: string): Promise<ReturnType<typeof presentFlow>[]>;
+export async function listFlows(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentFlow>>>;
+export async function listFlows(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = eq(ivrFlows.tenantId, tenantId);
+  if (!page) {
+    const rows = await db.select().from(ivrFlows).where(where);
+    return rows.map((row) => presentFlow(row, { includeDefinition: false }));
+  }
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(ivrFlows).where(where),
+    db
+      .select()
+      .from(ivrFlows)
+      .where(where)
+      .orderBy(asc(ivrFlows.name))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(
+    page,
+    total?.total ?? 0,
+    rows.map((row) => presentFlow(row, { includeDefinition: false })),
+  );
 }
 
 async function ownedFlow(tenantId: string, id: string) {

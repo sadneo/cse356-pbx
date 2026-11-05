@@ -25,7 +25,8 @@
     "stack:ps": "node infra/scripts/stack.mjs ps",
     "e2e:sip": "node infra/scripts/e2e/run.mjs",
     "verify:codecs": "node infra/scripts/verify-codecs.mjs",
-    "billing:tick": "node scripts/billing-tick.mjs"
+    "billing:tick": "node scripts/billing-tick.mjs",
+    "load:probe": "node scripts/load-probe.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

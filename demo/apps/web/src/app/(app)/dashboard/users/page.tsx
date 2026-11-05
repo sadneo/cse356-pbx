@@ -1,4 +1,5 @@
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -13,6 +14,7 @@ import {
   selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listUsers } from '@/lib/v1/services/accounts';
 import { addUserAction } from './actions';
 
@@ -20,10 +22,16 @@ function roleTone(role: string): 'indigo' | 'slate' {
   return role === 'owner' ? 'indigo' : 'slate';
 }
 
-export default async function UsersPage() {
+export default async function UsersPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const rows = await listUsers(tenant.id);
+  const list = parseListPage(await searchParams);
+  const result = await listUsers(tenant.id, list);
+  const rows = result.rows;
 
   return (
     <>
@@ -107,6 +115,15 @@ export default async function UsersPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/users"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="users"
+        labels="pages"
+      />
     </>
   );
 }

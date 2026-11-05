@@ -1,6 +1,8 @@
 import {
   and,
+  asc,
   buildSipCredentialHashes,
+  count,
   eq,
   extensionRingNumbers,
   extensions,
@@ -9,6 +11,7 @@ import {
   inArray,
   sipUsernameFor,
 } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { collectExtensionNumbers } from '@pbx/ivr';
 import { chargeExtraExtensionIfNeeded } from '@/lib/billing/engine';
 import { isUniqueViolation } from '@/lib/db-errors';
@@ -71,13 +74,32 @@ async function ringNumbersByExtension(ids: string[]): Promise<Map<string, string
   return map;
 }
 
-export async function listExtensions(tenantId: string) {
-  const rows = await getDatabase()
-    .select()
-    .from(extensions)
-    .where(eq(extensions.tenantId, tenantId));
+export async function listExtensions(
+  tenantId: string,
+): Promise<ReturnType<typeof presentExtension>[]>;
+export async function listExtensions(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentExtension>>>;
+export async function listExtensions(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = eq(extensions.tenantId, tenantId);
+  const rows = page
+    ? await db
+        .select()
+        .from(extensions)
+        .where(where)
+        .orderBy(asc(extensions.number))
+        .limit(page.pageSize)
+        .offset(pageOffset(page.page, page.pageSize))
+    : await db.select().from(extensions).where(where).orderBy(asc(extensions.number));
   const rings = await ringNumbersByExtension(rows.map((row) => row.id));
-  return rows.map((row) => presentExtension(row, { ringNumbers: rings.get(row.id) ?? [] }));
+  const presented = rows.map((row) =>
+    presentExtension(row, { ringNumbers: rings.get(row.id) ?? [] }),
+  );
+  if (!page) return presented;
+  const [total] = await db.select({ total: count() }).from(extensions).where(where);
+  return toPaged(page, total?.total ?? 0, presented);
 }
 
 async function getOwned(tenantId: string, id: string) {

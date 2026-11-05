@@ -1,4 +1,5 @@
-import { and, callerBlocklist, eq, getDatabase } from '@pbx/db';
+import { and, callerBlocklist, count, desc, eq, getDatabase } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { phoneNumberSchema } from '@/lib/validation';
 import { z } from 'zod';
@@ -15,12 +16,29 @@ export function presentBlock(row: typeof callerBlocklist.$inferSelect) {
   };
 }
 
-export async function listBlocklist(tenantId: string) {
-  const rows = await getDatabase()
-    .select()
-    .from(callerBlocklist)
-    .where(eq(callerBlocklist.tenantId, tenantId));
-  return rows.map(presentBlock);
+export async function listBlocklist(tenantId: string): Promise<ReturnType<typeof presentBlock>[]>;
+export async function listBlocklist(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentBlock>>>;
+export async function listBlocklist(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = eq(callerBlocklist.tenantId, tenantId);
+  if (!page) {
+    const rows = await db.select().from(callerBlocklist).where(where);
+    return rows.map(presentBlock);
+  }
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(callerBlocklist).where(where),
+    db
+      .select()
+      .from(callerBlocklist)
+      .where(where)
+      .orderBy(desc(callerBlocklist.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentBlock));
 }
 
 export async function addBlockedCaller(tenantId: string, callerE164: string) {

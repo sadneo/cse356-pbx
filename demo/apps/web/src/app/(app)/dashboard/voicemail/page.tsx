@@ -1,5 +1,5 @@
-import { desc, eq, getDatabase, voicemails } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -9,17 +9,20 @@ import {
   formatDuration,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
+import { listVoicemail } from '@/lib/v1/services/calls';
 import { deleteVoicemailAction, setVoicemailReadAction } from './actions';
 
-export default async function VoicemailPage() {
+export default async function VoicemailPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const messages = await getDatabase()
-    .select()
-    .from(voicemails)
-    .where(eq(voicemails.tenantId, tenant.id))
-    .orderBy(desc(voicemails.createdAt))
-    .limit(200);
+  const list = parseListPage(await searchParams);
+  const result = await listVoicemail(tenant.id, list);
+  const messages = result.rows;
 
   return (
     <>
@@ -44,8 +47,10 @@ export default async function VoicemailPage() {
                     <Badge>{message.mailbox}</Badge>
                   </p>
                   <p className="text-xs text-slate-500">
-                    {formatDateTime(message.createdAt, tenant.timezone)} ·{' '}
-                    {formatDuration(message.durationSec ?? 0)}
+                    {message.createdAt
+                      ? formatDateTime(new Date(message.createdAt), tenant.timezone)
+                      : ''}{' '}
+                    · {formatDuration(message.durationSec ?? 0)}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
@@ -81,6 +86,14 @@ export default async function VoicemailPage() {
           </ul>
         )}
       </Card>
+      <PageControls
+        pathname="/dashboard/voicemail"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="messages"
+      />
     </>
   );
 }

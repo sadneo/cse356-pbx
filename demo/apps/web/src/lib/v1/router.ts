@@ -122,6 +122,14 @@ function queryInt(url: URL, name: string, fallback: number, min: number, max: nu
   return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
+/** API lists default to 50 rows so course tools get a page without extra query params. */
+function queryPage(url: URL): { page: number; pageSize: number } {
+  return {
+    page: queryInt(url, 'page', 1, 1, 10_000),
+    pageSize: queryInt(url, 'pageSize', 50, 1, 100),
+  };
+}
+
 const routes: Route[] = [
   {
     method: 'POST',
@@ -165,7 +173,15 @@ const routes: Route[] = [
     method: 'GET',
     pattern: '/invoices',
     auth: 'read',
-    handle: async (ctx) => json({ invoices: await listInvoices(requireAuth(ctx).tenant.id) }),
+    handle: async (ctx) => {
+      const result = await listInvoices(requireAuth(ctx).tenant.id, queryPage(ctx.url));
+      return json({
+        invoices: result.rows,
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+      });
+    },
   },
   {
     method: 'GET',
@@ -418,7 +434,13 @@ const routes: Route[] = [
       if (!auth.actor || !isPlatformAdmin(auth.actor.email)) {
         throw forbidden('Only the platform operator can list open tickets of every account.');
       }
-      return json({ tickets: await listOpenTicketsForPlatform() });
+      const result = await listOpenTicketsForPlatform(queryPage(ctx.url));
+      return json({
+        tickets: result.rows,
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+      });
     },
   },
   {
@@ -427,7 +449,13 @@ const routes: Route[] = [
     auth: 'read',
     handle: async (ctx) => {
       const status = optionalQueryEnum(ctx.url, 'status', ['open', 'closed']);
-      return json({ tickets: await listTickets(requireAuth(ctx).tenant.id, status) });
+      const result = await listTickets(requireAuth(ctx).tenant.id, queryPage(ctx.url), status);
+      return json({
+        tickets: result.rows,
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+      });
     },
   },
   {
@@ -512,7 +540,15 @@ const routes: Route[] = [
     method: 'GET',
     pattern: '/voicemail',
     auth: 'read',
-    handle: async (ctx) => json({ voicemail: await listVoicemail(requireAuth(ctx).tenant.id) }),
+    handle: async (ctx) => {
+      const result = await listVoicemail(requireAuth(ctx).tenant.id, queryPage(ctx.url));
+      return json({
+        voicemail: result.rows,
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+      });
+    },
   },
   {
     method: 'DELETE',
@@ -545,7 +581,15 @@ const routes: Route[] = [
     method: 'GET',
     pattern: '/recordings',
     auth: 'read',
-    handle: async (ctx) => json({ recordings: await listRecordings(requireAuth(ctx).tenant.id) }),
+    handle: async (ctx) => {
+      const result = await listRecordings(requireAuth(ctx).tenant.id, queryPage(ctx.url));
+      return json({
+        recordings: result.rows,
+        page: result.page,
+        pageSize: result.pageSize,
+        total: result.total,
+      });
+    },
   },
   {
     method: 'GET',

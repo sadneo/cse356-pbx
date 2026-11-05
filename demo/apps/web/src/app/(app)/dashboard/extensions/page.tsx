@@ -1,4 +1,5 @@
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -13,6 +14,7 @@ import {
   selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listExtensions } from '@/lib/v1/services/extensions';
 import {
   createExtensionAction,
@@ -22,11 +24,16 @@ import {
   updateCallHandlingAction,
 } from './actions';
 
-export default async function ExtensionsPage() {
+export default async function ExtensionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const rows = await listExtensions(tenant.id);
-  rows.sort((a, b) => a.number.localeCompare(b.number));
+  const list = parseListPage(await searchParams);
+  const result = await listExtensions(tenant.id, list);
+  const rows = result.rows;
 
   return (
     <>
@@ -199,6 +206,16 @@ export default async function ExtensionsPage() {
               </Card>
             ))
           : null}
+
+        <PageControls
+          pathname="/dashboard/extensions"
+          query={new URLSearchParams()}
+          page={result.page}
+          pageSize={result.pageSize}
+          total={result.total}
+          noun="extensions"
+          labels="pages"
+        />
 
         <Card title="Connecting a phone">
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">

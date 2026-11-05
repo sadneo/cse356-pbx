@@ -1,18 +1,22 @@
-import { desc, eq, audioAssets, getDatabase } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
+import { listAudio } from '@/lib/v1/services/audio';
 import { deleteAudioAction } from './actions';
 import { AudioUploader } from './audio-uploader';
 
-export default async function AudioPage() {
+export default async function AudioPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const assets = await getDatabase()
-    .select()
-    .from(audioAssets)
-    .where(eq(audioAssets.tenantId, tenant.id))
-    .orderBy(desc(audioAssets.createdAt));
+  const list = parseListPage(await searchParams);
+  const result = await listAudio(tenant.id, list);
+  const assets = result.rows;
 
   return (
     <>
@@ -37,7 +41,9 @@ export default async function AudioPage() {
                     <p className="text-xs text-slate-500">
                       {formatDuration(Math.round((asset.durationMs ?? 0) / 1000))} ·{' '}
                       {Math.max(1, Math.round(asset.sizeBytes / 1024))} KB ·{' '}
-                      {formatDateTime(asset.createdAt, tenant.timezone)}
+                      {asset.createdAt
+                        ? formatDateTime(new Date(asset.createdAt), tenant.timezone)
+                        : ''}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">
@@ -66,6 +72,14 @@ export default async function AudioPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/audio"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="recordings"
+      />
     </>
   );
 }

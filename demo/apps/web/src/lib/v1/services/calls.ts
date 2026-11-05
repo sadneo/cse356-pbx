@@ -12,6 +12,13 @@ import {
   or,
   voicemails,
 } from '@pbx/db';
+import {
+  hasCallSearchFilters,
+  pageOffset,
+  toPaged,
+  type ListPage,
+  type Paged,
+} from '@/lib/pagination';
 import { deleteObject, getObject } from '@/lib/storage';
 import { notFound } from '../errors';
 import { iso } from '../serialize';
@@ -48,27 +55,36 @@ export function presentCall(row: typeof callLogs.$inferSelect) {
   };
 }
 
+/**
+ * Two SQL shapes on purpose:
+ * - Browse (no filters): tenant + started_at, which uses call_logs_tenant_started_idx.
+ * - Search: ILIKE / equality filters. Partial numbers use the trigram GIN indexes.
+ */
 export async function searchCalls(tenantId: string, query: CallSearch) {
   const db = getDatabase();
   const filters = [eq(callLogs.tenantId, tenantId)];
-  if (query.number) {
-    const pattern = `%${query.number.replace(/[%_]/g, '')}%`;
-    filters.push(or(ilike(callLogs.callerNumber, pattern), ilike(callLogs.calleeNumber, pattern))!);
+  if (hasCallSearchFilters(query)) {
+    if (query.number) {
+      const pattern = `%${query.number.replace(/[%_]/g, '')}%`;
+      filters.push(
+        or(ilike(callLogs.callerNumber, pattern), ilike(callLogs.calleeNumber, pattern))!,
+      );
+    }
+    if (query.from) filters.push(gte(callLogs.startedAt, query.from));
+    if (query.to) filters.push(lte(callLogs.startedAt, query.to));
+    if (query.direction) filters.push(eq(callLogs.direction, query.direction));
+    if (query.extension) {
+      // CDRs often leave extension_number null and only put the short code in From/To.
+      filters.push(
+        or(
+          eq(callLogs.extensionNumber, query.extension),
+          eq(callLogs.callerNumber, query.extension),
+          eq(callLogs.calleeNumber, query.extension),
+        )!,
+      );
+    }
+    if (query.outcome) filters.push(eq(callLogs.outcome, query.outcome));
   }
-  if (query.from) filters.push(gte(callLogs.startedAt, query.from));
-  if (query.to) filters.push(lte(callLogs.startedAt, query.to));
-  if (query.direction) filters.push(eq(callLogs.direction, query.direction));
-  if (query.extension) {
-    // CDRs often leave extension_number null and only put the short code in From/To.
-    filters.push(
-      or(
-        eq(callLogs.extensionNumber, query.extension),
-        eq(callLogs.callerNumber, query.extension),
-        eq(callLogs.calleeNumber, query.extension),
-      )!,
-    );
-  }
-  if (query.outcome) filters.push(eq(callLogs.outcome, query.outcome));
 
   const where = and(...filters);
   const [[total], rows] = await Promise.all([
@@ -79,7 +95,7 @@ export async function searchCalls(tenantId: string, query: CallSearch) {
       .where(where)
       .orderBy(desc(callLogs.startedAt))
       .limit(query.pageSize)
-      .offset((query.page - 1) * query.pageSize),
+      .offset(pageOffset(query.page, query.pageSize)),
   ]);
 
   return {
@@ -103,13 +119,23 @@ export function presentVoicemail(row: typeof voicemails.$inferSelect) {
   };
 }
 
-export async function listVoicemail(tenantId: string) {
-  const rows = await getDatabase()
-    .select()
-    .from(voicemails)
-    .where(eq(voicemails.tenantId, tenantId))
-    .orderBy(desc(voicemails.createdAt));
-  return rows.map(presentVoicemail);
+export async function listVoicemail(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentVoicemail>>> {
+  const db = getDatabase();
+  const where = eq(voicemails.tenantId, tenantId);
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(voicemails).where(where),
+    db
+      .select()
+      .from(voicemails)
+      .where(where)
+      .orderBy(desc(voicemails.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentVoicemail));
 }
 
 export async function deleteVoicemail(tenantId: string, id: string): Promise<void> {
@@ -167,22 +193,32 @@ export function presentRecording(row: {
   };
 }
 
-export async function listRecordings(tenantId: string) {
-  const rows = await getDatabase()
-    .select({
-      id: callRecordings.id,
-      callLogId: callRecordings.callLogId,
-      durationSec: callRecordings.durationSec,
-      createdAt: callRecordings.createdAt,
-      callerNumber: callLogs.callerNumber,
-      calleeNumber: callLogs.calleeNumber,
-      direction: callLogs.direction,
-    })
-    .from(callRecordings)
-    .leftJoin(callLogs, eq(callLogs.id, callRecordings.callLogId))
-    .where(eq(callRecordings.tenantId, tenantId))
-    .orderBy(desc(callRecordings.createdAt));
-  return rows.map(presentRecording);
+export async function listRecordings(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentRecording>>> {
+  const db = getDatabase();
+  const where = eq(callRecordings.tenantId, tenantId);
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(callRecordings).where(where),
+    db
+      .select({
+        id: callRecordings.id,
+        callLogId: callRecordings.callLogId,
+        durationSec: callRecordings.durationSec,
+        createdAt: callRecordings.createdAt,
+        callerNumber: callLogs.callerNumber,
+        calleeNumber: callLogs.calleeNumber,
+        direction: callLogs.direction,
+      })
+      .from(callRecordings)
+      .leftJoin(callLogs, eq(callLogs.id, callRecordings.callLogId))
+      .where(where)
+      .orderBy(desc(callRecordings.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentRecording));
 }
 
 export async function recordingAudio(tenantId: string, id: string) {

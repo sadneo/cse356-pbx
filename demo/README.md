@@ -55,6 +55,7 @@ against `127.0.0.1:5060` (UDP/TCP) or `ws://127.0.0.1:8080` (WebSocket).
 pnpm typecheck && pnpm lint && pnpm test && pnpm check:english   # static checks and unit tests
 pnpm e2e:sip           # SIPp end-to-end suite (stack, seed and `pnpm dev` must be running)
 pnpm verify:codecs     # RTPEngine codec matrix: PCMU, PCMA, G.729, G.723.1, Opus (stack running)
+pnpm load:probe        # concurrent API + xml_curl timings (stack, seed and `pnpm dev` must be running)
 ```
 
 `pnpm e2e:sip` drives real SIP and RTP through Kamailio, RTPEngine, FreeSWITCH and the Next.js app:

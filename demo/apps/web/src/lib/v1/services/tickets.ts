@@ -1,4 +1,5 @@
-import { and, desc, eq, getDatabase, tenants, tickets } from '@pbx/db';
+import { and, count, desc, eq, getDatabase, tenants, tickets } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { z } from 'zod';
 import { badRequest, notFound } from '../errors';
 import { iso } from '../serialize';
@@ -20,20 +21,26 @@ export function presentTicket(row: typeof tickets.$inferSelect) {
   };
 }
 
-export async function listTickets(tenantId: string, status?: 'open' | 'closed') {
+export async function listTickets(
+  tenantId: string,
+  page: ListPage,
+  status?: 'open' | 'closed',
+): Promise<Paged<ReturnType<typeof presentTicket>>> {
   const db = getDatabase();
-  const rows = status
-    ? await db
-        .select()
-        .from(tickets)
-        .where(and(eq(tickets.tenantId, tenantId), eq(tickets.status, status)))
-        .orderBy(desc(tickets.createdAt))
-    : await db
-        .select()
-        .from(tickets)
-        .where(eq(tickets.tenantId, tenantId))
-        .orderBy(desc(tickets.createdAt));
-  return rows.map(presentTicket);
+  const where = status
+    ? and(eq(tickets.tenantId, tenantId), eq(tickets.status, status))
+    : eq(tickets.tenantId, tenantId);
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(tickets).where(where),
+    db
+      .select()
+      .from(tickets)
+      .where(where)
+      .orderBy(desc(tickets.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentTicket));
 }
 
 export async function getTicket(tenantId: string, id: string) {
@@ -64,23 +71,39 @@ export async function createTicket(
   return presentTicket(row);
 }
 
+export type PlatformTicket = ReturnType<typeof presentTicket> & {
+  accountId: string;
+  accountName: string;
+};
+
 /** Open tickets of every account, newest first, for the provider inbox. */
-export async function listOpenTicketsForPlatform() {
-  const rows = await getDatabase()
-    .select({
-      ticket: tickets,
-      accountId: tenants.id,
-      accountName: tenants.name,
-    })
-    .from(tickets)
-    .innerJoin(tenants, eq(tenants.id, tickets.tenantId))
-    .where(eq(tickets.status, 'open'))
-    .orderBy(desc(tickets.createdAt));
-  return rows.map((row) => ({
-    ...presentTicket(row.ticket),
-    accountId: row.accountId,
-    accountName: row.accountName,
-  }));
+export async function listOpenTicketsForPlatform(page: ListPage): Promise<Paged<PlatformTicket>> {
+  const db = getDatabase();
+  const where = eq(tickets.status, 'open');
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(tickets).where(where),
+    db
+      .select({
+        ticket: tickets,
+        accountId: tenants.id,
+        accountName: tenants.name,
+      })
+      .from(tickets)
+      .innerJoin(tenants, eq(tenants.id, tickets.tenantId))
+      .where(where)
+      .orderBy(desc(tickets.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(
+    page,
+    total?.total ?? 0,
+    rows.map((row) => ({
+      ...presentTicket(row.ticket),
+      accountId: row.accountId,
+      accountName: row.accountName,
+    })),
+  );
 }
 
 export async function closeTicket(tenantId: string, id: string) {

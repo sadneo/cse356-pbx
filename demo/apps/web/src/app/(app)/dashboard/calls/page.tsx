@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { startOfDayInZone } from '@pbx/billing';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -15,9 +16,8 @@ import {
   selectClass,
 } from '@/components/ui';
 import { requireTenantAuth } from '@/lib/auth/guard';
+import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from '@/lib/pagination';
 import { searchCalls } from '@/lib/v1/services/calls';
-
-const PAGE_SIZE = 50;
 
 function ymd(value: string | undefined): string | undefined {
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
@@ -45,6 +45,7 @@ export default async function CallsPage({
 }: {
   searchParams: Promise<{
     page?: string;
+    size?: string;
     number?: string;
     from?: string;
     to?: string;
@@ -55,7 +56,7 @@ export default async function CallsPage({
 }) {
   const { tenant } = await requireTenantAuth();
   const params = await searchParams;
-  const page = Math.max(1, Math.floor(Number(params.page)) || 1);
+  const list = parseListPage(params);
   const number = params.number?.trim() || undefined;
   const fromYmd = ymd(params.from);
   const toYmd = ymd(params.to);
@@ -86,10 +87,9 @@ export default async function CallsPage({
     direction,
     extension,
     outcome,
-    page,
-    pageSize: PAGE_SIZE,
+    page: list.page,
+    pageSize: list.pageSize,
   });
-  const pageCount = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
 
   const query = new URLSearchParams();
   if (number) query.set('number', number);
@@ -98,18 +98,12 @@ export default async function CallsPage({
   if (direction) query.set('direction', direction);
   if (extension) query.set('extension', extension);
   if (outcome) query.set('outcome', outcome);
-  const hrefFor = (nextPage: number) => {
-    const next = new URLSearchParams(query);
-    if (nextPage > 1) next.set('page', String(nextPage));
-    const encoded = next.toString();
-    return encoded ? `/dashboard/calls?${encoded}` : '/dashboard/calls';
-  };
 
   return (
     <>
       <PageHeader
         title="Call log"
-        description={`Search by number, day, direction, extension or outcome. Times are shown in ${tenant.timezone}.`}
+        description={`Newest first. Browse loads a page of this business's calls; Search runs a separate filtered query. Times are shown in ${tenant.timezone}.`}
       />
       <Card className="mb-6">
         <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" method="get">
@@ -159,11 +153,20 @@ export default async function CallsPage({
               <option value="blocked">Blocked</option>
             </select>
           </label>
+          {list.pageSize !== DEFAULT_PAGE_SIZE ? (
+            <input type="hidden" name="size" value={list.pageSize} />
+          ) : null}
           <div className="flex items-end gap-2">
             <button type="submit" className={buttonClass.primary}>
               Search
             </button>
-            <Link href="/dashboard/calls" className={buttonClass.secondary}>
+            <Link
+              href={listPageHref('/dashboard/calls', new URLSearchParams(), {
+                page: 1,
+                size: list.pageSize,
+              })}
+              className={buttonClass.secondary}
+            >
               Clear
             </Link>
           </div>
@@ -206,25 +209,14 @@ export default async function CallsPage({
         )}
       </Card>
 
-      {pageCount > 1 ? (
-        <div className="mt-4 flex items-center justify-between text-sm text-slate-600">
-          <span>
-            Page {page} of {pageCount} · {result.total} calls
-          </span>
-          <div className="flex gap-2">
-            {page > 1 ? (
-              <Link href={hrefFor(page - 1)} className={buttonClass.secondary}>
-                Newer
-              </Link>
-            ) : null}
-            {page < pageCount ? (
-              <Link href={hrefFor(page + 1)} className={buttonClass.secondary}>
-                Older
-              </Link>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+      <PageControls
+        pathname="/dashboard/calls"
+        query={query}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="calls"
+      />
     </>
   );
 }

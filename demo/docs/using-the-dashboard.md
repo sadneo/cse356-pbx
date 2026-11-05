@@ -62,7 +62,9 @@ Every dashboard page shares the same chrome.
 
 The Overview link is highlighted only on `/dashboard`, not on every sub page.
 
-**Main column** is the page body (max width about the screenshots below).
+**Main column** is the page body (max width about the screenshots below). Every list
+(Call log, Recordings, Voicemail, Invoices, Tickets, Phone numbers, Extensions, Call flows,
+Audio, Users, Blocklist, Open tickets) loads **10 / 25 / 50** rows per page. The default is 25.
 
 Members (`role: member`) can open every page and use the test phone, tickets, and voicemail
 read/unread. They cannot create, edit, buy, delete, pay, or change settings. Those buttons are
@@ -479,7 +481,9 @@ the UDP path to RTPEngine, not a missing dashboard control.
 
 ## Call log
 
-This business's CDRs only. Times use the business time zone. Newest first, 50 rows per page.
+This business's CDRs only. Times use the business time zone. Newest first. **10 / 25 / 50**
+rows per page (default 25). Opening the page browses this business's calls (tenant + start time).
+**Search** runs a separate filtered query; **Clear** returns to browse.
 
 ![Call log](images/07-calls.png)
 
@@ -495,7 +499,7 @@ This business's CDRs only. Times use the business time zone. Newest first, 50 ro
 
 **Table:** Started, Direction, From, To, Result (colored badge), Length.
 
-Pager when needed: **Newer** / **Older**, with “Page N of M · T calls”.
+Pager: **10 / 25 / 50**, **Newer** / **Older**, and “Page N of M · T calls”.
 
 Call **recordings** are not a column on this page. Turn the add-on on under Settings; play files
 on [Recordings](#recordings).
@@ -514,7 +518,7 @@ There is no delete control here. Turning the add-on off stops new files; existin
 ## Voicemail
 
 Messages left on a flow **Voicemail** step **and** the same mailboxes you reach with `*98`. Newest
-first, up to 200 rows. The sidebar badge is the unread count.
+first, **10 / 25 / 50** rows per page. The sidebar badge is the unread count.
 
 ![Voicemail](images/09-voicemail.png)
 

@@ -1,6 +1,8 @@
 import {
   and,
+  asc,
   billingPeriods,
+  count,
   desc,
   eq,
   getDatabase,
@@ -16,6 +18,7 @@ import {
   users,
   verifyPassword,
 } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { chargeAddonToggle, openFirstPeriod, runBillingTickForTenant } from '@/lib/billing/engine';
 import { customerDestinationRates, syncPstnRateDecks } from '@/lib/billing/rate-deck';
 import { isUniqueViolation } from '@/lib/db-errors';
@@ -295,14 +298,20 @@ function presentInvoice(
   };
 }
 
-export async function listInvoices(tenantId: string) {
+export async function listInvoices(tenantId: string, page: ListPage) {
   await runBillingTickForTenant(tenantId);
   const db = getDatabase();
-  const rows = await db
-    .select()
-    .from(invoices)
-    .where(eq(invoices.tenantId, tenantId))
-    .orderBy(desc(invoices.createdAt));
+  const where = eq(invoices.tenantId, tenantId);
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(invoices).where(where),
+    db
+      .select()
+      .from(invoices)
+      .where(where)
+      .orderBy(desc(invoices.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
   const ids = rows.map((row) => row.id);
   const lines =
     ids.length === 0
@@ -322,11 +331,15 @@ export async function listInvoices(tenantId: string) {
     linesByInvoice.set(line.invoiceId, list);
   }
   const periodById = new Map(periods.map((period) => [period.id, period]));
-  return rows.map((row) =>
-    presentInvoice(
-      row,
-      linesByInvoice.get(row.id) ?? [],
-      row.periodId ? (periodById.get(row.periodId) ?? null) : null,
+  return toPaged(
+    page,
+    total?.total ?? 0,
+    rows.map((row) =>
+      presentInvoice(
+        row,
+        linesByInvoice.get(row.id) ?? [],
+        row.periodId ? (periodById.get(row.periodId) ?? null) : null,
+      ),
     ),
   );
 }
@@ -347,8 +360,31 @@ export async function getInvoice(tenantId: string, invoiceId: string) {
   return presentInvoice(row, lines, period ?? null);
 }
 
-export async function listUsers(tenantId: string) {
-  const rows = await getDatabase()
+function presentUserRow(row: {
+  id: string;
+  email: string;
+  name: string;
+  role: (typeof memberships.$inferSelect)['role'];
+  createdAt: Date;
+}) {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    createdAt: iso(row.createdAt),
+  };
+}
+
+export async function listUsers(tenantId: string): Promise<ReturnType<typeof presentUserRow>[]>;
+export async function listUsers(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentUserRow>>>;
+export async function listUsers(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = eq(memberships.tenantId, tenantId);
+  const select = db
     .select({
       id: users.id,
       email: users.email,
@@ -358,18 +394,19 @@ export async function listUsers(tenantId: string) {
     })
     .from(memberships)
     .innerJoin(users, eq(users.id, memberships.userId))
-    .where(eq(memberships.tenantId, tenantId));
-  const rank = { owner: 0, admin: 1, member: 2 };
-  return rows
-    .slice()
-    .sort((a, b) => rank[a.role] - rank[b.role] || a.email.localeCompare(b.email))
-    .map((row) => ({
-      id: row.id,
-      email: row.email,
-      name: row.name,
-      role: row.role,
-      createdAt: iso(row.createdAt),
-    }));
+    .where(where)
+    .orderBy(asc(memberships.role), asc(users.email));
+
+  if (!page) {
+    const rows = await select;
+    return rows.map(presentUserRow);
+  }
+
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(memberships).where(where),
+    select.limit(page.pageSize).offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentUserRow));
 }
 
 export async function addUser(tenantId: string, input: z.infer<typeof addUserSchema>) {

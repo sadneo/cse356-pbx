@@ -1,4 +1,5 @@
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Card,
   EmptyState,
@@ -11,13 +12,20 @@ import {
   inputClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listBlocklist } from '@/lib/v1/services/blocklist';
 import { addBlockedCallerAction, removeBlockedCallerAction } from './actions';
 
-export default async function BlocklistPage() {
+export default async function BlocklistPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const rows = await listBlocklist(tenant.id);
+  const list = parseListPage(await searchParams);
+  const result = await listBlocklist(tenant.id, list);
+  const rows = result.rows;
 
   return (
     <>
@@ -83,6 +91,14 @@ export default async function BlocklistPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/blocklist"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="callers"
+      />
     </>
   );
 }

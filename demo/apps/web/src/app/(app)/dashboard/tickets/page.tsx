@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -13,18 +14,29 @@ import {
   inputClass,
 } from '@/components/ui';
 import { requireTenantAuth } from '@/lib/auth/guard';
+import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from '@/lib/pagination';
 import { listTickets } from '@/lib/v1/services/tickets';
 import { closeTicketAction, createTicketAction } from './actions';
 
 export default async function TicketsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; page?: string; size?: string }>;
 }) {
   const { tenant } = await requireTenantAuth();
-  const { status: raw } = await searchParams;
-  const status = raw === 'open' || raw === 'closed' ? raw : undefined;
-  const rows = await listTickets(tenant.id, status);
+  const params = await searchParams;
+  const status = params.status === 'open' || params.status === 'closed' ? params.status : undefined;
+  const list = parseListPage(params);
+  const result = await listTickets(tenant.id, list, status);
+  const rows = result.rows;
+  const filters = new URLSearchParams();
+  if (status) filters.set('status', status);
+  const statusHref = (next?: 'open' | 'closed') =>
+    listPageHref(
+      '/dashboard/tickets',
+      next ? new URLSearchParams({ status: next }) : new URLSearchParams(),
+      { page: 1, size: list.pageSize === DEFAULT_PAGE_SIZE ? DEFAULT_PAGE_SIZE : list.pageSize },
+    );
 
   return (
     <>
@@ -34,13 +46,13 @@ export default async function TicketsPage({
       />
       <div className="mb-4 flex gap-3 text-sm">
         <Link
-          href="/dashboard/tickets"
+          href={statusHref()}
           className={!status ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'}
         >
           All
         </Link>
         <Link
-          href="/dashboard/tickets?status=open"
+          href={statusHref('open')}
           className={
             status === 'open' ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'
           }
@@ -48,7 +60,7 @@ export default async function TicketsPage({
           Open
         </Link>
         <Link
-          href="/dashboard/tickets?status=closed"
+          href={statusHref('closed')}
           className={
             status === 'closed' ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'
           }
@@ -130,6 +142,14 @@ export default async function TicketsPage({
           </ActionForm>
         </Card>
       </div>
+      <PageControls
+        pathname="/dashboard/tickets"
+        query={filters}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="tickets"
+      />
     </>
   );
 }
