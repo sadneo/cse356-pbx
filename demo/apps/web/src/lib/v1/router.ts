@@ -2,6 +2,7 @@ import { uuidSchema } from '@/lib/validation';
 import { z } from 'zod';
 import { type AuthMode, type V1Context, json, readJson, runV1, wav } from './http';
 import { ServiceError, forbidden } from './errors';
+import { optionalQueryDate, optionalQueryEnum } from './query';
 import { isPlatformAdmin } from '@/lib/env';
 import {
   addUser,
@@ -119,13 +120,6 @@ function queryInt(url: URL, name: string, fallback: number, min: number, max: nu
   const value = Number(raw);
   if (!Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function queryDate(url: URL, name: string): Date | undefined {
-  const raw = url.searchParams.get(name);
-  if (!raw) return undefined;
-  const value = new Date(raw);
-  return Number.isNaN(value.getTime()) ? undefined : value;
 }
 
 const routes: Route[] = [
@@ -317,11 +311,10 @@ const routes: Route[] = [
     pattern: '/numbers/available',
     auth: 'read',
     handle: async (ctx) => {
-      const kind = ctx.url.searchParams.get('kind');
       const parsed = searchNumbersSchema.safeParse({
         country: ctx.url.searchParams.get('country') ?? undefined,
         areaCode: ctx.url.searchParams.get('areaCode') || undefined,
-        kind: kind === 'local' || kind === 'toll_free' ? kind : undefined,
+        kind: optionalQueryEnum(ctx.url, 'kind', ['local', 'toll_free']),
       });
       if (!parsed.success)
         throw new ServiceError(400, parsed.error.issues[0]?.message ?? 'Invalid search');
@@ -433,9 +426,8 @@ const routes: Route[] = [
     pattern: '/tickets',
     auth: 'read',
     handle: async (ctx) => {
-      const status = ctx.url.searchParams.get('status');
-      const parsed = status === 'open' || status === 'closed' ? status : undefined;
-      return json({ tickets: await listTickets(requireAuth(ctx).tenant.id, parsed) });
+      const status = optionalQueryEnum(ctx.url, 'status', ['open', 'closed']);
+      return json({ tickets: await listTickets(requireAuth(ctx).tenant.id, status) });
     },
   },
   {
@@ -496,26 +488,20 @@ const routes: Route[] = [
     auth: 'read',
     handle: async (ctx) => {
       const { url } = ctx;
-      const direction = url.searchParams.get('direction');
-      const outcome = url.searchParams.get('outcome');
       return json(
         await searchCalls(requireAuth(ctx).tenant.id, {
           number: url.searchParams.get('number') ?? undefined,
-          from: queryDate(url, 'from'),
-          to: queryDate(url, 'to'),
-          direction:
-            direction === 'incoming' || direction === 'outgoing' || direction === 'internal'
-              ? direction
-              : undefined,
+          from: optionalQueryDate(url, 'from'),
+          to: optionalQueryDate(url, 'to'),
+          direction: optionalQueryEnum(url, 'direction', ['incoming', 'outgoing', 'internal']),
           extension: url.searchParams.get('extension') ?? undefined,
-          outcome:
-            outcome === 'answered' ||
-            outcome === 'busy' ||
-            outcome === 'no_answer' ||
-            outcome === 'failed' ||
-            outcome === 'blocked'
-              ? outcome
-              : undefined,
+          outcome: optionalQueryEnum(url, 'outcome', [
+            'answered',
+            'busy',
+            'no_answer',
+            'failed',
+            'blocked',
+          ]),
           page: queryInt(url, 'page', 1, 1, 10_000),
           pageSize: queryInt(url, 'pageSize', 50, 1, 100),
         }),

@@ -5,6 +5,10 @@ describe('searchNumbersSchema', () => {
   it('defaults the country to US', () => {
     expect(searchNumbersSchema.parse({})).toMatchObject({ country: 'US' });
   });
+
+  it('rejects an unknown kind instead of treating it as unset', () => {
+    expect(searchNumbersSchema.safeParse({ kind: 'nope' }).success).toBe(false);
+  });
 });
 
 describe('createNumberSchema', () => {
