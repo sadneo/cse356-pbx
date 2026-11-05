@@ -1,0 +1,88 @@
+#!KAMAILIO
+#
+# Hosted PBX demo SIP edge (Kamailio 5.6)
+# =======================================
+#
+# This file is a template: entrypoint.sh replaces ${KAMAILIO_*} placeholders
+# (and nothing else) before Kamailio starts.
+#
+# This commit only opens the sockets and terminates TLS. Registrar, digest auth,
+# dispatcher and RTPEngine routing land in the next commits.
+#
+# Three kinds of sockets:
+#   external - SIP phones and browsers (UDP/TCP 5060, WS 8080, WSS 8443).
+#   internal - the private network towards FreeSWITCH (port ${KAMAILIO_INTERNAL_PORT}).
+#   lan      - phones on the private network (port ${KAMAILIO_LAN_PORT}, never published).
+
+####### Global parameters #########
+
+log_stderror=yes
+log_facility=LOG_LOCAL0
+log_prefix="{$mt $hdr(CSeq) $ci} "
+debug=${KAMAILIO_LOG_LEVEL}
+memdbg=5
+memlog=5
+
+children=4
+tcp_children=4
+auto_aliases=no
+server_signature=no
+sip_warning=no
+server_header="Server: pbx-demo-edge"
+user_agent_header="User-Agent: pbx-demo-edge"
+
+# WebSocket connections are long lived; keep them well beyond the browser keepalive.
+tcp_connection_lifetime=3605
+tcp_max_connections=2048
+# The WebSocket handshake is an HTTP GET without Content-Length.
+tcp_accept_no_cl=yes
+enable_tls=yes
+tls_max_connections=2048
+
+# External sockets. `advertise` is the address clients must use (Via, Record-Route, Contact).
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_WS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WS_PORT}
+listen=tls:${KAMAILIO_BIND_IP}:${KAMAILIO_WSS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WSS_PORT}
+# Internal sockets (FreeSWITCH only).
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
+# LAN sockets (phones on the private network): no `advertise`, so the real address is used.
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
+
+####### Modules Section ########
+
+loadmodule "tm.so"
+loadmodule "sl.so"
+loadmodule "pv.so"
+loadmodule "maxfwd.so"
+loadmodule "xlog.so"
+loadmodule "sanity.so"
+loadmodule "ctl.so"
+loadmodule "tls.so"
+
+modparam("sanity", "autodrop", 0)
+modparam("tls", "config", "/etc/kamailio/tls.cfg")
+modparam("ctl", "binrpc", "unix:/var/run/kamailio/kamailio_ctl")
+
+####### Routing Logic ########
+
+request_route {
+	if (!mf_process_maxfwd_header("10")) {
+		sl_send_reply("483", "Too Many Hops");
+		exit;
+	}
+
+	if (!sanity_check("1511", "7")) {
+		xlog("L_WARN", "malformed request from $si:$sp\n");
+		exit;
+	}
+
+	if (is_method("OPTIONS") && uri == myself) {
+		sl_send_reply("200", "Keepalive");
+		exit;
+	}
+
+	sl_send_reply("501", "Not Implemented");
+}
