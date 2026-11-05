@@ -1,4 +1,4 @@
-import { toE164 } from '@pbx/db';
+import { isExternalDial, normalizeDialedNumber, pstnVendorFor, toE164 } from '@pbx/db';
 import {
   NODES_CONTEXT,
   type FlowDefinition,
@@ -10,6 +10,7 @@ import {
   parseFlow,
   renderEntryDocument,
   renderNodeDocument,
+  renderOutboundDocument,
   renderRejectDocument,
   resolveMenuDigit,
 } from '@pbx/ivr';
@@ -19,6 +20,7 @@ export interface TenantRef {
   id: string;
   sipDomain: string;
   timezone: string;
+  internationalEnabled: boolean;
 }
 
 /** One immutable, published version of a flow together with the tenant that owns it. */
@@ -37,6 +39,8 @@ export interface DialplanRepository {
   findTenantByDomain(domain: string): Promise<TenantRef | null>;
   extensionExists(tenantId: string, number: string): Promise<boolean>;
   loadFlowVersion(flowVersionId: string): Promise<FlowSnapshot | null>;
+  /** Caller ID presented on outbound PSTN (one of the account's live numbers). */
+  outboundCallerId(tenantId: string): Promise<string | null>;
 }
 
 export interface DialplanSettings {
@@ -93,10 +97,10 @@ async function lookupPublic(
   repo: DialplanRepository,
   settings: DialplanSettings,
 ): Promise<string> {
-  const reject = (code: 404 | 480 | 503) =>
+  const reject = (code: 403 | 404 | 480 | 503) =>
     renderRejectDocument({ context: PUBLIC_CONTEXT, destination, code });
 
-  const e164 = toE164(destination);
+  const e164 = normalizeDialedNumber(destination) ?? toE164(destination);
   if (e164) {
     const did = await repo.findDid(e164);
     if (did) {
@@ -117,6 +121,24 @@ async function lookupPublic(
   if (host && /^[0-9*#]{2,10}$/.test(destination)) {
     const tenant = await repo.findTenantByDomain(host);
     if (tenant && (await repo.extensionExists(tenant.id, destination))) return reject(480);
+  }
+
+  if (host && isExternalDial(destination) && e164) {
+    const tenant = await repo.findTenantByDomain(host);
+    if (!tenant) return reject(404);
+    const vendor = pstnVendorFor(e164);
+    if (vendor === 'intl' && !tenant.internationalEnabled) return reject(403);
+    const callerId = await repo.outboundCallerId(tenant.id);
+    if (!callerId) return reject(480);
+    return renderOutboundDocument({
+      context: PUBLIC_CONTEXT,
+      destination,
+      e164,
+      vendor,
+      callerId,
+      sipDomain: tenant.sipDomain,
+      kamailioSipUri: settings.kamailioSipUri,
+    });
   }
   return reject(404);
 }

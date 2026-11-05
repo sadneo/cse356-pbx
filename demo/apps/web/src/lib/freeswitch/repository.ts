@@ -1,10 +1,14 @@
 import {
   type Database,
   and,
+  asc,
   eq,
   extensions,
+  gt,
+  isNull,
   ivrFlowVersions,
   ivrFlows,
+  or,
   phoneNumbers,
   tenants,
 } from '@pbx/db';
@@ -14,6 +18,7 @@ const tenantColumns = {
   id: tenants.id,
   sipDomain: tenants.sipDomain,
   timezone: tenants.timezone,
+  internationalEnabled: tenants.internationalEnabled,
 };
 
 /** Postgres implementation of the dialplan data access. */
@@ -83,6 +88,21 @@ export function createDialplanRepository(db: Database): DialplanRepository {
         )
         .limit(1);
       return Boolean(row);
+    },
+
+    async outboundCallerId(tenantId) {
+      const [row] = await db
+        .select({ e164: phoneNumbers.e164 })
+        .from(phoneNumbers)
+        .where(
+          and(
+            eq(phoneNumbers.tenantId, tenantId),
+            or(isNull(phoneNumbers.releasedAt), gt(phoneNumbers.paidThrough, new Date())),
+          ),
+        )
+        .orderBy(asc(phoneNumbers.kind), asc(phoneNumbers.e164))
+        .limit(1);
+      return row?.e164 ?? null;
     },
 
     async loadFlowVersion(flowVersionId) {
