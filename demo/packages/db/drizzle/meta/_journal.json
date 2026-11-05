@@ -1,0 +1,34 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1793845319384,
+      "tag": "0000_tenants_users",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1793845398045,
+      "tag": "0001_numbers_extensions_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793845467680,
+      "tag": "0002_ivr_audio_calls_voicemail",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1793845574709,
+      "tag": "0003_freeswitch_nodes",
+      "breakpoints": true
+    }
+  ]
+}
