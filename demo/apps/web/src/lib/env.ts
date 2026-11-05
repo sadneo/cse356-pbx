@@ -71,6 +71,12 @@ const serverEnvSchema = z.object({
   DIDWW_API_KEY: optionalSecret,
   /** Source IP of inbound INVITEs from the course DID provider. */
   DIDWW_INBOUND_SOURCE: z.string().ip({ version: 'v4' }).default('130.245.136.142'),
+  /** Host DIDWW should send inbound INVITEs to (public SIP edge). Unused locally. */
+  DIDWW_TRUNK_HOST: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  DIDWW_TRUNK_PORT: z.preprocess(
+    (value) => (value === undefined || value === null || value === '' ? '5060' : value),
+    z.coerce.number().int().min(1).max(65535),
+  ),
 
   PSTN_US_SIP_URI: optionalSipUri,
   PSTN_US_USERNAME: optionalSecret,

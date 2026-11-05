@@ -25,6 +25,8 @@ export function createDialplanRepository(db: Database): DialplanRepository {
           tenant: tenantColumns,
           flowId: ivrFlows.id,
           publishedVersion: ivrFlows.publishedVersion,
+          releasedAt: phoneNumbers.releasedAt,
+          paidThrough: phoneNumbers.paidThrough,
         })
         .from(phoneNumbers)
         .innerJoin(tenants, eq(tenants.id, phoneNumbers.tenantId))
@@ -32,6 +34,10 @@ export function createDialplanRepository(db: Database): DialplanRepository {
         .where(eq(phoneNumbers.e164, e164))
         .limit(1);
       if (!row) return null;
+      // Released numbers keep ringing until the prepaid period ends, then they stop.
+      if (row.releasedAt && (!row.paidThrough || row.paidThrough.getTime() <= Date.now())) {
+        return null;
+      }
       if (!row.flowId || row.publishedVersion === null) return { tenant: row.tenant, flow: null };
 
       const [version] = await db

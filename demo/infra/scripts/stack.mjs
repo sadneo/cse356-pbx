@@ -67,6 +67,8 @@ function ensureWebEnv() {
     'DIDWW_API_BASE=',
     'DIDWW_API_KEY=',
     `DIDWW_INBOUND_SOURCE=${env.DIDWW_INBOUND_SOURCE ?? '130.245.136.142'}`,
+    'DIDWW_TRUNK_HOST=',
+    'DIDWW_TRUNK_PORT=5060',
     'PSTN_US_SIP_URI=',
     'PSTN_US_USERNAME=',
     'PSTN_US_PASSWORD=',
