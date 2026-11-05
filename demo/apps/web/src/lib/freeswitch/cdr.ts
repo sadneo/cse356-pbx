@@ -22,6 +22,8 @@ const cdrSchema = z.object({
     .optional(),
 });
 
+export type CallOutcome = 'answered' | 'busy' | 'no_answer' | 'failed' | 'blocked';
+
 export interface ParsedCdr {
   callUuid: string;
   tenantId: string | null;
@@ -34,6 +36,7 @@ export interface ParsedCdr {
   durationSec: number;
   billSec: number;
   hangupCause: string | null;
+  outcome: CallOutcome;
   details: Record<string, unknown>;
 }
 
@@ -63,6 +66,26 @@ function wholeSeconds(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
+function inferOutcome(
+  variables: Record<string, unknown>,
+  answeredAt: Date | null,
+  hangupCause: string | null,
+): CallOutcome {
+  if (text(variables.pbx_outcome) === 'blocked') return 'blocked';
+  if (answeredAt) return 'answered';
+  if (hangupCause === 'USER_BUSY' || hangupCause === 'CALL_REJECTED') return 'busy';
+  if (
+    hangupCause === 'NO_ANSWER' ||
+    hangupCause === 'NO_USER_RESPONSE' ||
+    hangupCause === 'USER_NOT_REGISTERED' ||
+    hangupCause === 'ALLOTTED_TIMEOUT' ||
+    hangupCause === 'SUBSCRIBER_ABSENT'
+  ) {
+    return 'no_answer';
+  }
+  return 'failed';
+}
+
 /**
  * Converts a raw FreeSWITCH JSON CDR into a call log row. Returns null when the document does not
  * describe a call (no uuid or no timestamps), so garbage cannot create rows.
@@ -82,6 +105,8 @@ export function parseCdr(input: unknown): ParsedCdr | null {
   const profile = callflow?.[0]?.caller_profile;
   const tenantId = text(variables.tenant_id);
   const flowId = text(variables.ivr_flow_id);
+  const hangupCause = text(variables.hangup_cause);
+  const answeredAt = epochToDate(variables.answer_epoch);
 
   return {
     callUuid,
@@ -94,17 +119,19 @@ export function parseCdr(input: unknown): ParsedCdr | null {
       decodeUriPart(text(variables.sip_req_user)) ??
       text(callflow?.[callflow.length - 1]?.caller_profile?.destination_number),
     startedAt,
-    answeredAt: epochToDate(variables.answer_epoch),
+    answeredAt,
     endedAt,
     durationSec: wholeSeconds(variables.duration),
     billSec: wholeSeconds(variables.billsec),
-    hangupCause: text(variables.hangup_cause),
+    hangupCause,
+    outcome: inferOutcome(variables, answeredAt, hangupCause),
     details: {
       readCodec: text(variables.read_codec),
       writeCodec: text(variables.write_codec),
       userAgent: text(variables.sip_user_agent),
       remoteMediaIp: text(variables.remote_media_ip),
       context: text(profile?.context),
+      pbxOutcome: text(variables.pbx_outcome),
     },
   };
 }
@@ -149,6 +176,7 @@ export async function storeCdr(db: Database, cdr: ParsedCdr): Promise<{ stored: 
       durationSec: cdr.durationSec,
       billSec: cdr.billSec,
       hangupCause: cdr.hangupCause,
+      outcome: cdr.outcome,
       details: cdr.details,
     })
     .onConflictDoNothing({ target: callLogs.callUuid })
