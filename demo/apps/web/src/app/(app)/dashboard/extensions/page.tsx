@@ -100,6 +100,34 @@ export default async function ExtensionsPage() {
           )}
         </Card>
 
+        {manage ? (
+          <Card
+            title="Add an extension"
+            description="A random SIP password is generated and shown once."
+          >
+            <ActionForm
+              action={createExtensionAction}
+              submitLabel="Create extension"
+              pendingLabel="Creating…"
+              resetOnSuccess
+              className="max-w-md"
+            >
+              <Field label="Extension number" hint="2 to 6 digits, for example 101.">
+                <input
+                  name="number"
+                  inputMode="numeric"
+                  pattern="[0-9]{2,6}"
+                  required
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Name" hint="Shown to people you call, for example Kitchen.">
+                <input name="displayName" required maxLength={60} className={inputClass} />
+              </Field>
+            </ActionForm>
+          </Card>
+        ) : null}
+
         {manage
           ? rows.map((row) => (
               <Card
@@ -170,34 +198,6 @@ export default async function ExtensionsPage() {
               </Card>
             ))
           : null}
-
-        {manage ? (
-          <Card
-            title="Add an extension"
-            description="A random SIP password is generated and shown once."
-          >
-            <ActionForm
-              action={createExtensionAction}
-              submitLabel="Create extension"
-              pendingLabel="Creating…"
-              resetOnSuccess
-              className="max-w-md"
-            >
-              <Field label="Extension number" hint="2 to 6 digits, for example 101.">
-                <input
-                  name="number"
-                  inputMode="numeric"
-                  pattern="[0-9]{2,6}"
-                  required
-                  className={inputClass}
-                />
-              </Field>
-              <Field label="Name" hint="Shown to people you call, for example Kitchen.">
-                <input name="displayName" required maxLength={60} className={inputClass} />
-              </Field>
-            </ActionForm>
-          </Card>
-        ) : null}
 
         <Card title="Connecting a phone">
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">
