@@ -2,7 +2,7 @@
 
 import { type ReactNode, useRef, useState } from 'react';
 import { type ActionState, idleState } from '@/lib/action-state';
-import { notify } from './notice';
+import { notify, showSecret } from './notice';
 import { type ButtonVariant, buttonClass } from './ui';
 
 export type FormAction = (previous: ActionState, formData: FormData) => Promise<ActionState>;
@@ -31,7 +31,8 @@ interface ActionFormProps {
  * form after every action, which would erase what the user typed when validation fails.
  *
  * Success (and inline-form errors) go to the corner toast so table rows are not shoved aside.
- * Block-form errors stay next to the fields. Secrets stay on the form so they can be copied.
+ * Block-form errors stay next to the fields. One-time secrets (SIP passwords) go to a sticky
+ * corner card so they stay visible after the page revalidates and are not left on a stale form.
  *
  * Toasts are fired from this client then-handler. Wrapping the action in useActionState ran the
  * notify call on the server, so the browser never saw it.
@@ -51,7 +52,6 @@ export function ActionForm({
   const formRef = useRef<HTMLFormElement>(null);
   const [state, setState] = useState<ActionState>(idleState);
   const [pending, setPending] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   return (
     <form
@@ -62,9 +62,11 @@ export function ActionForm({
         if (confirm && !window.confirm(confirm)) return;
         const data = new FormData(event.currentTarget);
         setPending(true);
+        setState(idleState);
         void action(idleState, data)
           .then((result) => {
-            setState(result);
+            setState(result.secret ? { ...result, secret: undefined } : result);
+            if (result.secret) showSecret(result.secret);
             if (resetOnSuccess && result.status === 'success') formRef.current?.reset();
             if (!result.message) return;
             if (result.status === 'success') notify('success', result.message);
@@ -79,32 +81,6 @@ export function ActionForm({
         <p role="alert" className="text-sm text-red-700">
           {state.message}
         </p>
-      ) : null}
-
-      {state.secret ? (
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
-          <p className="font-medium text-amber-900">{state.secret.label}</p>
-          <p className="mt-1 text-xs text-amber-800">
-            Copy it now. It is not stored and cannot be shown again.
-          </p>
-          <div className="mt-2 flex items-center gap-2">
-            <code className="rounded bg-white px-2 py-1 font-mono text-sm text-slate-900">
-              {state.secret.value}
-            </code>
-            <button
-              type="button"
-              className={buttonClass.secondary}
-              onClick={() => {
-                void navigator.clipboard.writeText(state.secret?.value ?? '').then(() => {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2000);
-                });
-              }}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-        </div>
       ) : null}
 
       <button

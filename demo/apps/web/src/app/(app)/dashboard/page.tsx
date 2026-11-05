@@ -77,7 +77,11 @@ export default async function OverviewPage() {
       label: 'Attach a business number to the flow',
       href: '/dashboard/numbers',
     },
-    { done: false, label: 'Call your number from the test phone', href: '/dashboard/phone' },
+    {
+      done: recent.length > 0,
+      label: 'Call your number from the test phone',
+      href: '/dashboard/phone',
+    },
   ];
 
   return (

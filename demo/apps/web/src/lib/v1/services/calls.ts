@@ -58,7 +58,16 @@ export async function searchCalls(tenantId: string, query: CallSearch) {
   if (query.from) filters.push(gte(callLogs.startedAt, query.from));
   if (query.to) filters.push(lte(callLogs.startedAt, query.to));
   if (query.direction) filters.push(eq(callLogs.direction, query.direction));
-  if (query.extension) filters.push(eq(callLogs.extensionNumber, query.extension));
+  if (query.extension) {
+    // CDRs often leave extension_number null and only put the short code in From/To.
+    filters.push(
+      or(
+        eq(callLogs.extensionNumber, query.extension),
+        eq(callLogs.callerNumber, query.extension),
+        eq(callLogs.calleeNumber, query.extension),
+      )!,
+    );
+  }
   if (query.outcome) filters.push(eq(callLogs.outcome, query.outcome));
 
   const where = and(...filters);

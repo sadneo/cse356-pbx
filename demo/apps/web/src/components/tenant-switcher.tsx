@@ -20,6 +20,9 @@ export function TenantSwitcher({
       <select
         id="tenant-switcher"
         name="tenantId"
+        // Remount when the session tenant changes (Add a business). defaultValue alone stays stale
+        // because this client select lives in a layout that does not unmount.
+        key={current}
         defaultValue={current}
         className={`${inputClass} cursor-pointer`}
         onChange={(event) => event.currentTarget.form?.requestSubmit()}
