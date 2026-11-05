@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { ActionForm } from '@/components/action-form';
+import { useNotice } from '@/components/notice';
 import { StripeCardField, type StripeCardHandle } from '@/components/stripe-card';
 import { buttonClass } from '@/components/ui';
 import { type StripeBrowserConfig } from '@/lib/stripe/config';
@@ -17,8 +18,8 @@ export function CardsPanel({
   canEdit: boolean;
 }) {
   const cardRef = useRef<StripeCardHandle>(null);
+  const { notify } = useNotice();
   const [secret, setSecret] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   if (!stripe) {
@@ -67,11 +68,10 @@ export function CardsPanel({
           disabled={busy}
           onClick={() => {
             setBusy(true);
-            setMessage(null);
             void beginAddCardAction().then((result) => {
               setBusy(false);
               if (result.status === 'error') {
-                setMessage(result.message ?? 'Could not start card setup.');
+                notify('error', result.message ?? 'Could not start card setup.');
                 return;
               }
               setSecret(result.setupIntentClientSecret ?? null);
@@ -95,19 +95,20 @@ export function CardsPanel({
             disabled={busy}
             onClick={() => {
               setBusy(true);
-              setMessage(null);
               void cardRef.current
                 ?.confirmSetup(secret)
                 .then((confirmed) => attachSettingsCardAction(confirmed.setupIntentId))
                 .then((result) => {
                   if (result.status === 'error') {
-                    setMessage(result.message ?? 'The card could not be saved.');
+                    notify('error', result.message ?? 'The card could not be saved.');
                     return;
                   }
                   setSecret(null);
+                  notify('success', 'Card saved.');
                 })
                 .catch((error: unknown) => {
-                  setMessage(
+                  notify(
+                    'error',
                     error instanceof Error ? error.message : 'The card could not be saved.',
                   );
                 })
@@ -117,12 +118,6 @@ export function CardsPanel({
             {busy ? 'Saving…' : 'Save card'}
           </button>
         </div>
-      ) : null}
-
-      {message ? (
-        <p role="alert" className="text-sm text-red-700">
-          {message}
-        </p>
       ) : null}
     </div>
   );

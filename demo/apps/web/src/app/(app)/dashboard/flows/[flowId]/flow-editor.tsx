@@ -1,6 +1,6 @@
 'use client';
 
-import { startTransition, useActionState, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { WEEK_DAYS, collectExtensionNumbers, parseFlow } from '@pbx/ivr';
 import type { AudioRef, FlowNodeType } from '@pbx/ivr';
@@ -15,6 +15,7 @@ import {
   nextFreeDigit,
   removeNode,
 } from '@/lib/flow-editor';
+import { notify } from '@/components/notice';
 import { TimezoneInput } from '@/components/timezone-input';
 import { Badge, buttonClass, inputBase } from '@/components/ui';
 import { saveFlowAction } from '../actions';
@@ -62,7 +63,7 @@ const digitSelect =
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
   const [newType, setNewType] = useState<FlowNodeType>('menu');
-  const [state, dispatch, pending] = useActionState(saveFlowAction, idleState);
+  const [pending, setPending] = useState(false);
 
   const analysis = useMemo(() => parseFlow(flow), [flow]);
   const unknownExtensions = useMemo(() => {
@@ -90,9 +91,14 @@ export function FlowEditor(props: FlowEditorProps) {
         event.preventDefault();
         const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLElement | null;
         const data = new FormData(event.currentTarget, submitter);
-        startTransition(() => {
-          dispatch(data);
-        });
+        setPending(true);
+        void saveFlowAction(idleState, data)
+          .then((result) => {
+            if (result.message) {
+              notify(result.status === 'error' ? 'error' : 'success', result.message);
+            }
+          })
+          .finally(() => setPending(false));
       }}
     >
       <input type="hidden" name="flowId" value={props.flowId} />
@@ -183,15 +189,6 @@ export function FlowEditor(props: FlowEditorProps) {
             </li>
           ))}
         </ul>
-      ) : null}
-
-      {state.status !== 'idle' && state.message ? (
-        <p
-          role={state.status === 'error' ? 'alert' : 'status'}
-          className={`text-sm ${state.status === 'error' ? 'text-red-700' : 'text-emerald-700'}`}
-        >
-          {state.message}
-        </p>
       ) : null}
 
       {props.canEdit ? (
