@@ -1,4 +1,6 @@
-import { type TenantAuthContext, canManage, getAuth } from './auth/guard';
+import { type Tenant, type MembershipRole } from '@pbx/db';
+import { canManage, getAuth } from './auth/guard';
+import { authenticateApiKey, presentedApiKey } from './v1/auth';
 
 /**
  * Browsers send an Origin header with every cross-site POST. Comparing it with the Host the
@@ -24,14 +26,31 @@ export interface ApiAuthOptions {
   checkOrigin?: boolean;
 }
 
+export interface DashboardApiAuth {
+  tenant: Tenant;
+  role: MembershipRole;
+}
+
 /**
- * Authenticates a dashboard API request with the session cookie. Returns the context, or a ready
- * response (401/403) that the route handler must return as is.
+ * Authenticates a dashboard API request with a Bearer API key or the session cookie. Cookie
+ * mutations still require a matching Origin; API keys skip that check because they are not cookies.
  */
 export async function authenticateApiRequest(
   request: Request,
   options: ApiAuthOptions = {},
-): Promise<TenantAuthContext | Response> {
+): Promise<DashboardApiAuth | Response> {
+  const token = presentedApiKey(request);
+  if (token) {
+    const auth = await authenticateApiKey(token);
+    if (!auth) {
+      return json({ error: 'Not authenticated. Send Authorization: Bearer <apiKey>.' }, 401);
+    }
+    if (options.manage && !canManage(auth.role)) {
+      return json({ error: 'Only owners and admins can do this' }, 403);
+    }
+    return { tenant: auth.tenant, role: auth.role };
+  }
+
   if (options.checkOrigin) {
     const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
     if (!isSameOrigin(request.headers.get('origin'), host)) {
@@ -44,7 +63,7 @@ export async function authenticateApiRequest(
   if (options.manage && !canManage(auth.role)) {
     return json({ error: 'Only owners and admins can do this' }, 403);
   }
-  return { ...auth, tenant: auth.tenant, role: auth.role };
+  return { tenant: auth.tenant, role: auth.role };
 }
 
 export function apiError(message: string, status: number): Response {
