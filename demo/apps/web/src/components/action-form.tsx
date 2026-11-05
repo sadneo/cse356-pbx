@@ -1,14 +1,8 @@
 'use client';
 
-import {
-  type ReactNode,
-  startTransition,
-  useActionState,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { type ActionState, idleState } from '@/lib/action-state';
+import { notify } from './notice';
 import { type ButtonVariant, buttonClass } from './ui';
 
 export type FormAction = (previous: ActionState, formData: FormData) => Promise<ActionState>;
@@ -31,11 +25,16 @@ interface ActionFormProps {
 }
 
 /**
- * Form wrapper for server actions: shows the pending state, validation messages and one-time
- * secrets.
+ * Form wrapper for server actions: pending state, validation, one-time secrets, and toasts.
  *
  * The action is dispatched by hand instead of through `<form action>` because React resets the
  * form after every action, which would erase what the user typed when validation fails.
+ *
+ * Success (and inline-form errors) go to the corner toast so table rows are not shoved aside.
+ * Block-form errors stay next to the fields. Secrets stay on the form so they can be copied.
+ *
+ * Toasts are fired from this client then-handler. Wrapping the action in useActionState ran the
+ * notify call on the server, so the browser never saw it.
  */
 export function ActionForm({
   action,
@@ -49,14 +48,10 @@ export function ActionForm({
   className = '',
   submitTestId,
 }: ActionFormProps) {
-  const [state, dispatch, pending] = useActionState(action, idleState);
   const formRef = useRef<HTMLFormElement>(null);
+  const [state, setState] = useState<ActionState>(idleState);
+  const [pending, setPending] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  // `state` only changes when an action has finished, so this runs once per completed submit.
-  useEffect(() => {
-    if (resetOnSuccess && state.status === 'success') formRef.current?.reset();
-  }, [state, resetOnSuccess]);
 
   return (
     <form
@@ -66,20 +61,22 @@ export function ActionForm({
         event.preventDefault();
         if (confirm && !window.confirm(confirm)) return;
         const data = new FormData(event.currentTarget);
-        startTransition(() => {
-          dispatch(data);
-        });
+        setPending(true);
+        void action(idleState, data)
+          .then((result) => {
+            setState(result);
+            if (resetOnSuccess && result.status === 'success') formRef.current?.reset();
+            if (!result.message) return;
+            if (result.status === 'success') notify('success', result.message);
+            if (result.status === 'error' && inline) notify('error', result.message);
+          })
+          .finally(() => setPending(false));
       }}
     >
       {children}
 
-      {state.status === 'error' && state.message ? (
+      {!inline && state.status === 'error' && state.message ? (
         <p role="alert" className="text-sm text-red-700">
-          {state.message}
-        </p>
-      ) : null}
-      {state.status === 'success' && state.message ? (
-        <p role="status" className="text-sm text-emerald-700">
           {state.message}
         </p>
       ) : null}

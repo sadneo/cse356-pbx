@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { ActionForm } from '@/components/action-form';
+import { useNotice } from '@/components/notice';
 import { Field, buttonClass, inputClass } from '@/components/ui';
 import { buyNumberAction } from './actions';
 
@@ -22,7 +23,7 @@ export function SearchBuy({
   flows: { id: string; name: string; publishedVersion: number | null }[];
 }) {
   const [rows, setRows] = useState<AvailableDid[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const { notify } = useNotice();
   const [busy, setBusy] = useState(false);
 
   return (
@@ -40,7 +41,6 @@ export function SearchBuy({
           if (areaCode) params.set('areaCode', areaCode);
           if (kind === 'local' || kind === 'toll_free') params.set('kind', kind);
           setBusy(true);
-          setError(null);
           void fetch(`/api/v1/numbers/available?${params.toString()}`)
             .then(async (response) => {
               const body = (await response.json()) as {
@@ -51,7 +51,7 @@ export function SearchBuy({
               setRows(body.available ?? []);
             })
             .catch((cause: unknown) => {
-              setError(cause instanceof Error ? cause.message : 'Search failed.');
+              notify('error', cause instanceof Error ? cause.message : 'Search failed.');
               setRows([]);
             })
             .finally(() => setBusy(false));
@@ -79,12 +79,6 @@ export function SearchBuy({
           {busy ? 'Searching…' : 'Search'}
         </button>
       </form>
-
-      {error ? (
-        <p role="alert" className="text-sm text-red-700">
-          {error}
-        </p>
-      ) : null}
 
       {rows.length === 0 ? (
         <p className="text-sm text-slate-600">

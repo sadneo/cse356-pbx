@@ -2,10 +2,10 @@
 
 import { useRouter } from 'next/navigation';
 import { type FormEvent, useRef, useState } from 'react';
+import { useNotice } from '@/components/notice';
 import { buttonClass, inputClass } from '@/components/ui';
 
-type Outcome =
-  { kind: 'idle' } | { kind: 'error'; message: string } | { kind: 'done'; message: string };
+type Outcome = { kind: 'error'; message: string } | { kind: 'done'; message: string };
 
 async function readError(response: Response): Promise<string> {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -20,8 +20,8 @@ async function readError(response: Response): Promise<string> {
 export function AudioUploader() {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
+  const { notify } = useNotice();
   const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
 
   async function uploadThroughServer(file: File, name: string): Promise<Outcome> {
     const form = new FormData();
@@ -73,28 +73,24 @@ export function AudioUploader() {
     const file = data.get('file');
     const name = String(data.get('name') ?? '').trim();
     if (!(file instanceof File) || file.size === 0) {
-      setOutcome({ kind: 'error', message: 'Choose a WAV file.' });
+      notify('error', 'Choose a WAV file.');
       return;
     }
     if (!name) {
-      setOutcome({ kind: 'error', message: 'Enter a name for the recording.' });
+      notify('error', 'Enter a name for the recording.');
       return;
     }
 
     setBusy(true);
-    setOutcome({ kind: 'idle' });
     try {
       const result = (await uploadDirect(file, name)) ?? (await uploadThroughServer(file, name));
-      setOutcome(result);
+      notify(result.kind === 'done' ? 'success' : 'error', result.message);
       if (result.kind === 'done') {
         formRef.current?.reset();
         router.refresh();
       }
     } catch (error) {
-      setOutcome({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'Upload failed.',
-      });
+      notify('error', error instanceof Error ? error.message : 'Upload failed.');
     } finally {
       setBusy(false);
     }
@@ -126,16 +122,6 @@ export function AudioUploader() {
           phone.
         </span>
       </label>
-      {outcome.kind === 'error' ? (
-        <p role="alert" className="text-sm text-red-700">
-          {outcome.message}
-        </p>
-      ) : null}
-      {outcome.kind === 'done' ? (
-        <p role="status" className="text-sm text-emerald-700">
-          {outcome.message}
-        </p>
-      ) : null}
       <button type="submit" disabled={busy} className={buttonClass.primary}>
         {busy ? 'Uploading…' : 'Upload'}
       </button>
