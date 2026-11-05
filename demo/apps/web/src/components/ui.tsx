@@ -11,6 +11,21 @@ export const inputBase =
 /** Full-width input, the default in forms. */
 export const inputClass = `${inputBase} w-full`;
 
+/**
+ * Native `<select>` arrows sit flush with the border. `globals.css` draws an inset chevron;
+ * the extra right padding keeps the label from running into it.
+ */
+export const selectBase =
+  'block cursor-pointer appearance-none rounded-md border border-slate-300 bg-white pl-3 pr-12 ' +
+  'text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none ' +
+  'focus:ring-1 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500';
+
+/** Full-width select, the default in forms. */
+export const selectClass = `${selectBase} w-full py-2`;
+
+/** Tighter vertical padding for the flow editor. */
+export const smallSelectClass = `${selectBase} py-1.5`;
+
 export const buttonClass = {
   primary:
     'inline-flex items-center justify-center rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white ' +

@@ -3,7 +3,7 @@
 import type { Session } from 'sip.js';
 import type { Web } from 'sip.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { buttonClass, inputClass } from '@/components/ui';
+import { buttonClass, inputClass, selectClass } from '@/components/ui';
 
 type SessionManager = Web.SessionManager;
 
@@ -324,7 +324,7 @@ export function Softphone(props: SoftphoneProps) {
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-700">Extension</span>
           <select
-            className={inputClass}
+            className={selectClass}
             value={extension}
             disabled={phase !== 'offline'}
             data-testid="softphone-extension"
@@ -422,7 +422,7 @@ export function Softphone(props: SoftphoneProps) {
           />
           {props.numbers.length > 0 || props.extensions.length > 0 ? (
             <select
-              className={`${inputClass} mt-2 cursor-pointer`}
+              className={`${selectClass} mt-2`}
               defaultValue=""
               aria-label="Saved numbers"
               onChange={(event) => {

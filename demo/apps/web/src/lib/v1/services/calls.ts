@@ -146,20 +146,40 @@ export async function setVoicemailRead(tenantId: string, id: string, isRead: boo
   return presentVoicemail(row);
 }
 
-export function presentRecording(row: typeof callRecordings.$inferSelect) {
+export function presentRecording(row: {
+  id: string;
+  callLogId: string | null;
+  durationSec: number | null;
+  createdAt: Date;
+  callerNumber: string | null;
+  calleeNumber: string | null;
+  direction: (typeof callLogs.$inferSelect)['direction'] | null;
+}) {
   return {
     id: row.id,
     callLogId: row.callLogId,
     durationSec: row.durationSec,
     createdAt: iso(row.createdAt),
+    callerNumber: row.callerNumber,
+    calleeNumber: row.calleeNumber,
+    direction: row.direction,
     audioUrl: `/api/v1/recordings/${row.id}/audio`,
   };
 }
 
 export async function listRecordings(tenantId: string) {
   const rows = await getDatabase()
-    .select()
+    .select({
+      id: callRecordings.id,
+      callLogId: callRecordings.callLogId,
+      durationSec: callRecordings.durationSec,
+      createdAt: callRecordings.createdAt,
+      callerNumber: callLogs.callerNumber,
+      calleeNumber: callLogs.calleeNumber,
+      direction: callLogs.direction,
+    })
     .from(callRecordings)
+    .leftJoin(callLogs, eq(callLogs.id, callRecordings.callLogId))
     .where(eq(callRecordings.tenantId, tenantId))
     .orderBy(desc(callRecordings.createdAt));
   return rows.map(presentRecording);

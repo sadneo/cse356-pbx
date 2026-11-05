@@ -10,6 +10,7 @@ import {
   Td,
   Th,
   inputClass,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { listExtensions } from '@/lib/v1/services/extensions';
@@ -154,7 +155,7 @@ export default async function ExtensionsPage() {
                     <select
                       name="forwardMode"
                       defaultValue={row.forwardMode}
-                      className={`${inputClass} cursor-pointer`}
+                      className={selectClass}
                     >
                       <option value="none">Do not forward</option>
                       <option value="always">Always</option>
@@ -166,7 +167,7 @@ export default async function ExtensionsPage() {
                     <select
                       name="forwardTargetKind"
                       defaultValue={row.forwardTargetKind ?? ''}
-                      className={`${inputClass} cursor-pointer`}
+                      className={selectClass}
                     >
                       <option value="">Not set</option>
                       <option value="extension">Another extension</option>

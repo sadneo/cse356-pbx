@@ -118,5 +118,9 @@ describe('OpenAPI document', () => {
     const keyProps = jsonSchema(document.paths['/api/v1/api-keys']?.post, '201')?.properties;
     expect(keyProps).toHaveProperty('lastUsedAt');
     expect(keyProps).toHaveProperty('createdAt');
+
+    const priceProps = jsonSchema(document.paths['/api/v1/prices']?.get, '200')?.properties?.prices
+      ?.properties;
+    expect(priceProps).toHaveProperty('destinationRates');
   });
 });

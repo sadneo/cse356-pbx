@@ -1,6 +1,6 @@
 'use client';
 
-import { inputClass } from './ui';
+import { selectClass } from './ui';
 
 /** Dropdown that switches the active business; it submits as soon as the selection changes. */
 export function TenantSwitcher({
@@ -24,7 +24,7 @@ export function TenantSwitcher({
         // because this client select lives in a layout that does not unmount.
         key={current}
         defaultValue={current}
-        className={`${inputClass} cursor-pointer`}
+        className={selectClass}
         onChange={(event) => event.currentTarget.form?.requestSubmit()}
       >
         {options.map((option) => (

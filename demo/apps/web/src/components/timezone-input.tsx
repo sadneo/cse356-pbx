@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { inputClass } from './ui';
+import { selectClass } from './ui';
 
 function listTimeZones(): string[] {
   // `supportedValuesOf` is missing from older TypeScript DOM typings, hence the cast.
@@ -68,7 +68,7 @@ export function TimezoneInput({
         if (!controlled) setUncontrolled(next);
         onChange?.(next);
       }}
-      className={className ?? `${inputClass} cursor-pointer`}
+      className={className ?? selectClass}
       required
     >
       {value && !zones.includes(value) ? <option value={value}>{labelOf(value)}</option> : null}

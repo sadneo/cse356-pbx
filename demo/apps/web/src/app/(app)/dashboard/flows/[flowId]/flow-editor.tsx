@@ -17,7 +17,7 @@ import {
 } from '@/lib/flow-editor';
 import { notify } from '@/components/notice';
 import { TimezoneInput } from '@/components/timezone-input';
-import { Badge, buttonClass, inputBase } from '@/components/ui';
+import { Badge, buttonClass, inputBase, smallSelectClass } from '@/components/ui';
 import { saveFlowAction } from '../actions';
 
 interface Option {
@@ -54,11 +54,10 @@ const BUILTIN_OPTIONS: Option[] = [
 
 const fieldLabel = 'mb-1 block text-xs font-medium text-slate-600';
 const smallInput = `${inputBase} py-1.5`;
-/** Wide enough for "1"/"*" plus the native chevron, without a gap that sits on "go to". */
+/** Wide enough for "1"/"*" plus the inset chevron, without a gap that sits on "go to". */
 const digitSelect =
-  'block w-12 shrink-0 rounded-md border border-slate-300 bg-white py-1.5 pl-2 pr-6 ' +
-  'text-center text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none ' +
-  'focus:ring-1 focus:ring-indigo-500';
+  `${smallSelectClass} w-14 shrink-0 !pl-1.5 !pr-6 text-center ` +
+  'bg-[length:0.7rem_0.7rem] !bg-[right_0.35rem_center]';
 
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
@@ -111,7 +110,7 @@ export function FlowEditor(props: FlowEditorProps) {
           </label>
           <select
             id="entry-node"
-            className={`${smallInput} w-64`}
+            className={`${smallSelectClass} w-64`}
             value={flow.entryNodeId}
             disabled={!props.canEdit}
             onChange={(event) => setFlow({ ...flow, entryNodeId: event.target.value })}
@@ -146,7 +145,7 @@ export function FlowEditor(props: FlowEditorProps) {
           </label>
           <select
             id="new-node-type"
-            className={`${smallInput} w-56`}
+            className={`${smallSelectClass} w-56`}
             value={newType}
             onChange={(event) => setNewType(event.target.value as FlowNodeType)}
           >
@@ -368,7 +367,7 @@ function NodeFields({
         <div>
           <label className={fieldLabel}>Reason sent to the caller</label>
           <select
-            className={`${smallInput} w-64`}
+            className={`${smallSelectClass} w-64`}
             value={node.cause ?? 'NORMAL_CLEARING'}
             onChange={(event) =>
               onChange({ ...node, cause: event.target.value as NodeOf<'hangup'>['cause'] })
@@ -435,7 +434,7 @@ function MenuFields({
             <span className="text-sm text-slate-500">go to</span>
             <select
               aria-label="Go to"
-              className={`${smallInput} min-w-0 flex-1`}
+              className={`${smallSelectClass} min-w-0 flex-1`}
               value={option.next}
               onChange={(event) =>
                 onChange({
@@ -532,7 +531,7 @@ function TransferFields({
         <div>
           <label className={fieldLabel}>Connect the caller to</label>
           <select
-            className={`${smallInput} w-full`}
+            className={`${smallSelectClass} w-full`}
             value={target.kind}
             onChange={(event) =>
               onChange({
@@ -552,7 +551,7 @@ function TransferFields({
           <div>
             <label className={fieldLabel}>Extension</label>
             <select
-              className={`${smallInput} w-full`}
+              className={`${smallSelectClass} w-full`}
               value={target.extension}
               onChange={(event) =>
                 onChange({ ...node, target: { kind: 'extension', extension: event.target.value } })
@@ -646,7 +645,7 @@ function RingGroupFields({
         <div>
           <label className={fieldLabel}>How they ring</label>
           <select
-            className={`${smallInput} w-full`}
+            className={`${smallSelectClass} w-full`}
             value={node.strategy ?? 'simultaneous'}
             onChange={(event) =>
               onChange({ ...node, strategy: event.target.value as NodeOf<'ringGroup'>['strategy'] })
@@ -700,7 +699,7 @@ function HoursFields({
           name="hoursTimezone"
           value={node.timezone}
           onChange={(next) => onChange({ ...node, timezone: next })}
-          className={`${smallInput} w-full max-w-md cursor-pointer`}
+          className={`${smallSelectClass} w-full max-w-md`}
         />
         {node.timezone !== timezone ? (
           <p className="mt-1 text-xs text-slate-500">Your business time zone is {timezone}.</p>
@@ -819,7 +818,7 @@ function TargetField({
     <div>
       <label className={fieldLabel}>{label}</label>
       <select
-        className={`${smallInput} w-full`}
+        className={`${smallSelectClass} w-full`}
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value || undefined)}
       >
@@ -902,7 +901,7 @@ function AudioField({
     <div>
       <label className={fieldLabel}>{label}</label>
       <select
-        className={`${smallInput} w-72`}
+        className={`${smallSelectClass} w-72`}
         value={current}
         onChange={(event) => onChange(valueToAudio(event.target.value))}
       >

@@ -11,11 +11,13 @@ import {
   memberships,
   plans,
   priceCatalog,
+  pstnRates,
   tenants,
   users,
   verifyPassword,
 } from '@pbx/db';
 import { chargeAddonToggle, openFirstPeriod, runBillingTickForTenant } from '@/lib/billing/engine';
+import { customerDestinationRates, syncPstnRateDecks } from '@/lib/billing/rate-deck';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { getServerEnv } from '@/lib/env';
 import { createTenantForUser } from '@/lib/tenants';
@@ -224,6 +226,7 @@ export async function loginForApiKey(input: z.infer<typeof loginSchema>) {
 }
 
 export async function getPrices() {
+  await syncPstnRateDecks();
   const db = getDatabase();
   const [plan] = await db.select().from(plans).where(eq(plans.isDefault, true)).limit(1);
   const [catalog] = await db
@@ -231,6 +234,14 @@ export async function getPrices() {
     .from(priceCatalog)
     .where(eq(priceCatalog.id, 'default'))
     .limit(1);
+  const rates = await db
+    .select({
+      vendor: pstnRates.vendor,
+      prefix: pstnRates.prefix,
+      ratePerMinute: pstnRates.ratePerMinute,
+    })
+    .from(pstnRates);
+  const usOveragePerMinuteCents = catalog?.usOveragePerMinuteCents ?? 0;
   return {
     plan: plan
       ? {
@@ -245,8 +256,16 @@ export async function getPrices() {
     tollFreeNumberCents: catalog?.tollFreeNumberCents ?? 0,
     internationalCallingCents: catalog?.internationalAddonCents ?? 0,
     callRecordingCents: catalog?.recordingAddonCents ?? 0,
-    usOveragePerMinuteCents: catalog?.usOveragePerMinuteCents ?? 0,
+    usOveragePerMinuteCents,
     incomingTollFreePerMinuteCents: catalog?.incomingTollFreePerMinuteCents ?? 0,
+    destinationRates: customerDestinationRates(
+      rates.map((row) => ({
+        vendor: row.vendor,
+        prefix: row.prefix,
+        ratePerMinute: Number(row.ratePerMinute),
+      })),
+      usOveragePerMinuteCents,
+    ),
   };
 }
 
@@ -340,13 +359,17 @@ export async function listUsers(tenantId: string) {
     .from(memberships)
     .innerJoin(users, eq(users.id, memberships.userId))
     .where(eq(memberships.tenantId, tenantId));
-  return rows.map((row) => ({
-    id: row.id,
-    email: row.email,
-    name: row.name,
-    role: row.role,
-    createdAt: iso(row.createdAt),
-  }));
+  const rank = { owner: 0, admin: 1, member: 2 };
+  return rows
+    .slice()
+    .sort((a, b) => rank[a.role] - rank[b.role] || a.email.localeCompare(b.email))
+    .map((row) => ({
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      role: row.role,
+      createdAt: iso(row.createdAt),
+    }));
 }
 
 export async function addUser(tenantId: string, input: z.infer<typeof addUserSchema>) {

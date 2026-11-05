@@ -5,8 +5,9 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 /**
- * Closes ended 7-day periods, invoices usage plus the next recurring charges, and marks unpaid
- * invoices past_due. The web app runs on the host, so `pnpm billing:tick` curls this route.
+ * Refreshes PSTN prefix decks when Course Services URLs are set, closes ended 7-day periods,
+ * invoices usage plus the next recurring charges, and marks unpaid invoices past_due. The web
+ * app runs on the host, so `pnpm billing:tick` curls this route.
  */
 export async function POST(request: Request): Promise<Response> {
   const denied = rejectUnauthorizedInternal(request);

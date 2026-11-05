@@ -232,6 +232,11 @@ const recordingSchema = obj(
     callLogId: str('Call history row this recording belongs to, or null.', { nullable: true }),
     durationSec: integer('Length in seconds.', { nullable: true }),
     createdAt: str('When the recording was stored, ISO-8601.'),
+    callerNumber: str('Calling party from the linked call log, or null.', { nullable: true }),
+    calleeNumber: str('Called party from the linked call log, or null.', { nullable: true }),
+    direction: str('incoming, outgoing, or internal from the linked call log, or null.', {
+      nullable: true,
+    }),
     audioUrl: str('Relative URL of the WAV file on this API.'),
   },
   ['id', 'audioUrl'],
@@ -532,7 +537,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/prices': {
         get: op(
           'List prices',
-          'Published USD prices: the plan (fee, included extensions, included US minutes), extra extension, local and toll-free numbers, international calling and recording add-ons, US overage per minute, and incoming toll-free per minute. Show these before purchase and on invoices.',
+          'Published USD prices: the plan (fee, included extensions, included US minutes), extra extension, local and toll-free numbers, international calling and recording add-ons, US overage per minute, incoming toll-free per minute, and customer per-minute rates by destination prefix. Show these before purchase and on invoices.',
           {
             tags: ['Billing'],
             responses: {
@@ -561,6 +566,24 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                     ),
                     incomingTollFreePerMinuteCents: integer(
                       'Incoming answered toll-free charge, USD cents per minute.',
+                    ),
+                    destinationRates: arr(
+                      'Customer per-minute prices by destination prefix. Longest matching prefix of the dialed E.164 digits wins. US rows are overage after included minutes; international rows are six times the vendor rate, at least six cents.',
+                      obj(
+                        'One prefix price charged to the account.',
+                        {
+                          prefix: str(
+                            'Destination prefix of E.164 digits with no plus. Empty string is the international catch-all.',
+                          ),
+                          kind: str('us for NANP overage, intl for international.', {
+                            enum: ['us', 'intl'],
+                          }),
+                          centsPerMinute: integer(
+                            'Customer charge in USD cents per billable minute after 30/6.',
+                          ),
+                        },
+                        ['prefix', 'kind', 'centsPerMinute'],
+                      ),
                     ),
                   }),
                 }),
