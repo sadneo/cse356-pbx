@@ -1,7 +1,8 @@
 'use client';
 
-import Link from 'next/link';
+import Link, { useLinkStatus } from 'next/link';
 import { usePathname } from 'next/navigation';
+import { Spinner } from './spinner';
 
 export interface NavItem {
   href: string;
@@ -29,14 +30,18 @@ export function SidebarNav({ items }: { items: NavItem[] }) {
             }`}
           >
             <span>{item.label}</span>
-            {item.badge ? (
-              <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs text-white">
-                {item.badge}
-              </span>
-            ) : null}
+            <NavTrailing badge={item.badge} />
           </Link>
         );
       })}
     </nav>
   );
+}
+
+/** Must live under `Link` so `useLinkStatus` sees the navigation that this item started. */
+function NavTrailing({ badge }: { badge?: number }) {
+  const { pending } = useLinkStatus();
+  if (pending) return <Spinner className="h-4 w-4" />;
+  if (!badge) return null;
+  return <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs text-white">{badge}</span>;
 }

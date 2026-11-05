@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { and, count, eq, getDatabase, voicemails } from '@pbx/db';
 import { logoutAction, switchBusinessAction } from '@/app/(auth)/actions';
+import { RouteSpinner } from '@/components/route-spinner';
 import { SidebarNav } from '@/components/sidebar-nav';
 import { TenantSwitcher } from '@/components/tenant-switcher';
 import { buttonClass } from '@/components/ui';
@@ -61,7 +62,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           </form>
         </div>
       </aside>
-      <main className="min-w-0 flex-1 p-8">
+      <main className="relative min-w-0 flex-1 p-8">
+        <RouteSpinner />
         <div className="mx-auto max-w-5xl">{children}</div>
       </main>
     </div>
