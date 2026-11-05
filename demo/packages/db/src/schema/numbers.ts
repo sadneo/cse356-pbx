@@ -1,9 +1,10 @@
 import { boolean, index, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { ivrFlows } from './ivr';
 import { tenants } from './tenants';
 
 /**
- * Business phone numbers (DIDs). Numbers are globally unique because the carrier delivers
- * calls without any tenant context. The assigned IVR flow is added in a later migration.
+ * Business phone numbers (DIDs). A call to `e164` runs the assigned IVR flow.
+ * Numbers are globally unique because the carrier delivers calls without any tenant context.
  */
 export const phoneNumbers = pgTable(
   'phone_numbers',
@@ -15,6 +16,7 @@ export const phoneNumbers = pgTable(
     /** Canonical form: "+" followed by digits, see `toE164`. */
     e164: text('e164').notNull().unique(),
     label: text('label').notNull().default(''),
+    ivrFlowId: uuid('ivr_flow_id').references(() => ivrFlows.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('phone_numbers_tenant_idx').on(table.tenantId)],

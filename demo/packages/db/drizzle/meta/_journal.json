@@ -15,6 +15,13 @@
       "when": 1793845398045,
       "tag": "0001_numbers_extensions_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1793845467680,
+      "tag": "0002_ivr_audio_calls_voicemail",
+      "breakpoints": true
     }
   ]
 }
