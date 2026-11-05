@@ -3,11 +3,15 @@ import { ActionForm } from '@/components/action-form';
 import { TimezoneInput } from '@/components/timezone-input';
 import { Badge, Card, Field, Mono, PageHeader, inputClass } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { stripeBrowserConfig } from '@/lib/stripe/config';
+import { listPaymentMethods } from '@/lib/v1/services/billing';
 import { updateBusinessAction } from './actions';
+import { CardsPanel } from './cards';
 
 export default async function SettingsPage() {
   const { tenant, role, tenants } = await requireTenantAuth();
   const manage = canManage(role);
+  const cards = await listPaymentMethods(tenant.id);
 
   return (
     <>
@@ -53,6 +57,13 @@ export default async function SettingsPage() {
           <p className="mt-3 text-xs text-slate-500">
             The SIP domain cannot be changed because extension passwords are tied to it.
           </p>
+        </Card>
+
+        <Card
+          title="Cards"
+          description="Saved with a SetupIntent. The number never reaches this server. A new card is charged against overdue invoices immediately."
+        >
+          <CardsPanel stripe={stripeBrowserConfig()} cards={cards} canEdit={manage} />
         </Card>
 
         <Card title="Your businesses">
