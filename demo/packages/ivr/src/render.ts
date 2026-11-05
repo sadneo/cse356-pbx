@@ -269,13 +269,38 @@ export function renderEntryDocument(
 export function renderRejectDocument(options: {
   context: string;
   destination: string;
-  code: 404 | 480 | 503;
+  code: 403 | 404 | 480 | 503;
 }): string {
   return dialplanDocument({
     context: options.context,
     extensionName: `reject-${options.code}`,
     destination: options.destination,
     actions: [{ application: 'respond', data: String(options.code) }],
+  });
+}
+
+/** Bridge an outbound PSTN call through Kamailio. The edge authenticates to the vendor. */
+export function renderOutboundDocument(options: {
+  context: string;
+  destination: string;
+  e164: string;
+  vendor: 'us' | 'intl';
+  callerId: string;
+  sipDomain: string;
+  kamailioSipUri: string;
+}): string {
+  const leg = `sofia/internal/${options.e164}@${options.sipDomain};fs_path=${options.kamailioSipUri}`;
+  return dialplanDocument({
+    context: options.context,
+    extensionName: `pstn-${options.vendor}`,
+    destination: options.destination,
+    actions: [
+      { application: 'set', data: `sip_h_X-Pbx-Vendor=${options.vendor}` },
+      { application: 'set', data: `effective_caller_id_number=${options.callerId}` },
+      { application: 'set', data: `origination_caller_id_number=${options.callerId}` },
+      { application: 'set', data: 'hangup_after_bridge=true' },
+      { application: 'bridge', data: leg },
+    ],
   });
 }
 

@@ -12,6 +12,7 @@ import {
   audioToUri,
   renderEntryDocument,
   renderNodeDocument,
+  renderOutboundDocument,
   renderRejectDocument,
   resolveMenuDigit,
 } from './render';
@@ -229,6 +230,25 @@ describe('renderRejectDocument', () => {
   it('responds with the given SIP code', () => {
     const xml = renderRejectDocument({ context: 'public', destination: '999', code: 404 });
     expect(xml).toContain('respond" data="404"');
+  });
+});
+
+describe('renderOutboundDocument', () => {
+  it('bridges through Kamailio and tags the vendor for digest auth', () => {
+    const xml = renderOutboundDocument({
+      context: 'public',
+      destination: '2015550101',
+      e164: '+12015550101',
+      vendor: 'us',
+      callerId: '+15551230001',
+      sipDomain: 'pizza.sip.pbx.local',
+      kamailioSipUri: 'sip:172.28.0.20:5070',
+    });
+    expect(xml).toContain('sip_h_X-Pbx-Vendor=us');
+    expect(xml).toContain('origination_caller_id_number=+15551230001');
+    expect(xml).toContain(
+      'sofia/internal/+12015550101@pizza.sip.pbx.local;fs_path=sip:172.28.0.20:5070',
+    );
   });
 });
 

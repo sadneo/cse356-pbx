@@ -12,6 +12,7 @@ const tenant: TenantRef = {
   id: '11111111-1111-4111-8111-111111111111',
   sipDomain: 'pizza.sip.pbx.local',
   timezone: 'America/New_York',
+  internationalEnabled: false,
 };
 const flowVersionId = '22222222-2222-4222-8222-222222222222';
 
@@ -35,6 +36,7 @@ function repository(overrides: Partial<DialplanRepository> = {}): DialplanReposi
     findTenantByDomain: async (domain) => (domain === tenant.sipDomain ? tenant : null),
     extensionExists: async (tenantId, number) => tenantId === tenant.id && number === '101',
     loadFlowVersion: async (id) => (id === flowVersionId ? snapshot(demoDefinition) : null),
+    outboundCallerId: async (tenantId) => (tenantId === tenant.id ? '+15551230001' : null),
     ...overrides,
   };
 }
@@ -104,6 +106,54 @@ describe('buildDialplanResponse: business numbers', () => {
       settings,
     );
     expect(xml).toContain('application="respond" data="404"');
+  });
+});
+
+describe('buildDialplanResponse: outbound PSTN', () => {
+  it('bridges a 10-digit US number through Kamailio with the account caller ID', async () => {
+    const xml = await buildDialplanResponse(
+      request({
+        'Hunt-Context': 'public',
+        'Hunt-Destination-Number': '2015550101',
+        variable_sip_req_host: tenant.sipDomain,
+      }),
+      repository(),
+      settings,
+    );
+    expect(xml).toContain('sip_h_X-Pbx-Vendor=us');
+    expect(xml).toContain('origination_caller_id_number=+15551230001');
+    expect(xml).toContain(
+      'sofia/internal/+12015550101@pizza.sip.pbx.local;fs_path=sip:172.28.0.20:5070',
+    );
+  });
+
+  it('rejects international dials when the add-on is off', async () => {
+    const xml = await buildDialplanResponse(
+      request({
+        'Hunt-Context': 'public',
+        'Hunt-Destination-Number': '+442071838750',
+        variable_sip_req_host: tenant.sipDomain,
+      }),
+      repository(),
+      settings,
+    );
+    expect(xml).toContain('application="respond" data="403"');
+  });
+
+  it('sends other +1 countries to the international vendor when the add-on is on', async () => {
+    const xml = await buildDialplanResponse(
+      request({
+        'Hunt-Context': 'public',
+        'Hunt-Destination-Number': '+14165550101',
+        variable_sip_req_host: tenant.sipDomain,
+      }),
+      repository({
+        findTenantByDomain: async () => ({ ...tenant, internationalEnabled: true }),
+      }),
+      settings,
+    );
+    expect(xml).toContain('sip_h_X-Pbx-Vendor=intl');
+    expect(xml).toContain('sofia/internal/+14165550101@');
   });
 });
 

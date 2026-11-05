@@ -6,6 +6,7 @@
 # Static IPs on a private bridge keep configs deterministic:
 #   172.28.0.10 postgres      172.28.0.11 s3 (object storage)
 #   172.28.0.20 kamailio      172.28.0.21 rtpengine      172.28.0.22 freeswitch
+#   172.28.0.40 SIPp DID stub (skip-auth)   172.28.0.41/42 SIPp PSTN US/intl stubs
 #
 # The web app runs on the host (`pnpm dev`); containers reach it via host.docker.internal.
 
@@ -123,8 +124,18 @@ services:
       KAMAILIO_WS_PORT: 8080
       KAMAILIO_WSS_PORT: 8443
       KAMAILIO_INTERNAL_PORT: ${KAMAILIO_INTERNAL_PORT:-5070}
-      # Listener for phones on the private docker network (used by SIPp); not published.
+      # UDP listener for phones on the private docker network (used by SIPp); not published.
       KAMAILIO_LAN_PORT: 5061
+      # SIPS (TLS SIP). TCP 5061 is published; LAN stays UDP so the two do not collide.
+      KAMAILIO_TLS_PORT: 5061
+      DIDWW_INBOUND_SOURCE: ${DIDWW_INBOUND_SOURCE:-130.245.136.142}
+      DIDWW_STUB_SOURCE: ${DIDWW_STUB_SOURCE:-172.28.0.40}
+      PSTN_US_SIP_URI: ${PSTN_US_SIP_URI:-sip:172.28.0.41:5060}
+      PSTN_US_USERNAME: ${PSTN_US_USERNAME:-pbx-us}
+      PSTN_US_PASSWORD: ${PSTN_US_PASSWORD:-demo-pstn-us}
+      PSTN_INTL_SIP_URI: ${PSTN_INTL_SIP_URI:-sip:172.28.0.42:5060}
+      PSTN_INTL_USERNAME: ${PSTN_INTL_USERNAME:-pbx-intl}
+      PSTN_INTL_PASSWORD: ${PSTN_INTL_PASSWORD:-demo-pstn-intl}
       RTPENGINE_SOCKET: udp:172.28.0.21:2223
       KAMAILIO_LOG_LEVEL: ${KAMAILIO_LOG_LEVEL:-2}
       KAMAILIO_TLS_HOSTNAMES: ${KAMAILIO_TLS_HOSTNAMES:-localhost}
@@ -135,10 +146,9 @@ services:
     ports:
       - '${KAMAILIO_SIP_PORT:-5060}:5060/udp'
       - '${KAMAILIO_SIP_PORT:-5060}:5060/tcp'
+      - '${KAMAILIO_TLS_PORT:-5061}:5061/tcp'
       - '${KAMAILIO_WS_PORT:-8080}:8080/tcp'
       - '${KAMAILIO_WSS_PORT:-8443}:8443/tcp'
     networks:
       telco:
         ipv4_address: 172.28.0.20
-
-
