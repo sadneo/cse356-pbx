@@ -1,0 +1,38 @@
+{
+  "name": "cse356-pbx-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Temporary Docker Compose demo of the hosted PBX (Kamailio, RTPEngine, FreeSWITCH, Next.js).",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check:english": "node scripts/check-english.mjs",
+    "normalize:eol": "node scripts/normalize-eol.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "@next/eslint-plugin-next": "^15.1.0",
+    "eslint": "^9.17.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "globals": "^15.14.0",
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.19.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "sharp"
+    ],
+    "overrides": {
+      "vite": "^6.3.5",
+      "magic-string": "^0.30.17"
+    }
+  }
+}
