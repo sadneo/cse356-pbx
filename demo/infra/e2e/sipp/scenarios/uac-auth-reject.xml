@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!--
+  An authenticated extension dials a number and expects the call to be rejected after digest
+  (past-due outbound, international calling without the add-on, unknown destination).
+
+  Tokens:
+    USER    digest user name (the calling extension)
+    DOMAIN  tenant SIP domain (digest realm)
+    CODE    SIP response after authentication, for example 403
+-->
+<scenario name="Authenticated INVITE is rejected">
+
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[service]@{{DOMAIN}} SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:{{USER}}@{{DOMAIN}}>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[service]@{{DOMAIN}}>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: <sip:{{USER}}@[local_ip]:[local_port];transport=[transport]>
+      Max-Forwards: 70
+      User-Agent: sipp-e2e
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 8 0 101
+      a=rtpmap:8 PCMA/8000
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-16
+      a=ptime:20
+      a=sendrecv
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"/>
+  <recv response="407" auth="true"/>
+
+  <send>
+    <![CDATA[
+      ACK sip:[service]@{{DOMAIN}} SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:{{USER}}@{{DOMAIN}}>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[service]@{{DOMAIN}}>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:[service]@{{DOMAIN}} SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:{{USER}}@{{DOMAIN}}>;tag=[pid]SIPpTag00[call_number]
+      To: <sip:[service]@{{DOMAIN}}>
+      Call-ID: [call_id]
+      CSeq: 2 INVITE
+      Contact: <sip:{{USER}}@[local_ip]:[local_port];transport=[transport]>
+      Max-Forwards: 70
+      User-Agent: sipp-e2e
+      [authentication]
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 8 0 101
+      a=rtpmap:8 PCMA/8000
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-16
+      a=ptime:20
+      a=sendrecv
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="{{CODE}}"/>
+
+</scenario>

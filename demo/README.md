@@ -57,8 +57,10 @@ pnpm verify:codecs     # RTPEngine codec matrix: PCMU, PCMA, G.729, G.723.1, Opu
 
 `pnpm e2e:sip` drives real SIP and RTP through Kamailio, RTPEngine, FreeSWITCH and the Next.js app:
 digest authentication, IVR digits (SIP INFO and RFC 2833), transfer to a phone, a ring group with an
-offline member, hold with music, voicemail upload and call detail records. Run one case with
-`pnpm e2e:sip --only <name>`. Traces are written to `infra/e2e/.out/`.
+offline member, hold with music, voicemail upload, call detail records, unauthenticated DID inbound,
+outbound PSTN digest, `*98` Unity, the caller blocklist, always-forward, simultaneous ring to an
+external number, past-due outbound blocked, and international dialling without the add-on. Run one
+case with `pnpm e2e:sip --only <name>`. Traces are written to `infra/e2e/.out/`.
 
 Things that help when a case fails:
 
@@ -103,6 +105,7 @@ script or Kamailio/FreeSWITCH config breaks the containers.
 | Port        | Protocol | Service     | Notes                                                      |
 | ----------- | -------- | ----------- | ---------------------------------------------------------- |
 | 5060        | UDP/TCP  | Kamailio    | SIP for desk phones and softphones                         |
+| 5061        | TCP      | Kamailio    | SIPS (`_sips._tcp`); SRTP/SDES for TLS-registered phones   |
 | 8080        | TCP      | Kamailio    | WebSocket (`ws://`) for browsers in dev                    |
 | 8443        | TCP      | Kamailio    | Secure WebSocket (`wss://`), self-signed cert              |
 | 30000-30100 | UDP      | RTPEngine   | RTP/SRTP/ICE media                                         |
@@ -137,6 +140,16 @@ Verify an RTPEngine build supports every codec with `pnpm verify:codecs` (needs 
 | `infra/scripts` | Stack helper, SIPp end-to-end tests, codec verification    |
 
 Never commit `infra/.env` or `apps/web/.env.local`.
+
+## Course VM (env swap)
+
+The process on a COMPAS host is the same Compose stack. Fill course keys and advertised addresses;
+do not fork the code. The course-facing notes, including the env table and SRV records, are in the
+repository [README](../README.md#pointing-the-same-binary-at-the-course-vm).
+
+Locally the generated `apps/web/.env.local` leaves DIDWW, Stripe and PSTN vendor fields empty.
+Search and buy then use the 555 stock; outbound PSTN and DID inbound use the SIPp stubs on
+`172.28.0.40`–`42`. When those keys are set, the same endpoints talk to Course Services instead.
 
 ## Language policy
 

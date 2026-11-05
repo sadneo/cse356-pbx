@@ -14,7 +14,9 @@
  * Cases: digest authentication, IVR menu with DTMF (SIP INFO and RFC 2833), transfer to an
  * extension, ring group with an offline member, hold with music, voicemail recording and upload,
  * call detail records, media flowing through RTPEngine in both directions, unauthenticated DID
- * inbound from the provider stub, and outbound PSTN with vendor digest.
+ * inbound from the provider stub, outbound PSTN with vendor digest, *98 Unity, the caller
+ * blocklist, always-forward, simultaneous ring to an external number, past-due outbound
+ * blocked, and international dialling without the add-on.
  *
  * Usage
  * -----
@@ -200,12 +202,20 @@ function register(user, password, ip, port, expires, name) {
 }
 
 /**
- * Places a call from the owner's extension to the business number, presses one key and talks.
+ * Places a call from the owner's extension, optionally presses one IVR key, and talks.
  * Optionally a kitchen phone (extension 101) answers the bridged call.
  *
  * Returns what was observed: SIPp results of both sides, RTPEngine statistics and the DB rows.
  */
-async function placeCall({ name, number, digit, dtmf, preMs = 2500, talkMs = 4000, kitchen }) {
+async function placeCall({
+  name,
+  number,
+  digit,
+  dtmf = 'info',
+  preMs = 2500,
+  talkMs = 4000,
+  kitchen,
+}) {
   const startedAt = new Date();
   // Rows are matched against the database clock, not this machine's clock: the Docker VM clock
   // can be a few seconds off the host clock, which made a time filter miss freshly written rows.
@@ -238,8 +248,9 @@ async function placeCall({ name, number, digit, dtmf, preMs = 2500, talkMs = 400
     await sleep(1000);
   }
 
-  const dtmfBlock =
-    dtmf === 'rfc2833'
+  const dtmfBlock = !digit
+    ? ''
+    : dtmf === 'rfc2833'
       ? `<nop>
     <action>
       <exec play_pcap_audio="/usr/share/sip-tester/dtmf_2833_${digit === '#' ? 'pound' : digit === '*' ? 'star' : digit}.pcap"/>
@@ -276,7 +287,7 @@ async function placeCall({ name, number, digit, dtmf, preMs = 2500, talkMs = 400
       DTMF_BLOCK: dtmfBlock,
       // After a DTMF pcap the caller keeps talking so FreeSWITCH (voicemail) has audio to record.
       AFTER_DTMF:
-        dtmf === 'rfc2833'
+        digit && dtmf === 'rfc2833'
           ? `<pause milliseconds="1500"/>
   <nop>
     <action>
@@ -403,9 +414,11 @@ async function expectCdr(result, number) {
   const since = result.dbSince;
   const rows = await waitFor(() => {
     const found = query(
-      `select caller_number, callee_number, duration_sec, bill_sec, hangup_cause
+      `select caller_number, callee_number, duration_sec, bill_sec, hangup_cause,
+              vendor, outcome, billable_sec
          from call_logs
-        where started_at >= '${since}' and callee_number = '${number}'
+        where started_at >= '${since}'
+          and callee_number in ('${number}', '+${number}', '+1${number}')
         order by started_at desc`,
     );
     return found.length > 0 ? found : undefined;
@@ -414,11 +427,45 @@ async function expectCdr(result, number) {
     rows,
     `no call_logs row for ${number} after the call (is json_cdr posting to the web app?)`,
   );
-  const [caller, callee, duration, billSec] = rows[0];
+  const [caller, callee, duration, billSec, , vendor, outcome, billableSec] = rows[0];
   expect(caller === OWNER.user, `CDR caller is "${caller}", expected "${OWNER.user}"`);
-  expect(callee === number, `CDR callee is "${callee}", expected "${number}"`);
+  expect(
+    callee === number || callee === `+${number}` || callee === `+1${number}`,
+    `CDR callee is "${callee}", expected ${number}`,
+  );
   expect(Number(duration) >= 2, `CDR duration is only ${duration}s`);
-  return { duration: Number(duration), billSec: Number(billSec) };
+  return {
+    duration: Number(duration),
+    billSec: Number(billSec),
+    vendor,
+    outcome,
+    billableSec: Number(billableSec),
+  };
+}
+
+/** Local US PSTN vendor stub on 172.28.0.41 (Kamailio's default PSTN_US_SIP_URI). */
+function startPstnUsStub(name) {
+  return runSipp({
+    name,
+    template: 'uas-pstn-digest.xml',
+    tokens: { REALM: 'pstn-us' },
+    ip: PSTN_US_IP,
+    port: 5060,
+    user: 'pbx-us',
+    password: 'demo-pstn-us',
+    callCount: 1000,
+    timeoutSec: 45,
+  });
+}
+
+async function stopStub(stub) {
+  await Promise.race([stub.done, sleep(3000)]);
+  stub.stop();
+  return stub.done;
+}
+
+function setTenantStatus(status) {
+  query(`update tenants set status = '${status}', updated_at = now() where slug = 'demo-pizza'`);
 }
 
 const cases = [
@@ -599,34 +646,154 @@ const cases = [
     name: 'pstn-outbound',
     title: 'Outbound US call authenticates to the PSTN vendor with digest',
     async run() {
-      const stub = runSipp({
-        name: 'pstn-us-stub',
-        template: 'uas-pstn-digest.xml',
-        tokens: { REALM: 'pstn-us' },
-        ip: PSTN_US_IP,
-        port: 5060,
-        user: 'pbx-us',
-        password: 'demo-pstn-us',
-        callCount: 1000,
-        timeoutSec: 45,
-      });
+      const stub = startPstnUsStub('pstn-us-stub');
       await sleep(1000);
       const result = await placeCall({
         name: 'pstn-outbound',
         number: '2015550199',
-        digit: '1',
-        dtmf: 'info',
         preMs: 500,
         talkMs: 2500,
         kitchen: false,
       });
-      await Promise.race([stub.done, sleep(3000)]);
-      stub.stop();
-      const stubResult = await stub.done;
+      const stubResult = await stopStub(stub);
       expect(result.caller.code === 0, `outbound caller failed:\n${tail(result.caller.output)}`);
       expect(
         /WWW-Authenticate/i.test(stubResult.trace) && /Authorization/i.test(stubResult.trace),
         `PSTN stub did not complete digest:\n${tail(stubResult.trace)}`,
+      );
+      const cdr = await expectCdr(result, '2015550199');
+      expect(cdr.vendor === 'us', `CDR vendor is "${cdr.vendor}", expected "us"`);
+      expect(cdr.outcome === 'answered', `CDR outcome is "${cdr.outcome}", expected answered`);
+    },
+  },
+  {
+    name: 'star98',
+    title: '*98 answers with the Cisco Unity voicemail conversation',
+    async run() {
+      const result = await placeCall({
+        name: 'star98',
+        number: '*98',
+        preMs: 500,
+        talkMs: 4000,
+        kitchen: false,
+      });
+      expect(result.caller.code === 0, `*98 caller failed:\n${tail(result.caller.output)}`);
+    },
+  },
+  {
+    name: 'internal-101',
+    title: 'Extension 103 dials 101 and the kitchen phone answers',
+    async run() {
+      const result = await placeCall({
+        name: 'internal-101',
+        number: KITCHEN.user,
+        preMs: 500,
+        talkMs: 3000,
+        kitchen: true,
+      });
+      expectBridgedCall(result);
+    },
+  },
+  {
+    name: 'blocklist',
+    title: 'A blocked DID caller is rejected with 603',
+    async run() {
+      const result = await runSippToEnd({
+        name: 'did-blocked',
+        template: 'uac-did-reject.xml',
+        tokens: { USER: fixture.blockedCaller, DOMAIN, CODE: '603' },
+        ip: DID_STUB_IP,
+        port: 5060,
+        service: fixture.number,
+        timeoutSec: 30,
+      });
+      expect(
+        result.code === 0,
+        `blocked DID inbound was not rejected with 603:\n${tail(result.output)}`,
+      );
+      expect(/SIP\/2.0 603/.test(result.trace), 'the 603 never appeared in the SIP trace');
+    },
+  },
+  {
+    name: 'press-4-forward',
+    title: 'Press 4 -> always-forward from 104 reaches the kitchen phone',
+    async run() {
+      const result = await placeCall({
+        name: 'press-4-forward',
+        number: fixture.number,
+        digit: '4',
+        dtmf: 'info',
+        kitchen: true,
+      });
+      expectBridgedCall(result);
+    },
+  },
+  {
+    name: 'press-5-simring',
+    title: 'Press 5 -> simultaneous ring reaches the US PSTN stub',
+    async run() {
+      const stub = startPstnUsStub('simring-pstn-stub');
+      await sleep(1000);
+      const result = await placeCall({
+        name: 'press-5-simring',
+        number: fixture.number,
+        digit: '5',
+        dtmf: 'info',
+        talkMs: 4000,
+        kitchen: false,
+      });
+      const stubResult = await stopStub(stub);
+      expect(result.caller.code === 0, `simring caller failed:\n${tail(result.caller.output)}`);
+      expect(
+        /INVITE sip:/i.test(stubResult.trace) && /Authorization/i.test(stubResult.trace),
+        `PSTN stub was not rung for simultaneous ring:\n${tail(stubResult.trace)}`,
+      );
+    },
+  },
+  {
+    name: 'past-due-outbound',
+    title: 'A past-due account cannot place a new outbound PSTN call',
+    async run() {
+      setTenantStatus('past_due');
+      try {
+        const result = await runSippToEnd({
+          name: 'past-due-outbound',
+          template: 'uac-auth-reject.xml',
+          tokens: { USER: OWNER.user, DOMAIN, CODE: '403' },
+          ip: CALLER_IP,
+          port: SIP_PORT,
+          service: '2015550199',
+          user: OWNER.user,
+          password: OWNER.password,
+          timeoutSec: 20,
+        });
+        expect(
+          result.code === 0,
+          `past-due outbound was not rejected with 403:\n${tail(result.output)}`,
+        );
+      } finally {
+        setTenantStatus('active');
+      }
+    },
+  },
+  {
+    name: 'intl-blocked',
+    title: 'International dialling without the add-on is rejected with 403',
+    async run() {
+      const result = await runSippToEnd({
+        name: 'intl-blocked',
+        template: 'uac-auth-reject.xml',
+        tokens: { USER: OWNER.user, DOMAIN, CODE: '403' },
+        ip: CALLER_IP,
+        port: SIP_PORT,
+        service: '0114415550100',
+        user: OWNER.user,
+        password: OWNER.password,
+        timeoutSec: 20,
+      });
+      expect(
+        result.code === 0,
+        `international call was not rejected with 403:\n${tail(result.output)}`,
       );
     },
   },
@@ -664,7 +831,8 @@ async function main() {
     }
   }
 
-  // Remove the kitchen registration so the next run starts clean.
+  // Leave the demo tenant callable and drop the kitchen registration for the next run.
+  setTenantStatus('active');
   await register(KITCHEN.user, KITCHEN.password, KITCHEN_IP, SIP_PORT, 0, 'cleanup-101');
 
   console.log(`\n${executed - failed}/${executed} cases passed. Traces: infra/e2e/.out/`);
