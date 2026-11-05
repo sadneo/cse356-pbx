@@ -146,7 +146,8 @@ Never commit `infra/.env` or `apps/web/.env.local`.
 ## Course VM (env swap)
 
 The process on a COMPAS host is the same Compose stack. Fill course keys and advertised addresses;
-do not fork the code. The course-facing notes, including the env table and SRV records, are in the
+do not fork the code. Step-by-step (why local defaults exist, which two env files to edit, SRV,
+TLS certs, billing cron, go-live checks): [docs/deploying.md](docs/deploying.md). Short env table:
 repository [README](../README.md#pointing-the-same-binary-at-the-course-vm).
 
 Locally the generated `apps/web/.env.local` leaves DIDWW, Stripe and PSTN vendor fields empty.

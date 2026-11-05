@@ -101,6 +101,9 @@ phones use SRTP with SDES. Reload Kamailio after advertise-IP or TLS hostname ch
 Copy keys from Course Services into `demo/infra/.env` and `demo/apps/web/.env.local` only. The
 repository must never contain them.
 
+Why each local default exists, what to set on the VM, firewall/SRV, billing cron, and a
+go-live checklist: [demo/docs/deploying.md](demo/docs/deploying.md).
+
 ## Scaling and load handling
 
 This section is empty on purpose. We have not run a load test against this stack, so there are no
