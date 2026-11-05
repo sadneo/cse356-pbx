@@ -20,11 +20,13 @@ tickets**.
 - [Audio](#audio)
 - [Test phone](#test-phone)
 - [Call log](#call-log)
+- [Recordings](#recordings)
 - [Voicemail](#voicemail)
 - [Invoices](#invoices)
 - [Tickets (customer)](#tickets-customer)
 - [Open tickets (platform operator)](#open-tickets-platform-operator)
 - [Blocklist](#blocklist)
+- [Users](#users)
 - [Settings](#settings)
 - [Corner notices](#corner-notices)
 - [Features that are API-only](#features-that-are-api-only)
@@ -46,13 +48,15 @@ Every dashboard page shares the same chrome.
 | **Call flows** | IVR graphs assigned to numbers |
 | **Audio** | WAV prompts for flows |
 | **Call log** | This business's CDRs |
+| **Recordings** | WAV of answered calls while the recording add-on is on |
 | **Invoices** | This business's 7-day bills |
 | **Voicemail** | Messages; a numeric **badge** is the unread count |
 | **Tickets** | This business's support tickets |
 | **Open tickets** | Every account's open tickets. Shown only when the logged-in email is in `PLATFORM_ADMIN_EMAILS` |
 | **Blocklist** | Inbound callers to reject |
 | **Test phone** | Browser WebRTC phone (the same widget as Overview) |
-| **Settings** | Name, time zone, add-ons, cards, extra businesses |
+| **Users** | People who can log in to this business |
+| **Settings** | Name, time zone (read-only), add-ons, cards, extra businesses |
 | Your **name**, **email**, and **role** (`owner` / `admin` / `member`) | Session identity |
 | **Log out** | Ends the cookie session and returns to Log in |
 
@@ -62,14 +66,14 @@ The Overview link is highlighted only on `/dashboard`, not on every sub page.
 
 Members (`role: member`) can open every page and use the test phone, tickets, and voicemail
 read/unread. They cannot create, edit, buy, delete, pay, or change settings. Those buttons are
-hidden. Users with that role are added only through `POST /api/v1/users`.
+hidden. Owners and admins add members and admins on **Users** (or `POST /api/v1/users`).
 
 ## Accounts and roles
 
 | Kind | Who | What they can do |
 | --- | --- | --- |
-| Business **owner** or **admin** | Seed user `owner@demo.pbx.local`, or anyone you add via the API | Change this business: numbers, extensions, flows, cards, invoices |
-| Business **member** | Created only through `POST /api/v1/users` | Read the same pages; they cannot buy numbers or change settings |
+| Business **owner** or **admin** | Seed user `owner@demo.pbx.local`, or anyone you add on **Users** / `POST /api/v1/users` | Change this business: numbers, extensions, flows, cards, invoices, users |
+| Business **member** | Added on **Users** or `POST /api/v1/users` | Read the same pages; they cannot buy numbers or change settings |
 | Platform operator | Email listed in `PLATFORM_ADMIN_EMAILS` | Same as their business role, plus **Open tickets** (every account's open tickets) |
 
 The seed owner is also listed as a platform operator in local `.env.local`, which is why **Open
@@ -93,7 +97,7 @@ redirects to login.
 | Email | Required; becomes the login |
 | Password | At least 10 characters |
 | Business name | Required; first tenant for this user |
-| Time zone | Native `<select>` of IANA zones, grouped by region (`America`, `Europe`, …). Underscores in names show as spaces (`America/New York`). Defaults to the browser zone. Used for invoice timestamps and as the default for new Opening hours steps. Settings can change it later; hours **inside an already saved flow** keep the zone stored on that step. The HTTP API cannot change time zone after signup |
+| Time zone | Native `<select>` of IANA zones, grouped by region (`America`, `Europe`, …). Underscores in names show as spaces (`America/New York`). Defaults to the browser zone. Used for invoice timestamps and as the default for new Opening hours steps. **Fixed after signup** (website and API). Hours **inside an already saved flow** keep the zone stored on that step |
 | Card | Shown only when Stripe is configured. Stripe.js; the PAN never reaches this server |
 | **Create account** | Creates the user, the business, the first 7-day invoice period, and (if Stripe ran) attaches the card |
 | **Log in** | Link to `/login` |
@@ -494,7 +498,18 @@ This business's CDRs only. Times use the business time zone. Newest first, 50 ro
 Pager when needed: **Newer** / **Older**, with “Page N of M · T calls”.
 
 Call **recordings** are not a column on this page. Turn the add-on on under Settings; play files
-through `GET /api/v1/recordings` (see [API-only](#features-that-are-api-only)).
+on [Recordings](#recordings).
+
+## Recordings
+
+WAV of answered calls while **Call recording** is on under Settings. Newest first. Same 16-bit
+PCM mono 8 kHz files as `GET /api/v1/recordings`.
+
+Each row: From → To (from the linked call log, or **Unknown**), time in the business time zone,
+duration, direction, HTML5 **play**. Empty copy: “Turn on call recording under Settings…” when
+the add-on is off; “No recordings yet…” when it is on and nothing has been stored.
+
+There is no delete control here. Turning the add-on off stops new files; existing rows stay.
 
 ## Voicemail
 
@@ -578,6 +593,30 @@ Inbound callers on this list are rejected with SIP **603** before anyone rings (
 **Block a caller:** E.164 such as `+15551239999`, **Block number**. Seed/e2e uses `+15559991111`
 on the pizza account for the inbound-reject case.
 
+## Users
+
+People who can log in to **this** business. Emails are unique on the whole platform (one login
+cannot be created twice).
+
+| Column | What it is |
+| --- | --- |
+| Name | Display name |
+| Email | Login |
+| Role | **owner**, **admin**, or **member** |
+| Added | Business time zone |
+
+### Add a user (owner/admin)
+
+| Field | Rules |
+| --- | --- |
+| Name | Required, max 80 |
+| Email | Required, unique. Already registered → “A user with this email already exists.” |
+| Password | At least 10 characters. They type it; it is not shown again in a notice |
+| Role | **Member** (default) or **Admin**. Owner cannot be assigned here |
+| **Add user** | Creates the login. Toast: they can log in with that email and the password you set |
+
+Members see the table and not the form. There is no remove-user control.
+
 ## Settings
 
 ![Settings](images/14-settings.png)
@@ -587,8 +626,8 @@ on the pizza account for the inbound-reject case.
 | Field | Rules |
 | --- | --- |
 | Business name | Required, max 80. Also what the sidebar dropdown shows |
-| Time zone | IANA select. Changes invoice timestamps and new Opening hours defaults. Existing hours **nodes** keep the zone stored on that node (toast: “Opening hours inside call flows keep their own time zone.”) |
-| **Save** | Owner/admin. Members see name and zone as text |
+| Time zone | Read-only IANA name chosen at signup (or when adding a business). Invoice timestamps and new Opening hours defaults use it. Existing hours **nodes** keep the zone stored on that node |
+| **Save** | Owner/admin. Writes the name only. Members see name and zone as text |
 
 ### Phone system (read-only)
 
@@ -602,7 +641,7 @@ Billed per 7-day period at catalog cents (shown on the form).
 | Checkbox | While off / on |
 | --- | --- |
 | **International calling** | Off: a staff phone that dials a non-US number is refused with **SIP 403**. US NANP still goes out unless the account is past due. Canada and other `+1` countries count as international |
-| **Call recording** | On: answered calls are recorded (WAV). Play them via the recordings API; they are not a Call log column |
+| **Call recording** | On: answered calls are recorded (WAV). Play them on **Recordings**; they are not a Call log column |
 | **Save add-ons** | Writes both checkboxes |
 
 Members see on/off as text.
@@ -642,9 +681,7 @@ No dashboard buttons for these. OpenAPI: [http://localhost:3000/openapi.json](ht
 | --- | --- |
 | Mint an API key by email/password (owner/admin only; rotates the `login` key) | `POST /api/v1/tokens` |
 | List / create / revoke API keys | `/api/v1/api-keys` |
-| List / add users on this business (`admin` or `member`) | `/api/v1/users` |
 | Platform open tickets (dashboard session whose email is a platform operator) | `GET /api/v1/support/tickets` |
-| List / download call recordings (after the recording add-on and answered calls) | `/api/v1/recordings`, `/api/v1/recordings/{id}/audio` |
 
 Send `Authorization: Bearer <key>` or `x-api-key`. Dashboard cookie sessions still need a matching
 Origin on mutations.
@@ -652,12 +689,12 @@ Origin on mutations.
 ## Suggested order for a new business
 
 1. Register or log in.
-2. Settings: confirm time zone; add a card if you will buy real numbers or keep invoices paid.
+2. Settings: confirm the time zone (it cannot change later); add a card if you will buy real numbers or keep invoices paid.
 3. Extensions: create staff phones; copy each SIP password from the amber card.
 4. Audio: upload greetings if you have WAV files.
 5. Call flows: create, edit, **Save and publish**.
 6. Phone numbers: search/buy or add a development number; attach the published flow.
 7. Test phone: register `103` (or your extension) and dial the business number. Use the keypad for
    menu keys (`1`, `2`, `3`, `9` on Main number while the shop is open).
-8. Call log / Voicemail / Invoices as calls happen.
-9. Tickets if something is broken; Blocklist for abusive callers.
+8. Call log / Recordings / Voicemail / Invoices as calls happen.
+9. Users if someone else should log in. Tickets if something is broken; Blocklist for abusive callers.

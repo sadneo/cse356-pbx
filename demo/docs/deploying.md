@@ -117,6 +117,7 @@ on disk inside a running container is the wrong layer.
 | `DIDWW_TRUNK_HOST` / `PORT` | empty / 5060 | Advertised SIP host, **5060** | First real buy fails: “Set DIDWW_TRUNK_HOST so inbound INVITEs … reach this SIP edge.” The buy path creates a DIDWW inbound trunk with `auth_enabled: false` pointing at you |
 | `DIDWW_INBOUND_SOURCE` | `130.245.136.142` | Same as infra | Next.js does not skip-auth (Kamailio does); keep them equal so operators are not confused |
 | `PSTN_US_*` / `PSTN_INTL_*` | empty | Same vendor URIs as infra | Next.js uses these when building outbound dial-strings / 403-before-vendor; Kamailio uses infra. They must describe the **same** vendors |
+| `PSTN_US_RATES_URL` / `PSTN_INTL_RATES_URL` | empty (seeded prefixes) | Course Services **us vendor rates.csv** / **intl vendor rates.csv** download URLs | Empty keeps the demo seed (`1` → $0.008, `44`/`81`/`''` international). Set on the VM so `GET /prices` and billing use live longest-prefix decks. A failed fetch never wipes the last good table |
 | `STRIPE_API_BASE` | empty (or a leftover test clone) | Course Stripe **clone** URL, not `api.stripe.com` | Charges miss the group bank |
 | `STRIPE_SECRET_KEY` | empty | Course secret | Invoices cannot charge |
 | `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | empty | Course publishable | Signup/Settings card field missing or talks to the wrong gateway |
@@ -147,7 +148,8 @@ pnpm --filter @pbx/web start   # or keep `pnpm dev` until the first real call wo
 
 Put `pnpm billing:tick` on cron **at least hourly** (spec: close a period within one hour of
 midnight in the account time zone). The script POSTs `/api/internal/billing/tick` with the same
-basic-auth secret FreeSWITCH uses.
+basic-auth secret FreeSWITCH uses. Each tick also re-fetches the PSTN rate CSVs when those URLs
+are set. `GET /api/v1/prices` refreshes them at most every 15 minutes as well.
 
 ```cron
 # every 10 minutes is plenty and stays inside the one-hour window
