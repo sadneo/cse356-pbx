@@ -1,0 +1,16 @@
+<configuration name="json_cdr.conf" description="Call detail records">
+  <settings>
+    <!-- CDRs are POSTed as raw JSON to the web app when a call ends. -->
+    <param name="url" value="${WEB_BASE_URL}/api/internal/freeswitch/cdr"/>
+    <param name="auth-scheme" value="basic"/>
+    <param name="cred" value="${FREESWITCH_XML_CURL_USER}:${FREESWITCH_XML_CURL_SECRET}"/>
+    <param name="encode" value="false"/>
+    <param name="log-b-leg" value="false"/>
+    <param name="disable-100-continue" value="true"/>
+    <param name="retries" value="3"/>
+    <param name="delay" value="5"/>
+    <!-- If the app is down the CDR is kept on disk instead of being lost. -->
+    <param name="log-dir" value="/var/lib/freeswitch/json_cdr"/>
+    <param name="err-log-dir" value="/var/lib/freeswitch/json_cdr/errors"/>
+  </settings>
+</configuration>

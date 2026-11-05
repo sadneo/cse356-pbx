@@ -89,13 +89,19 @@ RUN ldconfig
 
 # Config is rendered from templates at container start (see entrypoint.sh).
 COPY conf /etc/freeswitch.tmpl
+COPY scripts/ /usr/local/bin/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/upload-voicemail.sh
 
 RUN mkdir -p /etc/freeswitch /var/log/freeswitch /var/run/freeswitch /var/lib/freeswitch/db \
       /var/lib/freeswitch/recordings /var/lib/freeswitch/storage \
       /var/lib/freeswitch/http_cache \
       /usr/local/freeswitch/sounds/moh
+
+# Default hold music (generated chimes). Mount or replace with licensed music in production.
+# The path must match $${sounds_dir}/moh in conf/autoload_configs/local_stream.conf.xml; this
+# build keeps its sounds in /usr/local/freeswitch/sounds.
+COPY moh/ /usr/local/freeswitch/sounds/moh/
 
 ENV PATH="/usr/local/freeswitch/bin:${PATH}"
 

@@ -4,8 +4,9 @@
     <load module="mod_console"/>
     <load module="mod_logfile"/>
 
-    <!-- Dynamic dialplan from the web app -->
+    <!-- Dynamic dialplan and CDR hooks into the web app -->
     <load module="mod_xml_curl"/>
+    <load module="mod_json_cdr"/>
 
     <!-- Core applications and APIs -->
     <load module="mod_commands"/>
@@ -13,6 +14,7 @@
     <load module="mod_db"/>
     <load module="mod_hash"/>
     <load module="mod_expr"/>
+    <load module="mod_http_cache"/>
     <load module="mod_event_socket"/>
 
     <!-- SIP and dialplan -->
@@ -21,5 +23,13 @@
 
     <!-- Codecs (G.711 is built in) -->
     <load module="mod_opus"/>
+
+    <!-- Audio formats and streams -->
+    <load module="mod_local_stream"/>
+    <load module="mod_native_file"/>
+    <load module="mod_sndfile"/>
+    <load module="mod_tone_stream"/>
+
+    <load module="mod_say_en"/>
   </modules>
 </configuration>
