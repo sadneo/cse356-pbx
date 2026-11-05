@@ -6,13 +6,24 @@
 # This file is a template: entrypoint.sh replaces ${KAMAILIO_*} placeholders
 # (and nothing else) before Kamailio starts.
 #
-# This commit only opens the sockets and terminates TLS. Registrar, digest auth,
-# dispatcher and RTPEngine routing land in the next commits.
+# This commit adds the registrar and digest auth. Dispatcher, RTPEngine and
+# WebSocket handshake routing land in the next commit.
 #
-# Three kinds of sockets:
-#   external - SIP phones and browsers (UDP/TCP 5060, WS 8080, WSS 8443).
-#   internal - the private network towards FreeSWITCH (port ${KAMAILIO_INTERNAL_PORT}).
-#   lan      - phones on the private network (port ${KAMAILIO_LAN_PORT}, never published).
+# Credentials come from the `kamailio.subscriber` view (HA1 hashes only).
+# Tenant isolation: the tenant of a call is always the authenticated From domain.
+
+####### Defined values #########
+
+#!define DBURL "${KAMAILIO_DB_URL}"
+
+# Transaction flag: the request came from a client that needs NAT handling.
+#!define FLT_NATS 5
+# Branch flags, stored with the registered contact.
+#!define FLB_NATB 6
+#!define FLB_NATSIPPING 7
+#!define FLB_WEBRTC 8
+# The contact registered on the LAN listener: media towards it uses RTPEngine's "lan" interface.
+#!define FLB_LAN 9
 
 ####### Global parameters #########
 
@@ -31,58 +42,198 @@ sip_warning=no
 server_header="Server: pbx-demo-edge"
 user_agent_header="User-Agent: pbx-demo-edge"
 
-# WebSocket connections are long lived; keep them well beyond the browser keepalive.
 tcp_connection_lifetime=3605
 tcp_max_connections=2048
-# The WebSocket handshake is an HTTP GET without Content-Length.
 tcp_accept_no_cl=yes
 enable_tls=yes
 tls_max_connections=2048
 
-# External sockets. `advertise` is the address clients must use (Via, Record-Route, Contact).
 listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_WS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WS_PORT}
 listen=tls:${KAMAILIO_BIND_IP}:${KAMAILIO_WSS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WSS_PORT}
-# Internal sockets (FreeSWITCH only).
 listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
-# LAN sockets (phones on the private network): no `advertise`, so the real address is used.
 listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
 
 ####### Modules Section ########
 
+loadmodule "db_postgres.so"
 loadmodule "tm.so"
 loadmodule "sl.so"
+loadmodule "rr.so"
 loadmodule "pv.so"
 loadmodule "maxfwd.so"
+loadmodule "usrloc.so"
+loadmodule "registrar.so"
+loadmodule "textops.so"
+loadmodule "siputils.so"
 loadmodule "xlog.so"
 loadmodule "sanity.so"
 loadmodule "ctl.so"
+loadmodule "auth.so"
+loadmodule "auth_db.so"
+loadmodule "nathelper.so"
 loadmodule "tls.so"
 
+modparam("tm", "failure_reply_mode", 3)
+modparam("tm", "fr_timer", 30000)
+modparam("tm", "fr_inv_timer", 120000)
+
+modparam("rr", "enable_full_lr", 0)
+modparam("rr", "append_fromtag", 0)
+
 modparam("sanity", "autodrop", 0)
+
+# db_mode 2 = write-back (fast, survives restarts); use 3 (DB only) when two nodes must see the
+# same registrations immediately, e.g. active/active.
+modparam("usrloc", "db_url", DBURL)
+modparam("usrloc", "db_mode", ${KAMAILIO_USRLOC_DB_MODE})
+modparam("usrloc", "use_domain", 1)
+modparam("usrloc", "timer_interval", 60)
+modparam("usrloc", "nat_bflag", FLB_NATB)
+
+modparam("registrar", "method_filtering", 1)
+modparam("registrar", "default_expires", 600)
+modparam("registrar", "min_expires", 60)
+modparam("registrar", "max_expires", 3600)
+modparam("registrar", "max_contacts", 5)
+modparam("registrar", "gruu_enabled", 0)
+modparam("registrar", "use_path", 0)
+
+# HA1 hashes are precomputed by the application.
+modparam("auth_db", "db_url", DBURL)
+modparam("auth_db", "calculate_ha1", 0)
+modparam("auth_db", "password_column", "ha1")
+modparam("auth_db", "password_column_2", "ha1b")
+modparam("auth_db", "load_credentials", "")
+modparam("auth_db", "use_domain", 1)
+
+modparam("nathelper", "natping_interval", 30)
+modparam("nathelper", "ping_nated_only", 1)
+modparam("nathelper", "sipping_bflag", FLB_NATSIPPING)
+modparam("nathelper", "sipping_from", "sip:pinger@pbx.local")
+modparam("nathelper|registrar", "received_avp", "$avp(RECEIVED)")
+
 modparam("tls", "config", "/etc/kamailio/tls.cfg")
 modparam("ctl", "binrpc", "unix:/var/run/kamailio/kamailio_ctl")
 
 ####### Routing Logic ########
 
 request_route {
+	route(REQINIT);
+	route(NATDETECT);
+
+	if (is_method("CANCEL")) {
+		if (t_check_trans()) {
+			t_relay();
+		}
+		exit;
+	}
+
+	if (!is_method("ACK")) {
+		if (t_precheck_trans()) {
+			t_check_trans();
+			exit;
+		}
+		t_check_trans();
+	}
+
+	if (has_totag()) {
+		sl_send_reply("404", "Not here");
+		exit;
+	}
+
+	route(AUTH);
+
+	if (is_method("REGISTER")) {
+		route(REGISTRAR);
+		exit;
+	}
+
+	append_to_reply("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, UPDATE, PRACK, INFO, REFER, NOTIFY, REGISTER\r\n");
+	sl_send_reply("405", "Method Not Allowed");
+}
+
+route[REQINIT] {
+	set_reply_no_connect();
+	force_rport();
+
+	if ($ua =~ "friendly|scanner|sipcli|sipvicious|VaxSIPUserAgent|pplsip") {
+		exit;
+	}
+
 	if (!mf_process_maxfwd_header("10")) {
 		sl_send_reply("483", "Too Many Hops");
 		exit;
 	}
 
-	if (!sanity_check("1511", "7")) {
-		xlog("L_WARN", "malformed request from $si:$sp\n");
-		exit;
-	}
-
-	if (is_method("OPTIONS") && uri == myself) {
+	if (is_method("OPTIONS") && !has_totag()) {
 		sl_send_reply("200", "Keepalive");
 		exit;
 	}
 
-	sl_send_reply("501", "Not Implemented");
+	if (!sanity_check("17895", "7")) {
+		xlog("L_WARN", "malformed SIP request from $si:$sp\n");
+		exit;
+	}
+}
+
+route[NATDETECT] {
+	if (!is_present_hf("Contact")) return;
+	if ($hdr(Contact) =~ "^\*") return;
+
+	if (proto == WS || proto == WSS) {
+		if (is_method("REGISTER")) {
+			fix_nated_register();
+		} else {
+			if (!add_contact_alias()) {
+				xlog("L_ERR", "cannot alias contact $ct\n");
+				sl_send_reply("400", "Bad Request");
+				exit;
+			}
+		}
+		setflag(FLT_NATS);
+	} else if (nat_uac_test("51")) {
+		if (is_method("REGISTER")) {
+			fix_nated_register();
+		} else {
+			set_contact_alias();
+		}
+		setflag(FLT_NATS);
+	}
+}
+
+route[AUTH] {
+	# The digest username must match the From user (check_from flag), so no one can spoof
+	# another extension's caller ID.
+	if (!auth_check("$fd", "subscriber", "1")) {
+		auth_challenge("$fd", "0");
+		exit;
+	}
+	if (!is_method("REGISTER")) {
+		consume_credentials();
+	}
+}
+
+route[REGISTRAR] {
+	if (!is_method("REGISTER")) return;
+
+	if (proto == WS || proto == WSS) {
+		setbflag(FLB_WEBRTC);
+	}
+	if ($Rp == ${KAMAILIO_LAN_PORT}) {
+		setbflag(FLB_LAN);
+	}
+	if (isflagset(FLT_NATS)) {
+		setbflag(FLB_NATB);
+		if (proto != WS && proto != WSS) {
+			setbflag(FLB_NATSIPPING);
+		}
+	}
+	if (!save("location")) {
+		sl_reply_error();
+	}
+	exit;
 }

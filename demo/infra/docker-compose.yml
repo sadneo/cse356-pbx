@@ -114,6 +114,7 @@ services:
       freeswitch:
         condition: service_started
     environment:
+      KAMAILIO_DB_URL: postgres://kamailio:${KAMAILIO_DB_PASSWORD:?run the stack helper to generate infra/.env}@postgres:5432/${POSTGRES_DB:-pbx}
       KAMAILIO_BIND_IP: 172.28.0.20
       # Address clients are told to use in Via/Record-Route/Contact. On a real host this is the
       # keepalived VIP or the public IP; for local development it is the published port address.
@@ -126,6 +127,8 @@ services:
       KAMAILIO_LAN_PORT: 5061
       KAMAILIO_LOG_LEVEL: ${KAMAILIO_LOG_LEVEL:-2}
       KAMAILIO_TLS_HOSTNAMES: ${KAMAILIO_TLS_HOSTNAMES:-localhost}
+      # 2 = write-back registrations; 3 = database only (needed for active/active Kamailio nodes).
+      KAMAILIO_USRLOC_DB_MODE: ${KAMAILIO_USRLOC_DB_MODE:-2}
     volumes:
       - kamailio-certs:/etc/kamailio/certs
     ports:
