@@ -39,4 +39,14 @@ describe('getServerEnv', () => {
     const { getServerEnv } = await import('./env');
     expect(getServerEnv().PLATFORM_ADMIN_EMAILS).toEqual(['ops@example.com', 'second@example.com']);
   });
+
+  it('recognizes platform operators by email', async () => {
+    Object.assign(process.env, REQUIRED, {
+      PLATFORM_ADMIN_EMAILS: 'Ops@Example.com',
+    });
+    const { isPlatformAdmin } = await import('./env');
+    expect(isPlatformAdmin('ops@example.com')).toBe(true);
+    expect(isPlatformAdmin(' Ops@Example.com ')).toBe(true);
+    expect(isPlatformAdmin('other@example.com')).toBe(false);
+  });
 });
