@@ -1,7 +1,12 @@
 import {
+  and,
+  billingPeriods,
+  desc,
   eq,
   getDatabase,
   hashPassword,
+  inArray,
+  invoiceLines,
   invoices,
   memberships,
   plans,
@@ -10,6 +15,7 @@ import {
   users,
   verifyPassword,
 } from '@pbx/db';
+import { chargeAddonToggle, openFirstPeriod, runBillingTickForTenant } from '@/lib/billing/engine';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { getServerEnv } from '@/lib/env';
 import { createTenantForUser } from '@/lib/tenants';
@@ -101,6 +107,12 @@ export async function updateAccount(tenantId: string, input: z.infer<typeof upda
   ) {
     return getAccount(tenantId);
   }
+  if (input.internationalCalling === true) {
+    await chargeAddonToggle(tenantId, 'international', true);
+  }
+  if (input.callRecording === true) {
+    await chargeAddonToggle(tenantId, 'recording', true);
+  }
   await getDatabase()
     .update(tenants)
     .set({
@@ -136,6 +148,7 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
       timezone: input.timezone,
     });
     const key = await createApiKey(tenant.id, 'default');
+    await openFirstPeriod(tenant.id);
     const customerId = await ensureStripeCustomer(tenant.id, user.email, input.businessName);
     const setupIntentClientSecret = customerId
       ? (await createSetupIntent(tenant.id)).setupIntentClientSecret
@@ -209,9 +222,12 @@ export async function getPrices() {
   };
 }
 
-export async function listInvoices(tenantId: string) {
-  const rows = await getDatabase().select().from(invoices).where(eq(invoices.tenantId, tenantId));
-  return rows.map((row) => ({
+function presentInvoice(
+  row: typeof invoices.$inferSelect,
+  lines: (typeof invoiceLines.$inferSelect)[],
+  period: typeof billingPeriods.$inferSelect | null,
+) {
+  return {
     id: row.id,
     status: row.status,
     subtotalCents: row.subtotalCents,
@@ -219,7 +235,69 @@ export async function listInvoices(tenantId: string) {
     dueAt: iso(row.dueAt),
     paidAt: iso(row.paidAt),
     createdAt: iso(row.createdAt),
-  }));
+    periodStartsAt: iso(period?.startsAt),
+    periodEndsAt: iso(period?.endsAt),
+    lines: lines.map((line) => ({
+      id: line.id,
+      kind: line.kind,
+      description: line.description,
+      quantity: line.quantity,
+      amountCents: line.amountCents,
+      callLogId: line.callLogId,
+    })),
+  };
+}
+
+export async function listInvoices(tenantId: string) {
+  await runBillingTickForTenant(tenantId);
+  const db = getDatabase();
+  const rows = await db
+    .select()
+    .from(invoices)
+    .where(eq(invoices.tenantId, tenantId))
+    .orderBy(desc(invoices.createdAt));
+  const ids = rows.map((row) => row.id);
+  const lines =
+    ids.length === 0
+      ? []
+      : await db.select().from(invoiceLines).where(inArray(invoiceLines.invoiceId, ids));
+  const periodIds = [
+    ...new Set(rows.map((row) => row.periodId).filter((id): id is string => Boolean(id))),
+  ];
+  const periods =
+    periodIds.length === 0
+      ? []
+      : await db.select().from(billingPeriods).where(inArray(billingPeriods.id, periodIds));
+  const linesByInvoice = new Map<string, (typeof invoiceLines.$inferSelect)[]>();
+  for (const line of lines) {
+    const list = linesByInvoice.get(line.invoiceId) ?? [];
+    list.push(line);
+    linesByInvoice.set(line.invoiceId, list);
+  }
+  const periodById = new Map(periods.map((period) => [period.id, period]));
+  return rows.map((row) =>
+    presentInvoice(
+      row,
+      linesByInvoice.get(row.id) ?? [],
+      row.periodId ? (periodById.get(row.periodId) ?? null) : null,
+    ),
+  );
+}
+
+export async function getInvoice(tenantId: string, invoiceId: string) {
+  await runBillingTickForTenant(tenantId);
+  const db = getDatabase();
+  const [row] = await db
+    .select()
+    .from(invoices)
+    .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId)))
+    .limit(1);
+  if (!row) throw notFound('Unknown invoice');
+  const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, row.id));
+  const [period] = row.periodId
+    ? await db.select().from(billingPeriods).where(eq(billingPeriods.id, row.periodId)).limit(1)
+    : [null];
+  return presentInvoice(row, lines, period ?? null);
 }
 
 export async function listUsers(tenantId: string) {

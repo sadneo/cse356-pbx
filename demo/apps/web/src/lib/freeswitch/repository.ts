@@ -25,6 +25,7 @@ const tenantColumns = {
   id: tenants.id,
   sipDomain: tenants.sipDomain,
   timezone: tenants.timezone,
+  status: tenants.status,
   internationalEnabled: tenants.internationalEnabled,
   recordingEnabled: tenants.recordingEnabled,
 };

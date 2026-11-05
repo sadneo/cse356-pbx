@@ -10,6 +10,7 @@ import {
   sipUsernameFor,
 } from '@pbx/db';
 import { collectExtensionNumbers } from '@pbx/ivr';
+import { chargeExtraExtensionIfNeeded } from '@/lib/billing/engine';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { flowNamesUsing, loadActiveDefinitions } from '@/lib/flow-usage';
 import { displayNameSchema, extensionNumberSchema, phoneNumberSchema } from '@/lib/validation';
@@ -169,6 +170,7 @@ export async function createExtension(
       })
       .returning();
     if (!row) throw new Error('Extension insert returned no row');
+    await chargeExtraExtensionIfNeeded(tenant.id);
     return presentExtension(row, { sipPassword: password, ringNumbers: [] });
   } catch (error) {
     if (isUniqueViolation(error)) {

@@ -46,6 +46,8 @@ export interface RenderContext {
   vendorFor?: (e164: string) => 'us' | 'intl';
   /** Prepended to the entry document (call recording). */
   prefixActions?: DialplanAction[];
+  /** When false, IVR transfers to PSTN are rejected (past-due accounts). */
+  allowPstn?: boolean;
 }
 
 const DEFAULT_RECORDINGS_DIR = '/var/lib/freeswitch/recordings';
@@ -156,13 +158,20 @@ function afterBridge(ctx: RenderContext, onNoAnswer: string | undefined): Dialpl
 }
 
 function transferActions(ctx: RenderContext, node: TransferNode): DialplanAction[] {
-  const leg =
-    node.target.kind === 'extension'
-      ? extensionBridgeData(ctx, node.target.extension)
-      : externalLeg(ctx, node.target.number);
+  if (node.target.kind === 'extension') {
+    return [
+      ...bridgeSettings(ctx, node.ringTimeoutSec),
+      { application: 'bridge', data: extensionBridgeData(ctx, node.target.extension) },
+      afterBridge(ctx, node.onNoAnswer),
+    ];
+  }
+  if (ctx.allowPstn === false) {
+    return [{ application: 'respond', data: '403' }];
+  }
   return [
     ...bridgeSettings(ctx, node.ringTimeoutSec),
-    { application: 'bridge', data: leg },
+    { application: 'set', data: `pbx_bill_number=${node.target.number}` },
+    { application: 'bridge', data: externalLeg(ctx, node.target.number) },
     afterBridge(ctx, node.onNoAnswer),
   ];
 }
@@ -297,6 +306,8 @@ export function renderEntryDocument(
     actions: [
       ...(ctx.prefixActions ?? []),
       { application: 'set', data: `tenant_id=${ctx.tenantId}` },
+      { application: 'set', data: 'pbx_direction=incoming' },
+      { application: 'set', data: `pbx_did=${options.destination}` },
       { application: 'set', data: `ivr_flow_id=${ctx.flowId}` },
       { application: 'set', data: `ivr_flow_version_id=${ctx.flowVersionId}` },
       ...nodeActions(ctx, entry),

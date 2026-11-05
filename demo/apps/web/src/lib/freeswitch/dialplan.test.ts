@@ -13,6 +13,7 @@ const tenant: TenantRef = {
   id: '11111111-1111-4111-8111-111111111111',
   sipDomain: 'pizza.sip.pbx.local',
   timezone: 'America/New_York',
+  status: 'active',
   internationalEnabled: false,
   recordingEnabled: false,
 };
@@ -155,6 +156,7 @@ describe('buildDialplanResponse: outbound PSTN', () => {
       settings,
     );
     expect(xml).toContain('sip_h_X-Pbx-Vendor=us');
+    expect(xml).toContain('pbx_direction=outgoing');
     expect(xml).toContain('origination_caller_id_number=+15551230001');
     expect(xml).toContain(
       'sofia/internal/+12015550101@pizza.sip.pbx.local;fs_path=sip:172.28.0.20:5070',
@@ -188,6 +190,21 @@ describe('buildDialplanResponse: outbound PSTN', () => {
     );
     expect(xml).toContain('sip_h_X-Pbx-Vendor=intl');
     expect(xml).toContain('sofia/internal/+14165550101@');
+  });
+
+  it('rejects outbound PSTN when the account is past due', async () => {
+    const xml = await buildDialplanResponse(
+      request({
+        'Hunt-Context': 'public',
+        'Hunt-Destination-Number': '2015550101',
+        variable_sip_req_host: tenant.sipDomain,
+      }),
+      repository({
+        findTenantByDomain: async () => ({ ...tenant, status: 'past_due' }),
+      }),
+      settings,
+    );
+    expect(xml).toContain('application="respond" data="403"');
   });
 });
 

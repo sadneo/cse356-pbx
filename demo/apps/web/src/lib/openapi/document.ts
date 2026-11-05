@@ -237,6 +237,35 @@ const recordingSchema = obj(
   ['id', 'audioUrl'],
 );
 
+const invoiceSchema = obj(
+  'One invoice. Recurring charges for the next 7-day period and usage of the ended period share a row when this invoice closed a period.',
+  {
+    id: str('Invoice id.'),
+    status: str('draft, open, paid, past_due, or void.'),
+    subtotalCents: integer('Sum of line amounts in USD cents.'),
+    totalCents: integer('Amount charged in USD cents.'),
+    dueAt: str('When payment is due, ISO-8601, or null.', { nullable: true }),
+    paidAt: str('When it was paid, ISO-8601, or null.', { nullable: true }),
+    createdAt: str('When the invoice was created, ISO-8601.'),
+    periodStartsAt: str('Start of the billed 7-day window, ISO-8601, or null.', {
+      nullable: true,
+    }),
+    periodEndsAt: str('End of the billed 7-day window, ISO-8601, or null.', { nullable: true }),
+    lines: arr(
+      'Itemized charges: plan, extra extensions, numbers, add-ons, included US minutes, and per-call usage.',
+      obj('One invoice line.', {
+        id: str('Line id.'),
+        kind: str('plan, extension, number, addon, usage, or credit.'),
+        description: str('Human-readable line, including the call when this is usage.'),
+        quantity: integer('Quantity, usually 1.'),
+        amountCents: integer('Line amount in USD cents. Zero for the included-minutes summary.'),
+        callLogId: str('Call this usage line came from, or null.', { nullable: true }),
+      }),
+    ),
+  },
+  ['id', 'status', 'totalCents', 'lines'],
+);
+
 function op(summary: string, description: string, extra: Schema): Schema {
   return { summary, description, ...extra };
 }
@@ -279,6 +308,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         Voicemail: voicemailSchema,
         Audio: audioSchema,
         Recording: recordingSchema,
+        Invoice: invoiceSchema,
         PaymentMethod: obj(
           'A saved card. Only brand and last4 are stored; the number never reaches this server.',
           {
@@ -543,28 +573,31 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/invoices': {
         get: op(
           'List invoices',
-          'Every invoice of the account, newest not required to be first. Each invoice shows recurring charges and usage. Status is draft, open, paid, past_due, or void.',
+          'Every invoice of the account. Listing also closes any ended 7-day period so course tools see usage and the next recurring charges without a separate tick. Each invoice is itemized: plan, extra extensions, numbers, add-ons, included-minute summary, and per-call usage.',
           {
             tags: ['Billing'],
             ...bearer(),
             responses: {
               '200': jsonContent(
                 obj('Invoice list.', {
-                  invoices: arr(
-                    'Invoices.',
-                    obj('One invoice.', {
-                      id: str('Invoice id.'),
-                      status: str('draft, open, paid, past_due, or void.'),
-                      subtotalCents: integer('Sum of line amounts in USD cents.'),
-                      totalCents: integer('Amount charged in USD cents.'),
-                      dueAt: str('When payment is due, ISO-8601, or null.', { nullable: true }),
-                      paidAt: str('When it was paid, ISO-8601, or null.', { nullable: true }),
-                      createdAt: str('When the invoice was created, ISO-8601.'),
-                    }),
-                  ),
+                  invoices: arr('Invoices.', ref('Invoice')),
                 }),
                 'Invoices.',
               ),
+            },
+          },
+        ),
+      },
+      '/api/v1/invoices/{id}': {
+        get: op(
+          'Get one invoice',
+          'One invoice with line items, including the billing period bounds when this invoice closed a period.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            parameters: [pathId('id', 'Invoice id.')],
+            responses: {
+              '200': jsonContent(ref('Invoice'), 'Invoice with lines.'),
             },
           },
         ),
