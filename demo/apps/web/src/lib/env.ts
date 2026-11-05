@@ -105,6 +105,11 @@ const serverEnvSchema = z.object({
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
 
+/** Course operators listed in PLATFORM_ADMIN_EMAILS see every account's open tickets. */
+export function isPlatformAdmin(email: string): boolean {
+  return getServerEnv().PLATFORM_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
 let cached: ServerEnv | undefined;
 
 /** Returns the validated environment; throws with a readable message when it is incomplete. */

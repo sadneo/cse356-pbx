@@ -26,6 +26,8 @@ interface ActionFormProps {
   /** Lays the form out as one compact row (table actions). */
   inline?: boolean;
   className?: string;
+  /** Playwright test id on the submit button (login, tickets). */
+  submitTestId?: string;
 }
 
 /**
@@ -45,6 +47,7 @@ export function ActionForm({
   resetOnSuccess = false,
   inline = false,
   className = '',
+  submitTestId,
 }: ActionFormProps) {
   const [state, dispatch, pending] = useActionState(action, idleState);
   const formRef = useRef<HTMLFormElement>(null);
@@ -107,7 +110,12 @@ export function ActionForm({
         </div>
       ) : null}
 
-      <button type="submit" disabled={pending} className={buttonClass[variant]}>
+      <button
+        type="submit"
+        disabled={pending}
+        className={buttonClass[variant]}
+        data-testid={submitTestId}
+      >
         {pending ? pendingLabel : submitLabel}
       </button>
     </form>

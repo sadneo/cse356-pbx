@@ -1,4 +1,4 @@
-import { and, desc, eq, getDatabase, tickets } from '@pbx/db';
+import { and, desc, eq, getDatabase, tenants, tickets } from '@pbx/db';
 import { z } from 'zod';
 import { badRequest, notFound } from '../errors';
 import { iso } from '../serialize';
@@ -62,6 +62,25 @@ export async function createTicket(
     .returning();
   if (!row) throw new Error('Ticket insert returned no row');
   return presentTicket(row);
+}
+
+/** Open tickets of every account, newest first, for the provider inbox. */
+export async function listOpenTicketsForPlatform() {
+  const rows = await getDatabase()
+    .select({
+      ticket: tickets,
+      accountId: tenants.id,
+      accountName: tenants.name,
+    })
+    .from(tickets)
+    .innerJoin(tenants, eq(tenants.id, tickets.tenantId))
+    .where(eq(tickets.status, 'open'))
+    .orderBy(desc(tickets.createdAt));
+  return rows.map((row) => ({
+    ...presentTicket(row.ticket),
+    accountId: row.accountId,
+    accountName: row.accountName,
+  }));
 }
 
 export async function closeTicket(tenantId: string, id: string) {

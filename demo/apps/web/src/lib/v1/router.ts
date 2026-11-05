@@ -1,7 +1,8 @@
 import { uuidSchema } from '@/lib/validation';
 import { z } from 'zod';
 import { type AuthMode, type V1Context, json, readJson, runV1, wav } from './http';
-import { ServiceError } from './errors';
+import { ServiceError, forbidden } from './errors';
+import { isPlatformAdmin } from '@/lib/env';
 import {
   addUser,
   addUserSchema,
@@ -75,6 +76,7 @@ import {
   createTicket,
   createTicketSchema,
   getTicket,
+  listOpenTicketsForPlatform,
   listTickets,
 } from './services/tickets';
 
@@ -412,6 +414,18 @@ const routes: Route[] = [
     handle: async (ctx) => {
       await deleteFlow(requireAuth(ctx).tenant.id, idParam(ctx, 'id'));
       return json({ ok: true });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: '/support/tickets',
+    auth: 'read',
+    handle: async (ctx) => {
+      const auth = requireAuth(ctx);
+      if (!auth.actor || !isPlatformAdmin(auth.actor.email)) {
+        throw forbidden('Only the platform operator can list open tickets of every account.');
+      }
+      return json({ tickets: await listOpenTicketsForPlatform() });
     },
   },
   {

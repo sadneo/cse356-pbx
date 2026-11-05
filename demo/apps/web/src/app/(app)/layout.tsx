@@ -4,7 +4,7 @@ import { logoutAction, switchBusinessAction } from '@/app/(auth)/actions';
 import { SidebarNav } from '@/components/sidebar-nav';
 import { TenantSwitcher } from '@/components/tenant-switcher';
 import { buttonClass } from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
+import { isPlatformAdmin, requireTenantAuth } from '@/lib/auth/guard';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +37,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               { href: '/dashboard/calls', label: 'Call log' },
               { href: '/dashboard/invoices', label: 'Invoices' },
               { href: '/dashboard/voicemail', label: 'Voicemail', badge: unread?.total ?? 0 },
+              { href: '/dashboard/tickets', label: 'Tickets' },
+              ...(isPlatformAdmin(auth.user.email)
+                ? [{ href: '/dashboard/support', label: 'Open tickets' }]
+                : []),
               { href: '/dashboard/blocklist', label: 'Blocklist' },
               { href: '/dashboard/phone', label: 'Test phone' },
               { href: '/dashboard/settings', label: 'Settings' },

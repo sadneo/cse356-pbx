@@ -59,6 +59,7 @@ export const tickets = pgTable(
   },
   (table) => [
     index('tickets_tenant_created_idx').on(table.tenantId, table.createdAt),
+    index('tickets_tenant_status_idx').on(table.tenantId, table.status, table.createdAt),
     index('tickets_status_idx').on(table.status, table.createdAt),
   ],
 );

@@ -1105,6 +1105,37 @@ export function buildOpenApiDocument(): Record<string, unknown> {
           },
         }),
       },
+      '/api/v1/support/tickets': {
+        get: op(
+          'List every open ticket',
+          'Open support tickets of all accounts, newest first. Only a platform operator listed in PLATFORM_ADMIN_EMAILS may call this, using a dashboard session so the website can show incoming tickets as customers open them.',
+          {
+            tags: ['Support'],
+            ...bearer(),
+            responses: {
+              '200': jsonContent(
+                obj('Open tickets of every account.', {
+                  tickets: arr(
+                    'Open tickets across accounts.',
+                    obj('One open ticket with the account that opened it.', {
+                      id: str('Ticket id.'),
+                      subject: str('Short subject line of the ticket.'),
+                      description: str("What went wrong, in the customer's words."),
+                      status: str('Always open on this list.'),
+                      createdAt: str('When the ticket was opened, ISO-8601.'),
+                      updatedAt: str('When the ticket was last changed, ISO-8601.'),
+                      closedAt: str('Always null for open tickets.', { nullable: true }),
+                      accountId: str('Account that opened the ticket.'),
+                      accountName: str('Business name of that account.'),
+                    }),
+                  ),
+                }),
+                'Open tickets of every account.',
+              ),
+            },
+          },
+        ),
+      },
       '/api/v1/tickets': {
         get: op(
           'List tickets',

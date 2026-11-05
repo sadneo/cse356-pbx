@@ -14,3 +14,10 @@ export async function runManagerAction(
   }
   return handler(auth);
 }
+
+/** Any logged-in member of the business (open/close support tickets). */
+export async function runSignedInAction(
+  handler: (auth: TenantAuthContext) => Promise<ActionState>,
+): Promise<ActionState> {
+  return handler(await requireTenantAuth());
+}

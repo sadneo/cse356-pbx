@@ -51,6 +51,11 @@ export const callLogs = pgTable(
     index('call_logs_tenant_started_idx').on(table.tenantId, table.startedAt),
     index('call_logs_tenant_direction_idx').on(table.tenantId, table.direction, table.startedAt),
     index('call_logs_tenant_outcome_idx').on(table.tenantId, table.outcome, table.startedAt),
+    index('call_logs_tenant_extension_idx').on(
+      table.tenantId,
+      table.extensionNumber,
+      table.startedAt,
+    ),
     index('call_logs_caller_idx').on(table.callerNumber),
     index('call_logs_callee_idx').on(table.calleeNumber),
   ],
