@@ -46,6 +46,9 @@
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
               just
+              nodejs_24
+              pnpm
+              skopeo
               rustToolchain
             ];
 
