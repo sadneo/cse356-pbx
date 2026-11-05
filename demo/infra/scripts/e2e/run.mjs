@@ -13,7 +13,8 @@
  *
  * Cases: digest authentication, IVR menu with DTMF (SIP INFO and RFC 2833), transfer to an
  * extension, ring group with an offline member, hold with music, voicemail recording and upload,
- * call detail records, and media flowing through RTPEngine in both directions.
+ * call detail records, media flowing through RTPEngine in both directions, unauthenticated DID
+ * inbound from the provider stub, and outbound PSTN with vendor digest.
  *
  * Usage
  * -----
@@ -69,6 +70,8 @@ const OWNER = { user: '103', password: 'demo-ext-103' };
 /** Fixed addresses of the SIPp containers (inside the 172.28.0.0/24 network of the stack). */
 const KITCHEN_IP = '172.28.0.31';
 const CALLER_IP = '172.28.0.30';
+const DID_STUB_IP = '172.28.0.40';
+const PSTN_US_IP = '172.28.0.41';
 const SIP_PORT = 5061;
 
 // ---------------------------------------------------------------------------------------------
@@ -570,6 +573,61 @@ const cases = [
       expect(Number(sizeBytes) > 2000, `voicemail file is too small (${sizeBytes} bytes)`);
       expect(Number(durationSec) >= 1, `voicemail is too short (${durationSec} s)`);
       expect(key?.startsWith('tenants/'), `unexpected storage key "${key}"`);
+    },
+  },
+  {
+    name: 'did-inbound',
+    title: 'Unauthenticated DID inbound from the provider source reaches the IVR',
+    async run() {
+      const result = await runSippToEnd({
+        name: 'did-inbound',
+        template: 'uac-did-inbound.xml',
+        tokens: { USER: '+15559990000', DOMAIN, TALK_MS: 3000 },
+        ip: DID_STUB_IP,
+        port: 5060,
+        service: fixture.number,
+        timeoutSec: 40,
+      });
+      expect(result.code === 0, `DID inbound failed:\n${tail(result.output)}`);
+      expect(
+        !/SIP\/2.0 407/.test(result.trace),
+        'DID inbound was challenged; the source IP is not on the skip-auth list',
+      );
+    },
+  },
+  {
+    name: 'pstn-outbound',
+    title: 'Outbound US call authenticates to the PSTN vendor with digest',
+    async run() {
+      const stub = runSipp({
+        name: 'pstn-us-stub',
+        template: 'uas-pstn-digest.xml',
+        tokens: { REALM: 'pstn-us' },
+        ip: PSTN_US_IP,
+        port: 5060,
+        user: 'pbx-us',
+        password: 'demo-pstn-us',
+        callCount: 1000,
+        timeoutSec: 45,
+      });
+      await sleep(1000);
+      const result = await placeCall({
+        name: 'pstn-outbound',
+        number: '2015550199',
+        digit: '1',
+        dtmf: 'info',
+        preMs: 500,
+        talkMs: 2500,
+        kitchen: false,
+      });
+      await Promise.race([stub.done, sleep(3000)]);
+      stub.stop();
+      const stubResult = await stub.done;
+      expect(result.caller.code === 0, `outbound caller failed:\n${tail(result.caller.output)}`);
+      expect(
+        /WWW-Authenticate/i.test(stubResult.trace) && /Authorization/i.test(stubResult.trace),
+        `PSTN stub did not complete digest:\n${tail(stubResult.trace)}`,
+      );
     },
   },
 ];
