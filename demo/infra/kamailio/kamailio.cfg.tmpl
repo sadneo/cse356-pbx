@@ -497,14 +497,9 @@ route[FROM_EXTERNAL] {
 	# Never trust X- headers sent by clients.
 	remove_hf_re("^X-");
 
-	# Extension of the same tenant that is registered: connect the endpoints directly.
-	if (lookup("location")) {
-		record_route();
-		route(RELAY);
-		exit;
-	}
-
-	# Everything else (business numbers, voicemail, unknown numbers) is handled by FreeSWITCH.
+	# Every initial INVITE goes through FreeSWITCH so forwarding, simultaneous ring, *98,
+	# the blocklist and call recording can run. Registered phones are reached on the B-leg
+	# (FROM_FS / lookup).
 	route(TO_FS);
 	exit;
 }

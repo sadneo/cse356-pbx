@@ -36,6 +36,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
               { href: '/dashboard/audio', label: 'Audio' },
               { href: '/dashboard/calls', label: 'Call log' },
               { href: '/dashboard/voicemail', label: 'Voicemail', badge: unread?.total ?? 0 },
+              { href: '/dashboard/blocklist', label: 'Blocklist' },
               { href: '/dashboard/phone', label: 'Test phone' },
               { href: '/dashboard/settings', label: 'Settings' },
             ]}

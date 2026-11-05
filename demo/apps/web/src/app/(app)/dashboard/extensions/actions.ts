@@ -11,6 +11,7 @@ import {
   deleteExtension,
   resetExtensionPassword,
   updateExtension,
+  updateExtensionSchema,
 } from '@/lib/v1/services/extensions';
 
 function fromService(error: unknown): ActionState {
@@ -77,6 +78,35 @@ export async function setExtensionEnabledAction(
       await updateExtension(tenant.id, id.data, { enabled });
       revalidatePath('/dashboard/extensions');
       return succeed(enabled ? 'Extension enabled.' : 'Extension disabled.');
+    } catch (error) {
+      return fromService(error);
+    }
+  });
+}
+
+export async function updateCallHandlingAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  return runManagerAction(async ({ tenant }) => {
+    const id = uuidSchema.safeParse(formString(formData, 'id'));
+    if (!id.success) return fail('Unknown extension.');
+    const ringNumbers = formString(formData, 'ringNumbers')
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const parsed = updateExtensionSchema.safeParse({
+      voicemailEnabled: formString(formData, 'voicemailEnabled') === 'true',
+      forwardMode: formString(formData, 'forwardMode'),
+      forwardTargetKind: formString(formData, 'forwardTargetKind') || null,
+      forwardTarget: formString(formData, 'forwardTarget') || null,
+      ringNumbers,
+    });
+    if (!parsed.success) return invalid(parsed.error);
+    try {
+      await updateExtension(tenant.id, id.data, parsed.data);
+      revalidatePath('/dashboard/extensions');
+      return succeed('Call handling saved.');
     } catch (error) {
       return fromService(error);
     }

@@ -94,6 +94,10 @@ const extensionSchema = obj(
       enum: ['extension', 'external', null],
     }),
     forwardTarget: str('Extension number or E.164 when forwarding is on.', { nullable: true }),
+    ringNumbers: arr(
+      'Extra E.164 numbers that ring at the same time as this extension.',
+      str('Simultaneous-ring destination in E.164.'),
+    ),
     enabled: bool('Disabled extensions do not REGISTER and are not rung.'),
     createdAt: str('When the extension was created, as an ISO-8601 timestamp.'),
   },
@@ -389,13 +393,19 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         ),
         patch: op(
           'Update the current account',
-          'Change the business name. Time zone is fixed at signup and cannot be changed here.',
+          'Change the business name or toggle the international-calling and call-recording add-ons. Time zone is fixed at signup and cannot be changed here.',
           {
             tags: ['Accounts'],
             ...bearer(),
             requestBody: jsonContent(
               obj('Fields to change.', {
                 name: str('Business name shown on invoices and the website.'),
+                internationalCalling: bool(
+                  'Turn the international-calling add-on on or off. Outbound international dials are rejected with 403 while this is false.',
+                ),
+                callRecording: bool(
+                  'Turn the call-recording add-on on or off. When true, answered calls are recorded.',
+                ),
               }),
               'Patch fields. Omit those that stay the same.',
             ),
@@ -751,7 +761,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/extensions/{id}': {
         patch: op(
           'Update an extension',
-          'Change name, enabled flag, voicemail, or forwarding (always, busy, no answer) to an extension or external number.',
+          'Change name, enabled flag, voicemail, forwarding (always, busy, no answer) to an extension or external number, or the simultaneous-ring list.',
           {
             tags: ['Extensions'],
             ...bearer(),

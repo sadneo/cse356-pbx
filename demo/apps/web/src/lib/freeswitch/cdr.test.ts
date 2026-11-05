@@ -78,6 +78,24 @@ describe('parseCdr', () => {
   it('treats a missing answer time as an unanswered call', () => {
     const cdr = parseCdr({ ...sample, variables: { ...sample.variables, answer_epoch: '0' } });
     expect(cdr?.answeredAt).toBeNull();
+    expect(cdr?.outcome).toBe('failed');
+  });
+
+  it('records a blocked call from the dialplan tag even when the SIP cause is CALL_REJECTED', () => {
+    const cdr = parseCdr({
+      ...sample,
+      variables: {
+        ...sample.variables,
+        answer_epoch: '0',
+        hangup_cause: 'CALL_REJECTED',
+        pbx_outcome: 'blocked',
+      },
+    });
+    expect(cdr?.outcome).toBe('blocked');
+  });
+
+  it('classifies an answered call', () => {
+    expect(parseCdr(sample)?.outcome).toBe('answered');
   });
 
   it('ignores ids that are not UUIDs so they can never hit a foreign key', () => {

@@ -3,7 +3,7 @@ import { notFoundDocument } from '@pbx/ivr';
 import { getServerEnv } from '@/lib/env';
 import { buildDialplanResponse } from '@/lib/freeswitch/dialplan';
 import { createDialplanRepository } from '@/lib/freeswitch/repository';
-import { buildAudioUrl } from '@/lib/internal-auth';
+import { buildAudioUrl, buildVoicemailUrl } from '@/lib/internal-auth';
 import { rejectUnauthorizedInternal, xmlResponse } from '@/lib/internal-route';
 
 export const runtime = 'nodejs';
@@ -25,6 +25,11 @@ export async function POST(request: Request): Promise<Response> {
       kamailioSipUri: env.KAMAILIO_SIP_URI,
       audioUrl: (assetId) =>
         buildAudioUrl(env.FREESWITCH_WEB_BASE_URL, assetId, env.FREESWITCH_XML_CURL_SECRET),
+      voicemailAudioUrl: (id) =>
+        buildVoicemailUrl(env.FREESWITCH_WEB_BASE_URL, id, env.FREESWITCH_XML_CURL_SECRET),
+      recordingsDir: '/var/lib/freeswitch/recordings',
+      voicemailUploadScript: '/usr/local/bin/upload-voicemail.sh',
+      recordingUploadScript: '/usr/local/bin/upload-recording.sh',
       now: () => new Date(),
       log: (message) => console.warn(`[dialplan] ${message}`),
     });

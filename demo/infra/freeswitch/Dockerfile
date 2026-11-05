@@ -91,7 +91,8 @@ RUN ldconfig
 COPY conf /etc/freeswitch.tmpl
 COPY scripts/ /usr/local/bin/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/upload-voicemail.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/upload-voicemail.sh \
+      /usr/local/bin/upload-recording.sh
 
 RUN mkdir -p /etc/freeswitch /var/log/freeswitch /var/run/freeswitch /var/lib/freeswitch/db \
       /var/lib/freeswitch/recordings /var/lib/freeswitch/storage \

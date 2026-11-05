@@ -46,9 +46,11 @@ export const addUserSchema = z.object({
   role: z.enum(['admin', 'member']).default('member'),
 });
 
-/** Time zone is fixed at signup; only the business name can change later. */
+/** Time zone is fixed at signup. Name and add-on flags can change later. */
 export const updateAccountSchema = z.object({
   name: businessNameSchema.optional(),
+  internationalCalling: z.boolean().optional(),
+  callRecording: z.boolean().optional(),
 });
 
 /** Hash compared when the email is unknown, so login timing does not leak existence. */
@@ -92,12 +94,24 @@ export async function getAccount(tenantId: string) {
 }
 
 export async function updateAccount(tenantId: string, input: z.infer<typeof updateAccountSchema>) {
-  if (input.name !== undefined) {
-    await getDatabase()
-      .update(tenants)
-      .set({ name: input.name, updatedAt: new Date() })
-      .where(eq(tenants.id, tenantId));
+  if (
+    input.name === undefined &&
+    input.internationalCalling === undefined &&
+    input.callRecording === undefined
+  ) {
+    return getAccount(tenantId);
   }
+  await getDatabase()
+    .update(tenants)
+    .set({
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.internationalCalling !== undefined
+        ? { internationalEnabled: input.internationalCalling }
+        : {}),
+      ...(input.callRecording !== undefined ? { recordingEnabled: input.callRecording } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(tenants.id, tenantId));
   return getAccount(tenantId);
 }
 

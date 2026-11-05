@@ -16,7 +16,7 @@ import {
   renderRejectDocument,
   resolveMenuDigit,
 } from './render';
-import { escapeRegex, escapeXml, notFoundDocument } from './xml';
+import { dialplanDocument, escapeRegex, escapeXml, notFoundDocument } from './xml';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const FLOW_ID = '22222222-2222-4222-8222-222222222222';
@@ -92,6 +92,18 @@ describe('xml helpers', () => {
   it('produces a not-found document FreeSWITCH understands', () => {
     expect(notFoundDocument()).toContain('<result status="not found"/>');
   });
+
+  it('emits a self-closing destination condition when an extra condition follows', () => {
+    const xml = dialplanDocument({
+      context: 'public',
+      extensionName: 'fail-busy',
+      destination: 'fail~101',
+      extraCondition: { field: 'originate_disposition', expression: '^(USER_BUSY)$' },
+      actions: [{ application: 'respond', data: '480' }],
+    });
+    expect(xml).toContain('<condition field="destination_number" expression="^fail~101$"/>');
+    expect(xml).toContain('field="originate_disposition" expression="^(USER_BUSY)$"');
+  });
 });
 
 describe('audioToUri', () => {
@@ -133,6 +145,21 @@ describe('renderNodeDocument', () => {
       ],
     };
     expect(node(ctx, 'main-menu')).toContain('^[1\\*#]$');
+  });
+
+  it('rings extra numbers and the REGISTER username with a transfer', () => {
+    const xml = node(
+      makeContext({
+        sipUsernames: { '101': 'demo-pizza-101' },
+        simRingNumbers: { '101': ['+15559870001'] },
+        callerId: '+15551230001',
+        vendorFor: () => 'us',
+      }),
+      'kitchen',
+    );
+    expect(xml).toContain('sofia/internal/demo-pizza-101@pizza.sip.pbx.local');
+    expect(xml).toContain('[sip_h_X-Pbx-Vendor=us,origination_caller_id_number=+15551230001]');
+    expect(xml).toContain('sofia/internal/+15559870001@pizza.sip.pbx.local');
   });
 
   it('bridges transfers through Kamailio and falls back on no answer', () => {
@@ -204,6 +231,21 @@ describe('renderNodeDocument', () => {
 });
 
 describe('renderEntryDocument', () => {
+  it('prepends recording actions before tenant tags', () => {
+    const xml = renderEntryDocument(
+      makeContext({
+        prefixActions: [
+          { application: 'set', data: 'execute_on_answer=record_session:${record_file}' },
+        ],
+      }),
+      { context: 'public', destination: '15551230001' },
+    );
+    const recording = xml?.indexOf('execute_on_answer') ?? -1;
+    const tenant = xml?.indexOf(`tenant_id=${TENANT_ID}`) ?? -1;
+    expect(recording).toBeGreaterThan(-1);
+    expect(tenant).toBeGreaterThan(recording);
+  });
+
   it('tags the channel with tenant and flow ids before running the entry node', () => {
     const xml = renderEntryDocument(makeContext(), {
       context: 'public',
