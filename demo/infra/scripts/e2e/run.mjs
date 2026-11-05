@@ -167,6 +167,17 @@ async function checkPreconditions() {
 
   const network = runCommand('docker', ['network', 'inspect', DOCKER_NETWORK]);
   if (network.status !== 0) throw new Error(`Docker network ${DOCKER_NETWORK} does not exist.`);
+
+  // Kamailio loads dispatcher at start. `pnpm db:seed` often runs afterwards, so reload now.
+  const kamailio = process.env.E2E_KAMAILIO_CONTAINER ?? 'pbx-demo-kamailio-1';
+  for (const cmd of ['dispatcher.reload', 'permissions.addressReload']) {
+    const reload = runCommand('docker', ['exec', kamailio, 'kamcmd', cmd]);
+    if (reload.status !== 0) {
+      throw new Error(
+        `Could not run kamcmd ${cmd} (${reload.stderr || reload.stdout}). Is kamailio healthy?`,
+      );
+    }
+  }
 }
 
 /** Adds the always-open IVR flow and its business number; returns the fixture description. */
@@ -715,14 +726,16 @@ const cases = [
     },
   },
   {
-    name: 'press-4-forward',
-    title: 'Press 4 -> always-forward from 104 reaches the kitchen phone',
+    name: 'always-forward',
+    title: 'Dialling 104 always-forwards to the kitchen phone',
     async run() {
+      // IVR transfer nodes bridge a SIP user directly; forwarding runs when the dialled
+      // destination is the extension itself (the same path as a colleague dialling 104).
       const result = await placeCall({
-        name: 'press-4-forward',
-        number: fixture.number,
-        digit: '4',
-        dtmf: 'info',
+        name: 'always-forward',
+        number: fixture.forwardExtension,
+        preMs: 500,
+        talkMs: 3000,
         kitchen: true,
       });
       expectBridgedCall(result);
