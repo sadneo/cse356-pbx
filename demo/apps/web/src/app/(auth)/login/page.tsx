@@ -14,7 +14,12 @@ export default async function LoginPage() {
   return (
     <>
       <h1 className="mb-4 text-lg font-semibold text-slate-900">Log in</h1>
-      <ActionForm action={loginAction} submitLabel="Log in" pendingLabel="Logging in…">
+      <ActionForm
+        action={loginAction}
+        submitLabel="Log in"
+        pendingLabel="Logging in…"
+        submitTestId="login-submit"
+      >
         <Field label="Email">
           <input
             name="email"
@@ -22,6 +27,7 @@ export default async function LoginPage() {
             autoComplete="username"
             required
             className={inputClass}
+            data-testid="login-email"
           />
         </Field>
         <Field label="Password">
@@ -31,6 +37,7 @@ export default async function LoginPage() {
             autoComplete="current-password"
             required
             className={inputClass}
+            data-testid="login-password"
           />
         </Field>
       </ActionForm>
