@@ -50,6 +50,7 @@
               pnpm
               skopeo
               rustToolchain
+              docker-compose
             ];
 
             RUSTFLAGS = "";
