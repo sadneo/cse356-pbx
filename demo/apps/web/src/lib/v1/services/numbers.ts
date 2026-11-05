@@ -1,4 +1,5 @@
 import { and, eq, getDatabase, gt, isNull, ivrFlows, or, phoneNumbers } from '@pbx/db';
+import { chargeNumberPurchase } from '@/lib/billing/engine';
 import { DidwwRequestError } from '@/lib/didww/client';
 import { getDidwwClient } from '@/lib/didww/config';
 import { buyDidwwNumber, searchDidww, terminateDidwwNumber } from '@/lib/didww/provider';
@@ -200,7 +201,14 @@ async function insertOwnedNumber(
       })
       .returning();
     if (!row) throw new Error('Number insert returned no row');
-    return presentNumber(row);
+    const paidThrough = await chargeNumberPurchase(tenantId, input.kind, input.e164);
+    if (!paidThrough) return presentNumber(row);
+    const [updated] = await getDatabase()
+      .update(phoneNumbers)
+      .set({ paidThrough })
+      .where(eq(phoneNumbers.id, row.id))
+      .returning();
+    return presentNumber(updated ?? row);
   } catch (error) {
     if (isUniqueViolation(error)) {
       throw conflict('This number is already registered on the platform.', {

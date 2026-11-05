@@ -14,6 +14,7 @@ import {
   phoneNumbers,
   plans,
   priceCatalog,
+  pstnRates,
   tenants,
   users,
 } from './schema';
@@ -38,6 +39,14 @@ const DEFAULT_PRICES = {
   usOveragePerMinuteCents: 5,
   incomingTollFreePerMinuteCents: 5,
 } as const;
+
+/** Longest-prefix vendor rates used until a live feed is wired. Amounts are USD per minute. */
+const DEFAULT_RATES: { vendor: 'us' | 'intl'; prefix: string; ratePerMinute: string }[] = [
+  { vendor: 'us', prefix: '1', ratePerMinute: '0.008000' },
+  { vendor: 'intl', prefix: '', ratePerMinute: '0.010000' },
+  { vendor: 'intl', prefix: '44', ratePerMinute: '0.010000' },
+  { vendor: 'intl', prefix: '81', ratePerMinute: '0.020000' },
+];
 
 /**
  * Demo data for local development:
@@ -80,6 +89,13 @@ async function main(): Promise<void> {
       .values(DEFAULT_PRICES)
       .onConflictDoUpdate({ target: priceCatalog.id, set: DEFAULT_PRICES });
 
+    for (const rate of DEFAULT_RATES) {
+      await db
+        .insert(pstnRates)
+        .values(rate)
+        .onConflictDoNothing({ target: [pstnRates.vendor, pstnRates.prefix] });
+    }
+
     const [existingPlan] = await db.select().from(plans).where(eq(plans.isDefault, true)).limit(1);
     let planId = existingPlan?.id;
     if (!planId) {
@@ -90,11 +106,11 @@ async function main(): Promise<void> {
 
     await db
       .insert(tenants)
-      .values({ ...DEMO.tenant, planId, status: 'active' })
+      .values({ ...DEMO.tenant, planId, status: 'active', extraExtensionSlots: 1 })
       .onConflictDoNothing({ target: tenants.slug });
     await db
       .update(tenants)
-      .set({ planId, status: 'active', updatedAt: new Date() })
+      .set({ planId, status: 'active', extraExtensionSlots: 1, updatedAt: new Date() })
       .where(eq(tenants.slug, DEMO.tenant.slug));
     const [tenant] = await db.select().from(tenants).where(eq(tenants.slug, DEMO.tenant.slug));
     if (!tenant) throw new Error('Tenant was not created');
