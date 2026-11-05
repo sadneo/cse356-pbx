@@ -1343,7 +1343,8 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                 name: 'extension',
                 in: 'query',
                 required: false,
-                description: 'Extension short code, for example 101.',
+                description:
+                  'Extension short code, for example 101. Matches the CDR extension field or From/To.',
                 schema: str('Extension short code such as 101.'),
               },
               {
