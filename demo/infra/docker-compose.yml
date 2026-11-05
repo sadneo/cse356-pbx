@@ -79,7 +79,7 @@ services:
       RTPENGINE_LOG_LEVEL: ${RTPENGINE_LOG_LEVEL:-6}
     ports:
       - '${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}:${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}/udp'
-      # The ng control protocol has no authentication: loopback only. Used by codec verification.
+      # The ng control protocol has no authentication: loopback only. Used by `pnpm verify:codecs`.
       - '127.0.0.1:${RTPENGINE_NG_PORT:-22222}:2223/udp'
     networks:
       telco:
