@@ -1,0 +1,12 @@
+{
+  "name": "cse356-pbx-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Temporary Docker Compose demo of the hosted PBX (Kamailio, RTPEngine, FreeSWITCH, Next.js).",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {},
+  "devDependencies": {}
+}
