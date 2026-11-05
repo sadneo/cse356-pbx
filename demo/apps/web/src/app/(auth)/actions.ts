@@ -4,13 +4,26 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { eq, getDatabase, hashPassword, memberships, users, verifyPassword } from '@pbx/db';
 import { type ActionState, fail, invalid } from '@/lib/action-state';
+import { getAuth, requireUser } from '@/lib/auth/guard';
 import { createRateLimiter } from '@/lib/auth/rate-limit';
-import { createSession, destroySession } from '@/lib/auth/session';
-import { emailSchema, formString } from '@/lib/validation';
+import { createSession, destroySession, setSessionTenant } from '@/lib/auth/session';
+import { isUniqueViolation } from '@/lib/db-errors';
+import { getServerEnv } from '@/lib/env';
+import { createTenantForUser } from '@/lib/tenants';
+import {
+  businessNameSchema,
+  emailSchema,
+  formString,
+  passwordSchema,
+  personNameSchema,
+  timezoneSchema,
+  uuidSchema,
+} from '@/lib/validation';
 import { z } from 'zod';
 
 // Ten attempts per quarter of an hour per address and per client; see `createRateLimiter`.
 const loginLimiter = createRateLimiter({ max: 10, windowMs: 15 * 60 * 1000 });
+const registerLimiter = createRateLimiter({ max: 10, windowMs: 60 * 60 * 1000 });
 
 /**
  * Hash that unknown email addresses are verified against, so a login attempt takes about the
@@ -64,7 +77,96 @@ export async function loginAction(
   redirect('/dashboard');
 }
 
+const registerSchema = z.object({
+  name: personNameSchema,
+  email: emailSchema,
+  password: passwordSchema,
+  businessName: businessNameSchema,
+  timezone: timezoneSchema,
+});
+
+export async function registerAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  if (!getServerEnv().ALLOW_REGISTRATION) return fail('Sign-up is disabled on this server.');
+
+  const parsed = registerSchema.safeParse({
+    name: formString(formData, 'name'),
+    email: formString(formData, 'email'),
+    password: formString(formData, 'password'),
+    businessName: formString(formData, 'businessName'),
+    timezone: formString(formData, 'timezone'),
+  });
+  if (!parsed.success) return invalid(parsed.error);
+
+  const limit = registerLimiter.hit(`ip:${await clientAddress()}`);
+  if (!limit.allowed) return fail('Too many sign-ups from this address. Try again later.');
+
+  const input = parsed.data;
+  const db = getDatabase();
+  let tenantId: string;
+  try {
+    const [user] = await db
+      .insert(users)
+      .values({
+        email: input.email,
+        name: input.name,
+        passwordHash: await hashPassword(input.password),
+      })
+      .returning({ id: users.id });
+    if (!user) throw new Error('User insert returned no row');
+    const tenant = await createTenantForUser(db, {
+      userId: user.id,
+      name: input.businessName,
+      timezone: input.timezone,
+    });
+    tenantId = tenant.id;
+    await createSession(user.id, tenantId);
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      return fail('An account with this email already exists.', { email: 'Already registered' });
+    }
+    throw error;
+  }
+  redirect('/dashboard');
+}
+
+const businessSchema = z.object({ name: businessNameSchema, timezone: timezoneSchema });
+
+/** Creates a business for a logged-in user (first login, or "add another business" in settings). */
+export async function createBusinessAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const auth = await requireUser();
+  const parsed = businessSchema.safeParse({
+    name: formString(formData, 'name'),
+    timezone: formString(formData, 'timezone'),
+  });
+  if (!parsed.success) return invalid(parsed.error);
+
+  const tenant = await createTenantForUser(getDatabase(), {
+    userId: auth.user.id,
+    name: parsed.data.name,
+    timezone: parsed.data.timezone,
+  });
+  await setSessionTenant(auth.sessionId, tenant.id);
+  redirect('/dashboard');
+}
+
 export async function logoutAction(): Promise<void> {
   await destroySession();
   redirect('/login');
+}
+
+/** Switches the business shown in the dashboard; only businesses the user belongs to are allowed. */
+export async function switchBusinessAction(formData: FormData): Promise<void> {
+  const auth = await getAuth();
+  if (!auth) redirect('/login');
+  const tenantId = uuidSchema.safeParse(formString(formData, 'tenantId'));
+  if (tenantId.success && auth.tenants.some((entry) => entry.tenant.id === tenantId.data)) {
+    await setSessionTenant(auth.sessionId, tenantId.data);
+  }
+  redirect('/dashboard');
 }

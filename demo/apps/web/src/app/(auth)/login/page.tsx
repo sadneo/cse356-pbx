@@ -1,7 +1,9 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ActionForm } from '@/components/action-form';
 import { Field, inputClass } from '@/components/ui';
 import { getAuth } from '@/lib/auth/guard';
+import { getServerEnv } from '@/lib/env';
 import { loginAction } from '../actions';
 
 export const dynamic = 'force-dynamic';
@@ -32,6 +34,14 @@ export default async function LoginPage() {
           />
         </Field>
       </ActionForm>
+      {getServerEnv().ALLOW_REGISTRATION ? (
+        <p className="mt-4 text-center text-sm text-slate-600">
+          New here?{' '}
+          <Link href="/register" className="font-medium text-indigo-700 hover:underline">
+            Create an account
+          </Link>
+        </p>
+      ) : null}
     </>
   );
 }

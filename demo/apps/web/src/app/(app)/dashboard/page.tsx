@@ -1,16 +1,17 @@
 import { logoutAction } from '@/app/(auth)/actions';
-import { requireUser } from '@/lib/auth/guard';
+import { requireTenantAuth } from '@/lib/auth/guard';
 
 export const dynamic = 'force-dynamic';
 
 /** Temporary signed-in landing until the dashboard shell lands. */
 export default async function DashboardPage() {
-  const auth = await requireUser();
+  const auth = await requireTenantAuth();
 
   return (
     <main className="mx-auto max-w-lg px-4 py-16">
-      <h1 className="text-xl font-semibold text-slate-900">Signed in</h1>
+      <h1 className="text-xl font-semibold text-slate-900">{auth.tenant.name}</h1>
       <p className="mt-2 text-sm text-slate-600">{auth.user.email}</p>
+      <p className="mt-1 font-mono text-xs text-slate-500">{auth.tenant.sipDomain}</p>
       <form action={logoutAction} className="mt-6">
         <button
           type="submit"
