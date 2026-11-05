@@ -126,9 +126,13 @@ export default async function FlowsPage() {
               </Field>
               <Field
                 label="Start from"
-                hint="The starter menu follows opening hours: press 1 kitchen, 2 counter, 3 hold, 9 voicemail. It rings your first two extensions."
+                hint="A chime, then voicemail is empty except those two nodes. The restaurant template follows opening hours and rings the first two extensions."
               >
-                <select name="template" defaultValue="blank" className={inputClass}>
+                <select
+                  name="template"
+                  defaultValue="blank"
+                  className={`${inputClass} cursor-pointer`}
+                >
                   <option value="blank">A chime, then voicemail</option>
                   <option value="pizza">Restaurant starter menu</option>
                 </select>

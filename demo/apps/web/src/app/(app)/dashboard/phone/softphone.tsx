@@ -416,19 +416,33 @@ export function Softphone(props: SoftphoneProps) {
           <input
             className={inputClass}
             value={destination}
-            list="softphone-numbers"
             data-testid="softphone-number"
             placeholder="+15551230001 or 101"
             onChange={(event) => setDestination(event.target.value)}
           />
-          <datalist id="softphone-numbers">
-            {props.numbers.map((number) => (
-              <option key={number} value={number} />
-            ))}
-            {props.extensions.map((entry) => (
-              <option key={entry.number} value={entry.number} />
-            ))}
-          </datalist>
+          {props.numbers.length > 0 || props.extensions.length > 0 ? (
+            <select
+              className={`${inputClass} mt-2 cursor-pointer`}
+              defaultValue=""
+              aria-label="Saved numbers"
+              onChange={(event) => {
+                if (event.target.value) setDestination(event.target.value);
+                event.target.value = '';
+              }}
+            >
+              <option value="">Pick a number…</option>
+              {props.numbers.map((number) => (
+                <option key={number} value={number}>
+                  {number}
+                </option>
+              ))}
+              {props.extensions.map((entry) => (
+                <option key={entry.number} value={entry.number}>
+                  {entry.number} {entry.displayName}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </label>
         <div className="flex flex-wrap gap-2">
           <button
