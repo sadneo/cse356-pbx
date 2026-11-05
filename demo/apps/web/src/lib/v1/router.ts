@@ -64,6 +64,8 @@ import {
   createNumberSchema,
   deleteNumber,
   listNumbers,
+  searchAvailableNumbers,
+  searchNumbersSchema,
   updateNumber,
   updateNumberSchema,
 } from './services/numbers';
@@ -300,6 +302,22 @@ const routes: Route[] = [
     pattern: '/numbers',
     auth: 'read',
     handle: async (ctx) => json({ numbers: await listNumbers(requireAuth(ctx).tenant.id) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/numbers/available',
+    auth: 'read',
+    handle: async (ctx) => {
+      const kind = ctx.url.searchParams.get('kind');
+      const parsed = searchNumbersSchema.safeParse({
+        country: ctx.url.searchParams.get('country') ?? undefined,
+        areaCode: ctx.url.searchParams.get('areaCode') || undefined,
+        kind: kind === 'local' || kind === 'toll_free' ? kind : undefined,
+      });
+      if (!parsed.success)
+        throw new ServiceError(400, parsed.error.issues[0]?.message ?? 'Invalid search');
+      return json({ available: await searchAvailableNumbers(parsed.data) });
+    },
   },
   {
     method: 'POST',
