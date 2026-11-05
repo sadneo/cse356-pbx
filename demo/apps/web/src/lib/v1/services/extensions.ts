@@ -2,15 +2,17 @@ import {
   and,
   buildSipCredentialHashes,
   eq,
+  extensionRingNumbers,
   extensions,
   generateSipPassword,
   getDatabase,
+  inArray,
   sipUsernameFor,
 } from '@pbx/db';
 import { collectExtensionNumbers } from '@pbx/ivr';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { flowNamesUsing, loadActiveDefinitions } from '@/lib/flow-usage';
-import { displayNameSchema, extensionNumberSchema } from '@/lib/validation';
+import { displayNameSchema, extensionNumberSchema, phoneNumberSchema } from '@/lib/validation';
 import { z } from 'zod';
 import { badRequest, conflict, notFound } from '../errors';
 import { iso } from '../serialize';
@@ -27,25 +29,45 @@ export const updateExtensionSchema = z.object({
   forwardMode: z.enum(['none', 'always', 'busy', 'no_answer']).optional(),
   forwardTargetKind: z.enum(['extension', 'external']).nullable().optional(),
   forwardTarget: z.string().trim().max(20).nullable().optional(),
+  ringNumbers: z.array(phoneNumberSchema).max(8).optional(),
 });
 
 export function presentExtension(
   row: typeof extensions.$inferSelect,
-  secrets?: { sipPassword?: string },
+  extras: { sipPassword?: string; ringNumbers?: string[] } = {},
 ) {
   return {
     id: row.id,
     number: row.number,
     displayName: row.displayName,
     sipUsername: row.sipUsername,
-    sipPassword: secrets?.sipPassword,
+    sipPassword: extras.sipPassword,
     voicemailEnabled: row.voicemailEnabled,
     forwardMode: row.forwardMode,
     forwardTargetKind: row.forwardTargetKind,
     forwardTarget: row.forwardTarget,
+    ringNumbers: extras.ringNumbers ?? [],
     enabled: row.enabled,
     createdAt: iso(row.createdAt),
   };
+}
+
+async function ringNumbersByExtension(ids: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (ids.length === 0) return map;
+  const rows = await getDatabase()
+    .select({
+      extensionId: extensionRingNumbers.extensionId,
+      e164: extensionRingNumbers.e164,
+    })
+    .from(extensionRingNumbers)
+    .where(inArray(extensionRingNumbers.extensionId, ids));
+  for (const row of rows) {
+    const list = map.get(row.extensionId) ?? [];
+    list.push(row.e164);
+    map.set(row.extensionId, list);
+  }
+  return map;
 }
 
 export async function listExtensions(tenantId: string) {
@@ -53,7 +75,8 @@ export async function listExtensions(tenantId: string) {
     .select()
     .from(extensions)
     .where(eq(extensions.tenantId, tenantId));
-  return rows.map((row) => presentExtension(row));
+  const rings = await ringNumbersByExtension(rows.map((row) => row.id));
+  return rows.map((row) => presentExtension(row, { ringNumbers: rings.get(row.id) ?? [] }));
 }
 
 async function getOwned(tenantId: string, id: string) {
@@ -64,6 +87,64 @@ async function getOwned(tenantId: string, id: string) {
     .limit(1);
   if (!row) throw notFound('Unknown extension');
   return row;
+}
+
+async function resolveForward(
+  tenantId: string,
+  extension: typeof extensions.$inferSelect,
+  input: z.infer<typeof updateExtensionSchema>,
+) {
+  const touching =
+    input.forwardMode !== undefined ||
+    input.forwardTargetKind !== undefined ||
+    input.forwardTarget !== undefined;
+  if (!touching) return {};
+
+  const mode = input.forwardMode ?? extension.forwardMode;
+  if (mode === 'none') {
+    return { forwardMode: 'none' as const, forwardTargetKind: null, forwardTarget: null };
+  }
+
+  const kind =
+    input.forwardTargetKind === undefined ? extension.forwardTargetKind : input.forwardTargetKind;
+  const raw = input.forwardTarget === undefined ? extension.forwardTarget : input.forwardTarget;
+  if (!kind || !raw) {
+    throw badRequest('Forwarding needs a destination.', {
+      forwardTarget: 'Enter an extension or an external number',
+    });
+  }
+  if (kind === 'extension') {
+    const parsed = extensionNumberSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw badRequest('Forwarding target must be an extension number.', {
+        forwardTarget: 'Use 2 to 6 digits',
+      });
+    }
+    if (parsed.data === extension.number) {
+      throw badRequest('An extension cannot forward to itself.', {
+        forwardTarget: 'Choose a different extension',
+      });
+    }
+    const [target] = await getDatabase()
+      .select({ id: extensions.id })
+      .from(extensions)
+      .where(and(eq(extensions.tenantId, tenantId), eq(extensions.number, parsed.data)))
+      .limit(1);
+    if (!target) {
+      throw badRequest(`Extension ${parsed.data} does not exist.`, {
+        forwardTarget: 'Unknown extension',
+      });
+    }
+    return { forwardMode: mode, forwardTargetKind: kind, forwardTarget: parsed.data };
+  }
+
+  const parsed = phoneNumberSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw badRequest('Forwarding target must be an E.164 number.', {
+      forwardTarget: 'Enter 7 to 15 digits, for example +1 555 123 4567',
+    });
+  }
+  return { forwardMode: mode, forwardTargetKind: kind, forwardTarget: parsed.data };
 }
 
 export async function createExtension(
@@ -88,7 +169,7 @@ export async function createExtension(
       })
       .returning();
     if (!row) throw new Error('Extension insert returned no row');
-    return presentExtension(row, { sipPassword: password });
+    return presentExtension(row, { sipPassword: password, ringNumbers: [] });
   } catch (error) {
     if (isUniqueViolation(error)) {
       throw conflict(`Extension ${input.number} already exists.`, { number: 'Already in use' });
@@ -102,23 +183,33 @@ export async function updateExtension(
   id: string,
   input: z.infer<typeof updateExtensionSchema>,
 ) {
-  await getOwned(tenantId, id);
-  const [row] = await getDatabase()
+  const existing = await getOwned(tenantId, id);
+  const forward = await resolveForward(tenantId, existing, input);
+  const db = getDatabase();
+  const [row] = await db
     .update(extensions)
     .set({
       ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
       ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
       ...(input.voicemailEnabled !== undefined ? { voicemailEnabled: input.voicemailEnabled } : {}),
-      ...(input.forwardMode !== undefined ? { forwardMode: input.forwardMode } : {}),
-      ...(input.forwardTargetKind !== undefined
-        ? { forwardTargetKind: input.forwardTargetKind }
-        : {}),
-      ...(input.forwardTarget !== undefined ? { forwardTarget: input.forwardTarget } : {}),
+      ...forward,
     })
     .where(and(eq(extensions.id, id), eq(extensions.tenantId, tenantId)))
     .returning();
   if (!row) throw notFound('Unknown extension');
-  return presentExtension(row);
+
+  if (input.ringNumbers !== undefined) {
+    const unique = [...new Set(input.ringNumbers)];
+    await db.delete(extensionRingNumbers).where(eq(extensionRingNumbers.extensionId, row.id));
+    if (unique.length > 0) {
+      await db
+        .insert(extensionRingNumbers)
+        .values(unique.map((e164) => ({ extensionId: row.id, e164 })));
+    }
+  }
+
+  const rings = await ringNumbersByExtension([row.id]);
+  return presentExtension(row, { ringNumbers: rings.get(row.id) ?? [] });
 }
 
 export async function resetExtensionPassword(
@@ -137,7 +228,11 @@ export async function resetExtensionPassword(
       }),
     )
     .where(eq(extensions.id, extension.id));
-  return presentExtension(extension, { sipPassword: password });
+  const rings = await ringNumbersByExtension([extension.id]);
+  return presentExtension(extension, {
+    sipPassword: password,
+    ringNumbers: rings.get(extension.id) ?? [],
+  });
 }
 
 export async function deleteExtension(tenantId: string, id: string): Promise<void> {
