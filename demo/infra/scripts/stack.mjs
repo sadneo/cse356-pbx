@@ -76,6 +76,7 @@ function ensureWebEnv() {
     'STRIPE_API_BASE=',
     'STRIPE_SECRET_KEY=',
     'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=',
+    'NEXT_PUBLIC_STRIPE_JS_URL=',
     'PLATFORM_ADMIN_EMAILS=',
     '',
   ];

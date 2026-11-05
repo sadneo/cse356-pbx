@@ -50,6 +50,14 @@ import {
   saveFlow,
   saveFlowSchema,
 } from './services/flows';
+import {
+  attachCardSchema,
+  createSetupIntent,
+  deletePaymentMethod,
+  listPaymentMethods,
+  payInvoice,
+  savePaymentMethod,
+} from './services/billing';
 import { createApiKey, listApiKeys, revokeApiKey } from './services/keys';
 import {
   createNumber,
@@ -159,6 +167,43 @@ const routes: Route[] = [
     pattern: '/invoices',
     auth: 'read',
     handle: async (ctx) => json({ invoices: await listInvoices(requireAuth(ctx).tenant.id) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/invoices/:id/pay',
+    auth: 'manage',
+    handle: async (ctx) => json(await payInvoice(requireAuth(ctx).tenant.id, idParam(ctx, 'id'))),
+  },
+  {
+    method: 'GET',
+    pattern: '/account/payment-methods',
+    auth: 'read',
+    handle: async (ctx) =>
+      json({ paymentMethods: await listPaymentMethods(requireAuth(ctx).tenant.id) }),
+  },
+  {
+    method: 'POST',
+    pattern: '/account/payment-methods',
+    auth: 'manage',
+    handle: async (ctx) => {
+      const body = await readJson(ctx.request, attachCardSchema);
+      return json(await savePaymentMethod(requireAuth(ctx).tenant.id, body.setupIntentId), 201);
+    },
+  },
+  {
+    method: 'DELETE',
+    pattern: '/account/payment-methods/:id',
+    auth: 'manage',
+    handle: async (ctx) => {
+      await deletePaymentMethod(requireAuth(ctx).tenant.id, idParam(ctx, 'id'));
+      return json({ ok: true });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: '/account/setup-intents',
+    auth: 'manage',
+    handle: async (ctx) => json(await createSetupIntent(requireAuth(ctx).tenant.id), 201),
   },
   {
     method: 'GET',

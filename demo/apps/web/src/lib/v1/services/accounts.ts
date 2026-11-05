@@ -23,6 +23,7 @@ import {
 import { z } from 'zod';
 import { conflict, forbidden, notFound } from '../errors';
 import { iso } from '../serialize';
+import { createSetupIntent, ensureStripeCustomer } from './billing';
 import { createApiKey } from './keys';
 
 export const signupSchema = z.object({
@@ -121,6 +122,10 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
       timezone: input.timezone,
     });
     const key = await createApiKey(tenant.id, 'default');
+    const customerId = await ensureStripeCustomer(tenant.id, user.email, input.businessName);
+    const setupIntentClientSecret = customerId
+      ? (await createSetupIntent(tenant.id)).setupIntentClientSecret
+      : null;
     return {
       account: await getAccount(tenant.id),
       user: { id: user.id, email: user.email, name: user.name, role: 'owner' as const },
@@ -130,7 +135,7 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
        * Stripe.js uses this SetupIntent client_secret to collect the card in the browser so the
        * number never reaches this server. Null until the payment gateway is configured.
        */
-      setupIntentClientSecret: null as string | null,
+      setupIntentClientSecret,
     };
   } catch (error) {
     if (isUniqueViolation(error)) {
