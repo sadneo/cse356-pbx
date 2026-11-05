@@ -1,6 +1,6 @@
 <include>
   <!--
-    Static fallback only. Tenant IVR is served by the web app through mod_xml_curl
-    once that module is enabled. Until then this context is empty on purpose.
+    Static fallback when the config service is down or returns "not found".
+    Tenant IVR is served by the web app through mod_xml_curl.
   -->
 </include>
