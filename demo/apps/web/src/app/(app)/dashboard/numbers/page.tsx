@@ -1,4 +1,4 @@
-import { asc, eq, getDatabase, ivrFlows, phoneNumbers } from '@pbx/db';
+import { asc, eq, getDatabase, ivrFlows } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
 import {
   Card,
@@ -12,7 +12,9 @@ import {
   inputClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { listNumbers } from '@/lib/v1/services/numbers';
 import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
+import { SearchBuy } from './search-buy';
 
 export default async function NumbersPage() {
   const { tenant, role } = await requireTenantAuth();
@@ -20,11 +22,7 @@ export default async function NumbersPage() {
   const db = getDatabase();
 
   const [numbers, flows] = await Promise.all([
-    db
-      .select()
-      .from(phoneNumbers)
-      .where(eq(phoneNumbers.tenantId, tenant.id))
-      .orderBy(asc(phoneNumbers.e164)),
+    listNumbers(tenant.id),
     db.select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenant.id)).orderBy(asc(ivrFlows.name)),
   ]);
 
@@ -58,7 +56,12 @@ export default async function NumbersPage() {
               <tbody className="divide-y divide-slate-100">
                 {numbers.map((number) => (
                   <tr key={number.id}>
-                    <Td className="whitespace-nowrap font-mono">{number.e164}</Td>
+                    <Td className="whitespace-nowrap font-mono">
+                      {number.e164}
+                      {number.releasedAt ? (
+                        <span className="ml-2 text-xs font-sans text-slate-500">Released</span>
+                      ) : null}
+                    </Td>
                     <Td>
                       {manage ? (
                         <ActionForm
@@ -78,7 +81,7 @@ export default async function NumbersPage() {
                           />
                           <select
                             name="flowId"
-                            defaultValue={number.ivrFlowId ?? ''}
+                            defaultValue={number.flowId ?? ''}
                             aria-label="Call flow"
                             className={`${inputBase} w-56`}
                           >
@@ -89,7 +92,7 @@ export default async function NumbersPage() {
                       ) : (
                         <span>
                           {number.label}{' '}
-                          {flows.find((flow) => flow.id === number.ivrFlowId)?.name ?? ''}
+                          {flows.find((flow) => flow.id === number.flowId)?.name ?? ''}
                         </span>
                       )}
                     </Td>
@@ -115,8 +118,23 @@ export default async function NumbersPage() {
 
         {manage ? (
           <Card
-            title="Add a number"
-            description="Use the number exactly as your carrier delivers it, with country code."
+            title="Search and buy"
+            description="Country, area code, and kind search the DID provider. Local 555 stock is used when the provider key is unset."
+          >
+            <SearchBuy
+              flows={flows.map((flow) => ({
+                id: flow.id,
+                name: flow.name,
+                publishedVersion: flow.publishedVersion,
+              }))}
+            />
+          </Card>
+        ) : null}
+
+        {manage ? (
+          <Card
+            title="Add a development number"
+            description="Registers an E.164 on this account without buying from the provider. Use this for SIPp and local tests."
           >
             <ActionForm
               action={createNumberAction}

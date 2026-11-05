@@ -72,6 +72,31 @@ export async function updateNumberAction(
   });
 }
 
+export async function buyNumberAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  return runManagerAction(async ({ tenant }) => {
+    const flowId = optionalFlowId.safeParse(formString(formData, 'flowId'));
+    if (!flowId.success) return invalid(flowId.error);
+    const parsed = createNumberSchema.safeParse({
+      availableDidId: formString(formData, 'availableDidId'),
+      skuId: formString(formData, 'skuId') || undefined,
+      label: formString(formData, 'label'),
+      flowId: flowId.data,
+      kind: formString(formData, 'kind') || 'local',
+    });
+    if (!parsed.success) return invalid(parsed.error);
+    try {
+      const created = await createNumber(tenant.id, parsed.data);
+      revalidatePath('/dashboard/numbers');
+      return succeed(`Number ${created.e164} added.`);
+    } catch (error) {
+      return fromService(error);
+    }
+  });
+}
+
 export async function deleteNumberAction(
   _previous: ActionState,
   formData: FormData,
