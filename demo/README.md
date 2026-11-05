@@ -32,6 +32,8 @@ Demo login (development only, created by the seed):
 | Extension login | `demo-ext-101`, `demo-ext-102`, `demo-ext-103` (SIP domain `demo-pizza.sip.pbx.local`) |
 | Business number | `+15551230001`                                                                         |
 
+Page-by-page dashboard usage, with screenshots: [docs/using-the-dashboard.md](docs/using-the-dashboard.md).
+
 ## Try a call without a phone
 
 1. Open **Test phone** in the dashboard.
