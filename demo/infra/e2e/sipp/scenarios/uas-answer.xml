@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!--
+  An extension phone that answers one call (the kitchen phone).
+
+  Run it after register.xml has registered the same user, IP address and port (-i, -p).
+  The call is bridged by FreeSWITCH, so the INVITE comes from Kamailio's internal address.
+
+  Template tokens, replaced by infra/scripts/e2e/run.mjs before SIPp starts:
+    USER      extension number of this phone (used in Contact)
+    RING_MS   time to ring before answering
+-->
+<scenario name="Extension answers and waits for BYE">
+
+  <recv request="INVITE" crlf="true" rrs="true">
+  </recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      [last_Record-Route:]
+      Contact: <sip:{{USER}}@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <pause milliseconds="{{RING_MS}}"/>
+
+  <send retrans="500">
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTag01[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      [last_Record-Route:]
+      Contact: <sip:{{USER}}@[local_ip]:[local_port];transport=[transport]>
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=user1 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [media_port] RTP/AVP 8 0 101
+      a=rtpmap:8 PCMA/8000
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-15
+      a=ptime:20
+      a=sendrecv
+    ]]>
+  </send>
+
+  <recv request="ACK" rrs="true"/>
+
+  <!-- Talk: stream a few seconds of G.711 A-law towards the caller. -->
+  <nop>
+    <action>
+      <exec play_pcap_audio="/usr/share/sip-tester/g711a.pcap"/>
+    </action>
+  </nop>
+
+  <!-- The caller hangs up (or FreeSWITCH does when the IVR flow ends). -->
+  <recv request="BYE"/>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <!-- Keep the socket around briefly so retransmitted BYEs are answered. -->
+  <timewait milliseconds="2000"/>
+
+</scenario>

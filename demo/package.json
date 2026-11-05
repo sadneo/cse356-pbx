@@ -22,7 +22,9 @@
     "stack:up": "node infra/scripts/stack.mjs up",
     "stack:down": "node infra/scripts/stack.mjs down",
     "stack:logs": "node infra/scripts/stack.mjs logs",
-    "stack:ps": "node infra/scripts/stack.mjs ps"
+    "stack:ps": "node infra/scripts/stack.mjs ps",
+    "e2e:sip": "node infra/scripts/e2e/run.mjs",
+    "verify:codecs": "node infra/scripts/verify-codecs.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
