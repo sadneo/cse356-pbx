@@ -61,7 +61,7 @@ Verify after deploying:
 ssh "$VM" 'systemctl is-active pbx freeswitch k3s'
 ssh "$VM" 'k3s kubectl get pods,svc,ingress'
 export BASE_URL=http://YOUR_FLOATING_IP
-npm --prefix frontend test
+pnpm --dir frontend test
 ```
 
 The frontend is currently a placeholder and does not control FreeSWITCH. The
@@ -71,12 +71,15 @@ Kubernetes API remains closed externally. Both frontend replicas share one VM.
 
 ```sh
 nix develop path:.
-npm --prefix frontend ci
-npm --prefix frontend run dev
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend dev
 ```
 
 Open `http://localhost:3000`. With the server running, run
-`npm --prefix frontend test` in another terminal.
+`pnpm --dir frontend test` in another terminal inside the development shell.
+
+The development shell provides Node.js 24 and pnpm 12.9.0, matching the
+`packageManager` version pinned in `frontend/package.json`.
 
 ```sh
 nix build path:.#frontend-image -o result-frontend
@@ -86,6 +89,7 @@ nix flake check path:. --accept-flake-config --print-build-logs
 
 Flake checks cover formatting, the built frontend's HTTP responses, FreeSWITCH
 module loading, and SIP registration against the Rust backend. Telephony tests
-do not start k3s. When changing npm dependencies, update both
-`frontend/package-lock.json` and `npmDepsHash` in `frontend/image.nix` using
-`prefetch-npm-deps` from the pinned nixpkgs.
+do not start k3s. When changing dependencies, use `pnpm --dir frontend add` or
+`pnpm --dir frontend remove` and commit the updated `frontend/pnpm-lock.yaml`.
+Set `pnpmDeps.hash` in `frontend/image.nix` to `""`, build the frontend image,
+and replace it with the hash reported by Nix's hash-mismatch error.

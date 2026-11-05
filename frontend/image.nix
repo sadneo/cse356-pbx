@@ -1,27 +1,44 @@
 {
   lib,
-  buildNpmPackage,
+  stdenvNoCC,
+  fetchPnpmDeps,
+  pnpmConfigHook,
+  pnpm,
   dockerTools,
   nodejs_24,
   runCommand,
   curl,
 }:
 let
-  frontend = buildNpmPackage {
+  frontend = stdenvNoCC.mkDerivation (finalAttrs: {
     pname = "cse356-frontend";
     version = "0.1.0";
-    nodejs = nodejs_24;
     src = lib.fileset.toSource {
       root = ./.;
       fileset = lib.fileset.unions [
         ./package.json
-        ./package-lock.json
+        ./pnpm-lock.yaml
         ./next.config.mjs
         ./app
       ];
     };
-    npmDepsHash = "sha256-TVa/JqWQShUPatYNcQ8ZqVjmI+5pNUdj4sLHWDoglqA=";
+    nativeBuildInputs = [
+      nodejs_24
+      pnpm
+      pnpmConfigHook
+    ];
+    pnpmDeps = fetchPnpmDeps {
+      inherit (finalAttrs) pname version src;
+      inherit pnpm;
+      fetcherVersion = 5;
+      hash = "sha256-mS69miYdYGg8RATB2/3juWu65l2aSnbj9noVnXK0+ls=";
+    };
     NEXT_TELEMETRY_DISABLED = "1";
+    buildPhase = ''
+      runHook preBuild
+      pnpm build
+      runHook postBuild
+    '';
     installPhase = ''
       runHook preInstall
       mkdir -p $out
@@ -29,7 +46,7 @@ let
       cp -r .next/static $out/.next/static
       runHook postInstall
     '';
-  };
+  });
 in
 dockerTools.buildLayeredImage {
   name = "docker.io/library/cse356-frontend";
