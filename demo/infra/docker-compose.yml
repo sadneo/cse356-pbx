@@ -25,5 +25,26 @@ volumes:
   kamailio-certs:
   freeswitch-data:
 
-# Services land in later commits (Postgres, object storage, RTPEngine, FreeSWITCH, Kamailio).
-services: {}
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pbx}
+      POSTGRES_USER: ${POSTGRES_USER:-pbx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run the stack helper to generate infra/.env}
+      KAMAILIO_DB_PASSWORD: ${KAMAILIO_DB_PASSWORD:?run the stack helper to generate infra/.env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      # Host 55432 avoids colliding with a local Postgres on 5432.
+      - '127.0.0.1:${POSTGRES_PORT:-55432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      telco:
+        ipv4_address: 172.28.0.10
