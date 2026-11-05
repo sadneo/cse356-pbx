@@ -25,6 +25,7 @@ describe('getServerEnv', () => {
     const env = getServerEnv();
     expect(env.DIDWW_API_KEY).toBeUndefined();
     expect(env.STRIPE_API_BASE).toBeUndefined();
+    expect(env.NEXT_PUBLIC_STRIPE_JS_URL).toBeUndefined();
     expect(env.DIDWW_INBOUND_SOURCE).toBe('130.245.136.142');
     expect(env.PLATFORM_ADMIN_EMAILS).toEqual([]);
   });

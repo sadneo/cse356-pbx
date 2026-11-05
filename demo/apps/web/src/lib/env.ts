@@ -82,6 +82,8 @@ const serverEnvSchema = z.object({
   STRIPE_API_BASE: optionalUrl,
   STRIPE_SECRET_KEY: optionalSecret,
   NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: optionalSecret,
+  /** Stripe.js from the course gateway (not js.stripe.com). Derived from STRIPE_API_BASE when unset. */
+  NEXT_PUBLIC_STRIPE_JS_URL: optionalUrl,
 
   /** Comma-separated dashboard emails that can see every account's open tickets. */
   PLATFORM_ADMIN_EMAILS: z
