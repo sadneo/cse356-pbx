@@ -17,6 +17,7 @@
     "test": "pnpm -r --if-present test",
     "db:generate": "pnpm --filter @pbx/db generate",
     "db:migrate": "pnpm --filter @pbx/db migrate",
+    "db:seed": "pnpm --filter @pbx/db seed",
     "stack:up": "node infra/scripts/stack.mjs up",
     "stack:down": "node infra/scripts/stack.mjs down",
     "stack:logs": "node infra/scripts/stack.mjs logs",

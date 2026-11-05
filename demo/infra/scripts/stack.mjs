@@ -3,8 +3,9 @@
 // - Creates infra/.env from infra/.env.example, replacing every "change-me" with a random secret.
 // - Normalizes line endings (CRLF breaks shell scripts inside Linux containers).
 // - Runs docker compose with the right project file.
+// - Migrates Postgres after it is healthy so Kamailio can start against the views.
 //
-// Database migrations and apps/web/.env.local are added once those packages exist.
+// apps/web/.env.local is added once that package exists.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,6 +35,17 @@ function normalizeLineEndings() {
   spawnSync(process.execPath, [join(ROOT, 'scripts', 'normalize-eol.mjs')], { stdio: 'ignore' });
 }
 
+/** Applies Drizzle migrations and the Kamailio views (idempotent). */
+function migrateDatabase() {
+  const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  const result = spawnSync(pnpm, ['--filter', '@pbx/db', 'migrate'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+  return result.status ?? 1;
+}
+
 function compose(args) {
   const result = spawnSync(
     'docker',
@@ -49,8 +61,9 @@ normalizeLineEndings();
 
 switch (command) {
   case 'up': {
-    // Data services first so later telephony containers can depend on a healthy Postgres.
+    // Kamailio reads the `kamailio.*` views at start-up, so the database must be migrated first.
     let status = compose(['up', '-d', '--wait', 'postgres', 's3']);
+    if (status === 0) status = migrateDatabase();
     if (status === 0) status = compose(['up', '-d', '--build']);
     process.exit(status);
     break;

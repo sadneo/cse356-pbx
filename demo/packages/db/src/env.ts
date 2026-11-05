@@ -21,10 +21,21 @@ export function loadLocalEnv(): void {
   }
 }
 
+/** Builds DATABASE_URL from the Postgres variables written to infra/.env. */
+function databaseUrlFromPostgresEnv(): string | undefined {
+  const user = process.env.POSTGRES_USER;
+  const password = process.env.POSTGRES_PASSWORD;
+  const db = process.env.POSTGRES_DB;
+  if (!user || !password || !db) return undefined;
+  const host = process.env.POSTGRES_HOST ?? '127.0.0.1';
+  const port = process.env.POSTGRES_PORT ?? '55432';
+  return `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${db}`;
+}
+
 /** Returns DATABASE_URL or exits with a helpful message (used by scripts only). */
 export function requireDatabaseUrl(): string {
   loadLocalEnv();
-  const url = process.env.DATABASE_URL;
+  const url = process.env.DATABASE_URL ?? databaseUrlFromPostgresEnv();
   if (!url) {
     console.error('DATABASE_URL is not set. Run `pnpm stack:up` first or export it manually.');
     process.exit(1);
