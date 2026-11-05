@@ -1,0 +1,164 @@
+import { type Database, and, callLogs, eq, ivrFlows, tenants, voicemails } from '@pbx/db';
+import { z } from 'zod';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Only the parts of the FreeSWITCH JSON CDR we use; everything else is ignored. */
+const cdrSchema = z.object({
+  variables: z.record(z.string(), z.unknown()),
+  callflow: z
+    .array(
+      z.object({
+        caller_profile: z
+          .object({
+            caller_id_number: z.string().optional(),
+            destination_number: z.string().optional(),
+            context: z.string().optional(),
+          })
+          .partial()
+          .optional(),
+      }),
+    )
+    .optional(),
+});
+
+export interface ParsedCdr {
+  callUuid: string;
+  tenantId: string | null;
+  ivrFlowId: string | null;
+  callerNumber: string | null;
+  calleeNumber: string | null;
+  startedAt: Date;
+  answeredAt: Date | null;
+  endedAt: Date;
+  durationSec: number;
+  billSec: number;
+  hangupCause: string | null;
+  details: Record<string, unknown>;
+}
+
+/** Epoch seconds as FreeSWITCH writes them ("0" or missing means "never happened"). */
+function epochToDate(value: unknown): Date | null {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(seconds * 1000);
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** FreeSWITCH stores SIP URI parts percent-encoded ("%2B1555..." for "+1555..."). */
+function decodeUriPart(value: string | null): string | null {
+  if (value === null) return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function wholeSeconds(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
+/**
+ * Converts a raw FreeSWITCH JSON CDR into a call log row. Returns null when the document does not
+ * describe a call (no uuid or no timestamps), so garbage cannot create rows.
+ */
+export function parseCdr(input: unknown): ParsedCdr | null {
+  const result = cdrSchema.safeParse(input);
+  if (!result.success) return null;
+  const { variables, callflow } = result.data;
+
+  const callUuid = text(variables.uuid);
+  if (!callUuid || !UUID_PATTERN.test(callUuid)) return null;
+
+  const endedAt = epochToDate(variables.end_epoch);
+  const startedAt = epochToDate(variables.start_epoch) ?? epochToDate(variables.created_epoch);
+  if (!startedAt || !endedAt) return null;
+
+  const profile = callflow?.[0]?.caller_profile;
+  const tenantId = text(variables.tenant_id);
+  const flowId = text(variables.ivr_flow_id);
+
+  return {
+    callUuid,
+    tenantId: tenantId && UUID_PATTERN.test(tenantId) ? tenantId : null,
+    ivrFlowId: flowId && UUID_PATTERN.test(flowId) ? flowId : null,
+    callerNumber: text(profile?.caller_id_number) ?? decodeUriPart(text(variables.sip_from_user)),
+    // The number the caller dialled. The destination in the callflow cannot be used because every
+    // IVR step is a transfer to an internal "node~..." extension that replaces it.
+    calleeNumber:
+      decodeUriPart(text(variables.sip_req_user)) ??
+      text(callflow?.[callflow.length - 1]?.caller_profile?.destination_number),
+    startedAt,
+    answeredAt: epochToDate(variables.answer_epoch),
+    endedAt,
+    durationSec: wholeSeconds(variables.duration),
+    billSec: wholeSeconds(variables.billsec),
+    hangupCause: text(variables.hangup_cause),
+    details: {
+      readCodec: text(variables.read_codec),
+      writeCodec: text(variables.write_codec),
+      userAgent: text(variables.sip_user_agent),
+      remoteMediaIp: text(variables.remote_media_ip),
+      context: text(profile?.context),
+    },
+  };
+}
+
+/**
+ * Stores a CDR. Re-delivery of the same call (FreeSWITCH retries on errors) is ignored thanks to the
+ * unique call uuid. Also copies the caller number to voicemails recorded during the call, because the
+ * upload script never receives it (it is attacker controlled and not passed on a command line).
+ */
+export async function storeCdr(db: Database, cdr: ParsedCdr): Promise<{ stored: boolean }> {
+  // Foreign keys must point at real rows; stale ids (deleted tenant or flow) are stored as null.
+  let tenantId = cdr.tenantId;
+  if (tenantId) {
+    const [tenant] = await db
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    if (!tenant) tenantId = null;
+  }
+  let ivrFlowId = cdr.ivrFlowId;
+  if (ivrFlowId) {
+    const [flow] = await db
+      .select({ id: ivrFlows.id })
+      .from(ivrFlows)
+      .where(eq(ivrFlows.id, ivrFlowId))
+      .limit(1);
+    if (!flow) ivrFlowId = null;
+  }
+
+  const inserted = await db
+    .insert(callLogs)
+    .values({
+      tenantId,
+      ivrFlowId,
+      callUuid: cdr.callUuid,
+      callerNumber: cdr.callerNumber,
+      calleeNumber: cdr.calleeNumber,
+      startedAt: cdr.startedAt,
+      answeredAt: cdr.answeredAt,
+      endedAt: cdr.endedAt,
+      durationSec: cdr.durationSec,
+      billSec: cdr.billSec,
+      hangupCause: cdr.hangupCause,
+      details: cdr.details,
+    })
+    .onConflictDoNothing({ target: callLogs.callUuid })
+    .returning({ id: callLogs.id });
+
+  if (tenantId && cdr.callerNumber) {
+    await db
+      .update(voicemails)
+      .set({ callerNumber: cdr.callerNumber })
+      .where(and(eq(voicemails.callUuid, cdr.callUuid), eq(voicemails.tenantId, tenantId)));
+  }
+  return { stored: inserted.length > 0 };
+}
