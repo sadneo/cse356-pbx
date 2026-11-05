@@ -13,7 +13,11 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:english": "node scripts/check-english.mjs",
-    "normalize:eol": "node scripts/normalize-eol.mjs"
+    "normalize:eol": "node scripts/normalize-eol.mjs",
+    "stack:up": "node infra/scripts/stack.mjs up",
+    "stack:down": "node infra/scripts/stack.mjs down",
+    "stack:logs": "node infra/scripts/stack.mjs logs",
+    "stack:ps": "node infra/scripts/stack.mjs ps"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
