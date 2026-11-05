@@ -10,6 +10,8 @@ import {
   Th,
   inputBase,
   inputClass,
+  selectBase,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { listNumbers } from '@/lib/v1/services/numbers';
@@ -82,7 +84,7 @@ export default async function NumbersPage() {
                             name="flowId"
                             defaultValue={number.flowId ?? ''}
                             aria-label="Call flow"
-                            className={`${inputBase} w-56`}
+                            className={`${selectBase} w-64 py-2`}
                           >
                             <option value="">No call flow (calls are rejected)</option>
                             {flowOptions}
@@ -149,7 +151,7 @@ export default async function NumbersPage() {
                 <input name="label" maxLength={60} placeholder="Main line" className={inputClass} />
               </Field>
               <Field label="Call flow">
-                <select name="flowId" defaultValue="" className={inputClass}>
+                <select name="flowId" defaultValue="" className={selectClass}>
                   <option value="">No call flow yet</option>
                   {flowOptions}
                 </select>

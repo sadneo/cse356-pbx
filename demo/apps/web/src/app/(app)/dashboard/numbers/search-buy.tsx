@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { ActionForm } from '@/components/action-form';
 import { useNotice } from '@/components/notice';
-import { Field, buttonClass, inputClass } from '@/components/ui';
+import { Field, buttonClass, inputClass, selectBase, selectClass } from '@/components/ui';
 import { buyNumberAction } from './actions';
 
 interface AvailableDid {
@@ -69,7 +69,7 @@ export function SearchBuy({
           />
         </Field>
         <Field label="Kind">
-          <select name="kind" defaultValue="" className={`${inputClass} w-36`}>
+          <select name="kind" defaultValue="" className={`${selectBase} w-36 py-2`}>
             <option value="">Any</option>
             <option value="local">Local</option>
             <option value="toll_free">Toll-free</option>
@@ -109,7 +109,7 @@ export function SearchBuy({
                 <input type="hidden" name="skuId" value={row.skuId} />
                 <input type="hidden" name="kind" value={row.kind} />
                 <input type="hidden" name="label" value={row.city || row.region || ''} />
-                <select name="flowId" defaultValue="" aria-label="Call flow" className={inputClass}>
+                <select name="flowId" defaultValue="" aria-label="Call flow" className={selectClass}>
                   <option value="">No call flow yet</option>
                   {flows.map((flow) => (
                     <option key={flow.id} value={flow.id}>

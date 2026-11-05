@@ -13,6 +13,7 @@ import {
   buttonClass,
   formatDateTime,
   inputClass,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { createFlowAction, deleteFlowAction } from './actions';
@@ -131,7 +132,7 @@ export default async function FlowsPage() {
                 <select
                   name="template"
                   defaultValue="blank"
-                  className={`${inputClass} cursor-pointer`}
+                  className={selectClass}
                 >
                   <option value="blank">A chime, then voicemail</option>
                   <option value="pizza">Restaurant starter menu</option>

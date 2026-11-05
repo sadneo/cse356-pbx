@@ -12,6 +12,7 @@ import {
   formatDateTime,
   formatDuration,
   inputClass,
+  selectClass,
 } from '@/components/ui';
 import { requireTenantAuth } from '@/lib/auth/guard';
 import { searchCalls } from '@/lib/v1/services/calls';
@@ -131,7 +132,7 @@ export default async function CallsPage({
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">Direction</span>
-            <select name="direction" defaultValue={direction ?? ''} className={inputClass}>
+            <select name="direction" defaultValue={direction ?? ''} className={selectClass}>
               <option value="">Any</option>
               <option value="incoming">Incoming</option>
               <option value="outgoing">Outgoing</option>
@@ -149,7 +150,7 @@ export default async function CallsPage({
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">Outcome</span>
-            <select name="outcome" defaultValue={outcome ?? ''} className={inputClass}>
+            <select name="outcome" defaultValue={outcome ?? ''} className={selectClass}>
               <option value="">Any</option>
               <option value="answered">Answered</option>
               <option value="busy">Busy</option>

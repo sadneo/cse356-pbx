@@ -10,6 +10,7 @@ import {
   Th,
   formatDateTime,
   inputClass,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { listUsers } from '@/lib/v1/services/accounts';
@@ -97,7 +98,7 @@ export default async function UsersPage() {
                 label="Role"
                 hint="Members can view the dashboard. Admins can change this business."
               >
-                <select name="role" defaultValue="member" className={inputClass}>
+                <select name="role" defaultValue="member" className={selectClass}>
                   <option value="member">Member</option>
                   <option value="admin">Admin</option>
                 </select>
