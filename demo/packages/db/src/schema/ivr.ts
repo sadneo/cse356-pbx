@@ -1,3 +1,4 @@
+import type { FlowDefinitionInput } from '@pbx/ivr';
 import { index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './tenants';
 import { users } from './users';
@@ -23,8 +24,6 @@ export const ivrFlows = pgTable(
 /**
  * Immutable snapshots of a flow. Every save creates a new version, so calls already in progress
  * keep running on the exact graph they started with (destinations contain the version id).
- *
- * `definition` is JSON until the IVR package lands; it will then be typed as FlowDefinitionInput.
  */
 export const ivrFlowVersions = pgTable(
   'ivr_flow_versions',
@@ -34,7 +33,7 @@ export const ivrFlowVersions = pgTable(
       .notNull()
       .references(() => ivrFlows.id, { onDelete: 'cascade' }),
     version: integer('version').notNull(),
-    definition: jsonb('definition').$type<Record<string, unknown>>().notNull(),
+    definition: jsonb('definition').$type<FlowDefinitionInput>().notNull(),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

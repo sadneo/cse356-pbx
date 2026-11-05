@@ -1,3 +1,4 @@
+import { parseFlow, type FlowDefinitionInput } from '@pbx/ivr';
 import { and, eq } from 'drizzle-orm';
 import { createDatabase } from './client';
 import { requireDatabaseUrl } from './env';
@@ -21,7 +22,7 @@ import { buildSipCredentialHashes } from './sip-auth';
  *   - extensions 101 (kitchen), 102 (counter), 103 (owner) with fixed DEV-ONLY passwords
  *   - business number +1 555 123 0001 routed to a published demo IVR flow
  *   - the FreeSWITCH node of the docker compose stack
- * Safe to run repeatedly. The flow JSON is inlined until the IVR package can parse it.
+ * Safe to run repeatedly.
  */
 const DEMO = {
   tenant: {
@@ -40,8 +41,8 @@ const DEMO = {
   flowName: 'Main number',
 } as const;
 
-/** Pizza-shop menu used by seed until `@pbx/ivr` can own this graph. */
-function demoFlowDefinition(timezone: string): Record<string, unknown> {
+/** Pizza-shop menu used by seed until `@pbx/ivr` owns `buildDemoFlow`. */
+function demoFlowDefinition(timezone: string): FlowDefinitionInput {
   return {
     schemaVersion: 1,
     entryNodeId: 'hours',
@@ -170,12 +171,16 @@ async function main(): Promise<void> {
       .where(and(eq(ivrFlows.tenantId, tenant.id), eq(ivrFlows.name, DEMO.flowName)));
     if (!flow) throw new Error('Flow was not created');
 
+    const definition = demoFlowDefinition(tenant.timezone);
+    const parsed = parseFlow(definition);
+    if (!parsed.ok) throw new Error(`Demo flow is invalid: ${JSON.stringify(parsed.errors)}`);
+
     await db
       .insert(ivrFlowVersions)
       .values({
         flowId: flow.id,
         version: 1,
-        definition: demoFlowDefinition(tenant.timezone),
+        definition,
         createdBy: owner.id,
       })
       .onConflictDoNothing();
