@@ -1,0 +1,144 @@
+# Development stack for the hosted PBX demo (single node).
+#
+# keepalived is intentionally absent: it is a Linux/VRRP component that only makes sense on
+# real hosts. Production VIP templates live with the NixOS telephony role, not this demo.
+#
+# Static IPs on a private bridge keep configs deterministic:
+#   172.28.0.10 postgres      172.28.0.11 s3 (object storage)
+#   172.28.0.20 kamailio      172.28.0.21 rtpengine      172.28.0.22 freeswitch
+#
+# The web app runs on the host (`pnpm dev`); containers reach it via host.docker.internal.
+
+name: ${COMPOSE_PROJECT_NAME:-pbx-demo}
+
+networks:
+  telco:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  postgres-data:
+  s3-data:
+  kamailio-certs:
+  freeswitch-data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pbx}
+      POSTGRES_USER: ${POSTGRES_USER:-pbx}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run the stack helper to generate infra/.env}
+      KAMAILIO_DB_PASSWORD: ${KAMAILIO_DB_PASSWORD:?run the stack helper to generate infra/.env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      # Host 55432 avoids colliding with a local Postgres on 5432.
+      - '127.0.0.1:${POSTGRES_PORT:-55432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      telco:
+        ipv4_address: 172.28.0.10
+
+  s3:
+    # S3-compatible object storage for IVR prompts and voicemail. RustFS is used in development
+    # (the MinIO community images are no longer published); production can use any S3 API
+    # (AWS S3, Cloudflare R2, ...) by changing the S3_* variables of the web app.
+    image: rustfs/rustfs:1.0.4
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-rustfspbx}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?run the stack helper to generate infra/.env}
+    volumes:
+      - s3-data:/data
+    ports:
+      - '127.0.0.1:${S3_PORT:-9000}:9000'
+    networks:
+      telco:
+        ipv4_address: 172.28.0.11
+
+  rtpengine:
+    build: ./rtpengine
+    restart: unless-stopped
+    environment:
+      RTPENGINE_LOCAL_IP: 172.28.0.21
+      # Address put into SDP/ICE for browsers and phones. 127.0.0.1 works for softphones and
+      # browsers on the same machine through Docker's published UDP ports.
+      RTPENGINE_ADVERTISED_IP: ${RTPENGINE_ADVERTISED_IP:-127.0.0.1}
+      RTP_PORT_MIN: ${RTP_PORT_MIN:-30000}
+      RTP_PORT_MAX: ${RTP_PORT_MAX:-30100}
+      RTPENGINE_LOG_LEVEL: ${RTPENGINE_LOG_LEVEL:-6}
+    ports:
+      - '${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}:${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}/udp'
+      # The ng control protocol has no authentication: loopback only. Used by codec verification.
+      - '127.0.0.1:${RTPENGINE_NG_PORT:-22222}:2223/udp'
+    networks:
+      telco:
+        ipv4_address: 172.28.0.21
+
+  freeswitch:
+    build: ./freeswitch
+    restart: unless-stopped
+    environment:
+      KAMAILIO_CIDR: 172.28.0.20/32
+      KAMAILIO_SIP_URI: sip:172.28.0.20:${KAMAILIO_INTERNAL_PORT:-5070}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://host.docker.internal:3000}
+      FREESWITCH_XML_CURL_USER: freeswitch
+      FREESWITCH_XML_CURL_SECRET: ${FREESWITCH_XML_CURL_SECRET:?run the stack helper to generate infra/.env}
+      FS_LOG_LEVEL: ${FS_LOG_LEVEL:-info}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - freeswitch-data:/var/lib/freeswitch
+    networks:
+      telco:
+        ipv4_address: 172.28.0.22
+
+  kamailio:
+    build: ./kamailio
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rtpengine:
+        condition: service_started
+      freeswitch:
+        condition: service_started
+    environment:
+      KAMAILIO_DB_URL: postgres://kamailio:${KAMAILIO_DB_PASSWORD:?run the stack helper to generate infra/.env}@postgres:5432/${POSTGRES_DB:-pbx}
+      KAMAILIO_BIND_IP: 172.28.0.20
+      # Address clients are told to use in Via/Record-Route/Contact. On a real host this is the
+      # keepalived VIP or the public IP; for local development it is the published port address.
+      KAMAILIO_ADVERTISE_IP: ${KAMAILIO_ADVERTISE_IP:-127.0.0.1}
+      KAMAILIO_SIP_PORT: 5060
+      KAMAILIO_WS_PORT: 8080
+      KAMAILIO_WSS_PORT: 8443
+      KAMAILIO_INTERNAL_PORT: ${KAMAILIO_INTERNAL_PORT:-5070}
+      # Listener for phones on the private docker network (used by SIPp); not published.
+      KAMAILIO_LAN_PORT: 5061
+      RTPENGINE_SOCKET: udp:172.28.0.21:2223
+      KAMAILIO_LOG_LEVEL: ${KAMAILIO_LOG_LEVEL:-2}
+      KAMAILIO_TLS_HOSTNAMES: ${KAMAILIO_TLS_HOSTNAMES:-localhost}
+      # 2 = write-back registrations; 3 = database only (needed for active/active Kamailio nodes).
+      KAMAILIO_USRLOC_DB_MODE: ${KAMAILIO_USRLOC_DB_MODE:-2}
+    volumes:
+      - kamailio-certs:/etc/kamailio/certs
+    ports:
+      - '${KAMAILIO_SIP_PORT:-5060}:5060/udp'
+      - '${KAMAILIO_SIP_PORT:-5060}:5060/tcp'
+      - '${KAMAILIO_WS_PORT:-8080}:8080/tcp'
+      - '${KAMAILIO_WSS_PORT:-8443}:8443/tcp'
+    networks:
+      telco:
+        ipv4_address: 172.28.0.20
+
+

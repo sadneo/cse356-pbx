@@ -1,0 +1,13 @@
+<configuration name="local_stream.conf" description="Streams of local audio (music on hold)">
+  <!--
+    The default hold music is a small generated chime (see infra/scripts/generate-moh.mjs).
+    Replace the files in infra/freeswitch/moh with licensed music for production.
+  -->
+  <directory name="moh" path="$${sounds_dir}/moh">
+    <param name="rate" value="8000"/>
+    <param name="shuffle" value="false"/>
+    <param name="channels" value="1"/>
+    <param name="interval" value="20"/>
+    <param name="timer-name" value="soft"/>
+  </directory>
+</configuration>

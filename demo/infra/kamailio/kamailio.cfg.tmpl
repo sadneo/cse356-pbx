@@ -1,0 +1,618 @@
+#!KAMAILIO
+#
+# Hosted PBX demo SIP edge (Kamailio 5.6)
+# ===========================
+#
+# This file is a template: entrypoint.sh replaces ${KAMAILIO_*} and ${RTPENGINE_SOCKET}
+# placeholders (and nothing else) before Kamailio starts.
+#
+# Role of this node
+# -----------------
+#   * Registrar and digest-auth server for tenant extensions. Credentials come from the
+#     `kamailio.subscriber` view (a view over public.extensions, HA1 hashes only).
+#   * WebSocket / secure WebSocket endpoint for browsers (WebRTC).
+#   * Load balancer and media anchor in front of the FreeSWITCH nodes (dispatcher set 1).
+#   * Extension-to-extension calls of one tenant are routed directly between the endpoints.
+#
+# Three kinds of sockets are used (see the `listen` lines below):
+#   external - SIP phones and browsers (UDP/TCP 5060, WS 8080, WSS 8443). Addresses advertised
+#              to clients (Via, Record-Route, SDP) are the public/published ones.
+#   internal - the private network towards FreeSWITCH (port ${KAMAILIO_INTERNAL_PORT}).
+#   lan      - phones on the private network (port ${KAMAILIO_LAN_PORT}, never published by Docker):
+#              they see the real addresses of Kamailio and RTPEngine. The end-to-end tests use it.
+# FreeSWITCH is a B2BUA, so every call is made of two independent dialogs: caller <-> FreeSWITCH
+# and FreeSWITCH <-> callee. Kamailio sits in the middle of both and double-record-routes so each
+# side only ever talks to an address it can reach.
+#
+# Tenant isolation: the tenant of a call is always the authenticated From domain. The domain of the
+# Request-URI is overwritten with it, so a tenant can never address another tenant's extensions.
+#
+# Media: every INVITE/answer is anchored in RTPEngine (`rtpengine_manage`), which bridges
+# WebRTC (DTLS-SRTP/ICE/Opus) with plain RTP and transcodes G.729 / G.723.1 for FreeSWITCH,
+# which only speaks Opus, PCMU and PCMA.
+
+####### Defined values #########
+
+#!define DBURL "${KAMAILIO_DB_URL}"
+
+# Transaction flag: the request came from a client that needs NAT handling.
+#!define FLT_NATS 5
+# Branch flags, stored with the registered contact.
+#!define FLB_NATB 6
+#!define FLB_NATSIPPING 7
+#!define FLB_WEBRTC 8
+# The contact registered on the LAN listener: media towards it uses RTPEngine's "lan" interface.
+#!define FLB_LAN 9
+
+# Endpoint types used to select the RTPEngine flags.
+#!define EP_FS 0
+#!define EP_PHONE 1
+#!define EP_WEBRTC 2
+
+####### Global parameters #########
+
+log_stderror=yes
+log_facility=LOG_LOCAL0
+log_prefix="{$mt $hdr(CSeq) $ci} "
+debug=${KAMAILIO_LOG_LEVEL}
+memdbg=5
+memlog=5
+
+children=4
+tcp_children=4
+auto_aliases=no
+server_signature=no
+sip_warning=no
+server_header="Server: pbx-demo-edge"
+user_agent_header="User-Agent: pbx-demo-edge"
+
+# WebSocket connections are long lived; keep them well beyond the browser keepalive.
+tcp_connection_lifetime=3605
+tcp_max_connections=2048
+# The WebSocket handshake is an HTTP GET without Content-Length.
+tcp_accept_no_cl=yes
+enable_tls=yes
+tls_max_connections=2048
+
+# External sockets. `advertise` is the address clients must use (Via, Record-Route, Contact).
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_WS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WS_PORT}
+listen=tls:${KAMAILIO_BIND_IP}:${KAMAILIO_WSS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WSS_PORT}
+# Internal sockets (FreeSWITCH only).
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
+# LAN sockets (phones on the private network): no `advertise`, so the real address is used.
+listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
+listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
+
+####### Modules Section ########
+
+loadmodule "db_postgres.so"
+loadmodule "kex.so"
+loadmodule "corex.so"
+loadmodule "tm.so"
+loadmodule "tmx.so"
+loadmodule "sl.so"
+loadmodule "rr.so"
+loadmodule "pv.so"
+loadmodule "maxfwd.so"
+loadmodule "usrloc.so"
+loadmodule "registrar.so"
+loadmodule "textops.so"
+loadmodule "textopsx.so"
+loadmodule "siputils.so"
+loadmodule "xlog.so"
+loadmodule "sanity.so"
+loadmodule "ctl.so"
+loadmodule "auth.so"
+loadmodule "auth_db.so"
+loadmodule "permissions.so"
+loadmodule "dispatcher.so"
+loadmodule "nathelper.so"
+loadmodule "rtpengine.so"
+loadmodule "tls.so"
+loadmodule "xhttp.so"
+loadmodule "websocket.so"
+
+# ----- tm -----
+modparam("tm", "failure_reply_mode", 3)
+modparam("tm", "fr_timer", 30000)
+modparam("tm", "fr_inv_timer", 120000)
+
+# ----- rr -----
+modparam("rr", "enable_full_lr", 0)
+modparam("rr", "append_fromtag", 0)
+
+# ----- sanity -----
+modparam("sanity", "autodrop", 0)
+
+# ----- usrloc: registrations of the tenant extensions -----
+# db_mode 2 = write-back (fast, survives restarts); use 3 (DB only) when two nodes must see the
+# same registrations immediately, e.g. active/active.
+modparam("usrloc", "db_url", DBURL)
+modparam("usrloc", "db_mode", ${KAMAILIO_USRLOC_DB_MODE})
+modparam("usrloc", "use_domain", 1)
+modparam("usrloc", "timer_interval", 60)
+modparam("usrloc", "nat_bflag", FLB_NATB)
+
+# ----- registrar -----
+modparam("registrar", "method_filtering", 1)
+modparam("registrar", "default_expires", 600)
+modparam("registrar", "min_expires", 60)
+modparam("registrar", "max_expires", 3600)
+modparam("registrar", "max_contacts", 5)
+modparam("registrar", "gruu_enabled", 0)
+modparam("registrar", "use_path", 0)
+
+# ----- auth_db: HA1 hashes are precomputed by the application -----
+modparam("auth_db", "db_url", DBURL)
+modparam("auth_db", "calculate_ha1", 0)
+modparam("auth_db", "password_column", "ha1")
+modparam("auth_db", "password_column_2", "ha1b")
+modparam("auth_db", "load_credentials", "")
+modparam("auth_db", "use_domain", 1)
+
+# ----- permissions: address group 1 = FreeSWITCH nodes -----
+modparam("permissions", "db_url", DBURL)
+modparam("permissions", "address_table", "address")
+modparam("permissions", "db_mode", 1)
+
+# ----- dispatcher: FreeSWITCH nodes, health-checked with SIP OPTIONS -----
+modparam("dispatcher", "db_url", DBURL)
+modparam("dispatcher", "table_name", "dispatcher")
+modparam("dispatcher", "ds_default_socket", "udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}")
+modparam("dispatcher", "ds_ping_method", "OPTIONS")
+modparam("dispatcher", "ds_ping_from", "sip:kamailio@pbx.local")
+modparam("dispatcher", "ds_ping_interval", 10)
+modparam("dispatcher", "ds_probing_mode", 1)
+modparam("dispatcher", "ds_probing_threshold", 2)
+modparam("dispatcher", "ds_inactive_threshold", 2)
+modparam("dispatcher", "ds_ping_reply_codes", "class=2;code=403;code=404;code=405")
+
+# ----- nathelper -----
+modparam("nathelper", "natping_interval", 30)
+modparam("nathelper", "ping_nated_only", 1)
+modparam("nathelper", "sipping_bflag", FLB_NATSIPPING)
+modparam("nathelper", "sipping_from", "sip:pinger@pbx.local")
+modparam("nathelper|registrar", "received_avp", "$avp(RECEIVED)")
+
+# ----- rtpengine -----
+modparam("rtpengine", "rtpengine_sock", "${RTPENGINE_SOCKET}")
+modparam("rtpengine", "rtpengine_tout_ms", 2000)
+modparam("rtpengine", "rtpengine_retr", 2)
+
+# ----- tls -----
+modparam("tls", "config", "/etc/kamailio/tls.cfg")
+
+# ----- websocket -----
+modparam("websocket", "keepalive_mechanism", 1)
+modparam("websocket", "keepalive_timeout", 30)
+modparam("websocket", "keepalive_interval", 10)
+modparam("websocket", "ping_application_data", "pbx-demo-edge")
+
+# ----- ctl (kamcmd, used by the container health check) -----
+modparam("ctl", "binrpc", "unix:/var/run/kamailio/kamailio_ctl")
+
+####### Routing Logic ########
+
+# Main SIP request routing logic: every incoming SIP request starts here.
+request_route {
+
+	# Basic checks, detection of FreeSWITCH traffic.
+	route(REQINIT);
+
+	# Make contacts of NATed clients and browsers routable.
+	route(NATDETECT);
+
+	# Prepare media handling for this request (who sent it, how to answer it).
+	route(RTP_SRC);
+
+	# CANCEL processing.
+	if (is_method("CANCEL")) {
+		if (t_check_trans()) {
+			route(RELAY);
+		}
+		exit;
+	}
+
+	# Handle retransmissions.
+	if (!is_method("ACK")) {
+		if (t_precheck_trans()) {
+			t_check_trans();
+			exit;
+		}
+		t_check_trans();
+	}
+
+	# Requests inside existing dialogs follow the record-route set.
+	route(WITHINDLG);
+
+	### From here on only initial requests (no To tag).
+
+	# Credentials are required for everything that does not come from FreeSWITCH.
+	route(AUTH);
+
+	# Remove pre-loaded routes (some endpoints send them).
+	remove_hf("Route");
+
+	if ($var(from_fs) == 1) {
+		route(FROM_FS);
+	} else {
+		route(FROM_EXTERNAL);
+	}
+	exit;
+}
+
+# Per-request initial checks.
+route[REQINIT] {
+	# Never open new connections just to answer.
+	set_reply_no_connect();
+	# Symmetric signalling: replies go back to the source of the request.
+	force_rport();
+
+	# Requests received on the internal socket must come from a known FreeSWITCH node.
+	$var(from_fs) = 0;
+	if ($Rp == ${KAMAILIO_INTERNAL_PORT}) {
+		if (allow_source_address("1")) {
+			$var(from_fs) = 1;
+		} else {
+			xlog("L_WARN", "dropping $rm from unknown host $si:$sp on the internal port\n");
+			exit;
+		}
+	}
+
+	if ($ua =~ "friendly|scanner|sipcli|sipvicious|VaxSIPUserAgent|pplsip") {
+		# Silent drop for scanners.
+		exit;
+	}
+
+	if (!mf_process_maxfwd_header("10")) {
+		sl_send_reply("483", "Too Many Hops");
+		exit;
+	}
+
+	# Keepalive probes from phones and monitoring.
+	if (is_method("OPTIONS") && !has_totag() && $var(from_fs) == 0) {
+		sl_send_reply("200", "Keepalive");
+		exit;
+	}
+
+	if (!sanity_check("17895", "7")) {
+		xlog("L_WARN", "malformed SIP request from $si:$sp\n");
+		exit;
+	}
+}
+
+# NAT detection and Contact fix-up for requests from external clients.
+route[NATDETECT] {
+	if ($var(from_fs) == 1) return;
+	if (!is_present_hf("Contact")) return;
+	if ($hdr(Contact) =~ "^\*") return;
+
+	if (proto == WS || proto == WSS) {
+		# Browsers advertise an unusable *.invalid Contact: remember the real connection.
+		if (is_method("REGISTER")) {
+			fix_nated_register();
+		} else {
+			if (!add_contact_alias()) {
+				xlog("L_ERR", "cannot alias contact $ct\n");
+				sl_send_reply("400", "Bad Request");
+				exit;
+			}
+		}
+		setflag(FLT_NATS);
+	} else if (nat_uac_test("51")) {
+		# Docker port publishing, NAT or a private address: use the source address.
+		if (is_method("REGISTER")) {
+			fix_nated_register();
+		} else {
+			set_contact_alias();
+		}
+		setflag(FLT_NATS);
+	}
+}
+
+# Describe the sender of a request for the RTPEngine logic below.
+#   $avp(rtp_src_if)    RTPEngine interface the sender's media arrives on.
+# The answer that travels back to the sender needs no flags: RTPEngine remembers the transport
+# (RTP/AVP or DTLS-SRTP with ICE) and the interface chosen when the offer was processed, so
+# `rtpengine_manage()` in the reply route is enough.
+route[RTP_SRC] {
+	if (is_method("CANCEL|REGISTER|OPTIONS")) return;
+
+	$avp(rtp_src_if) = "external";
+	if ($var(from_fs) == 1) {
+		$avp(rtp_src_if) = "internal";
+	} else if ($Rp == ${KAMAILIO_LAN_PORT}) {
+		$avp(rtp_src_if) = "lan";
+	}
+}
+
+# RTPEngine flags for SDP that is delivered TO an endpoint of type $var(ft); result in $var(rtp_f).
+route[RTP_FLAGS] {
+	if ($var(ft) == EP_WEBRTC) {
+		# Plain RTP -> DTLS-SRTP with ICE, Opus/G.711 only (browsers cannot do G.729/G.723).
+		$var(rtp_f) = "replace-origin replace-session-connection ICE=force rtcp-mux-require DTLS=passive SDES=off generate-mid UDP/TLS/RTP/SAVPF codec-strip-G729 codec-strip-G723 codec-transcode-opus codec-transcode-PCMU codec-transcode-PCMA";
+	} else if ($var(ft) == EP_PHONE) {
+		# Plain RTP; offer every codec a desk phone may know so RTPEngine can transcode.
+		$var(rtp_f) = "replace-origin replace-session-connection ICE=remove rtcp-mux-demux DTLS=off SDES=off RTP/AVP codec-transcode-PCMU codec-transcode-PCMA codec-transcode-G729 codec-transcode-G723";
+	} else {
+		# FreeSWITCH: plain RTP and only the codecs it implements (Opus, PCMU, PCMA).
+		$var(rtp_f) = "replace-origin replace-session-connection ICE=remove rtcp-mux-demux DTLS=off SDES=off RTP/AVP codec-strip-G729 codec-strip-G723 codec-transcode-PCMU codec-transcode-PCMA";
+	}
+}
+
+# Run RTPEngine for the branch that is about to be sent (uses $du, $ru and the branch flags).
+route[RTP_REQUEST] {
+	if (is_method("CANCEL|REGISTER|OPTIONS")) return;
+
+	# Type of the destination endpoint.
+	$var(dst_t) = EP_PHONE;
+	# Next hop address and port ($dp is empty when the URI carries no explicit port).
+	# allow_address() needs the port as an integer, hence the {s.int} conversion.
+	if (isdsturiset()) {
+		$var(nh) = $dd;
+		$var(np) = $(dp{s.int});
+	} else {
+		$var(nh) = $rd;
+		$var(np) = $(rp{s.int});
+	}
+	if ($var(np) == 0) {
+		$var(np) = 5060;
+	}
+	# The address table (group 1) holds host AND port of every FreeSWITCH node.
+	if ($var(nh) =~ "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$" && allow_address("1", "$var(nh)", "$var(np)")) {
+		$var(dst_t) = EP_FS;
+	} else if (isbflagset(FLB_WEBRTC) || $(du{uri.transport}) =~ "^wss?$" || $(ru{uri.transport}) =~ "^wss?$") {
+		$var(dst_t) = EP_WEBRTC;
+	}
+
+	$var(ft) = $var(dst_t);
+	route(RTP_FLAGS);
+
+	# Interface of the sender and of the receiver. A phone that registered on the LAN listener is
+	# remembered with a branch flag. (Requests that FreeSWITCH sends later inside an existing dialog
+	# do not carry it; RTPEngine then keeps the interfaces chosen when the call was set up.)
+	$var(if_src) = $avp(rtp_src_if);
+	$var(if_dst) = "external";
+	if ($var(dst_t) == EP_FS) {
+		$var(if_dst) = "internal";
+	} else if (isbflagset(FLB_LAN)) {
+		$var(if_dst) = "lan";
+	}
+
+	xlog("L_DBG", "rtpengine $rm: next hop $var(nh):$var(np) type $var(dst_t), $var(if_src) -> $var(if_dst)\n");
+	rtpengine_manage("$var(rtp_f) direction=$var(if_src) direction=$var(if_dst)");
+}
+
+# Requests inside SIP dialogs.
+route[WITHINDLG] {
+	if (!has_totag()) return;
+
+	if (loose_route()) {
+		route(DLGURI);
+		if (is_method("ACK")) {
+			# ACKs are relayed statelessly and bypass the branch route.
+			route(RTP_REQUEST);
+		}
+		route(RELAY);
+		exit;
+	}
+
+	if (is_method("ACK")) {
+		if (t_check_trans()) {
+			# No route set but a stateful ACK: e.g. after a 4xx/5xx final response.
+			route(RELAY);
+			exit;
+		} else {
+			# ACK without a matching transaction: ignore.
+			exit;
+		}
+	}
+	sl_send_reply("404", "Not here");
+	exit;
+}
+
+# Resolve Contact aliases of NATed clients and browsers for in-dialog requests.
+route[DLGURI] {
+	if (!isdsturiset()) {
+		handle_ruri_alias();
+	}
+	# Never try to open a new connection to a NATed client or browser.
+	if (isdsturiset() && $(du{uri.transport}) =~ "^(ws|wss|tcp|tls)$") {
+		set_forward_no_connect();
+	}
+}
+
+# Authentication of everything that does not come from FreeSWITCH.
+route[AUTH] {
+	if ($var(from_fs) == 1) return;
+
+	# The digest username must match the From user (check_from flag), so no one can spoof
+	# another extension's caller ID.
+	if (!auth_check("$fd", "subscriber", "1")) {
+		auth_challenge("$fd", "0");
+		exit;
+	}
+	if (!is_method("REGISTER")) {
+		consume_credentials();
+	}
+}
+
+# Initial requests from SIP phones and browsers.
+route[FROM_EXTERNAL] {
+	if (is_method("REGISTER")) {
+		route(REGISTRAR);
+		exit;
+	}
+
+	if (!is_method("INVITE")) {
+		append_to_reply("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, UPDATE, PRACK, INFO, REFER, NOTIFY, REGISTER\r\n");
+		sl_send_reply("405", "Method Not Allowed");
+		exit;
+	}
+
+	if ($rU == $null) {
+		sl_send_reply("484", "Address Incomplete");
+		exit;
+	}
+
+	# Tenant isolation: the tenant is the authenticated domain, whatever the caller dialled.
+	$ru = "sip:" + $rU + "@" + $fd;
+
+	# Never trust X- headers sent by clients.
+	remove_hf_re("^X-");
+
+	# Extension of the same tenant that is registered: connect the endpoints directly.
+	if (lookup("location")) {
+		record_route();
+		route(RELAY);
+		exit;
+	}
+
+	# Everything else (business numbers, voicemail, unknown numbers) is handled by FreeSWITCH.
+	route(TO_FS);
+	exit;
+}
+
+# Hand a call over to a FreeSWITCH node.
+route[TO_FS] {
+	# Round-robin over the healthy nodes of dispatcher set 1.
+	if (!ds_select_dst("1", "4")) {
+		xlog("L_ERR", "no FreeSWITCH node available for $ru\n");
+		sl_send_reply("503", "Media server unavailable");
+		exit;
+	}
+	# FreeSWITCH is reached over the internal socket; this makes record_route() add two entries.
+	force_send_socket(udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT});
+	record_route();
+	route(RELAY);
+	exit;
+}
+
+# Initial requests from FreeSWITCH: the B-leg of a call towards a registered extension.
+route[FROM_FS] {
+	if (!is_method("INVITE")) {
+		sl_send_reply("405", "Method Not Allowed");
+		exit;
+	}
+	if ($rU == $null) {
+		sl_send_reply("484", "Address Incomplete");
+		exit;
+	}
+	if (!lookup("location")) {
+		# Not registered (or only contacts that cannot take INVITE): FreeSWITCH moves on.
+		sl_send_reply("480", "Temporarily Unavailable");
+		exit;
+	}
+	# lookup() selected the socket the contact registered on: record_route() adds the internal
+	# and the external address so both sides can reach Kamailio.
+	record_route();
+	route(RELAY);
+	exit;
+}
+
+# Registrations.
+route[REGISTRAR] {
+	if (!is_method("REGISTER")) return;
+
+	if (proto == WS || proto == WSS) {
+		# Remembered with the contact: media towards it must be converted to WebRTC.
+		setbflag(FLB_WEBRTC);
+	}
+	if ($Rp == ${KAMAILIO_LAN_PORT}) {
+		# Remembered with the contact: media towards it uses the "lan" interface of RTPEngine.
+		setbflag(FLB_LAN);
+	}
+	if (isflagset(FLT_NATS)) {
+		setbflag(FLB_NATB);
+		if (proto != WS && proto != WSS) {
+			# Browsers use WebSocket pings; SIP OPTIONS keepalives are only for UDP/TCP phones.
+			setbflag(FLB_NATSIPPING);
+		}
+	}
+	if (!save("location")) {
+		sl_reply_error();
+	}
+	exit;
+}
+
+# Wrapper for relaying requests.
+route[RELAY] {
+	if (is_method("INVITE|BYE|UPDATE|PRACK")) {
+		if (!t_is_set("branch_route")) t_on_branch("MANAGE_BRANCH");
+	}
+	if (is_method("INVITE|UPDATE|PRACK")) {
+		if (!t_is_set("onreply_route")) t_on_reply("MANAGE_REPLY");
+	}
+	if (is_method("INVITE")) {
+		if (!t_is_set("failure_route")) t_on_failure("MANAGE_FAILURE");
+	}
+
+	if (!t_relay()) {
+		sl_reply_error();
+	}
+	exit;
+}
+
+# Outgoing branches: anchor the media for this branch.
+branch_route[MANAGE_BRANCH] {
+	route(RTP_REQUEST);
+}
+
+# Replies in transaction context.
+onreply_route[MANAGE_REPLY] {
+	# SDP answers (early media and final).
+	if (status =~ "(18[0-9])|(2[0-9][0-9])") {
+		rtpengine_manage();
+	}
+
+	# An external endpoint answering: make its Contact routable for FreeSWITCH.
+	if (!allow_source_address("1") && is_present_hf("Contact") && status =~ "(18[0-9])|(2[0-9][0-9])") {
+		if (proto == WS || proto == WSS) {
+			add_contact_alias();
+		} else if (nat_uac_test("33")) {
+			set_contact_alias();
+		}
+	}
+}
+
+# Failure handling.
+failure_route[MANAGE_FAILURE] {
+	if (t_is_canceled()) {
+		rtpengine_manage();
+		exit;
+	}
+
+	# FreeSWITCH node down or overloaded: try the next one in the set.
+	if (t_check_status("408|50[0-9]") && ds_next_dst()) {
+		force_send_socket(udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT});
+		t_relay();
+		exit;
+	}
+
+	# No more attempts: release the media session.
+	rtpengine_manage();
+}
+
+# WebSocket / secure WebSocket handshake. Browsers connect to ws://host:8080 or wss://host:8443.
+event_route[xhttp:request] {
+	set_reply_close();
+	set_reply_no_connect();
+
+	if ($Rp != ${KAMAILIO_WS_PORT} && $Rp != ${KAMAILIO_WSS_PORT}) {
+		xlog("L_WARN", "HTTP request on non-WebSocket port $Rp from $si:$sp\n");
+		xhttp_reply("403", "Forbidden", "text/plain", "Forbidden");
+		exit;
+	}
+
+	if ($hdr(Upgrade) =~ "websocket" && $hdr(Connection) =~ "Upgrade" && $rm == "GET") {
+		if (ws_handle_handshake()) {
+			# The connection is now a WebSocket; the reply was sent by the module.
+			exit;
+		}
+	}
+
+	xhttp_reply("404", "Not Found", "text/plain", "Not Found");
+}
