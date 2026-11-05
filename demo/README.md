@@ -7,6 +7,11 @@ storage and a Next.js dashboard. It lives under `demo/` so the existing NixOS/Ru
 Signalling: Kamailio terminates WSS itself, then routes every call leg to FreeSWITCH. Media goes
 through RTPEngine, which transcodes G.729 and G.723.1 so FreeSWITCH only needs G.711 and Opus.
 
+New teammates: read [docs/teammate-guide.md](docs/teammate-guide.md) (architecture, every
+feature, why, deploy, what to do next). Dashboard screenshots:
+[docs/using-the-dashboard.md](docs/using-the-dashboard.md). Course VM:
+[docs/deploying.md](docs/deploying.md).
+
 ## Quick start
 
 Requirements: Node.js 20+, pnpm 9, Docker. On Windows, Docker Desktop (WSL2 backend) works for
@@ -33,6 +38,7 @@ Demo login (development only, created by the seed):
 | Business number | `+15551230001`                                                                         |
 
 Page-by-page dashboard usage, with screenshots: [docs/using-the-dashboard.md](docs/using-the-dashboard.md).
+Full teammate guide: [docs/teammate-guide.md](docs/teammate-guide.md).
 
 ## Try a call without a phone
 

@@ -5,7 +5,8 @@ and support tickets. Customers pay by card through the course Stripe clone. DIDW
 US and international PSTN vendors complete outbound calls. No real money moves.
 
 The implementation the course grades lives in [`demo/`](demo/). The original Nix/Rust prototype
-(`backend/`, `flake/`) is untouched.
+(`backend/`, `flake/`) is untouched. How the demo is wired, every feature, deploy, and follow-up
+work: [`demo/docs/teammate-guide.md`](demo/docs/teammate-guide.md).
 
 ## How the parts talk
 
@@ -135,6 +136,10 @@ goes here, with the changes those measurements justify.
   `client_secret` loaded from the course gateway URL.
 
 ## Developer guide
+
+Start with [`demo/docs/teammate-guide.md`](demo/docs/teammate-guide.md). Dashboard clicks:
+[`demo/docs/using-the-dashboard.md`](demo/docs/using-the-dashboard.md). Course VM env:
+[`demo/docs/deploying.md`](demo/docs/deploying.md).
 
 | Path                    | Purpose                                                   |
 | ----------------------- | --------------------------------------------------------- |

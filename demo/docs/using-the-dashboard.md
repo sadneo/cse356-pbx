@@ -1,7 +1,8 @@
 # Using the dashboard
 
 How to run a hosted PBX account from the website. Screenshots are from the local demo
-(`http://localhost:3000`) after `pnpm stack:up`, `pnpm db:seed`, and `pnpm dev`. Stack setup,
+(`http://localhost:3000`) after `pnpm stack:up`, `pnpm db:seed`, and `pnpm dev`. Architecture,
+why, API, deploy, and follow-up work: [teammate-guide.md](./teammate-guide.md). Stack setup,
 ports, and SIPp are in [README.md](../README.md).
 
 There is no separate operator console for every customer, every call, or platform revenue. Each

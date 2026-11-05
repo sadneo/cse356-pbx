@@ -8,7 +8,8 @@ with different environment values so DIDWW, the PSTN vendors, and Stripe can rea
 Do not fork Kamailio, FreeSWITCH, or the web app for “production.” Fill secrets on the host,
 never in git.
 
-Related: [using-the-dashboard.md](./using-the-dashboard.md), stack ports in [README.md](../README.md),
+Related: [teammate-guide.md](./teammate-guide.md) (architecture and why),
+[using-the-dashboard.md](./using-the-dashboard.md), stack ports in [README.md](../README.md),
 course-facing summary in the repository [README](../../README.md#pointing-the-same-binary-at-the-course-vm).
 
 ## Why local looks the way it does
