@@ -1,0 +1,39 @@
+import { z } from 'zod';
+
+/**
+ * Server-side configuration, validated once so a missing secret fails loudly at the first request
+ * instead of producing confusing errors later. `infra/scripts/stack.mjs` generates a matching
+ * `apps/web/.env.local` for local development.
+ */
+const serverEnvSchema = z.object({
+  DATABASE_URL: z.string().url(),
+
+  /** Shared with FreeSWITCH: basic-auth credentials for xml_curl, CDR and voicemail upload. */
+  FREESWITCH_XML_CURL_USER: z.string().min(1).default('freeswitch'),
+  FREESWITCH_XML_CURL_SECRET: z.string().min(16, 'must be at least 16 characters'),
+  /** How FreeSWITCH reaches this app (used to build prompt URLs inside dialplan XML). */
+  FREESWITCH_WEB_BASE_URL: z.string().url().default('http://host.docker.internal:3000'),
+  /** Kamailio's internal SIP URI; every bridged call leg is routed through it. */
+  KAMAILIO_SIP_URI: z
+    .string()
+    .regex(/^sip:[^\s;]+$/, 'must look like sip:host:port')
+    .default('sip:172.28.0.20:5070'),
+});
+
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+
+let cached: ServerEnv | undefined;
+
+/** Returns the validated environment; throws with a readable message when it is incomplete. */
+export function getServerEnv(): ServerEnv {
+  if (cached) return cached;
+  const result = serverEnvSchema.safeParse(process.env);
+  if (!result.success) {
+    const problems = result.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Invalid server environment: ${problems}`);
+  }
+  cached = result.data;
+  return cached;
+}
