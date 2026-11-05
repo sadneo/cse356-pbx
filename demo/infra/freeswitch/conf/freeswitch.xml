@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!--
+  FreeSWITCH root configuration for the hosted PBX demo.
+
+  Static files here only bootstrap the media server. Everything tenant-specific (DID routing,
+  IVR menus, transfers) is produced on demand by the web app through mod_xml_curl, so IVR
+  edits in the dashboard apply to the very next call without a reload.
+-->
+<document type="freeswitch/xml">
+  <X-PRE-PROCESS cmd="include" data="vars.xml"/>
+
+  <section name="configuration" description="Module and core configuration">
+    <X-PRE-PROCESS cmd="include" data="autoload_configs/*.xml"/>
+  </section>
+
+  <section name="dialplan" description="Static fallback dialplan (used when the config service is down)">
+    <X-PRE-PROCESS cmd="include" data="dialplan/*.xml"/>
+  </section>
+
+  <!-- No FreeSWITCH-side user directory: Kamailio authenticates every endpoint. -->
+  <section name="directory" description="User directory">
+  </section>
+</document>

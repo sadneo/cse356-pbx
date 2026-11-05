@@ -1,0 +1,6 @@
+<include>
+  <!--
+    Static fallback only. Tenant IVR is served by the web app through mod_xml_curl
+    once that module is enabled. Until then this context is empty on purpose.
+  -->
+</include>

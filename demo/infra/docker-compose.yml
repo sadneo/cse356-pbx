@@ -84,3 +84,22 @@ services:
     networks:
       telco:
         ipv4_address: 172.28.0.21
+
+  freeswitch:
+    build: ./freeswitch
+    restart: unless-stopped
+    environment:
+      KAMAILIO_CIDR: 172.28.0.20/32
+      KAMAILIO_SIP_URI: sip:172.28.0.20:${KAMAILIO_INTERNAL_PORT:-5070}
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://host.docker.internal:3000}
+      FREESWITCH_XML_CURL_USER: freeswitch
+      FREESWITCH_XML_CURL_SECRET: ${FREESWITCH_XML_CURL_SECRET:?run the stack helper to generate infra/.env}
+      FS_LOG_LEVEL: ${FS_LOG_LEVEL:-info}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - freeswitch-data:/var/lib/freeswitch
+    networks:
+      telco:
+        ipv4_address: 172.28.0.22
+
