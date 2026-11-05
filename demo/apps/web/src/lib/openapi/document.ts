@@ -818,7 +818,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/numbers': {
         get: op(
           'List phone numbers',
-          'Business DIDs of the account and which call flow they run.',
+          'Business DIDs of the account and which call flow they run. Released numbers stay listed until their prepaid period ends.',
           {
             tags: ['Numbers'],
             ...bearer(),
@@ -833,26 +833,77 @@ export function buildOpenApiDocument(): Record<string, unknown> {
           },
         ),
         post: op(
-          'Add a phone number',
-          'Attach a number to the account and optionally route it to a call flow. Buying from DIDWW is a later step; locally this registers a number in the database.',
+          'Buy or attach a phone number',
+          'Buy from search with availableDidId (and skuId when the DID provider is configured). Locally, availableDidId is a stock id from GET /numbers/available, or e164 registers a development number. The number is routed to the inbound trunk when bought from DIDWW.',
           {
             tags: ['Numbers'],
             ...bearer(),
             requestBody: jsonContent(
-              obj(
-                'New number.',
-                {
-                  e164: str('E.164 or a 7–15 digit number that will be normalized.'),
-                  label: str('Optional label.'),
-                  flowId: str('Existing call flow id, or omit.', { nullable: true }),
-                  kind: str('local or toll_free.', { enum: ['local', 'toll_free'] }),
-                },
-                ['e164'],
-              ),
-              'Number fields.',
+              obj('New number.', {
+                availableDidId: str('Id from GET /api/v1/numbers/available. Preferred way to buy.'),
+                skuId: str('SKU id from search; required when buying from DIDWW.'),
+                e164: str('E.164 for local development stock only, when not buying from search.'),
+                label: str('Optional label.'),
+                flowId: str('Existing call flow id, or omit.', { nullable: true }),
+                kind: str('local or toll_free.', { enum: ['local', 'toll_free'] }),
+              }),
+              'Buy with availableDidId from search, or attach e164 locally.',
             ),
             responses: {
               '201': jsonContent(ref('Number'), 'Number attached to the account.'),
+            },
+          },
+        ),
+      },
+      '/api/v1/numbers/available': {
+        get: op(
+          'Search numbers for sale',
+          'Search the DID provider by country ISO, region or city via area code, and kind (local or toll_free). When DIDWW keys are unset this returns local 555 stock so development still works.',
+          {
+            tags: ['Numbers'],
+            ...bearer(),
+            parameters: [
+              {
+                name: 'country',
+                in: 'query',
+                required: false,
+                description: 'ISO country code, for example US. Defaults to US.',
+                schema: str('ISO 3166-1 alpha-2 country code.'),
+              },
+              {
+                name: 'areaCode',
+                in: 'query',
+                required: false,
+                description: 'Area code or digit prefix, for example 201 or 555.',
+                schema: str('Area code or partial number digits.'),
+              },
+              {
+                name: 'kind',
+                in: 'query',
+                required: false,
+                description: 'local or toll_free. Omit to list both.',
+                schema: str('local or toll_free.', { enum: ['local', 'toll_free'] }),
+              },
+            ],
+            responses: {
+              '200': jsonContent(
+                obj('Numbers that can be bought.', {
+                  available: arr(
+                    'Matching numbers from DIDWW or local stock.',
+                    obj('One number for sale.', {
+                      id: str('availableDidId to send to POST /api/v1/numbers.'),
+                      e164: str('E.164 of the number.'),
+                      kind: str('local or toll_free.'),
+                      country: str('ISO country code.'),
+                      region: str('Region or state name, if known.'),
+                      city: str('City name, if known.'),
+                      areaCode: str('NANP area code or similar prefix.'),
+                      skuId: str('DIDWW SKU id, or a local stock SKU.'),
+                    }),
+                  ),
+                }),
+                'Available numbers.',
+              ),
             },
           },
         ),
@@ -881,7 +932,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         }),
         delete: op(
           'Release a phone number',
-          'Remove the number from the account. A DIDWW release happens in a later step.',
+          'Mark the number released. It keeps working until paidThrough. A DIDWW number is terminated at the provider so it drops at the end of that cycle.',
           {
             tags: ['Numbers'],
             ...bearer(),
