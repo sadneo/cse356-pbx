@@ -7,9 +7,10 @@ import { type ActionState, fail, invalid } from '@/lib/action-state';
 import { getAuth, requireUser } from '@/lib/auth/guard';
 import { createRateLimiter } from '@/lib/auth/rate-limit';
 import { createSession, destroySession, setSessionTenant } from '@/lib/auth/session';
-import { isUniqueViolation } from '@/lib/db-errors';
 import { getServerEnv } from '@/lib/env';
 import { createTenantForUser } from '@/lib/tenants';
+import { ServiceError } from '@/lib/v1/errors';
+import { signupAccount } from '@/lib/v1/services/accounts';
 import {
   businessNameSchema,
   emailSchema,
@@ -103,30 +104,11 @@ export async function registerAction(
   const limit = registerLimiter.hit(`ip:${await clientAddress()}`);
   if (!limit.allowed) return fail('Too many sign-ups from this address. Try again later.');
 
-  const input = parsed.data;
-  const db = getDatabase();
-  let tenantId: string;
   try {
-    const [user] = await db
-      .insert(users)
-      .values({
-        email: input.email,
-        name: input.name,
-        passwordHash: await hashPassword(input.password),
-      })
-      .returning({ id: users.id });
-    if (!user) throw new Error('User insert returned no row');
-    const tenant = await createTenantForUser(db, {
-      userId: user.id,
-      name: input.businessName,
-      timezone: input.timezone,
-    });
-    tenantId = tenant.id;
-    await createSession(user.id, tenantId);
+    const created = await signupAccount(parsed.data);
+    await createSession(created.user.id, created.account.id);
   } catch (error) {
-    if (isUniqueViolation(error)) {
-      return fail('An account with this email already exists.', { email: 'Already registered' });
-    }
+    if (error instanceof ServiceError) return fail(error.message, error.fields);
     throw error;
   }
   redirect('/dashboard');
