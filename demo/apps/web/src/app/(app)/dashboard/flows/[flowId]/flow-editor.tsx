@@ -63,7 +63,7 @@ const digitSelect =
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
   const [newType, setNewType] = useState<FlowNodeType>('menu');
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<'draft' | 'publish' | null>(null);
 
   const analysis = useMemo(() => parseFlow(flow), [flow]);
   const unknownExtensions = useMemo(() => {
@@ -91,14 +91,14 @@ export function FlowEditor(props: FlowEditorProps) {
         event.preventDefault();
         const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLElement | null;
         const data = new FormData(event.currentTarget, submitter);
-        setPending(true);
+        setPending(data.get('publish') === 'true' ? 'publish' : 'draft');
         void saveFlowAction(idleState, data)
           .then((result) => {
             if (result.message) {
               notify(result.status === 'error' ? 'error' : 'success', result.message);
             }
           })
-          .finally(() => setPending(false));
+          .finally(() => setPending(null));
       }}
     >
       <input type="hidden" name="flowId" value={props.flowId} />
@@ -197,19 +197,19 @@ export function FlowEditor(props: FlowEditorProps) {
             type="submit"
             name="publish"
             value="false"
-            disabled={pending || problems.length > 0}
+            disabled={pending !== null || problems.length > 0}
             className={buttonClass.secondary}
           >
-            {pending ? 'Saving…' : 'Save as draft version'}
+            {pending === 'draft' ? 'Saving…' : 'Save as draft version'}
           </button>
           <button
             type="submit"
             name="publish"
             value="true"
-            disabled={pending || problems.length > 0}
+            disabled={pending !== null || problems.length > 0}
             className={buttonClass.primary}
           >
-            {pending ? 'Saving…' : 'Save and publish'}
+            {pending === 'publish' ? 'Saving…' : 'Save and publish'}
           </button>
         </div>
       ) : (
