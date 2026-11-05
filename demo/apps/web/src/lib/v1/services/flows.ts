@@ -35,23 +35,28 @@ export const saveFlowSchema = z.object({
 
 export function presentFlow(
   flow: typeof ivrFlows.$inferSelect,
-  extras: { definition?: FlowDefinitionInput | null; version?: number | null } = {},
+  extras: {
+    definition?: FlowDefinitionInput | null;
+    version?: number | null;
+    includeDefinition?: boolean;
+  } = {},
 ) {
-  return {
+  const presented = {
     id: flow.id,
     name: flow.name,
     description: flow.description,
     publishedVersion: flow.publishedVersion,
     latestVersion: extras.version ?? null,
-    definition: extras.definition ?? null,
     createdAt: iso(flow.createdAt),
     updatedAt: iso(flow.updatedAt),
   };
+  if (extras.includeDefinition === false) return presented;
+  return { ...presented, definition: extras.definition ?? null };
 }
 
 export async function listFlows(tenantId: string) {
   const rows = await getDatabase().select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenantId));
-  return rows.map((row) => presentFlow(row));
+  return rows.map((row) => presentFlow(row, { includeDefinition: false }));
 }
 
 async function ownedFlow(tenantId: string, id: string) {
