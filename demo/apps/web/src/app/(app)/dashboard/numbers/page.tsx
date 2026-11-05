@@ -14,6 +14,7 @@ import {
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { listNumbers } from '@/lib/v1/services/numbers';
 import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
+import { ReleasedHint } from './released-hint';
 import { SearchBuy } from './search-buy';
 
 export default async function NumbersPage() {
@@ -58,9 +59,7 @@ export default async function NumbersPage() {
                   <tr key={number.id}>
                     <Td className="whitespace-nowrap font-mono">
                       {number.e164}
-                      {number.releasedAt ? (
-                        <span className="ml-2 text-xs font-sans text-slate-500">Released</span>
-                      ) : null}
+                      {number.releasedAt ? <ReleasedHint /> : null}
                     </Td>
                     <Td>
                       {manage ? (
