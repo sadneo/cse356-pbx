@@ -2,8 +2,11 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
   and,
+  asc,
+  audioAssets,
   desc,
   eq,
+  extensions,
   getDatabase,
   ivrFlowVersions,
   ivrFlows,
@@ -25,15 +28,19 @@ import {
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
 import { uuidSchema } from '@/lib/validation';
 import { publishVersionAction, renameFlowAction } from '../actions';
+import { FlowEditor } from './flow-editor';
 
-export default async function FlowVersionsPage({
+export default async function FlowEditorPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ flowId: string }>;
+  searchParams: Promise<{ version?: string }>;
 }) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
   const { flowId } = await params;
+  const { version: requestedVersion } = await searchParams;
   if (!uuidSchema.safeParse(flowId).success) notFound();
 
   const db = getDatabase();
@@ -44,10 +51,11 @@ export default async function FlowVersionsPage({
     .limit(1);
   if (!flow) notFound();
 
-  const [versions, assigned] = await Promise.all([
+  const [versions, staff, assets, assigned] = await Promise.all([
     db
       .select({
         version: ivrFlowVersions.version,
+        definition: ivrFlowVersions.definition,
         createdAt: ivrFlowVersions.createdAt,
         author: users.name,
       })
@@ -56,10 +64,27 @@ export default async function FlowVersionsPage({
       .where(eq(ivrFlowVersions.flowId, flow.id))
       .orderBy(desc(ivrFlowVersions.version)),
     db
+      .select({ number: extensions.number, displayName: extensions.displayName })
+      .from(extensions)
+      .where(and(eq(extensions.tenantId, tenant.id), eq(extensions.enabled, true)))
+      .orderBy(asc(extensions.number)),
+    db
+      .select({ id: audioAssets.id, name: audioAssets.name })
+      .from(audioAssets)
+      .where(eq(audioAssets.tenantId, tenant.id))
+      .orderBy(asc(audioAssets.name)),
+    db
       .select({ e164: phoneNumbers.e164 })
       .from(phoneNumbers)
       .where(and(eq(phoneNumbers.ivrFlowId, flow.id), eq(phoneNumbers.tenantId, tenant.id))),
   ]);
+
+  const requested = Number(requestedVersion);
+  const loaded =
+    versions.find((entry) => entry.version === requested) ??
+    versions.find((entry) => entry.version === flow.publishedVersion) ??
+    versions[0];
+  if (!loaded) notFound();
 
   return (
     <>
@@ -87,9 +112,21 @@ export default async function FlowVersionsPage({
       </div>
 
       <div className="space-y-6">
+        {/* The key remounts the editor when another version is opened from the history. */}
+        <FlowEditor
+          key={`${flow.id}-${loaded.version}`}
+          flowId={flow.id}
+          initial={loaded.definition}
+          loadedVersion={loaded.version}
+          extensions={staff}
+          assets={assets}
+          timezone={tenant.timezone}
+          canEdit={manage}
+        />
+
         <Card
           title="Version history"
-          description="Every save is an immutable snapshot. Publishing a version is what callers get; taking it offline rejects new calls."
+          description="Opening an old version loads it into the editor; saving then creates a new version."
         >
           <Table>
             <thead>
@@ -113,17 +150,25 @@ export default async function FlowVersionsPage({
                     ) : null}
                   </Td>
                   <Td>
-                    {manage && entry.version !== flow.publishedVersion ? (
-                      <ActionForm
-                        action={publishVersionAction}
-                        submitLabel="Make live"
-                        variant="secondary"
-                        inline
+                    <div className="flex items-start gap-2">
+                      <Link
+                        href={`/dashboard/flows/${flow.id}?version=${entry.version}`}
+                        className="text-sm text-indigo-700 hover:underline"
                       >
-                        <input type="hidden" name="flowId" value={flow.id} />
-                        <input type="hidden" name="version" value={entry.version} />
-                      </ActionForm>
-                    ) : null}
+                        Open
+                      </Link>
+                      {manage && entry.version !== flow.publishedVersion ? (
+                        <ActionForm
+                          action={publishVersionAction}
+                          submitLabel="Make live"
+                          variant="secondary"
+                          inline
+                        >
+                          <input type="hidden" name="flowId" value={flow.id} />
+                          <input type="hidden" name="version" value={entry.version} />
+                        </ActionForm>
+                      ) : null}
+                    </div>
                   </Td>
                 </tr>
               ))}

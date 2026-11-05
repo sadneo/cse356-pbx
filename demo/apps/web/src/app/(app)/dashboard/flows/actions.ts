@@ -6,14 +6,17 @@ import { z } from 'zod';
 import {
   and,
   asc,
+  audioAssets,
+  desc,
   eq,
   extensions,
   getDatabase,
+  inArray,
   ivrFlowVersions,
   ivrFlows,
   phoneNumbers,
 } from '@pbx/db';
-import { buildBlankFlow, buildDemoFlow } from '@pbx/ivr';
+import { buildBlankFlow, buildDemoFlow, canonicalJson, collectAssetIds, parseFlow } from '@pbx/ivr';
 import { type ActionState, fail, invalid, succeed } from '@/lib/action-state';
 import { runManagerAction } from '@/lib/actions';
 import { isUniqueViolation } from '@/lib/db-errors';
@@ -80,7 +83,7 @@ export async function createFlowAction(
       throw error;
     }
     revalidatePath('/dashboard/flows');
-    // Opens the version page of the new flow (throws a redirect, so nothing after it runs).
+    // Opens the editor of the new flow (throws a redirect, so nothing after it runs).
     redirect(`/dashboard/flows/${flowId}`);
   });
 }
@@ -148,6 +151,106 @@ export async function deleteFlowAction(
 
   revalidatePath('/dashboard/flows');
   return result;
+}
+
+/** Upper bound for a flow document; real flows are a few kilobytes. */
+const MAX_DEFINITION_CHARS = 256 * 1024;
+
+const saveSchema = z.object({
+  flowId: uuidSchema,
+  publish: z.enum(['true', 'false']),
+  definition: z.string().min(2).max(MAX_DEFINITION_CHARS, 'The flow is too large'),
+});
+
+/**
+ * Saves the editor content as a new immutable version and optionally publishes it. Calls that are
+ * already running keep their old version because every node destination contains the version id.
+ */
+export async function saveFlowAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  return runManagerAction(async ({ tenant, user }) => {
+    const parsedForm = saveSchema.safeParse({
+      flowId: formString(formData, 'flowId'),
+      publish: formString(formData, 'publish') || 'false',
+      definition: formString(formData, 'definition'),
+    });
+    if (!parsedForm.success) return invalid(parsedForm.error);
+
+    let json: unknown;
+    try {
+      json = JSON.parse(parsedForm.data.definition);
+    } catch {
+      return fail('The flow could not be read. Reload the page and try again.');
+    }
+    const flow = parseFlow(json);
+    if (!flow.ok) {
+      return fail(
+        `The flow has problems: ${flow.errors
+          .slice(0, 3)
+          .map((issue) => issue.message)
+          .join('; ')}`,
+      );
+    }
+
+    const db = getDatabase();
+    const [owned] = await db
+      .select({ id: ivrFlows.id })
+      .from(ivrFlows)
+      .where(and(eq(ivrFlows.id, parsedForm.data.flowId), eq(ivrFlows.tenantId, tenant.id)))
+      .limit(1);
+    if (!owned) return fail('Unknown flow.');
+
+    // A flow may only play audio of its own business.
+    const assetIds = collectAssetIds(flow.flow);
+    if (assetIds.length > 0) {
+      const found = await db
+        .select({ id: audioAssets.id })
+        .from(audioAssets)
+        .where(and(eq(audioAssets.tenantId, tenant.id), inArray(audioAssets.id, assetIds)));
+      if (found.length !== assetIds.length) {
+        return fail('The flow uses an audio file that does not exist anymore.');
+      }
+    }
+
+    const publish = parsedForm.data.publish === 'true';
+    try {
+      const outcome = await db.transaction(async (tx) => {
+        const [latest] = await tx
+          .select()
+          .from(ivrFlowVersions)
+          .where(eq(ivrFlowVersions.flowId, owned.id))
+          .orderBy(desc(ivrFlowVersions.version))
+          .limit(1);
+
+        const unchanged = latest && canonicalJson(latest.definition) === canonicalJson(flow.flow);
+        let version = latest?.version ?? 0;
+        if (!unchanged) {
+          version += 1;
+          await tx
+            .insert(ivrFlowVersions)
+            .values({ flowId: owned.id, version, definition: flow.flow, createdBy: user.id });
+        }
+        await tx
+          .update(ivrFlows)
+          .set({ updatedAt: new Date(), ...(publish ? { publishedVersion: version } : {}) })
+          .where(eq(ivrFlows.id, owned.id));
+        return { version, unchanged: Boolean(unchanged) };
+      });
+
+      revalidatePath(`/dashboard/flows/${owned.id}`);
+      revalidatePath('/dashboard/flows');
+      const saved = outcome.unchanged
+        ? `No changes since version ${outcome.version}.`
+        : `Saved as version ${outcome.version}.`;
+      return succeed(publish ? `${saved} Published: new calls use it now.` : saved);
+    } catch (error) {
+      if (isUniqueViolation(error))
+        return fail('Someone else saved this flow at the same time. Reload and retry.');
+      throw error;
+    }
+  });
 }
 
 const publishSchema = z.object({

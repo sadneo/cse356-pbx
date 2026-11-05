@@ -84,7 +84,7 @@ export default async function FlowsPage() {
                             href={`/dashboard/flows/${flow.id}`}
                             className={buttonClass.secondary}
                           >
-                            {manage ? 'Open' : 'View'}
+                            {manage ? 'Edit' : 'View'}
                           </Link>
                           {manage ? (
                             <ActionForm
@@ -111,7 +111,7 @@ export default async function FlowsPage() {
           <Card title="Create a call flow">
             <ActionForm
               action={createFlowAction}
-              submitLabel="Create flow"
+              submitLabel="Create and open editor"
               pendingLabel="Creating…"
               className="max-w-md"
             >
