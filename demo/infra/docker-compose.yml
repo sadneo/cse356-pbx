@@ -1,0 +1,29 @@
+# Development stack for the hosted PBX demo (single node).
+#
+# keepalived is intentionally absent: it is a Linux/VRRP component that only makes sense on
+# real hosts. Production VIP templates live with the NixOS telephony role, not this demo.
+#
+# Static IPs on a private bridge keep configs deterministic:
+#   172.28.0.10 postgres      172.28.0.11 s3 (object storage)
+#   172.28.0.20 kamailio      172.28.0.21 rtpengine      172.28.0.22 freeswitch
+#
+# The web app runs on the host (`pnpm dev`); containers reach it via host.docker.internal.
+
+name: ${COMPOSE_PROJECT_NAME:-pbx-demo}
+
+networks:
+  telco:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
+
+volumes:
+  postgres-data:
+  s3-data:
+  kamailio-certs:
+  freeswitch-data:
+
+# Services land in later commits (Postgres, object storage, RTPEngine, FreeSWITCH, Kamailio).
+services: {}
