@@ -1,6 +1,8 @@
 export * from './client';
 export * from './password';
+export * from './phone';
 export * from './schema';
+export * from './sip-auth';
 
 // Re-exported so applications build queries with the exact drizzle-orm instance used here.
 export {

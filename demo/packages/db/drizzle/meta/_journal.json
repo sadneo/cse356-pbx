@@ -8,6 +8,13 @@
       "when": 1793845319384,
       "tag": "0000_tenants_users",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1793845398045,
+      "tag": "0001_numbers_extensions_sessions",
+      "breakpoints": true
     }
   ]
 }

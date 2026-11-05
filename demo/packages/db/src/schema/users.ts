@@ -1,4 +1,4 @@
-import { pgEnum, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { index, pgEnum, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './tenants';
 
 export const membershipRole = pgEnum('membership_role', ['owner', 'admin', 'member']);
@@ -30,5 +30,25 @@ export const memberships = pgTable(
   (table) => [unique('memberships_user_tenant_unique').on(table.userId, table.tenantId)],
 );
 
+/**
+ * Login sessions. The primary key is the SHA-256 of the cookie token, so a database leak does
+ * not allow session hijacking.
+ */
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Tenant currently selected in the dashboard. */
+    tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('sessions_user_idx').on(table.userId)],
+);
+
 export type User = typeof users.$inferSelect;
 export type Membership = typeof memberships.$inferSelect;
+export type Session = typeof sessions.$inferSelect;
