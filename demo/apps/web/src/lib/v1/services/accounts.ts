@@ -1,0 +1,251 @@
+import {
+  eq,
+  getDatabase,
+  hashPassword,
+  invoices,
+  memberships,
+  plans,
+  priceCatalog,
+  tenants,
+  users,
+  verifyPassword,
+} from '@pbx/db';
+import { isUniqueViolation } from '@/lib/db-errors';
+import { getServerEnv } from '@/lib/env';
+import { createTenantForUser } from '@/lib/tenants';
+import {
+  businessNameSchema,
+  emailSchema,
+  passwordSchema,
+  personNameSchema,
+  timezoneSchema,
+} from '@/lib/validation';
+import { z } from 'zod';
+import { conflict, forbidden, notFound } from '../errors';
+import { iso } from '../serialize';
+import { createApiKey } from './keys';
+
+export const signupSchema = z.object({
+  name: personNameSchema,
+  email: emailSchema,
+  password: passwordSchema,
+  businessName: businessNameSchema,
+  timezone: timezoneSchema,
+});
+
+export const loginSchema = z.object({
+  email: emailSchema,
+  password: z.string().min(1, 'Enter your password').max(200),
+});
+
+export const addUserSchema = z.object({
+  name: personNameSchema,
+  email: emailSchema,
+  password: passwordSchema,
+  role: z.enum(['admin', 'member']).default('member'),
+});
+
+/** Time zone is fixed at signup; only the business name can change later. */
+export const updateAccountSchema = z.object({
+  name: businessNameSchema.optional(),
+});
+
+/** Hash compared when the email is unknown, so login timing does not leak existence. */
+let dummyHash: Promise<string> | undefined;
+
+export function presentAccount(
+  tenant: typeof tenants.$inferSelect,
+  plan: typeof plans.$inferSelect | null,
+) {
+  return {
+    id: tenant.id,
+    name: tenant.name,
+    timezone: tenant.timezone,
+    /** `active` can place outbound calls; `past_due` is blocked until the overdue invoice is paid. */
+    status: tenant.status,
+    sipDomain: tenant.sipDomain,
+    internationalCalling: tenant.internationalEnabled,
+    callRecording: tenant.recordingEnabled,
+    extraExtensionSlots: tenant.extraExtensionSlots,
+    plan: plan
+      ? {
+          id: plan.id,
+          name: plan.name,
+          feeCents: plan.feeCents,
+          includedExtensions: plan.includedExtensions,
+          includedUsMinutes: plan.includedUsMinutes,
+        }
+      : null,
+    createdAt: iso(tenant.createdAt),
+  };
+}
+
+export async function getAccount(tenantId: string) {
+  const db = getDatabase();
+  const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenant) throw notFound('Unknown account');
+  const [plan] = tenant.planId
+    ? await db.select().from(plans).where(eq(plans.id, tenant.planId)).limit(1)
+    : [null];
+  return presentAccount(tenant, plan ?? null);
+}
+
+export async function updateAccount(tenantId: string, input: z.infer<typeof updateAccountSchema>) {
+  if (input.name !== undefined) {
+    await getDatabase()
+      .update(tenants)
+      .set({ name: input.name, updatedAt: new Date() })
+      .where(eq(tenants.id, tenantId));
+  }
+  return getAccount(tenantId);
+}
+
+export async function signupAccount(input: z.infer<typeof signupSchema>) {
+  if (!getServerEnv().ALLOW_REGISTRATION) {
+    throw forbidden('Sign-up is disabled on this server.');
+  }
+  const db = getDatabase();
+  try {
+    const [user] = await db
+      .insert(users)
+      .values({
+        email: input.email,
+        name: input.name,
+        passwordHash: await hashPassword(input.password),
+      })
+      .returning();
+    if (!user) throw new Error('User insert returned no row');
+    const tenant = await createTenantForUser(db, {
+      userId: user.id,
+      name: input.businessName,
+      timezone: input.timezone,
+    });
+    const key = await createApiKey(tenant.id, 'default');
+    return {
+      account: await getAccount(tenant.id),
+      user: { id: user.id, email: user.email, name: user.name, role: 'owner' as const },
+      apiKey: key.apiKey,
+      apiKeyId: key.id,
+      /**
+       * Stripe.js uses this SetupIntent client_secret to collect the card in the browser so the
+       * number never reaches this server. Null until the payment gateway is configured.
+       */
+      setupIntentClientSecret: null as string | null,
+    };
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw conflict('An account with this email already exists.', { email: 'Already registered' });
+    }
+    throw error;
+  }
+}
+
+export async function loginForApiKey(input: z.infer<typeof loginSchema>) {
+  const db = getDatabase();
+  const [user] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
+  dummyHash ??= hashPassword('not-a-real-password');
+  const valid = await verifyPassword(input.password, user?.passwordHash ?? (await dummyHash));
+  if (!user || !valid) throw forbidden('Email or password is incorrect.');
+
+  const [membership] = await db
+    .select({ tenantId: memberships.tenantId, role: memberships.role })
+    .from(memberships)
+    .where(eq(memberships.userId, user.id))
+    .limit(1);
+  if (!membership) throw forbidden('This user has no business yet.');
+
+  const key = await createApiKey(membership.tenantId, 'login');
+  return {
+    account: await getAccount(membership.tenantId),
+    user: { id: user.id, email: user.email, name: user.name, role: membership.role },
+    apiKey: key.apiKey,
+    apiKeyId: key.id,
+  };
+}
+
+export async function getPrices() {
+  const db = getDatabase();
+  const [plan] = await db.select().from(plans).where(eq(plans.isDefault, true)).limit(1);
+  const [catalog] = await db
+    .select()
+    .from(priceCatalog)
+    .where(eq(priceCatalog.id, 'default'))
+    .limit(1);
+  return {
+    plan: plan
+      ? {
+          name: plan.name,
+          feeCents: plan.feeCents,
+          includedExtensions: plan.includedExtensions,
+          includedUsMinutes: plan.includedUsMinutes,
+        }
+      : null,
+    extraExtensionCents: catalog?.extraExtensionCents ?? 0,
+    localNumberCents: catalog?.localNumberCents ?? 0,
+    tollFreeNumberCents: catalog?.tollFreeNumberCents ?? 0,
+    internationalCallingCents: catalog?.internationalAddonCents ?? 0,
+    callRecordingCents: catalog?.recordingAddonCents ?? 0,
+    usOveragePerMinuteCents: catalog?.usOveragePerMinuteCents ?? 0,
+    incomingTollFreePerMinuteCents: catalog?.incomingTollFreePerMinuteCents ?? 0,
+  };
+}
+
+export async function listInvoices(tenantId: string) {
+  const rows = await getDatabase().select().from(invoices).where(eq(invoices.tenantId, tenantId));
+  return rows.map((row) => ({
+    id: row.id,
+    status: row.status,
+    subtotalCents: row.subtotalCents,
+    totalCents: row.totalCents,
+    dueAt: iso(row.dueAt),
+    paidAt: iso(row.paidAt),
+    createdAt: iso(row.createdAt),
+  }));
+}
+
+export async function listUsers(tenantId: string) {
+  const rows = await getDatabase()
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      role: memberships.role,
+      createdAt: users.createdAt,
+    })
+    .from(memberships)
+    .innerJoin(users, eq(users.id, memberships.userId))
+    .where(eq(memberships.tenantId, tenantId));
+  return rows.map((row) => ({
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    createdAt: iso(row.createdAt),
+  }));
+}
+
+export async function addUser(tenantId: string, input: z.infer<typeof addUserSchema>) {
+  const db = getDatabase();
+  try {
+    const [user] = await db
+      .insert(users)
+      .values({
+        email: input.email,
+        name: input.name,
+        passwordHash: await hashPassword(input.password),
+      })
+      .returning({ id: users.id, email: users.email, name: users.name });
+    if (!user) throw new Error('User insert returned no row');
+    await db.insert(memberships).values({
+      userId: user.id,
+      tenantId,
+      role: input.role,
+    });
+    return { id: user.id, email: user.email, name: user.name, role: input.role };
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw conflict('A user with this email already exists.', { email: 'Already registered' });
+    }
+    throw error;
+  }
+}

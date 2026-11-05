@@ -1,0 +1,169 @@
+import {
+  and,
+  callLogs,
+  callRecordings,
+  count,
+  desc,
+  eq,
+  getDatabase,
+  gte,
+  ilike,
+  lte,
+  or,
+  voicemails,
+} from '@pbx/db';
+import { deleteObject, getObject } from '@/lib/storage';
+import { notFound } from '../errors';
+import { iso } from '../serialize';
+
+export interface CallSearch {
+  number?: string;
+  from?: Date;
+  to?: Date;
+  direction?: 'incoming' | 'outgoing' | 'internal';
+  extension?: string;
+  outcome?: 'answered' | 'busy' | 'no_answer' | 'failed' | 'blocked';
+  page: number;
+  pageSize: number;
+}
+
+export function presentCall(row: typeof callLogs.$inferSelect) {
+  return {
+    id: row.id,
+    direction: row.direction,
+    callerNumber: row.callerNumber,
+    calleeNumber: row.calleeNumber,
+    didNumber: row.didNumber,
+    extensionNumber: row.extensionNumber,
+    startedAt: iso(row.startedAt),
+    answeredAt: iso(row.answeredAt),
+    endedAt: iso(row.endedAt),
+    durationSec: row.durationSec,
+    billableSec: row.billableSec,
+    outcome: row.outcome,
+    hangupCause: row.hangupCause,
+    vendor: row.vendor,
+    costCents: row.costCents,
+    chargeCents: row.chargeCents,
+  };
+}
+
+export async function searchCalls(tenantId: string, query: CallSearch) {
+  const db = getDatabase();
+  const filters = [eq(callLogs.tenantId, tenantId)];
+  if (query.number) {
+    const pattern = `%${query.number.replace(/[%_]/g, '')}%`;
+    filters.push(or(ilike(callLogs.callerNumber, pattern), ilike(callLogs.calleeNumber, pattern))!);
+  }
+  if (query.from) filters.push(gte(callLogs.startedAt, query.from));
+  if (query.to) filters.push(lte(callLogs.startedAt, query.to));
+  if (query.direction) filters.push(eq(callLogs.direction, query.direction));
+  if (query.extension) filters.push(eq(callLogs.extensionNumber, query.extension));
+  if (query.outcome) filters.push(eq(callLogs.outcome, query.outcome));
+
+  const where = and(...filters);
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(callLogs).where(where),
+    db
+      .select()
+      .from(callLogs)
+      .where(where)
+      .orderBy(desc(callLogs.startedAt))
+      .limit(query.pageSize)
+      .offset((query.page - 1) * query.pageSize),
+  ]);
+
+  return {
+    page: query.page,
+    pageSize: query.pageSize,
+    total: total?.total ?? 0,
+    calls: rows.map(presentCall),
+  };
+}
+
+export function presentVoicemail(row: typeof voicemails.$inferSelect) {
+  return {
+    id: row.id,
+    mailbox: row.mailbox,
+    folder: row.folder,
+    callerNumber: row.callerNumber,
+    durationSec: row.durationSec,
+    isRead: row.isRead,
+    createdAt: iso(row.createdAt),
+    audioUrl: `/api/v1/voicemail/${row.id}/audio`,
+  };
+}
+
+export async function listVoicemail(tenantId: string) {
+  const rows = await getDatabase()
+    .select()
+    .from(voicemails)
+    .where(eq(voicemails.tenantId, tenantId))
+    .orderBy(desc(voicemails.createdAt));
+  return rows.map(presentVoicemail);
+}
+
+export async function deleteVoicemail(tenantId: string, id: string): Promise<void> {
+  const db = getDatabase();
+  const [message] = await db
+    .select()
+    .from(voicemails)
+    .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
+    .limit(1);
+  if (!message) throw notFound('Unknown voicemail');
+  await db.delete(voicemails).where(eq(voicemails.id, message.id));
+  await deleteObject(message.objectKey);
+}
+
+export async function voicemailAudio(tenantId: string, id: string) {
+  const [message] = await getDatabase()
+    .select({ objectKey: voicemails.objectKey })
+    .from(voicemails)
+    .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
+    .limit(1);
+  if (!message) throw notFound('Unknown voicemail');
+  const object = await getObject(message.objectKey);
+  if (!object) throw notFound('Unknown voicemail');
+  return object;
+}
+
+export async function setVoicemailRead(tenantId: string, id: string, isRead: boolean) {
+  const [row] = await getDatabase()
+    .update(voicemails)
+    .set({ isRead })
+    .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
+    .returning();
+  if (!row) throw notFound('Unknown voicemail');
+  return presentVoicemail(row);
+}
+
+export function presentRecording(row: typeof callRecordings.$inferSelect) {
+  return {
+    id: row.id,
+    callLogId: row.callLogId,
+    durationSec: row.durationSec,
+    createdAt: iso(row.createdAt),
+    audioUrl: `/api/v1/recordings/${row.id}/audio`,
+  };
+}
+
+export async function listRecordings(tenantId: string) {
+  const rows = await getDatabase()
+    .select()
+    .from(callRecordings)
+    .where(eq(callRecordings.tenantId, tenantId))
+    .orderBy(desc(callRecordings.createdAt));
+  return rows.map(presentRecording);
+}
+
+export async function recordingAudio(tenantId: string, id: string) {
+  const [row] = await getDatabase()
+    .select({ objectKey: callRecordings.objectKey })
+    .from(callRecordings)
+    .where(and(eq(callRecordings.id, id), eq(callRecordings.tenantId, tenantId)))
+    .limit(1);
+  if (!row) throw notFound('Unknown recording');
+  const object = await getObject(row.objectKey);
+  if (!object) throw notFound('Unknown recording');
+  return object;
+}
