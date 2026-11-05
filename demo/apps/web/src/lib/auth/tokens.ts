@@ -18,3 +18,16 @@ export function generateSessionToken(): string {
 export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+/** Prefix of every customer API key. Course tools send `Authorization: Bearer pbx_live_...`. */
+export const API_KEY_PREFIX = 'pbx_live_';
+
+export function generateApiKey(): { token: string; prefix: string } {
+  const token = `${API_KEY_PREFIX}${randomBytes(24).toString('base64url')}`;
+  return { token, prefix: token.slice(0, 16) };
+}
+
+/** Same SHA-256 treatment as session cookies; the plain key is shown only once. */
+export function hashApiKey(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
