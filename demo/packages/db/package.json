@@ -16,6 +16,7 @@
     "generate": "drizzle-kit generate",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
+    "e2e:fixture": "tsx src/e2e-fixture.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
