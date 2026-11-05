@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { eq, getDatabase, tenants } from '@pbx/db';
 import { type ActionState, fail, invalid, succeed } from '@/lib/action-state';
 import { runManagerAction } from '@/lib/actions';
-import { businessNameSchema, formString, timezoneSchema, uuidSchema } from '@/lib/validation';
+import { businessNameSchema, formString, uuidSchema } from '@/lib/validation';
 import { ServiceError } from '@/lib/v1/errors';
 import {
   createSetupIntent,
@@ -14,7 +14,7 @@ import {
 } from '@/lib/v1/services/billing';
 import { updateAccount } from '@/lib/v1/services/accounts';
 
-const schema = z.object({ name: businessNameSchema, timezone: timezoneSchema });
+const schema = z.object({ name: businessNameSchema });
 
 function fromService(error: unknown): ActionState {
   if (error instanceof ServiceError) return fail(error.message, error.fields);
@@ -29,16 +29,15 @@ export async function updateBusinessAction(
   return runManagerAction(async ({ tenant }) => {
     const parsed = schema.safeParse({
       name: formString(formData, 'name'),
-      timezone: formString(formData, 'timezone'),
     });
     if (!parsed.success) return invalid(parsed.error);
 
     await getDatabase()
       .update(tenants)
-      .set({ name: parsed.data.name, timezone: parsed.data.timezone, updatedAt: new Date() })
+      .set({ name: parsed.data.name, updatedAt: new Date() })
       .where(eq(tenants.id, tenant.id));
     revalidatePath('/dashboard', 'layout');
-    return succeed('Saved. Opening hours inside call flows keep their own time zone.');
+    return succeed('Saved.');
   });
 }
 

@@ -31,8 +31,11 @@ export default async function SettingsPage() {
                   className={inputClass}
                 />
               </Field>
-              <Field label="Time zone">
-                <TimezoneInput defaultValue={tenant.timezone} />
+              <Field
+                label="Time zone"
+                hint="Fixed at signup. Opening hours steps inside call flows keep their own time zone."
+              >
+                <p className="text-sm text-slate-800">{tenant.timezone}</p>
               </Field>
             </ActionForm>
           ) : (
@@ -95,7 +98,7 @@ export default async function SettingsPage() {
                   Call recording
                   <span className="mt-0.5 block text-xs text-slate-500">
                     {prices.callRecordingCents} cents per 7-day period. Answered calls are recorded
-                    when this is on.
+                    when this is on. Play them under Recordings.
                   </span>
                 </span>
               </label>
