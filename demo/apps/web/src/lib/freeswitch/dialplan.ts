@@ -38,6 +38,7 @@ export interface TenantRef {
   id: string;
   sipDomain: string;
   timezone: string;
+  status: 'active' | 'past_due';
   internationalEnabled: boolean;
   recordingEnabled: boolean;
 }
@@ -138,6 +139,20 @@ function renderContext(
     now: settings.now(),
     recordingsDir: settings.recordingsDir,
     voicemailUploadScript: settings.voicemailUploadScript,
+    allowPstn: snapshot.tenant.status !== 'past_due',
+  };
+}
+
+/** Past-due accounts keep inbound ringing; PSTN legs on forward/simring are dropped. */
+function restrictPstn(tenant: TenantRef, extension: ExtensionFeature): ExtensionFeature {
+  if (tenant.status !== 'past_due') return extension;
+  const dropExternal = extension.forwardTargetKind === 'external';
+  return {
+    ...extension,
+    ringNumbers: [],
+    forwardTargetKind: dropExternal ? null : extension.forwardTargetKind,
+    forwardTarget: dropExternal ? null : extension.forwardTarget,
+    forwardSipUser: dropExternal ? null : extension.forwardSipUser,
   };
 }
 
@@ -322,7 +337,7 @@ async function handleHop(
       destination,
       tenantId: tenant.id,
       sipDomain: tenant.sipDomain,
-      extension,
+      extension: restrictPstn(tenant, extension),
       callerId,
       vendorFor: pstnVendorFor,
       kamailioSipUri: settings.kamailioSipUri,
@@ -396,7 +411,7 @@ async function lookupPublic(
           destination,
           tenantId: tenant.id,
           sipDomain: tenant.sipDomain,
-          extension,
+          extension: restrictPstn(tenant, extension),
           callerId,
           vendorFor: pstnVendorFor,
           kamailioSipUri: settings.kamailioSipUri,
@@ -406,6 +421,7 @@ async function lookupPublic(
     }
 
     if (tenant && isExternalDial(destination) && e164) {
+      if (tenant.status === 'past_due') return reject(403);
       const vendor = pstnVendorFor(e164);
       if (vendor === 'intl' && !tenant.internationalEnabled) return reject(403);
       const callerId = await repo.outboundCallerId(tenant.id);

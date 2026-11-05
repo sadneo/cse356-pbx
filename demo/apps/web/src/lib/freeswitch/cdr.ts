@@ -1,4 +1,5 @@
 import { type Database, and, callLogs, eq, ivrFlows, tenants, voicemails } from '@pbx/db';
+import { rateCall } from '@/lib/billing/engine';
 import { z } from 'zod';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,6 +31,10 @@ export interface ParsedCdr {
   ivrFlowId: string | null;
   callerNumber: string | null;
   calleeNumber: string | null;
+  didNumber: string | null;
+  extensionNumber: string | null;
+  directionHint: 'incoming' | 'outgoing' | 'internal' | null;
+  billNumber: string | null;
   startedAt: Date;
   answeredAt: Date | null;
   endedAt: Date;
@@ -66,6 +71,12 @@ function wholeSeconds(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
+function directionHint(value: unknown): 'incoming' | 'outgoing' | 'internal' | null {
+  const raw = text(value);
+  if (raw === 'incoming' || raw === 'outgoing' || raw === 'internal') return raw;
+  return null;
+}
+
 function inferOutcome(
   variables: Record<string, unknown>,
   answeredAt: Date | null,
@@ -97,6 +108,8 @@ export function parseCdr(input: unknown): ParsedCdr | null {
 
   const callUuid = text(variables.uuid);
   if (!callUuid || !UUID_PATTERN.test(callUuid)) return null;
+  // B-leg CDRs would double-count PSTN time already captured on the A-leg via pbx_bill_number.
+  if (text(variables.is_outbound) === 'true') return null;
 
   const endedAt = epochToDate(variables.end_epoch);
   const startedAt = epochToDate(variables.start_epoch) ?? epochToDate(variables.created_epoch);
@@ -118,6 +131,10 @@ export function parseCdr(input: unknown): ParsedCdr | null {
     calleeNumber:
       decodeUriPart(text(variables.sip_req_user)) ??
       text(callflow?.[callflow.length - 1]?.caller_profile?.destination_number),
+    didNumber: text(variables.pbx_did),
+    extensionNumber: text(variables.extension_number),
+    directionHint: directionHint(variables.pbx_direction),
+    billNumber: text(variables.pbx_bill_number),
     startedAt,
     answeredAt,
     endedAt,
@@ -162,21 +179,47 @@ export async function storeCdr(db: Database, cdr: ParsedCdr): Promise<{ stored: 
     if (!flow) ivrFlowId = null;
   }
 
+  const rated = tenantId
+    ? await rateCall(db, {
+        tenantId,
+        startedAt: cdr.startedAt,
+        answeredSec: cdr.billSec,
+        destination: cdr.calleeNumber,
+        didNumber: cdr.didNumber,
+        directionHint: cdr.directionHint,
+        billNumber: cdr.billNumber,
+      })
+    : {
+        direction: cdr.directionHint,
+        vendor: null,
+        didNumber: cdr.didNumber,
+        billableSec: 0,
+        costCents: 0,
+        chargeCents: 0,
+      };
+
   const inserted = await db
     .insert(callLogs)
     .values({
       tenantId,
       ivrFlowId,
       callUuid: cdr.callUuid,
+      direction: rated.direction,
       callerNumber: cdr.callerNumber,
       calleeNumber: cdr.calleeNumber,
+      didNumber: rated.didNumber,
+      extensionNumber: cdr.extensionNumber,
       startedAt: cdr.startedAt,
       answeredAt: cdr.answeredAt,
       endedAt: cdr.endedAt,
       durationSec: cdr.durationSec,
       billSec: cdr.billSec,
+      billableSec: rated.billableSec,
       hangupCause: cdr.hangupCause,
       outcome: cdr.outcome,
+      vendor: rated.vendor,
+      costCents: rated.costCents,
+      chargeCents: rated.chargeCents,
       details: cdr.details,
     })
     .onConflictDoNothing({ target: callLogs.callUuid })

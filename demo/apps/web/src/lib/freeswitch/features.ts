@@ -4,7 +4,6 @@ import {
   dialplanDocument,
   dialplanDocumentSet,
   recordVoicemailActions,
-  renderOutboundDocument,
 } from '@pbx/ivr';
 
 export const PUBLIC_CONTEXT = 'public';
@@ -175,6 +174,7 @@ function forwardBridge(
     return [{ application: 'bridge', data: sipLeg(sipDomain, kamailioSipUri, user) }];
   }
   return [
+    { application: 'set', data: `pbx_bill_number=${target}` },
     {
       application: 'bridge',
       data: pstnBridgeLeg(sipDomain, kamailioSipUri, target, vendorFor(target), callerId),
@@ -220,6 +220,10 @@ export function renderExtensionRing(options: {
         ...options.prefix,
         { application: 'set', data: `tenant_id=${options.tenantId}` },
         { application: 'set', data: `extension_number=${extension.number}` },
+        { application: 'set', data: 'pbx_direction=internal' },
+        ...(extension.forwardTargetKind === 'external' && extension.forwardTarget
+          ? [{ application: 'set', data: `pbx_bill_number=${extension.forwardTarget}` }]
+          : []),
         ...ringSettings(25),
         ...always,
         afterFail,
@@ -235,6 +239,7 @@ export function renderExtensionRing(options: {
       ...options.prefix,
       { application: 'set', data: `tenant_id=${options.tenantId}` },
       { application: 'set', data: `extension_number=${extension.number}` },
+      { application: 'set', data: 'pbx_direction=internal' },
       ...ringSettings(25),
       {
         application: 'bridge',
@@ -421,14 +426,17 @@ export function renderSimpleTransfer(destination: string, target: string): strin
   });
 }
 
-export function renderOutboundWithPrefix(
-  options: Parameters<typeof renderOutboundDocument>[0] & {
-    prefix: DialplanAction[];
-    tenantId: string;
-  },
-): string {
-  const xml = renderOutboundDocument(options);
-  if (options.prefix.length === 0) return xml;
+export function renderOutboundWithPrefix(options: {
+  context: string;
+  destination: string;
+  e164: string;
+  vendor: PstnVendor;
+  callerId: string;
+  sipDomain: string;
+  kamailioSipUri: string;
+  prefix: DialplanAction[];
+  tenantId: string;
+}): string {
   return dialplanDocument({
     context: options.context,
     extensionName: `pstn-${options.vendor}`,
@@ -436,6 +444,9 @@ export function renderOutboundWithPrefix(
     actions: [
       ...options.prefix,
       { application: 'set', data: `tenant_id=${options.tenantId}` },
+      { application: 'set', data: 'pbx_direction=outgoing' },
+      { application: 'set', data: `pbx_vendor=${options.vendor}` },
+      { application: 'set', data: `pbx_bill_number=${options.e164}` },
       { application: 'set', data: `sip_h_X-Pbx-Vendor=${options.vendor}` },
       { application: 'set', data: `effective_caller_id_number=${options.callerId}` },
       { application: 'set', data: `origination_caller_id_number=${options.callerId}` },

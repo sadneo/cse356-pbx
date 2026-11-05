@@ -130,4 +130,32 @@ describe('parseCdr', () => {
       parseCdr({ variables: { uuid: callUuid, start_epoch: '0', end_epoch: '0' } }),
     ).toBeNull();
   });
+
+  it('reads billing tags from channel variables', () => {
+    const cdr = parseCdr({
+      ...sample,
+      variables: {
+        ...sample.variables,
+        pbx_direction: 'outgoing',
+        pbx_did: '+15551230001',
+        pbx_bill_number: '+12015550101',
+        extension_number: '103',
+      },
+    });
+    expect(cdr).toMatchObject({
+      directionHint: 'outgoing',
+      didNumber: '+15551230001',
+      billNumber: '+12015550101',
+      extensionNumber: '103',
+    });
+  });
+
+  it('ignores originated B-legs so PSTN time is not billed twice', () => {
+    expect(
+      parseCdr({
+        ...sample,
+        variables: { ...sample.variables, is_outbound: 'true' },
+      }),
+    ).toBeNull();
+  });
 });

@@ -174,6 +174,25 @@ describe('renderNodeDocument', () => {
     expect(xml).toContain(`transfer" data="node~${VERSION_ID}~voicemail XML nodes"`);
   });
 
+  it('tags PSTN transfers so the A-leg CDR can be rated', () => {
+    const ctx = makeContext();
+    const kitchen = ctx.flow.nodes.kitchen;
+    if (kitchen?.type === 'transfer') {
+      kitchen.target = { kind: 'external', number: '+15559870001' };
+    }
+    const xml = node(ctx, 'kitchen');
+    expect(xml).toContain('pbx_bill_number=+15559870001');
+  });
+
+  it('rejects PSTN transfers when outbound calling is blocked', () => {
+    const ctx = makeContext({ allowPstn: false });
+    const kitchen = ctx.flow.nodes.kitchen;
+    if (kitchen?.type === 'transfer') {
+      kitchen.target = { kind: 'external', number: '+15559870001' };
+    }
+    expect(node(ctx, 'kitchen')).toContain('respond" data="403"');
+  });
+
   it('rings groups at the same time with commas', () => {
     const xml = node(makeContext(), 'counter-group');
     expect(xml).toContain(
@@ -254,6 +273,7 @@ describe('renderEntryDocument', () => {
     expect(xml).toContain('<context name="public">');
     expect(xml).toContain('expression="^15551230001$"');
     expect(xml).toContain(`set" data="tenant_id=${TENANT_ID}"`);
+    expect(xml).toContain('set" data="pbx_direction=incoming"');
     expect(xml).toContain(`set" data="ivr_flow_version_id=${VERSION_ID}"`);
     // Entry node of the demo flow is the hours check.
     expect(xml).toContain(`node~${VERSION_ID}~main-menu XML nodes`);

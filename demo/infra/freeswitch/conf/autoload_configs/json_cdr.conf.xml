@@ -5,6 +5,7 @@
     <param name="auth-scheme" value="basic"/>
     <param name="cred" value="${FREESWITCH_XML_CURL_USER}:${FREESWITCH_XML_CURL_SECRET}"/>
     <param name="encode" value="false"/>
+    <!-- A-leg only: B-leg PSTN time would double-count outbound already tagged with pbx_bill_number. -->
     <param name="log-b-leg" value="false"/>
     <param name="disable-100-continue" value="true"/>
     <param name="retries" value="3"/>
