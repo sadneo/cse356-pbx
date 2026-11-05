@@ -84,6 +84,10 @@ const serverEnvSchema = z.object({
   PSTN_INTL_SIP_URI: optionalSipUri,
   PSTN_INTL_USERNAME: optionalSecret,
   PSTN_INTL_PASSWORD: optionalSecret,
+  /** Course Services "us vendor rates.csv". Empty locally keeps the seeded prefix table. */
+  PSTN_US_RATES_URL: optionalUrl,
+  /** Course Services "intl vendor rates.csv". Empty locally keeps the seeded prefix table. */
+  PSTN_INTL_RATES_URL: optionalUrl,
 
   STRIPE_API_BASE: optionalUrl,
   STRIPE_SECRET_KEY: optionalSecret,

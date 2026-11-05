@@ -40,7 +40,10 @@ const DEFAULT_PRICES = {
   incomingTollFreePerMinuteCents: 5,
 } as const;
 
-/** Longest-prefix vendor rates used until a live feed is wired. Amounts are USD per minute. */
+/**
+ * Longest-prefix vendor rates used when Course Services CSV URLs are unset (local SIPp).
+ * A live fetch replaces these rows; amounts are USD per minute.
+ */
 const DEFAULT_RATES: { vendor: 'us' | 'intl'; prefix: string; ratePerMinute: string }[] = [
   { vendor: 'us', prefix: '1', ratePerMinute: '0.008000' },
   { vendor: 'intl', prefix: '', ratePerMinute: '0.010000' },

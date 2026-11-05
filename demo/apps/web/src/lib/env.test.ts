@@ -20,6 +20,8 @@ describe('getServerEnv', () => {
       DIDWW_API_KEY: '',
       STRIPE_SECRET_KEY: '',
       PLATFORM_ADMIN_EMAILS: '',
+      PSTN_US_RATES_URL: '',
+      PSTN_INTL_RATES_URL: '',
     });
     const { getServerEnv } = await import('./env');
     const env = getServerEnv();
@@ -30,6 +32,8 @@ describe('getServerEnv', () => {
     expect(env.DIDWW_TRUNK_HOST).toBeUndefined();
     expect(env.DIDWW_TRUNK_PORT).toBe(5060);
     expect(env.PLATFORM_ADMIN_EMAILS).toEqual([]);
+    expect(env.PSTN_US_RATES_URL).toBeUndefined();
+    expect(env.PSTN_INTL_RATES_URL).toBeUndefined();
   });
 
   it('parses a list of platform operator emails', async () => {
@@ -48,5 +52,16 @@ describe('getServerEnv', () => {
     expect(isPlatformAdmin('ops@example.com')).toBe(true);
     expect(isPlatformAdmin(' Ops@Example.com ')).toBe(true);
     expect(isPlatformAdmin('other@example.com')).toBe(false);
+  });
+
+  it('accepts course rate-deck URLs', async () => {
+    Object.assign(process.env, REQUIRED, {
+      PSTN_US_RATES_URL: 'https://example.com/us-vendor-rates.csv',
+      PSTN_INTL_RATES_URL: 'https://example.com/intl-vendor-rates.csv',
+    });
+    const { getServerEnv } = await import('./env');
+    const env = getServerEnv();
+    expect(env.PSTN_US_RATES_URL).toBe('https://example.com/us-vendor-rates.csv');
+    expect(env.PSTN_INTL_RATES_URL).toBe('https://example.com/intl-vendor-rates.csv');
   });
 });

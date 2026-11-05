@@ -37,6 +37,7 @@ import {
   tenants,
   toE164,
 } from '@pbx/db';
+import { syncPstnRateDecks } from '@/lib/billing/rate-deck';
 import { payInvoice } from '@/lib/v1/services/billing';
 
 export interface RatedCall {
@@ -559,6 +560,7 @@ export async function markPastDue(db: Database, now = new Date()): Promise<void>
 }
 
 export async function runBillingTick(now = new Date()): Promise<{ invoiced: number }> {
+  await syncPstnRateDecks({ force: true });
   const db = getDatabase();
   const accounts = await db.select().from(tenants);
   for (const tenant of accounts) {
