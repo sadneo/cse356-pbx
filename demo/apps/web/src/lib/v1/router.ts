@@ -6,6 +6,7 @@ import {
   addUser,
   addUserSchema,
   getAccount,
+  getInvoice,
   getPrices,
   listInvoices,
   listUsers,
@@ -169,6 +170,12 @@ const routes: Route[] = [
     pattern: '/invoices',
     auth: 'read',
     handle: async (ctx) => json({ invoices: await listInvoices(requireAuth(ctx).tenant.id) }),
+  },
+  {
+    method: 'GET',
+    pattern: '/invoices/:id',
+    auth: 'read',
+    handle: async (ctx) => json(await getInvoice(requireAuth(ctx).tenant.id, idParam(ctx, 'id'))),
   },
   {
     method: 'POST',
