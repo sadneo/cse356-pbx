@@ -78,6 +78,24 @@ describe('parseCdr', () => {
   it('treats a missing answer time as an unanswered call', () => {
     const cdr = parseCdr({ ...sample, variables: { ...sample.variables, answer_epoch: '0' } });
     expect(cdr?.answeredAt).toBeNull();
+    expect(cdr?.outcome).toBe('failed');
+  });
+
+  it('records a blocked call from the dialplan tag even when the SIP cause is CALL_REJECTED', () => {
+    const cdr = parseCdr({
+      ...sample,
+      variables: {
+        ...sample.variables,
+        answer_epoch: '0',
+        hangup_cause: 'CALL_REJECTED',
+        pbx_outcome: 'blocked',
+      },
+    });
+    expect(cdr?.outcome).toBe('blocked');
+  });
+
+  it('classifies an answered call', () => {
+    expect(parseCdr(sample)?.outcome).toBe('answered');
   });
 
   it('ignores ids that are not UUIDs so they can never hit a foreign key', () => {
@@ -110,6 +128,34 @@ describe('parseCdr', () => {
     expect(parseCdr({ variables: { uuid: 'abc', start_epoch: '1', end_epoch: '2' } })).toBeNull();
     expect(
       parseCdr({ variables: { uuid: callUuid, start_epoch: '0', end_epoch: '0' } }),
+    ).toBeNull();
+  });
+
+  it('reads billing tags from channel variables', () => {
+    const cdr = parseCdr({
+      ...sample,
+      variables: {
+        ...sample.variables,
+        pbx_direction: 'outgoing',
+        pbx_did: '+15551230001',
+        pbx_bill_number: '+12015550101',
+        extension_number: '103',
+      },
+    });
+    expect(cdr).toMatchObject({
+      directionHint: 'outgoing',
+      didNumber: '+15551230001',
+      billNumber: '+12015550101',
+      extensionNumber: '103',
+    });
+  });
+
+  it('ignores originated B-legs so PSTN time is not billed twice', () => {
+    expect(
+      parseCdr({
+        ...sample,
+        variables: { ...sample.variables, is_outbound: 'true' },
+      }),
     ).toBeNull();
   });
 });

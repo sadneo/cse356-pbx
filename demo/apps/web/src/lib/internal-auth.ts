@@ -43,3 +43,23 @@ export function buildAudioUrl(baseUrl: string, assetId: string, secret: string):
   const base = baseUrl.replace(/\/+$/, '');
   return `${base}/api/internal/freeswitch/audio/${assetId}.wav?sig=${signAssetId(assetId, secret)}`;
 }
+
+/** Signature that lets FreeSWITCH play one voicemail without embedding credentials in URLs. */
+export function signVoicemailId(messageId: string, secret: string): string {
+  return createHmac('sha256', secret).update(`vm:${messageId}`).digest('hex').slice(0, 32);
+}
+
+/** Verifies a signature from `signVoicemailId` in constant time. */
+export function verifyVoicemailSignature(
+  messageId: string,
+  signature: string,
+  secret: string,
+): boolean {
+  return timingSafeEqual(digest(signature), digest(signVoicemailId(messageId, secret)));
+}
+
+/** Absolute URL FreeSWITCH uses to fetch a voicemail WAV during *98 playback. */
+export function buildVoicemailUrl(baseUrl: string, messageId: string, secret: string): string {
+  const base = baseUrl.replace(/\/+$/, '');
+  return `${base}/api/internal/freeswitch/vm/${messageId}.wav?sig=${signVoicemailId(messageId, secret)}`;
+}

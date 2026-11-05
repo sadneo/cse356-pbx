@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       kamailio-tls-modules \
       kamailio-websocket-modules \
       kamailio-utils-modules \
+      kamailio-extra-modules \
       ca-certificates gettext-base openssl postgresql-client tini \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,8 +25,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh \
 # All ports are above 1024, so Kamailio does not need root.
 USER kamailio
 
-# SIP (UDP/TCP), WebSocket, secure WebSocket, internal FreeSWITCH-facing port.
-EXPOSE 5060/udp 5060/tcp 8080/tcp 8443/tcp 5070/udp 5070/tcp
+# SIP (UDP/TCP), SIPS (TLS 5061), WebSocket, secure WebSocket, internal FreeSWITCH-facing port.
+EXPOSE 5060/udp 5060/tcp 5061/tcp 8080/tcp 8443/tcp 5070/udp 5070/tcp
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=6 \
   CMD kamcmd core.uptime >/dev/null 2>&1 || exit 1

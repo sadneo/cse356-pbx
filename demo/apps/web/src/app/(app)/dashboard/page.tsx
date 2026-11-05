@@ -24,10 +24,13 @@ import {
   formatDuration,
 } from '@/components/ui';
 import { requireTenantAuth } from '@/lib/auth/guard';
+import { loadSoftphoneDirectory } from '@/lib/softphone';
+import { Softphone } from './phone/softphone';
 
 export default async function OverviewPage() {
   const { tenant } = await requireTenantAuth();
   const db = getDatabase();
+  const directory = await loadSoftphoneDirectory(tenant.id);
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
@@ -74,7 +77,11 @@ export default async function OverviewPage() {
       label: 'Attach a business number to the flow',
       href: '/dashboard/numbers',
     },
-    { done: false, label: 'Call your number from the test phone', href: '/dashboard/phone' },
+    {
+      done: recent.length > 0,
+      label: 'Call your number from the test phone',
+      href: '/dashboard/phone',
+    },
   ];
 
   return (
@@ -83,6 +90,22 @@ export default async function OverviewPage() {
         title={tenant.name}
         description={`SIP domain ${tenant.sipDomain} · time zone ${tenant.timezone}`}
       />
+
+      <div className="mb-8">
+        <h2 className="mb-3 text-sm font-semibold text-slate-900">Softphone</h2>
+        <Softphone
+          wsUrl={directory.wsUrl}
+          sipDomain={tenant.sipDomain}
+          stunUrl={directory.stunUrl}
+          extensions={directory.extensions}
+          numbers={directory.numbers}
+        />
+        {directory.extensions.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-600">
+            Add an extension to place and answer calls from this page.
+          </p>
+        ) : null}
+      </div>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {stats.map((stat) => (

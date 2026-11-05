@@ -7,6 +7,11 @@ storage and a Next.js dashboard. It lives under `demo/` so the existing NixOS/Ru
 Signalling: Kamailio terminates WSS itself, then routes every call leg to FreeSWITCH. Media goes
 through RTPEngine, which transcodes G.729 and G.723.1 so FreeSWITCH only needs G.711 and Opus.
 
+New teammates: read [docs/teammate-guide.md](docs/teammate-guide.md) (architecture, every
+feature, why, deploy, what to do next). Dashboard screenshots:
+[docs/using-the-dashboard.md](docs/using-the-dashboard.md). Course VM:
+[docs/deploying.md](docs/deploying.md).
+
 ## Quick start
 
 Requirements: Node.js 20+, pnpm 9, Docker. On Windows, Docker Desktop (WSL2 backend) works for
@@ -32,6 +37,9 @@ Demo login (development only, created by the seed):
 | Extension login | `demo-ext-101`, `demo-ext-102`, `demo-ext-103` (SIP domain `demo-pizza.sip.pbx.local`) |
 | Business number | `+15551230001`                                                                         |
 
+Page-by-page dashboard usage, with screenshots: [docs/using-the-dashboard.md](docs/using-the-dashboard.md).
+Full teammate guide: [docs/teammate-guide.md](docs/teammate-guide.md).
+
 ## Try a call without a phone
 
 1. Open **Test phone** in the dashboard.
@@ -53,12 +61,15 @@ against `127.0.0.1:5060` (UDP/TCP) or `ws://127.0.0.1:8080` (WebSocket).
 pnpm typecheck && pnpm lint && pnpm test && pnpm check:english   # static checks and unit tests
 pnpm e2e:sip           # SIPp end-to-end suite (stack, seed and `pnpm dev` must be running)
 pnpm verify:codecs     # RTPEngine codec matrix: PCMU, PCMA, G.729, G.723.1, Opus (stack running)
+pnpm load:probe        # concurrent API + xml_curl timings (stack, seed and `pnpm dev` must be running)
 ```
 
 `pnpm e2e:sip` drives real SIP and RTP through Kamailio, RTPEngine, FreeSWITCH and the Next.js app:
 digest authentication, IVR digits (SIP INFO and RFC 2833), transfer to a phone, a ring group with an
-offline member, hold with music, voicemail upload and call detail records. Run one case with
-`pnpm e2e:sip --only <name>`. Traces are written to `infra/e2e/.out/`.
+offline member, hold with music, voicemail upload, call detail records, unauthenticated DID inbound,
+outbound PSTN digest, `*98` Unity, the caller blocklist, always-forward, simultaneous ring to an
+external number, past-due outbound blocked, and international dialling without the add-on. Run one
+case with `pnpm e2e:sip --only <name>`. Traces are written to `infra/e2e/.out/`.
 
 Things that help when a case fails:
 
@@ -103,6 +114,7 @@ script or Kamailio/FreeSWITCH config breaks the containers.
 | Port        | Protocol | Service     | Notes                                                      |
 | ----------- | -------- | ----------- | ---------------------------------------------------------- |
 | 5060        | UDP/TCP  | Kamailio    | SIP for desk phones and softphones                         |
+| 5061        | TCP      | Kamailio    | SIPS (`_sips._tcp`); SRTP/SDES for TLS-registered phones   |
 | 8080        | TCP      | Kamailio    | WebSocket (`ws://`) for browsers in dev                    |
 | 8443        | TCP      | Kamailio    | Secure WebSocket (`wss://`), self-signed cert              |
 | 30000-30100 | UDP      | RTPEngine   | RTP/SRTP/ICE media                                         |
@@ -137,6 +149,17 @@ Verify an RTPEngine build supports every codec with `pnpm verify:codecs` (needs 
 | `infra/scripts` | Stack helper, SIPp end-to-end tests, codec verification    |
 
 Never commit `infra/.env` or `apps/web/.env.local`.
+
+## Course VM (env swap)
+
+The process on a COMPAS host is the same Compose stack. Fill course keys and advertised addresses;
+do not fork the code. Step-by-step (why local defaults exist, which two env files to edit, SRV,
+TLS certs, billing cron, go-live checks): [docs/deploying.md](docs/deploying.md). Short env table:
+repository [README](../README.md#pointing-the-same-binary-at-the-course-vm).
+
+Locally the generated `apps/web/.env.local` leaves DIDWW, Stripe and PSTN vendor fields empty.
+Search and buy then use the 555 stock; outbound PSTN and DID inbound use the SIPp stubs on
+`172.28.0.40`–`42`. When those keys are set, the same endpoints talk to Course Services instead.
 
 ## Language policy
 

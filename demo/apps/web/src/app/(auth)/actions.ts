@@ -3,13 +3,15 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { eq, getDatabase, hashPassword, memberships, users, verifyPassword } from '@pbx/db';
-import { type ActionState, fail, invalid } from '@/lib/action-state';
-import { getAuth, requireUser } from '@/lib/auth/guard';
+import { type ActionState, fail, invalid, succeed } from '@/lib/action-state';
+import { canManage, getAuth, requireTenantAuth, requireUser } from '@/lib/auth/guard';
 import { createRateLimiter } from '@/lib/auth/rate-limit';
 import { createSession, destroySession, setSessionTenant } from '@/lib/auth/session';
-import { isUniqueViolation } from '@/lib/db-errors';
 import { getServerEnv } from '@/lib/env';
 import { createTenantForUser } from '@/lib/tenants';
+import { ServiceError } from '@/lib/v1/errors';
+import { signupAccount } from '@/lib/v1/services/accounts';
+import { ensureStripeCustomer, savePaymentMethod } from '@/lib/v1/services/billing';
 import {
   businessNameSchema,
   emailSchema,
@@ -103,33 +105,32 @@ export async function registerAction(
   const limit = registerLimiter.hit(`ip:${await clientAddress()}`);
   if (!limit.allowed) return fail('Too many sign-ups from this address. Try again later.');
 
-  const input = parsed.data;
-  const db = getDatabase();
-  let tenantId: string;
   try {
-    const [user] = await db
-      .insert(users)
-      .values({
-        email: input.email,
-        name: input.name,
-        passwordHash: await hashPassword(input.password),
-      })
-      .returning({ id: users.id });
-    if (!user) throw new Error('User insert returned no row');
-    const tenant = await createTenantForUser(db, {
-      userId: user.id,
-      name: input.businessName,
-      timezone: input.timezone,
-    });
-    tenantId = tenant.id;
-    await createSession(user.id, tenantId);
-  } catch (error) {
-    if (isUniqueViolation(error)) {
-      return fail('An account with this email already exists.', { email: 'Already registered' });
+    const created = await signupAccount(parsed.data);
+    await createSession(created.user.id, created.account.id);
+    if (created.setupIntentClientSecret) {
+      return succeed('Enter your card to finish sign-up.', {
+        setupIntentClientSecret: created.setupIntentClientSecret,
+      });
     }
+  } catch (error) {
+    if (error instanceof ServiceError) return fail(error.message, error.fields);
     throw error;
   }
   redirect('/dashboard');
+}
+
+/** Called after Stripe.js confirmCardSetup. The card number never reaches this action. */
+export async function attachCardAction(setupIntentId: string): Promise<ActionState> {
+  const auth = await requireTenantAuth();
+  if (!canManage(auth.role)) return fail('Only owners and admins can change this.');
+  try {
+    await savePaymentMethod(auth.tenant.id, setupIntentId);
+  } catch (error) {
+    if (error instanceof ServiceError) return fail(error.message, error.fields);
+    throw error;
+  }
+  return succeed('Card saved.');
 }
 
 const businessSchema = z.object({ name: businessNameSchema, timezone: timezoneSchema });
@@ -152,6 +153,7 @@ export async function createBusinessAction(
     timezone: parsed.data.timezone,
   });
   await setSessionTenant(auth.sessionId, tenant.id);
+  await ensureStripeCustomer(tenant.id, auth.user.email, parsed.data.name);
   redirect('/dashboard');
 }
 

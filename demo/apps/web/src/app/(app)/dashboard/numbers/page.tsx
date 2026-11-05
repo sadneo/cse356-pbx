@@ -1,5 +1,6 @@
-import { asc, eq, getDatabase, ivrFlows, phoneNumbers } from '@pbx/db';
+import { asc, eq, getDatabase, ivrFlows } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Card,
   EmptyState,
@@ -10,23 +11,31 @@ import {
   Th,
   inputBase,
   inputClass,
+  selectBase,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
+import { listNumbers } from '@/lib/v1/services/numbers';
 import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
+import { ReleasedHint } from './released-hint';
+import { SearchBuy } from './search-buy';
 
-export default async function NumbersPage() {
+export default async function NumbersPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
   const db = getDatabase();
+  const list = parseListPage(await searchParams);
 
-  const [numbers, flows] = await Promise.all([
-    db
-      .select()
-      .from(phoneNumbers)
-      .where(eq(phoneNumbers.tenantId, tenant.id))
-      .orderBy(asc(phoneNumbers.e164)),
+  const [numbersPage, flows] = await Promise.all([
+    listNumbers(tenant.id, list),
     db.select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenant.id)).orderBy(asc(ivrFlows.name)),
   ]);
+  const numbers = numbersPage.rows;
 
   const flowOptions = flows.map((flow) => (
     <option key={flow.id} value={flow.id}>
@@ -58,7 +67,10 @@ export default async function NumbersPage() {
               <tbody className="divide-y divide-slate-100">
                 {numbers.map((number) => (
                   <tr key={number.id}>
-                    <Td className="whitespace-nowrap font-mono">{number.e164}</Td>
+                    <Td className="whitespace-nowrap font-mono">
+                      {number.e164}
+                      {number.releasedAt ? <ReleasedHint /> : null}
+                    </Td>
                     <Td>
                       {manage ? (
                         <ActionForm
@@ -78,9 +90,9 @@ export default async function NumbersPage() {
                           />
                           <select
                             name="flowId"
-                            defaultValue={number.ivrFlowId ?? ''}
+                            defaultValue={number.flowId ?? ''}
                             aria-label="Call flow"
-                            className={`${inputBase} w-56`}
+                            className={`${selectBase} w-64 py-2`}
                           >
                             <option value="">No call flow (calls are rejected)</option>
                             {flowOptions}
@@ -89,7 +101,7 @@ export default async function NumbersPage() {
                       ) : (
                         <span>
                           {number.label}{' '}
-                          {flows.find((flow) => flow.id === number.ivrFlowId)?.name ?? ''}
+                          {flows.find((flow) => flow.id === number.flowId)?.name ?? ''}
                         </span>
                       )}
                     </Td>
@@ -115,8 +127,23 @@ export default async function NumbersPage() {
 
         {manage ? (
           <Card
-            title="Add a number"
-            description="Use the number exactly as your carrier delivers it, with country code."
+            title="Search and buy"
+            description="Country, area code, and kind search the DID provider. Local 555 stock is used when the provider key is unset."
+          >
+            <SearchBuy
+              flows={flows.map((flow) => ({
+                id: flow.id,
+                name: flow.name,
+                publishedVersion: flow.publishedVersion,
+              }))}
+            />
+          </Card>
+        ) : null}
+
+        {manage ? (
+          <Card
+            title="Add a development number"
+            description="Registers an E.164 on this account without buying from the provider. Use this for SIPp and local tests."
           >
             <ActionForm
               action={createNumberAction}
@@ -132,7 +159,7 @@ export default async function NumbersPage() {
                 <input name="label" maxLength={60} placeholder="Main line" className={inputClass} />
               </Field>
               <Field label="Call flow">
-                <select name="flowId" defaultValue="" className={inputClass}>
+                <select name="flowId" defaultValue="" className={selectClass}>
                   <option value="">No call flow yet</option>
                   {flowOptions}
                 </select>
@@ -141,6 +168,15 @@ export default async function NumbersPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/numbers"
+        query={new URLSearchParams()}
+        page={numbersPage.page}
+        pageSize={numbersPage.pageSize}
+        total={numbersPage.total}
+        noun="numbers"
+        labels="pages"
+      />
     </>
   );
 }

@@ -2,7 +2,10 @@ import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { eq, getDatabase, memberships, tenants } from '@pbx/db';
 import type { Tenant } from '@pbx/db';
+import { isPlatformAdmin } from '@/lib/env';
 import { type SessionUser, readSession, setSessionTenant } from './session';
+
+export { isPlatformAdmin };
 
 export type MembershipRole = 'owner' | 'admin' | 'member';
 

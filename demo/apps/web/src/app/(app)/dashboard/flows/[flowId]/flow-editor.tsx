@@ -1,6 +1,6 @@
 'use client';
 
-import { startTransition, useActionState, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { WEEK_DAYS, collectExtensionNumbers, parseFlow } from '@pbx/ivr';
 import type { AudioRef, FlowNodeType } from '@pbx/ivr';
@@ -15,7 +15,9 @@ import {
   nextFreeDigit,
   removeNode,
 } from '@/lib/flow-editor';
-import { Badge, buttonClass, inputBase } from '@/components/ui';
+import { notify } from '@/components/notice';
+import { TimezoneInput } from '@/components/timezone-input';
+import { Badge, buttonClass, inputBase, smallSelectClass } from '@/components/ui';
 import { saveFlowAction } from '../actions';
 
 interface Option {
@@ -52,11 +54,15 @@ const BUILTIN_OPTIONS: Option[] = [
 
 const fieldLabel = 'mb-1 block text-xs font-medium text-slate-600';
 const smallInput = `${inputBase} py-1.5`;
+/** Wide enough for "1"/"*" plus the inset chevron, without a gap that sits on "go to". */
+const digitSelect =
+  `${smallSelectClass} w-14 shrink-0 !pl-1.5 !pr-6 text-center ` +
+  'bg-[length:0.7rem_0.7rem] !bg-[right_0.35rem_center]';
 
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
   const [newType, setNewType] = useState<FlowNodeType>('menu');
-  const [state, dispatch, pending] = useActionState(saveFlowAction, idleState);
+  const [pending, setPending] = useState<'draft' | 'publish' | null>(null);
 
   const analysis = useMemo(() => parseFlow(flow), [flow]);
   const unknownExtensions = useMemo(() => {
@@ -84,9 +90,14 @@ export function FlowEditor(props: FlowEditorProps) {
         event.preventDefault();
         const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLElement | null;
         const data = new FormData(event.currentTarget, submitter);
-        startTransition(() => {
-          dispatch(data);
-        });
+        setPending(data.get('publish') === 'true' ? 'publish' : 'draft');
+        void saveFlowAction(idleState, data)
+          .then((result) => {
+            if (result.message) {
+              notify(result.status === 'error' ? 'error' : 'success', result.message);
+            }
+          })
+          .finally(() => setPending(null));
       }}
     >
       <input type="hidden" name="flowId" value={props.flowId} />
@@ -99,7 +110,7 @@ export function FlowEditor(props: FlowEditorProps) {
           </label>
           <select
             id="entry-node"
-            className={`${smallInput} w-64`}
+            className={`${smallSelectClass} w-64`}
             value={flow.entryNodeId}
             disabled={!props.canEdit}
             onChange={(event) => setFlow({ ...flow, entryNodeId: event.target.value })}
@@ -134,7 +145,7 @@ export function FlowEditor(props: FlowEditorProps) {
           </label>
           <select
             id="new-node-type"
-            className={`${smallInput} w-56`}
+            className={`${smallSelectClass} w-56`}
             value={newType}
             onChange={(event) => setNewType(event.target.value as FlowNodeType)}
           >
@@ -179,34 +190,25 @@ export function FlowEditor(props: FlowEditorProps) {
         </ul>
       ) : null}
 
-      {state.status !== 'idle' && state.message ? (
-        <p
-          role={state.status === 'error' ? 'alert' : 'status'}
-          className={`text-sm ${state.status === 'error' ? 'text-red-700' : 'text-emerald-700'}`}
-        >
-          {state.message}
-        </p>
-      ) : null}
-
       {props.canEdit ? (
         <div className="flex flex-wrap gap-3">
           <button
             type="submit"
             name="publish"
             value="false"
-            disabled={pending || problems.length > 0}
+            disabled={pending !== null || problems.length > 0}
             className={buttonClass.secondary}
           >
-            {pending ? 'Saving…' : 'Save as draft version'}
+            {pending === 'draft' ? 'Saving…' : 'Save as draft version'}
           </button>
           <button
             type="submit"
             name="publish"
             value="true"
-            disabled={pending || problems.length > 0}
+            disabled={pending !== null || problems.length > 0}
             className={buttonClass.primary}
           >
-            {pending ? 'Saving…' : 'Save and publish'}
+            {pending === 'publish' ? 'Saving…' : 'Save and publish'}
           </button>
         </div>
       ) : (
@@ -365,7 +367,7 @@ function NodeFields({
         <div>
           <label className={fieldLabel}>Reason sent to the caller</label>
           <select
-            className={`${smallInput} w-64`}
+            className={`${smallSelectClass} w-64`}
             value={node.cause ?? 'NORMAL_CLEARING'}
             onChange={(event) =>
               onChange({ ...node, cause: event.target.value as NodeOf<'hangup'>['cause'] })
@@ -410,7 +412,7 @@ function MenuFields({
           <div key={index} className="flex flex-wrap items-center gap-2">
             <select
               aria-label="Key"
-              className={`${smallInput} w-20`}
+              className={digitSelect}
               value={option.digit}
               onChange={(event) =>
                 onChange({
@@ -432,7 +434,7 @@ function MenuFields({
             <span className="text-sm text-slate-500">go to</span>
             <select
               aria-label="Go to"
-              className={`${smallInput} w-64`}
+              className={`${smallSelectClass} min-w-0 flex-1`}
               value={option.next}
               onChange={(event) =>
                 onChange({
@@ -529,7 +531,7 @@ function TransferFields({
         <div>
           <label className={fieldLabel}>Connect the caller to</label>
           <select
-            className={`${smallInput} w-full`}
+            className={`${smallSelectClass} w-full`}
             value={target.kind}
             onChange={(event) =>
               onChange({
@@ -549,7 +551,7 @@ function TransferFields({
           <div>
             <label className={fieldLabel}>Extension</label>
             <select
-              className={`${smallInput} w-full`}
+              className={`${smallSelectClass} w-full`}
               value={target.extension}
               onChange={(event) =>
                 onChange({ ...node, target: { kind: 'extension', extension: event.target.value } })
@@ -643,7 +645,7 @@ function RingGroupFields({
         <div>
           <label className={fieldLabel}>How they ring</label>
           <select
-            className={`${smallInput} w-full`}
+            className={`${smallSelectClass} w-full`}
             value={node.strategy ?? 'simultaneous'}
             onChange={(event) =>
               onChange({ ...node, strategy: event.target.value as NodeOf<'ringGroup'>['strategy'] })
@@ -693,10 +695,11 @@ function HoursFields({
     <>
       <div>
         <label className={fieldLabel}>Time zone</label>
-        <input
-          className={`${smallInput} w-64`}
+        <TimezoneInput
+          name="hoursTimezone"
           value={node.timezone}
-          onChange={(event) => onChange({ ...node, timezone: event.target.value })}
+          onChange={(next) => onChange({ ...node, timezone: next })}
+          className={`${smallSelectClass} w-full max-w-md`}
         />
         {node.timezone !== timezone ? (
           <p className="mt-1 text-xs text-slate-500">Your business time zone is {timezone}.</p>
@@ -815,7 +818,7 @@ function TargetField({
     <div>
       <label className={fieldLabel}>{label}</label>
       <select
-        className={`${smallInput} w-full`}
+        className={`${smallSelectClass} w-full`}
         value={value ?? ''}
         onChange={(event) => onChange(event.target.value || undefined)}
       >
@@ -898,7 +901,7 @@ function AudioField({
     <div>
       <label className={fieldLabel}>{label}</label>
       <select
-        className={`${smallInput} w-72`}
+        className={`${smallSelectClass} w-72`}
         value={current}
         onChange={(event) => onChange(valueToAudio(event.target.value))}
       >

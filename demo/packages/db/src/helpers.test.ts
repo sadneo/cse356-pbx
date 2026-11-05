@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { toE164 } from './phone';
-import { buildSipCredentialHashes, computeSipHa1, generateSipPassword } from './sip-auth';
+import { isExternalDial, normalizeDialedNumber, pstnVendorFor, toE164 } from './phone';
+import {
+  buildSipCredentialHashes,
+  computeSipHa1,
+  generateSipPassword,
+  sipUsernameFor,
+} from './sip-auth';
 
 describe('computeSipHa1', () => {
   it('matches the RFC 2617 example vector', () => {
@@ -26,6 +31,10 @@ describe('computeSipHa1', () => {
     expect(first).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(generateSipPassword()).not.toBe(first);
   });
+
+  it('builds a globally unique SIP username from the tenant slug', () => {
+    expect(sipUsernameFor('demo-pizza', '101')).toBe('demo-pizza-101');
+  });
 });
 
 describe('toE164', () => {
@@ -40,5 +49,37 @@ describe('toE164', () => {
     expect(toE164('abc')).toBeNull();
     expect(toE164('+1234567890123456')).toBeNull();
     expect(toE164('555-1234; DROP TABLE')).toBeNull();
+  });
+});
+
+describe('normalizeDialedNumber', () => {
+  it('accepts 10 digits, 1+10, E.164 and 011 as the same US number', () => {
+    expect(normalizeDialedNumber('2015550101')).toBe('+12015550101');
+    expect(normalizeDialedNumber('1 201 555 0101')).toBe('+12015550101');
+    expect(normalizeDialedNumber('+1 201 555 0101')).toBe('+12015550101');
+    expect(normalizeDialedNumber('01112015550101')).toBe('+12015550101');
+  });
+
+  it('keeps a non-US E.164 and an 011 international dial', () => {
+    expect(normalizeDialedNumber('+44 20 7183 8750')).toBe('+442071838750');
+    expect(normalizeDialedNumber('011442071838750')).toBe('+442071838750');
+  });
+});
+
+describe('isExternalDial', () => {
+  it('treats NANP and E.164 as external and extensions as internal', () => {
+    expect(isExternalDial('2015550101')).toBe(true);
+    expect(isExternalDial('+442071838750')).toBe(true);
+    expect(isExternalDial('101')).toBe(false);
+    expect(isExternalDial('*98')).toBe(false);
+  });
+});
+
+describe('pstnVendorFor', () => {
+  it('sends US NANP to the US vendor and other +1 / E.164 to international', () => {
+    expect(pstnVendorFor('+12015550101')).toBe('us');
+    expect(pstnVendorFor('+13405550101')).toBe('us');
+    expect(pstnVendorFor('+14165550101')).toBe('intl');
+    expect(pstnVendorFor('+442071838750')).toBe('intl');
   });
 });

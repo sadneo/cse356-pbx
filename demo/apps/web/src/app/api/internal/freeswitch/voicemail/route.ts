@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { callLogs, eq, getDatabase, tenants, voicemails, and } from '@pbx/db';
-import { jsonResponse, rejectUnauthorizedInternal } from '@/lib/internal-route';
+import { and, callLogs, eq, extensions, getDatabase, tenants, voicemails } from '@pbx/db';
+import { jsonResponse, readMultipartForm, rejectUnauthorizedInternal } from '@/lib/internal-route';
 import { putObject } from '@/lib/storage';
 import { inspectWav } from '@/lib/wav';
 
@@ -16,7 +16,9 @@ export async function POST(request: Request): Promise<Response> {
   const denied = rejectUnauthorizedInternal(request);
   if (denied) return denied;
 
-  const form = await request.formData();
+  const form = await readMultipartForm(request);
+  if (form instanceof Response) return form;
+
   const audio = form.get('audio');
   const tenantId = String(form.get('tenantId') ?? '');
   const callUuid = String(form.get('callUuid') ?? '');
@@ -50,6 +52,12 @@ export async function POST(request: Request): Promise<Response> {
     .where(and(eq(callLogs.callUuid, callUuid), eq(callLogs.tenantId, tenantId)))
     .limit(1);
 
+  const [extension] = await db
+    .select({ id: extensions.id })
+    .from(extensions)
+    .where(and(eq(extensions.tenantId, tenantId), eq(extensions.number, mailbox)))
+    .limit(1);
+
   const objectKey = `tenants/${tenantId}/voicemail/${callUuid}-${randomUUID()}.wav`;
   await putObject(objectKey, bytes, 'audio/wav');
 
@@ -58,6 +66,7 @@ export async function POST(request: Request): Promise<Response> {
     .values({
       tenantId,
       mailbox,
+      extensionId: extension?.id ?? null,
       callUuid,
       callerNumber: call?.callerNumber ?? null,
       objectKey,

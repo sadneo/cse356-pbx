@@ -14,12 +14,14 @@
 #   * Load balancer and media anchor in front of the FreeSWITCH nodes (dispatcher set 1).
 #   * Extension-to-extension calls of one tenant are routed directly between the endpoints.
 #
-# Three kinds of sockets are used (see the `listen` lines below):
+# Four kinds of sockets are used (see the `listen` lines below):
 #   external - SIP phones and browsers (UDP/TCP 5060, WS 8080, WSS 8443). Addresses advertised
 #              to clients (Via, Record-Route, SDP) are the public/published ones.
+#   sips     - TLS SIP on 5061 (`_sips._tcp`). TLS-registered phones get SRTP with SDES.
 #   internal - the private network towards FreeSWITCH (port ${KAMAILIO_INTERNAL_PORT}).
-#   lan      - phones on the private network (port ${KAMAILIO_LAN_PORT}, never published by Docker):
-#              they see the real addresses of Kamailio and RTPEngine. The end-to-end tests use it.
+#   lan      - UDP on the private network (port ${KAMAILIO_LAN_PORT}, never published by Docker):
+#              phones and the local PSTN stub see the real addresses. The end-to-end tests use it.
+#              LAN is UDP-only so TCP 5061 can be SIPS.
 # FreeSWITCH is a B2BUA, so every call is made of two independent dialogs: caller <-> FreeSWITCH
 # and FreeSWITCH <-> callee. Kamailio sits in the middle of both and double-record-routes so each
 # side only ever talks to an address it can reach.
@@ -43,11 +45,14 @@
 #!define FLB_WEBRTC 8
 # The contact registered on the LAN listener: media towards it uses RTPEngine's "lan" interface.
 #!define FLB_LAN 9
+# The contact registered over TLS: media towards it is SRTP with SDES (RFC 4568).
+#!define FLB_TLS 10
 
 # Endpoint types used to select the RTPEngine flags.
 #!define EP_FS 0
 #!define EP_PHONE 1
 #!define EP_WEBRTC 2
+#!define EP_SIPS 3
 
 ####### Global parameters #########
 
@@ -79,12 +84,13 @@ listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTI
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_SIP_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_WS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WS_PORT}
 listen=tls:${KAMAILIO_BIND_IP}:${KAMAILIO_WSS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_WSS_PORT}
+# SIPS (TLS SIP). Same port number as the LAN UDP listener; TCP 5061 is reserved for this.
+listen=tls:${KAMAILIO_BIND_IP}:${KAMAILIO_TLS_PORT} advertise ${KAMAILIO_ADVERTISE_IP}:${KAMAILIO_TLS_PORT}
 # Internal sockets (FreeSWITCH only).
 listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
 listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_INTERNAL_PORT}
-# LAN sockets (phones on the private network): no `advertise`, so the real address is used.
+# LAN UDP (phones and the local PSTN stub on the private network): no `advertise`.
 listen=udp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
-listen=tcp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT}
 
 ####### Modules Section ########
 
@@ -107,6 +113,7 @@ loadmodule "sanity.so"
 loadmodule "ctl.so"
 loadmodule "auth.so"
 loadmodule "auth_db.so"
+loadmodule "uac.so"
 loadmodule "permissions.so"
 loadmodule "dispatcher.so"
 loadmodule "nathelper.so"
@@ -122,7 +129,9 @@ modparam("tm", "fr_inv_timer", 120000)
 
 # ----- rr -----
 modparam("rr", "enable_full_lr", 0)
-modparam("rr", "append_fromtag", 0)
+# uac (PSTN vendor digest) starts in AUTO restore mode and refuses to load unless From-tags
+# are stored on Record-Route. That is also the usual setting for in-dialog requests.
+modparam("rr", "append_fromtag", 1)
 
 # ----- sanity -----
 modparam("sanity", "autodrop", 0)
@@ -152,6 +161,11 @@ modparam("auth_db", "password_column", "ha1")
 modparam("auth_db", "password_column_2", "ha1b")
 modparam("auth_db", "load_credentials", "")
 modparam("auth_db", "use_domain", 1)
+
+# ----- uac: Kamailio authenticates to the PSTN vendors (digest) -----
+modparam("uac", "auth_username_avp", "$avp(au_user)")
+modparam("uac", "auth_password_avp", "$avp(au_pass)")
+modparam("uac", "auth_realm_avp", "$avp(au_realm)")
 
 # ----- permissions: address group 1 = FreeSWITCH nodes -----
 modparam("permissions", "db_url", DBURL)
@@ -253,6 +267,7 @@ route[REQINIT] {
 
 	# Requests received on the internal socket must come from a known FreeSWITCH node.
 	$var(from_fs) = 0;
+	$var(from_did) = 0;
 	if ($Rp == ${KAMAILIO_INTERNAL_PORT}) {
 		if (allow_source_address("1")) {
 			$var(from_fs) = 1;
@@ -334,6 +349,9 @@ route[RTP_FLAGS] {
 	if ($var(ft) == EP_WEBRTC) {
 		# Plain RTP -> DTLS-SRTP with ICE, Opus/G.711 only (browsers cannot do G.729/G.723).
 		$var(rtp_f) = "replace-origin replace-session-connection ICE=force rtcp-mux-require DTLS=passive SDES=off generate-mid UDP/TLS/RTP/SAVPF codec-strip-G729 codec-strip-G723 codec-transcode-opus codec-transcode-PCMU codec-transcode-PCMA";
+	} else if ($var(ft) == EP_SIPS) {
+		# TLS phones: SRTP with SDES (RFC 4568), every desk-phone codec.
+		$var(rtp_f) = "replace-origin replace-session-connection ICE=remove rtcp-mux-demux DTLS=off RTP/SAVP codec-transcode-PCMU codec-transcode-PCMA codec-transcode-G729 codec-transcode-G723";
 	} else if ($var(ft) == EP_PHONE) {
 		# Plain RTP; offer every codec a desk phone may know so RTPEngine can transcode.
 		$var(rtp_f) = "replace-origin replace-session-connection ICE=remove rtcp-mux-demux DTLS=off SDES=off RTP/AVP codec-transcode-PCMU codec-transcode-PCMA codec-transcode-G729 codec-transcode-G723";
@@ -364,6 +382,8 @@ route[RTP_REQUEST] {
 	# The address table (group 1) holds host AND port of every FreeSWITCH node.
 	if ($var(nh) =~ "^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$" && allow_address("1", "$var(nh)", "$var(np)")) {
 		$var(dst_t) = EP_FS;
+	} else if (isbflagset(FLB_TLS) || $(du{uri.transport}) == "tls") {
+		$var(dst_t) = EP_SIPS;
 	} else if (isbflagset(FLB_WEBRTC) || $(du{uri.transport}) =~ "^wss?$" || $(ru{uri.transport}) =~ "^wss?$") {
 		$var(dst_t) = EP_WEBRTC;
 	}
@@ -378,7 +398,7 @@ route[RTP_REQUEST] {
 	$var(if_dst) = "external";
 	if ($var(dst_t) == EP_FS) {
 		$var(if_dst) = "internal";
-	} else if (isbflagset(FLB_LAN)) {
+	} else if (isbflagset(FLB_LAN) || $var(nh) =~ "^172[.]28[.]") {
 		$var(if_dst) = "lan";
 	}
 
@@ -429,6 +449,13 @@ route[DLGURI] {
 route[AUTH] {
 	if ($var(from_fs) == 1) return;
 
+	# DIDWW (and the local SIPp DID stub) INVITE our trunk without digest. REGISTER still
+	# requires a subscriber so a spoofed source cannot create a registration.
+	if (!is_method("REGISTER") && ($si == "${DIDWW_INBOUND_SOURCE}" || $si == "${DIDWW_STUB_SOURCE}")) {
+		$var(from_did) = 1;
+		return;
+	}
+
 	# The digest username must match the From user (check_from flag), so no one can spoof
 	# another extension's caller ID.
 	if (!auth_check("$fd", "subscriber", "1")) {
@@ -458,20 +485,23 @@ route[FROM_EXTERNAL] {
 		exit;
 	}
 
+	# Inbound DID: keep the Request-URI (the purchased number). Do not rewrite it to the
+	# provider's From domain; FreeSWITCH matches the DID.
+	if ($var(from_did) == 1) {
+		remove_hf_re("^X-");
+		route(TO_FS);
+		exit;
+	}
+
 	# Tenant isolation: the tenant is the authenticated domain, whatever the caller dialled.
 	$ru = "sip:" + $rU + "@" + $fd;
 
 	# Never trust X- headers sent by clients.
 	remove_hf_re("^X-");
 
-	# Extension of the same tenant that is registered: connect the endpoints directly.
-	if (lookup("location")) {
-		record_route();
-		route(RELAY);
-		exit;
-	}
-
-	# Everything else (business numbers, voicemail, unknown numbers) is handled by FreeSWITCH.
+	# Every initial INVITE goes through FreeSWITCH so forwarding, simultaneous ring, *98,
+	# the blocklist and call recording can run. Registered phones are reached on the B-leg
+	# (FROM_FS / lookup).
 	route(TO_FS);
 	exit;
 }
@@ -502,7 +532,11 @@ route[FROM_FS] {
 		exit;
 	}
 	if (!lookup("location")) {
-		# Not registered (or only contacts that cannot take INVITE): FreeSWITCH moves on.
+		# Not a registered extension: outbound PSTN (E.164 / 10-digit / 011) or nobody home.
+		if ($rU =~ "^[+]?[0-9]{8,15}$" || $rU =~ "^011[0-9]+$") {
+			route(TO_PSTN);
+			exit;
+		}
 		sl_send_reply("480", "Temporarily Unavailable");
 		exit;
 	}
@@ -513,10 +547,51 @@ route[FROM_FS] {
 	exit;
 }
 
+# Outbound PSTN: FreeSWITCH already classified the destination (X-Pbx-Vendor) and set caller ID.
+# Kamailio authenticates to the course vendor (or the local SIPp stub) with digest.
+route[TO_PSTN] {
+	$var(vendor) = $hdr(X-Pbx-Vendor);
+	if ($var(vendor) == "intl") {
+		$var(pstn_uri) = "${PSTN_INTL_SIP_URI}";
+		$avp(au_user) = "${PSTN_INTL_USERNAME}";
+		$avp(au_pass) = "${PSTN_INTL_PASSWORD}";
+	} else {
+		$var(pstn_uri) = "${PSTN_US_SIP_URI}";
+		$avp(au_user) = "${PSTN_US_USERNAME}";
+		$avp(au_pass) = "${PSTN_US_PASSWORD}";
+	}
+
+	if ($var(pstn_uri) == "" || $var(pstn_uri) == "sip:") {
+		xlog("L_ERR", "PSTN vendor URI is not configured for $var(vendor)\n");
+		sl_send_reply("503", "PSTN vendor unavailable");
+		exit;
+	}
+
+	$du = $var(pstn_uri);
+	$rd = $(du{uri.host});
+	if ($(du{uri.port}) != "") {
+		$rp = $(du{uri.port});
+	}
+
+	# Docker-network stubs must see the real Kamailio address; public vendors see the advertised one.
+	if ($var(pstn_uri) =~ "172[.]28[.]") {
+		force_send_socket(udp:${KAMAILIO_BIND_IP}:${KAMAILIO_LAN_PORT});
+	} else {
+		force_send_socket(udp:${KAMAILIO_BIND_IP}:${KAMAILIO_SIP_PORT});
+	}
+	remove_hf_re("^X-Pbx-");
+	record_route();
+	route(RELAY);
+	exit;
+}
+
 # Registrations.
 route[REGISTRAR] {
 	if (!is_method("REGISTER")) return;
 
+	if (proto == TLS) {
+		setbflag(FLB_TLS);
+	}
 	if (proto == WS || proto == WSS) {
 		# Remembered with the contact: media towards it must be converted to WebRTC.
 		setbflag(FLB_WEBRTC);
@@ -583,6 +658,14 @@ failure_route[MANAGE_FAILURE] {
 	if (t_is_canceled()) {
 		rtpengine_manage();
 		exit;
+	}
+
+	# PSTN vendor (or the local stub) challenged us: reply with digest and try once more.
+	if (t_check_status("401|407")) {
+		if (uac_auth()) {
+			t_relay();
+			exit;
+		}
 	}
 
 	# FreeSWITCH node down or overloaded: try the next one in the set.

@@ -1,8 +1,17 @@
 import { canonicalJson, parseFlow, type FlowDefinitionInput } from '@pbx/ivr';
 import { and, eq } from 'drizzle-orm';
-import { createDatabase } from './client';
+import { createDatabase, type Database } from './client';
 import { requireDatabaseUrl } from './env';
-import { ivrFlowVersions, ivrFlows, phoneNumbers, tenants } from './schema';
+import {
+  callerBlocklist,
+  extensionRingNumbers,
+  extensions,
+  ivrFlowVersions,
+  ivrFlows,
+  phoneNumbers,
+  tenants,
+} from './schema';
+import { buildSipCredentialHashes } from './sip-auth';
 
 /**
  * Test fixture for the SIP end-to-end tests (`pnpm e2e:sip`).
@@ -15,11 +24,19 @@ import { ivrFlowVersions, ivrFlows, phoneNumbers, tenants } from './schema';
  *       1 -> extension 101                       (extension 101 is the SIPp "kitchen" phone)
  *       2 -> ring group 102 + 101                (102 is offline, 101 answers)
  *       3 -> hold for 3 seconds -> extension 101
+ *       4 -> extension 104, which always-forwards to 101
+ *       5 -> extension 105, which simultaneous-rings a US PSTN stub
  *       9 -> voicemail
+ *
+ * Also inserts a blocked caller used by the DID inbound reject case.
  *
  * Safe to run repeatedly. The result is printed as one JSON line for the test runner.
  */
 export const E2E_NUMBER = '+15551230099';
+export const E2E_BLOCKED_CALLER = '+15559991111';
+export const E2E_FORWARD_EXTENSION = '104';
+export const E2E_SIMRING_EXTENSION = '105';
+export const E2E_SIMRING_NUMBER = '+12015550188';
 const FLOW_NAME = 'E2E always open';
 const TENANT_SLUG = 'demo-pizza';
 
@@ -38,6 +55,8 @@ export function buildE2eFlow(): FlowDefinitionInput {
           { digit: '1', next: 'kitchen' },
           { digit: '2', next: 'group' },
           { digit: '3', next: 'hold' },
+          { digit: '4', next: 'forward' },
+          { digit: '5', next: 'simring' },
           { digit: '9', next: 'voicemail' },
         ],
         onTimeout: 'voicemail',
@@ -64,6 +83,20 @@ export function buildE2eFlow(): FlowDefinitionInput {
         durationSec: 3,
         next: 'kitchen',
       },
+      forward: {
+        type: 'transfer',
+        id: 'forward',
+        target: { kind: 'extension', extension: E2E_FORWARD_EXTENSION },
+        ringTimeoutSec: 20,
+        onNoAnswer: 'voicemail',
+      },
+      simring: {
+        type: 'transfer',
+        id: 'simring',
+        target: { kind: 'extension', extension: E2E_SIMRING_EXTENSION },
+        ringTimeoutSec: 20,
+        onNoAnswer: 'voicemail',
+      },
       voicemail: {
         type: 'voicemail',
         id: 'voicemail',
@@ -75,6 +108,57 @@ export function buildE2eFlow(): FlowDefinitionInput {
   };
 }
 
+async function upsertExtension(
+  db: Database,
+  tenantId: string,
+  sipDomain: string,
+  input: {
+    number: string;
+    displayName: string;
+    password: string;
+    forwardMode?: 'none' | 'always' | 'busy' | 'no_answer';
+    forwardTargetKind?: 'extension' | 'external' | null;
+    forwardTarget?: string | null;
+  },
+) {
+  const hashes = buildSipCredentialHashes({
+    username: input.number,
+    domain: sipDomain,
+    password: input.password,
+  });
+  await db
+    .insert(extensions)
+    .values({
+      tenantId,
+      number: input.number,
+      sipUsername: input.number,
+      displayName: input.displayName,
+      forwardMode: input.forwardMode ?? 'none',
+      forwardTargetKind: input.forwardTargetKind ?? null,
+      forwardTarget: input.forwardTarget ?? null,
+      ...hashes,
+    })
+    .onConflictDoUpdate({
+      target: [extensions.tenantId, extensions.number],
+      set: {
+        displayName: input.displayName,
+        sipUsername: input.number,
+        forwardMode: input.forwardMode ?? 'none',
+        forwardTargetKind: input.forwardTargetKind ?? null,
+        forwardTarget: input.forwardTarget ?? null,
+        ...hashes,
+        enabled: true,
+      },
+    });
+  const [row] = await db
+    .select()
+    .from(extensions)
+    .where(and(eq(extensions.tenantId, tenantId), eq(extensions.number, input.number)))
+    .limit(1);
+  if (!row) throw new Error(`Extension ${input.number} was not created`);
+  return row;
+}
+
 async function main(): Promise<void> {
   const { db, client } = createDatabase(requireDatabaseUrl(), { max: 1 });
   try {
@@ -84,6 +168,29 @@ async function main(): Promise<void> {
     const definition = buildE2eFlow();
     const parsed = parseFlow(definition);
     if (!parsed.ok) throw new Error(`E2E flow is invalid: ${JSON.stringify(parsed.errors)}`);
+
+    await upsertExtension(db, tenant.id, tenant.sipDomain, {
+      number: E2E_FORWARD_EXTENSION,
+      displayName: 'E2E always-forward to kitchen',
+      password: 'demo-ext-104',
+      forwardMode: 'always',
+      forwardTargetKind: 'extension',
+      forwardTarget: '101',
+    });
+    const simring = await upsertExtension(db, tenant.id, tenant.sipDomain, {
+      number: E2E_SIMRING_EXTENSION,
+      displayName: 'E2E simultaneous ring to PSTN',
+      password: 'demo-ext-105',
+    });
+    await db.delete(extensionRingNumbers).where(eq(extensionRingNumbers.extensionId, simring.id));
+    await db
+      .insert(extensionRingNumbers)
+      .values({ extensionId: simring.id, e164: E2E_SIMRING_NUMBER });
+
+    await db
+      .insert(callerBlocklist)
+      .values({ tenantId: tenant.id, callerE164: E2E_BLOCKED_CALLER })
+      .onConflictDoNothing();
 
     await db
       .insert(ivrFlows)
@@ -122,6 +229,10 @@ async function main(): Promise<void> {
     console.log(
       JSON.stringify({
         number: E2E_NUMBER,
+        blockedCaller: E2E_BLOCKED_CALLER,
+        forwardExtension: E2E_FORWARD_EXTENSION,
+        simRingExtension: E2E_SIMRING_EXTENSION,
+        simRingNumber: E2E_SIMRING_NUMBER,
         tenantId: tenant.id,
         sipDomain: tenant.sipDomain,
         flowId: flow.id,
@@ -133,7 +244,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(error);
-  process.exit(1);
-});
+if (!process.env.VITEST) {
+  main().catch((error: unknown) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

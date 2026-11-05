@@ -45,6 +45,9 @@ importers:
       '@aws-sdk/s3-request-presigner':
         specifier: ^3.700.0
         version: 3.1162.0
+      '@pbx/billing':
+        specifier: workspace:*
+        version: link:../../packages/billing
       '@pbx/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -85,6 +88,18 @@ importers:
       tailwindcss:
         specifier: ^4.0.0
         version: 4.3.4
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/billing:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.19.0
+        version: 20.19.43
       typescript:
         specifier: ^5.7.2
         version: 5.9.3

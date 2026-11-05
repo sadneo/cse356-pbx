@@ -11,11 +11,18 @@ export interface ActionState {
   fieldErrors?: Record<string, string>;
   /** For example a freshly generated SIP password. Never persisted anywhere. */
   secret?: { label: string; value: string };
+  /**
+   * Stripe.js SetupIntent client_secret. The card number stays in the browser; this is not a PAN.
+   */
+  setupIntentClientSecret?: string;
 }
 
 export const idleState: ActionState = { status: 'idle' };
 
-export function succeed(message: string, extra: Pick<ActionState, 'secret'> = {}): ActionState {
+export function succeed(
+  message: string,
+  extra: Pick<ActionState, 'secret' | 'setupIntentClientSecret'> = {},
+): ActionState {
   return { status: 'success', message, ...extra };
 }
 

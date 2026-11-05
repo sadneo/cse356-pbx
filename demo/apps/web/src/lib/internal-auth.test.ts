@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAudioUrl,
+  buildVoicemailUrl,
   isAuthorizedInternalRequest,
   signAssetId,
+  signVoicemailId,
   verifyAssetSignature,
+  verifyVoicemailSignature,
 } from './internal-auth';
 
 const credentials = { user: 'freeswitch', secret: 'a-long-shared-secret-value' };
@@ -58,6 +61,34 @@ describe('audio signatures', () => {
     const url = buildAudioUrl('http://host.docker.internal:3000/', assetId, credentials.secret);
     expect(url).toBe(
       `http://host.docker.internal:3000/api/internal/freeswitch/audio/${assetId}.wav?sig=${signAssetId(assetId, credentials.secret)}`,
+    );
+  });
+});
+
+describe('voicemail signatures', () => {
+  const messageId = '77777777-7777-4777-8777-777777777777';
+
+  it('is not interchangeable with a prompt signature', () => {
+    expect(signVoicemailId(messageId, credentials.secret)).not.toBe(
+      signAssetId(messageId, credentials.secret),
+    );
+    expect(
+      verifyVoicemailSignature(
+        messageId,
+        signAssetId(messageId, credentials.secret),
+        credentials.secret,
+      ),
+    ).toBe(false);
+  });
+
+  it('builds a URL that FreeSWITCH can fetch', () => {
+    const url = buildVoicemailUrl(
+      'http://host.docker.internal:3000/',
+      messageId,
+      credentials.secret,
+    );
+    expect(url).toBe(
+      `http://host.docker.internal:3000/api/internal/freeswitch/vm/${messageId}.wav?sig=${signVoicemailId(messageId, credentials.secret)}`,
     );
   });
 });

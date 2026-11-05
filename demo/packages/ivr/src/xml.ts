@@ -27,16 +27,38 @@ export interface DialplanDocumentOptions {
   /** Exact destination number this extension answers. */
   destination: string;
   actions: DialplanAction[];
+  /**
+   * Extra AND-ed condition (for example originate_disposition after a failed bridge).
+   * FreeSWITCH requires the destination_number condition to be empty (self-closing) when
+   * another condition follows it in the same extension.
+   */
+  extraCondition?: { field: string; expression: string };
 }
 
-/** Wraps actions into the XML document mod_xml_curl expects for a dialplan lookup. */
-export function dialplanDocument(options: DialplanDocumentOptions): string {
-  const actions = options.actions
+function actionLines(actions: DialplanAction[]): string {
+  return actions
     .map((action) => {
       const data = action.data === undefined ? '' : ` data="${escapeXml(action.data)}"`;
       return `          <action application="${escapeXml(action.application)}"${data}/>`;
     })
     .join('\n');
+}
+
+/** Wraps actions into the XML document mod_xml_curl expects for a dialplan lookup. */
+export function dialplanDocument(options: DialplanDocumentOptions): string {
+  const destExpr = `^${escapeXml(escapeRegex(options.destination))}$`;
+  const body = options.extraCondition
+    ? [
+        `        <condition field="destination_number" expression="${destExpr}"/>`,
+        `        <condition field="${escapeXml(options.extraCondition.field)}" expression="${escapeXml(options.extraCondition.expression)}">`,
+        actionLines(options.actions),
+        '        </condition>',
+      ]
+    : [
+        `        <condition field="destination_number" expression="${destExpr}">`,
+        actionLines(options.actions),
+        '        </condition>',
+      ];
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -44,10 +66,49 @@ export function dialplanDocument(options: DialplanDocumentOptions): string {
     '  <section name="dialplan" description="pbx-demo dynamic dialplan">',
     `    <context name="${escapeXml(options.context)}">`,
     `      <extension name="${escapeXml(options.extensionName)}">`,
-    `        <condition field="destination_number" expression="^${escapeXml(escapeRegex(options.destination))}$">`,
-    actions,
-    '        </condition>',
+    ...body,
     '      </extension>',
+    '    </context>',
+    '  </section>',
+    '</document>',
+    '',
+  ].join('\n');
+}
+
+/** Several extensions in one document, tried in order (busy vs no-answer forwarding). */
+export function dialplanDocumentSet(
+  context: string,
+  extensions: DialplanDocumentOptions[],
+): string {
+  const inner = extensions
+    .map((options) => {
+      const destExpr = `^${escapeXml(escapeRegex(options.destination))}$`;
+      const body = options.extraCondition
+        ? [
+            `        <condition field="destination_number" expression="${destExpr}"/>`,
+            `        <condition field="${escapeXml(options.extraCondition.field)}" expression="${escapeXml(options.extraCondition.expression)}">`,
+            actionLines(options.actions),
+            '        </condition>',
+          ]
+        : [
+            `        <condition field="destination_number" expression="${destExpr}">`,
+            actionLines(options.actions),
+            '        </condition>',
+          ];
+      return [
+        `      <extension name="${escapeXml(options.extensionName)}">`,
+        ...body,
+        '      </extension>',
+      ].join('\n');
+    })
+    .join('\n');
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<document type="freeswitch/xml">',
+    '  <section name="dialplan" description="pbx-demo dynamic dialplan">',
+    `    <context name="${escapeXml(context)}">`,
+    inner,
     '    </context>',
     '  </section>',
     '</document>',

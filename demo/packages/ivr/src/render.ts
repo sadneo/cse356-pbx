@@ -36,6 +36,18 @@ export interface RenderContext {
   voicemailUploadScript?: string;
   /** FreeSWITCH stream used for hold music and ringback. */
   holdMusicStream?: string;
+  /** Extra E.164 numbers that ring with each extension (simultaneous ring). */
+  simRingNumbers?: Record<string, string[]>;
+  /** Maps extension short codes to REGISTER usernames (globally unique). */
+  sipUsernames?: Record<string, string>;
+  /** Caller ID presented on simultaneous-ring PSTN legs. */
+  callerId?: string | null;
+  /** Classifies extra ring numbers so Kamailio picks the US vs international vendor. */
+  vendorFor?: (e164: string) => 'us' | 'intl';
+  /** Prepended to the entry document (call recording). */
+  prefixActions?: DialplanAction[];
+  /** When false, IVR transfers to PSTN are rejected (past-due accounts). */
+  allowPstn?: boolean;
 }
 
 const DEFAULT_RECORDINGS_DIR = '/var/lib/freeswitch/recordings';
@@ -65,11 +77,23 @@ const transferToNode = (ctx: RenderContext, nodeId: string): DialplanAction => (
 
 /** Legs are always created through Kamailio so signaling and media policy stay centralized. */
 function extensionLeg(ctx: RenderContext, extension: string): string {
-  return `sofia/internal/${extension}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
+  const user = ctx.sipUsernames?.[extension] ?? extension;
+  return `sofia/internal/${user}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
 }
 
 function externalLeg(ctx: RenderContext, number: string): string {
-  return `sofia/internal/${number}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
+  const vars: string[] = [];
+  const vendor = ctx.vendorFor?.(number);
+  if (vendor) vars.push(`sip_h_X-Pbx-Vendor=${vendor}`);
+  if (ctx.callerId) vars.push(`origination_caller_id_number=${ctx.callerId}`);
+  const sofia = `sofia/internal/${number}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
+  return vars.length > 0 ? `[${vars.join(',')}]${sofia}` : sofia;
+}
+
+/** Registered devices plus any simultaneous-ring PSTN numbers, comma-separated. */
+export function extensionBridgeData(ctx: RenderContext, extension: string): string {
+  const extras = (ctx.simRingNumbers?.[extension] ?? []).map((number) => externalLeg(ctx, number));
+  return [extensionLeg(ctx, extension), ...extras].join(',');
 }
 
 function menuActions(ctx: RenderContext, node: MenuNode): DialplanAction[] {
@@ -134,19 +158,26 @@ function afterBridge(ctx: RenderContext, onNoAnswer: string | undefined): Dialpl
 }
 
 function transferActions(ctx: RenderContext, node: TransferNode): DialplanAction[] {
-  const leg =
-    node.target.kind === 'extension'
-      ? extensionLeg(ctx, node.target.extension)
-      : externalLeg(ctx, node.target.number);
+  if (node.target.kind === 'extension') {
+    return [
+      ...bridgeSettings(ctx, node.ringTimeoutSec),
+      { application: 'bridge', data: extensionBridgeData(ctx, node.target.extension) },
+      afterBridge(ctx, node.onNoAnswer),
+    ];
+  }
+  if (ctx.allowPstn === false) {
+    return [{ application: 'respond', data: '403' }];
+  }
   return [
     ...bridgeSettings(ctx, node.ringTimeoutSec),
-    { application: 'bridge', data: leg },
+    { application: 'set', data: `pbx_bill_number=${node.target.number}` },
+    { application: 'bridge', data: externalLeg(ctx, node.target.number) },
     afterBridge(ctx, node.onNoAnswer),
   ];
 }
 
 function ringGroupActions(ctx: RenderContext, node: RingGroupNode): DialplanAction[] {
-  const legs = node.extensions.map((extension) => extensionLeg(ctx, extension));
+  const legs = node.extensions.map((extension) => extensionBridgeData(ctx, extension));
   // "," rings all legs at once, "|" tries them one after another.
   const separator = node.strategy === 'simultaneous' ? ',' : '|';
   return [
@@ -171,27 +202,43 @@ function holdActions(ctx: RenderContext, node: HoldNode): DialplanAction[] {
   ];
 }
 
-function voicemailActions(ctx: RenderContext, node: VoicemailNode): DialplanAction[] {
-  const recordingsDir = ctx.recordingsDir ?? DEFAULT_RECORDINGS_DIR;
-  const script = ctx.voicemailUploadScript ?? DEFAULT_UPLOAD_SCRIPT;
-  const greeting = node.greeting ? audioToUri(node.greeting, ctx) : BUILTIN_SOUND_URIS.chime;
-
+/** Record a message into a mailbox. Used by IVR voicemail nodes and by *98 / no-answer. */
+export function recordVoicemailActions(options: {
+  tenantId: string;
+  mailbox: string;
+  recordingsDir?: string;
+  uploadScript?: string;
+  greeting?: string;
+  maxSeconds?: number;
+}): DialplanAction[] {
+  const recordingsDir = options.recordingsDir ?? DEFAULT_RECORDINGS_DIR;
+  const script = options.uploadScript ?? DEFAULT_UPLOAD_SCRIPT;
+  const greeting = options.greeting ?? BUILTIN_SOUND_URIS.chime;
+  const maxSeconds = options.maxSeconds ?? 120;
   return [
     { application: 'answer' },
     { application: 'set', data: `vm_file=${recordingsDir}/vm_\${uuid}.wav` },
     { application: 'playback', data: greeting },
     { application: 'playback', data: BUILTIN_SOUND_URIS.beep },
-    // Only values we generate are passed on the command line (the caller number is attacker
-    // controlled, so the app reads it from the CDR instead).
     {
       application: 'set',
-      data: `record_post_process_exec_api=system:${script} \${vm_file} ${ctx.tenantId} \${uuid} ${node.mailbox}`,
+      data: `record_post_process_exec_api=system:${script} \${vm_file} ${options.tenantId} \${uuid} ${options.mailbox}`,
     },
-    // record <file> <max seconds> <silence threshold> <silence seconds>
-    { application: 'record', data: `\${vm_file} ${node.maxSeconds} 200 4` },
+    { application: 'record', data: `\${vm_file} ${maxSeconds} 200 4` },
     { application: 'playback', data: BUILTIN_SOUND_URIS.chime },
     { application: 'hangup' },
   ];
+}
+
+function voicemailActions(ctx: RenderContext, node: VoicemailNode): DialplanAction[] {
+  return recordVoicemailActions({
+    tenantId: ctx.tenantId,
+    mailbox: node.mailbox,
+    recordingsDir: ctx.recordingsDir,
+    uploadScript: ctx.voicemailUploadScript,
+    greeting: node.greeting ? audioToUri(node.greeting, ctx) : undefined,
+    maxSeconds: node.maxSeconds,
+  });
 }
 
 function hoursActions(ctx: RenderContext, node: HoursNode): DialplanAction[] {
@@ -257,7 +304,10 @@ export function renderEntryDocument(
     extensionName: `did-${options.destination}`,
     destination: options.destination,
     actions: [
+      ...(ctx.prefixActions ?? []),
       { application: 'set', data: `tenant_id=${ctx.tenantId}` },
+      { application: 'set', data: 'pbx_direction=incoming' },
+      { application: 'set', data: `pbx_did=${options.destination}` },
       { application: 'set', data: `ivr_flow_id=${ctx.flowId}` },
       { application: 'set', data: `ivr_flow_version_id=${ctx.flowVersionId}` },
       ...nodeActions(ctx, entry),
@@ -269,13 +319,38 @@ export function renderEntryDocument(
 export function renderRejectDocument(options: {
   context: string;
   destination: string;
-  code: 404 | 480 | 503;
+  code: 403 | 404 | 480 | 503;
 }): string {
   return dialplanDocument({
     context: options.context,
     extensionName: `reject-${options.code}`,
     destination: options.destination,
     actions: [{ application: 'respond', data: String(options.code) }],
+  });
+}
+
+/** Bridge an outbound PSTN call through Kamailio. The edge authenticates to the vendor. */
+export function renderOutboundDocument(options: {
+  context: string;
+  destination: string;
+  e164: string;
+  vendor: 'us' | 'intl';
+  callerId: string;
+  sipDomain: string;
+  kamailioSipUri: string;
+}): string {
+  const leg = `sofia/internal/${options.e164}@${options.sipDomain};fs_path=${options.kamailioSipUri}`;
+  return dialplanDocument({
+    context: options.context,
+    extensionName: `pstn-${options.vendor}`,
+    destination: options.destination,
+    actions: [
+      { application: 'set', data: `sip_h_X-Pbx-Vendor=${options.vendor}` },
+      { application: 'set', data: `effective_caller_id_number=${options.callerId}` },
+      { application: 'set', data: `origination_caller_id_number=${options.callerId}` },
+      { application: 'set', data: 'hangup_after_bridge=true' },
+      { application: 'bridge', data: leg },
+    ],
   });
 }
 

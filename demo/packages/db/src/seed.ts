@@ -1,19 +1,55 @@
+import { createHash } from 'node:crypto';
 import { buildDemoFlow, parseFlow } from '@pbx/ivr';
 import { and, eq } from 'drizzle-orm';
 import { createDatabase } from './client';
 import { requireDatabaseUrl } from './env';
 import { hashPassword } from './password';
 import {
+  apiKeys,
   extensions,
   freeswitchNodes,
   ivrFlowVersions,
   ivrFlows,
   memberships,
   phoneNumbers,
+  plans,
+  priceCatalog,
+  pstnRates,
   tenants,
   users,
 } from './schema';
 import { buildSipCredentialHashes } from './sip-auth';
+
+/** Default plan and catalog, under the spec price ceilings, so local signup has something to bill. */
+const DEFAULT_PLAN = {
+  name: 'Starter',
+  feeCents: 1000,
+  includedExtensions: 2,
+  includedUsMinutes: 100,
+  isDefault: true,
+} as const;
+
+const DEFAULT_PRICES = {
+  id: 'default',
+  extraExtensionCents: 1000,
+  localNumberCents: 300,
+  tollFreeNumberCents: 325,
+  internationalAddonCents: 400,
+  recordingAddonCents: 400,
+  usOveragePerMinuteCents: 5,
+  incomingTollFreePerMinuteCents: 5,
+} as const;
+
+/**
+ * Longest-prefix vendor rates used when Course Services CSV URLs are unset (local SIPp).
+ * A live fetch replaces these rows; amounts are USD per minute.
+ */
+const DEFAULT_RATES: { vendor: 'us' | 'intl'; prefix: string; ratePerMinute: string }[] = [
+  { vendor: 'us', prefix: '1', ratePerMinute: '0.008000' },
+  { vendor: 'intl', prefix: '', ratePerMinute: '0.010000' },
+  { vendor: 'intl', prefix: '44', ratePerMinute: '0.010000' },
+  { vendor: 'intl', prefix: '81', ratePerMinute: '0.020000' },
+];
 
 /**
  * Demo data for local development:
@@ -39,6 +75,8 @@ const DEMO = {
   ],
   didNumber: '+15551230001',
   flowName: 'Main number',
+  /** Development-only API key for `/api/v1`. Never use outside the local demo. */
+  apiKey: 'pbx_live_demo-local-not-for-production',
 } as const;
 
 async function main(): Promise<void> {
@@ -49,7 +87,34 @@ async function main(): Promise<void> {
   const { db, client } = createDatabase(requireDatabaseUrl(), { max: 1 });
 
   try {
-    await db.insert(tenants).values(DEMO.tenant).onConflictDoNothing({ target: tenants.slug });
+    await db
+      .insert(priceCatalog)
+      .values(DEFAULT_PRICES)
+      .onConflictDoUpdate({ target: priceCatalog.id, set: DEFAULT_PRICES });
+
+    for (const rate of DEFAULT_RATES) {
+      await db
+        .insert(pstnRates)
+        .values(rate)
+        .onConflictDoNothing({ target: [pstnRates.vendor, pstnRates.prefix] });
+    }
+
+    const [existingPlan] = await db.select().from(plans).where(eq(plans.isDefault, true)).limit(1);
+    let planId = existingPlan?.id;
+    if (!planId) {
+      const [created] = await db.insert(plans).values(DEFAULT_PLAN).returning({ id: plans.id });
+      planId = created?.id;
+    }
+    if (!planId) throw new Error('Default plan was not created');
+
+    await db
+      .insert(tenants)
+      .values({ ...DEMO.tenant, planId, status: 'active', extraExtensionSlots: 1 })
+      .onConflictDoNothing({ target: tenants.slug });
+    await db
+      .update(tenants)
+      .set({ planId, status: 'active', extraExtensionSlots: 1, updatedAt: new Date() })
+      .where(eq(tenants.slug, DEMO.tenant.slug));
     const [tenant] = await db.select().from(tenants).where(eq(tenants.slug, DEMO.tenant.slug));
     if (!tenant) throw new Error('Tenant was not created');
 
@@ -70,6 +135,8 @@ async function main(): Promise<void> {
       .onConflictDoNothing();
 
     // Credentials are refreshed on every run so the documented demo passwords keep working.
+    // SIP username equals the extension number for this seed only, so existing SIPp scenarios
+    // (`101@demo-pizza.sip.pbx.local`) keep working. New accounts use `sipUsernameFor`.
     for (const extension of DEMO.extensions) {
       const hashes = buildSipCredentialHashes({
         username: extension.number,
@@ -81,12 +148,18 @@ async function main(): Promise<void> {
         .values({
           tenantId: tenant.id,
           number: extension.number,
+          sipUsername: extension.number,
           displayName: extension.displayName,
           ...hashes,
         })
         .onConflictDoUpdate({
           target: [extensions.tenantId, extensions.number],
-          set: { displayName: extension.displayName, ...hashes, enabled: true },
+          set: {
+            displayName: extension.displayName,
+            sipUsername: extension.number,
+            ...hashes,
+            enabled: true,
+          },
         });
     }
 
@@ -140,6 +213,17 @@ async function main(): Promise<void> {
       .values({ name: 'fs1', host: process.env.FREESWITCH_HOST ?? '172.28.0.22', port: 5080 })
       .onConflictDoNothing({ target: freeswitchNodes.name });
 
+    const apiKeyHash = createHash('sha256').update(DEMO.apiKey).digest('hex');
+    await db
+      .insert(apiKeys)
+      .values({
+        tenantId: tenant.id,
+        name: 'demo',
+        tokenHash: apiKeyHash,
+        prefix: DEMO.apiKey.slice(0, 16),
+      })
+      .onConflictDoNothing({ target: apiKeys.tokenHash });
+
     console.log('Seed complete.\n');
     console.log(`Dashboard login : ${DEMO.user.email} / ${DEMO.user.password}`);
     console.log(`SIP domain      : ${tenant.sipDomain}`);
@@ -149,6 +233,7 @@ async function main(): Promise<void> {
       );
     }
     console.log(`Business number : ${DEMO.didNumber} -> flow "${DEMO.flowName}"`);
+    console.log(`API key         : ${DEMO.apiKey}`);
   } finally {
     await client.end();
   }

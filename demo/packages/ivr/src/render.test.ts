@@ -12,10 +12,11 @@ import {
   audioToUri,
   renderEntryDocument,
   renderNodeDocument,
+  renderOutboundDocument,
   renderRejectDocument,
   resolveMenuDigit,
 } from './render';
-import { escapeRegex, escapeXml, notFoundDocument } from './xml';
+import { dialplanDocument, escapeRegex, escapeXml, notFoundDocument } from './xml';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const FLOW_ID = '22222222-2222-4222-8222-222222222222';
@@ -91,6 +92,18 @@ describe('xml helpers', () => {
   it('produces a not-found document FreeSWITCH understands', () => {
     expect(notFoundDocument()).toContain('<result status="not found"/>');
   });
+
+  it('emits a self-closing destination condition when an extra condition follows', () => {
+    const xml = dialplanDocument({
+      context: 'public',
+      extensionName: 'fail-busy',
+      destination: 'fail~101',
+      extraCondition: { field: 'originate_disposition', expression: '^(USER_BUSY)$' },
+      actions: [{ application: 'respond', data: '480' }],
+    });
+    expect(xml).toContain('<condition field="destination_number" expression="^fail~101$"/>');
+    expect(xml).toContain('field="originate_disposition" expression="^(USER_BUSY)$"');
+  });
 });
 
 describe('audioToUri', () => {
@@ -134,6 +147,21 @@ describe('renderNodeDocument', () => {
     expect(node(ctx, 'main-menu')).toContain('^[1\\*#]$');
   });
 
+  it('rings extra numbers and the REGISTER username with a transfer', () => {
+    const xml = node(
+      makeContext({
+        sipUsernames: { '101': 'demo-pizza-101' },
+        simRingNumbers: { '101': ['+15559870001'] },
+        callerId: '+15551230001',
+        vendorFor: () => 'us',
+      }),
+      'kitchen',
+    );
+    expect(xml).toContain('sofia/internal/demo-pizza-101@pizza.sip.pbx.local');
+    expect(xml).toContain('[sip_h_X-Pbx-Vendor=us,origination_caller_id_number=+15551230001]');
+    expect(xml).toContain('sofia/internal/+15559870001@pizza.sip.pbx.local');
+  });
+
   it('bridges transfers through Kamailio and falls back on no answer', () => {
     const xml = node(makeContext(), 'kitchen');
     expect(xml).toContain('hangup_after_bridge=true');
@@ -144,6 +172,25 @@ describe('renderNodeDocument', () => {
       'bridge" data="sofia/internal/101@pizza.sip.pbx.local;fs_path=sip:172.28.0.20:5070"',
     );
     expect(xml).toContain(`transfer" data="node~${VERSION_ID}~voicemail XML nodes"`);
+  });
+
+  it('tags PSTN transfers so the A-leg CDR can be rated', () => {
+    const ctx = makeContext();
+    const kitchen = ctx.flow.nodes.kitchen;
+    if (kitchen?.type === 'transfer') {
+      kitchen.target = { kind: 'external', number: '+15559870001' };
+    }
+    const xml = node(ctx, 'kitchen');
+    expect(xml).toContain('pbx_bill_number=+15559870001');
+  });
+
+  it('rejects PSTN transfers when outbound calling is blocked', () => {
+    const ctx = makeContext({ allowPstn: false });
+    const kitchen = ctx.flow.nodes.kitchen;
+    if (kitchen?.type === 'transfer') {
+      kitchen.target = { kind: 'external', number: '+15559870001' };
+    }
+    expect(node(ctx, 'kitchen')).toContain('respond" data="403"');
   });
 
   it('rings groups at the same time with commas', () => {
@@ -203,6 +250,21 @@ describe('renderNodeDocument', () => {
 });
 
 describe('renderEntryDocument', () => {
+  it('prepends recording actions before tenant tags', () => {
+    const xml = renderEntryDocument(
+      makeContext({
+        prefixActions: [
+          { application: 'set', data: 'execute_on_answer=record_session:${record_file}' },
+        ],
+      }),
+      { context: 'public', destination: '15551230001' },
+    );
+    const recording = xml?.indexOf('execute_on_answer') ?? -1;
+    const tenant = xml?.indexOf(`tenant_id=${TENANT_ID}`) ?? -1;
+    expect(recording).toBeGreaterThan(-1);
+    expect(tenant).toBeGreaterThan(recording);
+  });
+
   it('tags the channel with tenant and flow ids before running the entry node', () => {
     const xml = renderEntryDocument(makeContext(), {
       context: 'public',
@@ -211,6 +273,7 @@ describe('renderEntryDocument', () => {
     expect(xml).toContain('<context name="public">');
     expect(xml).toContain('expression="^15551230001$"');
     expect(xml).toContain(`set" data="tenant_id=${TENANT_ID}"`);
+    expect(xml).toContain('set" data="pbx_direction=incoming"');
     expect(xml).toContain(`set" data="ivr_flow_version_id=${VERSION_ID}"`);
     // Entry node of the demo flow is the hours check.
     expect(xml).toContain(`node~${VERSION_ID}~main-menu XML nodes`);
@@ -229,6 +292,25 @@ describe('renderRejectDocument', () => {
   it('responds with the given SIP code', () => {
     const xml = renderRejectDocument({ context: 'public', destination: '999', code: 404 });
     expect(xml).toContain('respond" data="404"');
+  });
+});
+
+describe('renderOutboundDocument', () => {
+  it('bridges through Kamailio and tags the vendor for digest auth', () => {
+    const xml = renderOutboundDocument({
+      context: 'public',
+      destination: '2015550101',
+      e164: '+12015550101',
+      vendor: 'us',
+      callerId: '+15551230001',
+      sipDomain: 'pizza.sip.pbx.local',
+      kamailioSipUri: 'sip:172.28.0.20:5070',
+    });
+    expect(xml).toContain('sip_h_X-Pbx-Vendor=us');
+    expect(xml).toContain('origination_caller_id_number=+15551230001');
+    expect(xml).toContain(
+      'sofia/internal/+12015550101@pizza.sip.pbx.local;fs_path=sip:172.28.0.20:5070',
+    );
   });
 });
 

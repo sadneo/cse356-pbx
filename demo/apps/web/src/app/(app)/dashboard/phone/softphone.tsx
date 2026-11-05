@@ -1,10 +1,17 @@
 'use client';
 
+import type { Session } from 'sip.js';
 import type { Web } from 'sip.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { buttonClass, inputClass } from '@/components/ui';
+import { buttonClass, inputClass, selectClass } from '@/components/ui';
 
-type SimpleUser = Web.SimpleUser;
+type SessionManager = Web.SessionManager;
+
+export interface SoftphoneExtension {
+  number: string;
+  displayName: string;
+  sipUsername: string;
+}
 
 export interface SoftphoneProps {
   /** WebSocket URL of the SIP edge (Kamailio), for example ws://localhost:8080 or wss://sip.example.com:8443. */
@@ -12,14 +19,20 @@ export interface SoftphoneProps {
   sipDomain: string;
   /** Optional STUN server; without one only local network candidates are used. */
   stunUrl?: string;
-  extensions: { number: string; displayName: string }[];
+  extensions: SoftphoneExtension[];
   /** Business numbers offered as quick dial targets. */
   numbers: string[];
 }
 
 type Phase = 'offline' | 'connecting' | 'registered' | 'calling' | 'ringing' | 'in-call';
 
-const PAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+const PAD = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const;
+
+function dtmfTestId(digit: string): string {
+  if (digit === '*') return 'softphone-dtmf-star';
+  if (digit === '#') return 'softphone-dtmf-hash';
+  return `softphone-dtmf-${digit}`;
+}
 
 /**
  * A tone that stands in for the microphone when there is none (servers, CI, headless browsers).
@@ -38,8 +51,8 @@ function createToneStream(): MediaStream {
 }
 
 /**
- * Browser phone for testing call flows without a desk phone: registers an extension over
- * SIP/WebSocket (WebRTC media through RTPEngine), dials a number and sends key presses.
+ * Browser phone: registers an extension over SIP/WebSocket (WebRTC media through RTPEngine),
+ * dials, answers, holds, and transfers. Required data-testids live on this page after login.
  *
  * The password is only kept in memory while the page is open.
  */
@@ -49,12 +62,18 @@ export function Softphone(props: SoftphoneProps) {
   const [useTone, setUseTone] = useState(false);
   const [destination, setDestination] = useState(props.numbers[0] ?? '');
   const [phase, setPhase] = useState<Phase>('offline');
-  const [muted, setMuted] = useState(false);
+  const [held, setHeld] = useState(false);
+  const [consulting, setConsulting] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const userRef = useRef<SimpleUser | null>(null);
+  const managerRef = useRef<SessionManager | null>(null);
+  const primaryRef = useRef<Session | null>(null);
+  const consultRef = useRef<Session | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+
+  const selected = props.extensions.find((entry) => entry.number === extension);
+  const sipUsername = selected?.sipUsername ?? extension;
 
   const addLog = useCallback((line: string) => {
     const time = new Date().toLocaleTimeString('en-GB');
@@ -62,23 +81,30 @@ export function Softphone(props: SoftphoneProps) {
   }, []);
 
   const teardown = useCallback(async () => {
-    const user = userRef.current;
-    userRef.current = null;
-    if (!user) return;
+    const manager = managerRef.current;
+    managerRef.current = null;
+    primaryRef.current = null;
+    consultRef.current = null;
+    setHeld(false);
+    setConsulting(false);
+    if (!manager) return;
     try {
-      await user.unregister();
+      await manager.unregister();
     } catch {
-      // Already unregistered or the socket is gone; nothing to clean up.
+      // Already unregistered or the socket is gone.
     }
     try {
-      await user.disconnect();
+      await manager.disconnect();
     } catch {
       // Same as above.
     }
   }, []);
 
-  // Leaving the page must not leave a registration behind.
   useEffect(() => () => void teardown(), [teardown]);
+
+  function sipTarget(number: string): string {
+    return `sip:${number.trim()}@${props.sipDomain}`;
+  }
 
   async function register(): Promise<void> {
     setError(null);
@@ -89,18 +115,18 @@ export function Softphone(props: SoftphoneProps) {
     setPhase('connecting');
     try {
       const { Web, UserAgent } = await import('sip.js');
-      const aor = `sip:${extension}@${props.sipDomain}`;
+      const aor = `sip:${sipUsername}@${props.sipDomain}`;
       if (!UserAgent.makeURI(aor)) throw new Error(`"${aor}" is not a valid SIP address`);
 
-      const user = new Web.SimpleUser(props.wsUrl, {
+      const manager = new Web.SessionManager(props.wsUrl, {
         aor,
-        media: { remote: audioRef.current ? { audio: audioRef.current } : {} },
+        maxSimultaneousSessions: 2,
+        media: { remote: { audio: audioRef.current ?? undefined } },
         userAgentOptions: {
-          authorizationUsername: extension,
+          authorizationUsername: sipUsername,
           authorizationPassword: password,
-          displayName: `Test phone ${extension}`,
+          displayName: selected?.displayName ?? `Extension ${extension}`,
           logLevel: 'warn',
-          // The tone replaces the microphone when requested; otherwise the browser asks for it.
           sessionDescriptionHandlerFactory: Web.defaultSessionDescriptionHandlerFactory(
             useTone ? async () => createToneStream() : undefined,
           ),
@@ -118,29 +144,53 @@ export function Softphone(props: SoftphoneProps) {
             setPhase('offline');
           },
           onRegistered: () => {
-            addLog(`Registered as ${extension}`);
+            addLog(`Registered as ${extension} (${sipUsername})`);
             setPhase('registered');
           },
           onUnregistered: () => addLog('Unregistered'),
-          // A call for this extension, for example from a ring group in a call flow.
-          onCallReceived: () => {
+          onCallCreated: (session) => {
+            if (!primaryRef.current) primaryRef.current = session;
+            else if (!consultRef.current) consultRef.current = session;
+          },
+          onCallReceived: (session) => {
+            if (primaryRef.current && primaryRef.current !== session) {
+              addLog('Busy: declining a second incoming call');
+              void manager.decline(session);
+              return;
+            }
+            primaryRef.current = session;
             addLog('Incoming call');
             setPhase('ringing');
           },
-          onCallAnswered: () => {
+          onCallAnswered: (session) => {
             addLog('Call answered');
-            setPhase('in-call');
+            if (session === consultRef.current) setConsulting(true);
+            else setPhase('in-call');
           },
-          onCallHangup: () => {
+          onCallHangup: (session) => {
             addLog('Call ended');
-            setMuted(false);
-            setPhase('registered');
+            if (session === consultRef.current) {
+              consultRef.current = null;
+              setConsulting(false);
+              return;
+            }
+            if (session === primaryRef.current) {
+              primaryRef.current = null;
+              consultRef.current = null;
+              setHeld(false);
+              setConsulting(false);
+              setPhase(managerRef.current ? 'registered' : 'offline');
+            }
+          },
+          onCallHold: (_session, isHeld) => {
+            setHeld(isHeld);
+            addLog(isHeld ? 'On hold' : 'Off hold');
           },
         },
       });
-      userRef.current = user;
-      await user.connect();
-      await user.register();
+      managerRef.current = manager;
+      await manager.connect();
+      await manager.register();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       setError(`Could not register: ${message}`);
@@ -152,15 +202,15 @@ export function Softphone(props: SoftphoneProps) {
 
   async function call(): Promise<void> {
     setError(null);
-    const user = userRef.current;
-    if (!user || !destination.trim()) return;
+    const manager = managerRef.current;
+    if (!manager || !destination.trim()) return;
     try {
       const { UserAgent } = await import('sip.js');
-      const target = UserAgent.makeURI(`sip:${destination.trim()}@${props.sipDomain}`);
+      const target = UserAgent.makeURI(sipTarget(destination));
       if (!target) throw new Error('That number cannot be dialled');
       addLog(`Dialling ${destination.trim()}`);
       setPhase('calling');
-      await user.call(target.toString());
+      await manager.call(target.toString());
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       setError(`Call failed: ${message}`);
@@ -170,61 +220,114 @@ export function Softphone(props: SoftphoneProps) {
   }
 
   async function answer(): Promise<void> {
+    const manager = managerRef.current;
+    const session = primaryRef.current;
+    if (!manager || !session) return;
     try {
-      await userRef.current?.answer();
+      await manager.answer(session);
     } catch (cause) {
       addLog(`Answer failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       setPhase('registered');
     }
   }
 
-  async function decline(): Promise<void> {
-    try {
-      await userRef.current?.decline();
-    } catch (cause) {
-      addLog(`Decline failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-    }
-    setPhase('registered');
-  }
-
   async function hangUp(): Promise<void> {
+    const manager = managerRef.current;
+    const consult = consultRef.current;
+    const primary = primaryRef.current;
     try {
-      await userRef.current?.hangup();
+      if (manager && consult) await manager.hangup(consult);
+      else if (manager && primary) await manager.hangup(primary);
     } catch (cause) {
       addLog(`Hang up failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
   }
 
-  async function pressKey(digit: string): Promise<void> {
+  async function toggleHold(): Promise<void> {
+    const manager = managerRef.current;
+    const session = primaryRef.current;
+    if (!manager || !session) return;
     try {
-      await userRef.current?.sendDTMF(digit);
+      if (manager.isHeld(session)) await manager.unhold(session);
+      else await manager.hold(session);
+    } catch (cause) {
+      addLog(`Hold failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  async function transferBlind(): Promise<void> {
+    const manager = managerRef.current;
+    const session = primaryRef.current;
+    if (!manager || !session || !destination.trim()) return;
+    try {
+      const { UserAgent } = await import('sip.js');
+      const target = UserAgent.makeURI(sipTarget(destination));
+      if (!target) throw new Error('That number cannot be dialled');
+      addLog(`Blind transfer to ${destination.trim()}`);
+      await manager.transfer(session, target.toString());
+    } catch (cause) {
+      addLog(`Blind transfer failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  async function transferAttended(): Promise<void> {
+    const manager = managerRef.current;
+    const session = primaryRef.current;
+    if (!manager || !session || !destination.trim() || consulting) return;
+    try {
+      const { UserAgent } = await import('sip.js');
+      const target = UserAgent.makeURI(sipTarget(destination));
+      if (!target) throw new Error('That number cannot be dialled');
+      if (!manager.isHeld(session)) await manager.hold(session);
+      addLog(`Attended transfer: calling ${destination.trim()}`);
+      setConsulting(true);
+      await manager.call(target.toString());
+    } catch (cause) {
+      setConsulting(false);
+      addLog(`Attended transfer failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  async function transferComplete(): Promise<void> {
+    const manager = managerRef.current;
+    const primary = primaryRef.current;
+    const consult = consultRef.current;
+    if (!manager || !primary || !consult) return;
+    try {
+      addLog('Completing attended transfer');
+      await manager.transfer(primary, consult);
+    } catch (cause) {
+      addLog(`Complete transfer failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  async function pressKey(digit: string): Promise<void> {
+    const manager = managerRef.current;
+    const session = consultRef.current ?? primaryRef.current;
+    if (!manager || !session) return;
+    try {
+      await manager.sendDTMF(session, digit);
       addLog(`Pressed ${digit}`);
     } catch (cause) {
       addLog(`Key ${digit} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
   }
 
-  function toggleMute(): void {
-    const user = userRef.current;
-    if (!user) return;
-    if (muted) user.unmute();
-    else user.mute();
-    setMuted(!muted);
-  }
-
-  const registered = phase === 'registered';
+  const registered = phase !== 'offline' && phase !== 'connecting';
   const inCall = phase === 'calling' || phase === 'in-call';
+  const canTalk = phase === 'in-call';
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">1. Register an extension</h2>
+        <h2 className="text-sm font-semibold text-slate-900">Register an extension</h2>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-slate-700">Extension</span>
           <select
-            className={inputClass}
+            className={selectClass}
             value={extension}
             disabled={phase !== 'offline'}
+            data-testid="softphone-extension"
             onChange={(event) => setExtension(event.target.value)}
           >
             {props.extensions.map((entry) => (
@@ -245,8 +348,7 @@ export function Softphone(props: SoftphoneProps) {
             onChange={(event) => setPassword(event.target.value)}
           />
           <span className="mt-1 block text-xs text-slate-500">
-            The password was shown once when the extension was created (or reset). It stays in this
-            page only.
+            Shown once when the extension was created or reset. It stays in this page only.
           </span>
         </label>
         <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -280,13 +382,13 @@ export function Softphone(props: SoftphoneProps) {
               Unregister
             </button>
           )}
-          <span className="text-sm text-slate-600" data-testid="phone-status">
+          <span className="text-sm text-slate-600">
             {phase === 'offline' && 'Offline'}
             {phase === 'connecting' && 'Connecting'}
             {phase === 'registered' && 'Registered'}
             {phase === 'calling' && 'Calling'}
             {phase === 'ringing' && 'Ringing'}
-            {phase === 'in-call' && 'In call'}
+            {phase === 'in-call' && (held ? 'On hold' : consulting ? 'Consult' : 'In call')}
           </span>
         </div>
         <p className="text-xs text-slate-500">Server: {props.wsUrl}</p>
@@ -298,55 +400,74 @@ export function Softphone(props: SoftphoneProps) {
       </section>
 
       <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">2. Make or answer a call</h2>
-        {phase === 'ringing' ? (
-          <div
-            role="alert"
-            className="flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2"
-          >
-            <span className="text-sm font-medium text-emerald-900">Incoming call</span>
-            <span className="flex gap-2">
-              <button type="button" className={buttonClass.primary} onClick={() => void answer()}>
-                Answer
-              </button>
-              <button type="button" className={buttonClass.danger} onClick={() => void decline()}>
-                Decline
-              </button>
-            </span>
-          </div>
-        ) : null}
+        <h2 className="text-sm font-semibold text-slate-900">Call</h2>
+        <div
+          data-testid="softphone-incoming"
+          hidden={phase !== 'ringing'}
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2"
+        >
+          <span className="text-sm font-medium text-emerald-900">Incoming call</span>
+        </div>
         <label className="block">
-          <span className="mb-1 block text-sm font-medium text-slate-700">Number to call</span>
+          <span className="mb-1 block text-sm font-medium text-slate-700">
+            Number to call or transfer
+          </span>
           <input
             className={inputClass}
             value={destination}
-            list="softphone-numbers"
-            disabled={!registered}
+            data-testid="softphone-number"
             placeholder="+15551230001 or 101"
             onChange={(event) => setDestination(event.target.value)}
           />
-          <datalist id="softphone-numbers">
-            {props.numbers.map((number) => (
-              <option key={number} value={number} />
-            ))}
-            {props.extensions.map((entry) => (
-              <option key={entry.number} value={entry.number} />
-            ))}
-          </datalist>
+          {props.numbers.length > 0 || props.extensions.length > 0 ? (
+            <select
+              className={`${selectClass} mt-2`}
+              defaultValue=""
+              aria-label="Saved numbers"
+              onChange={(event) => {
+                if (event.target.value) setDestination(event.target.value);
+                event.target.value = '';
+              }}
+            >
+              <option value="">Pick a number…</option>
+              {props.numbers.map((number) => (
+                <option key={number} value={number}>
+                  {number}
+                </option>
+              ))}
+              {props.extensions.map((entry) => (
+                <option key={entry.number} value={entry.number}>
+                  {entry.number} {entry.displayName}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </label>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             className={buttonClass.primary}
-            disabled={!registered || !destination.trim()}
+            data-testid="softphone-call"
+            disabled={!registered || !destination.trim() || inCall || phase === 'ringing'}
             onClick={() => void call()}
           >
             Call
           </button>
           <button
             type="button"
+            className={buttonClass.primary}
+            data-testid="softphone-answer"
+            disabled={phase !== 'ringing'}
+            onClick={() => void answer()}
+          >
+            Answer
+          </button>
+          <button
+            type="button"
             className={buttonClass.danger}
-            disabled={!inCall}
+            data-testid="softphone-hangup"
+            disabled={!inCall && phase !== 'ringing'}
             onClick={() => void hangUp()}
           >
             Hang up
@@ -354,10 +475,38 @@ export function Softphone(props: SoftphoneProps) {
           <button
             type="button"
             className={buttonClass.secondary}
-            disabled={phase !== 'in-call'}
-            onClick={toggleMute}
+            data-testid="softphone-hold"
+            disabled={!canTalk}
+            onClick={() => void toggleHold()}
           >
-            {muted ? 'Unmute' : 'Mute'}
+            {held ? 'Resume' : 'Hold'}
+          </button>
+          <button
+            type="button"
+            className={buttonClass.secondary}
+            data-testid="softphone-transfer-blind"
+            disabled={!canTalk || !destination.trim()}
+            onClick={() => void transferBlind()}
+          >
+            Blind transfer
+          </button>
+          <button
+            type="button"
+            className={buttonClass.secondary}
+            data-testid="softphone-transfer-attended"
+            disabled={!canTalk || !destination.trim() || consulting}
+            onClick={() => void transferAttended()}
+          >
+            Attended transfer
+          </button>
+          <button
+            type="button"
+            className={buttonClass.secondary}
+            data-testid="softphone-transfer-complete"
+            disabled={!consulting}
+            onClick={() => void transferComplete()}
+          >
+            Complete transfer
           </button>
         </div>
 
@@ -367,7 +516,8 @@ export function Softphone(props: SoftphoneProps) {
               key={digit}
               type="button"
               className={buttonClass.secondary}
-              disabled={phase !== 'in-call'}
+              data-testid={dtmfTestId(digit)}
+              disabled={!canTalk && !consulting}
               onClick={() => void pressKey(digit)}
             >
               {digit}
@@ -375,22 +525,13 @@ export function Softphone(props: SoftphoneProps) {
           ))}
         </div>
         <audio ref={audioRef} autoPlay />
-      </section>
-
-      <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
-        <h2 className="mb-2 text-sm font-semibold text-slate-900">Activity</h2>
-        {log.length === 0 ? (
-          <p className="text-sm text-slate-500">Nothing yet.</p>
-        ) : (
-          <ul
-            className="max-h-48 space-y-0.5 overflow-y-auto font-mono text-xs text-slate-700"
-            data-testid="phone-log"
-          >
+        {log.length > 0 ? (
+          <ol className="max-h-40 space-y-1 overflow-auto font-mono text-xs text-slate-500">
             {log.map((line, index) => (
               <li key={`${index}-${line}`}>{line}</li>
             ))}
-          </ul>
-        )}
+          </ol>
+        ) : null}
       </section>
     </div>
   );

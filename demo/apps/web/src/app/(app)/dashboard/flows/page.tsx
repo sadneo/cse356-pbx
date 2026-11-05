@@ -1,6 +1,7 @@
 import Link from 'next/link';
-import { asc, eq, getDatabase, ivrFlows, phoneNumbers } from '@pbx/db';
+import { eq, getDatabase, phoneNumbers } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -13,19 +14,28 @@ import {
   buttonClass,
   formatDateTime,
   inputClass,
+  selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
+import { listFlows } from '@/lib/v1/services/flows';
 import { createFlowAction, deleteFlowAction } from './actions';
 
-export default async function FlowsPage() {
+export default async function FlowsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
   const db = getDatabase();
+  const list = parseListPage(await searchParams);
 
-  const [flows, numbers] = await Promise.all([
-    db.select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenant.id)).orderBy(asc(ivrFlows.name)),
+  const [flowsPage, numbers] = await Promise.all([
+    listFlows(tenant.id, list),
     db.select().from(phoneNumbers).where(eq(phoneNumbers.tenantId, tenant.id)),
   ]);
+  const flows = flowsPage.rows;
 
   return (
     <>
@@ -77,7 +87,11 @@ export default async function FlowsPage() {
                           ? '-'
                           : assigned.map((number) => number.e164).join(', ')}
                       </Td>
-                      <Td>{formatDateTime(flow.updatedAt, tenant.timezone)}</Td>
+                      <Td>
+                        {flow.updatedAt
+                          ? formatDateTime(new Date(flow.updatedAt), tenant.timezone)
+                          : ''}
+                      </Td>
                       <Td>
                         <div className="flex items-start gap-2">
                           <Link
@@ -126,9 +140,9 @@ export default async function FlowsPage() {
               </Field>
               <Field
                 label="Start from"
-                hint="The starter menu follows opening hours: press 1 kitchen, 2 counter, 3 hold, 9 voicemail. It rings your first two extensions."
+                hint="A chime, then voicemail is empty except those two nodes. The restaurant template follows opening hours and rings the first two extensions."
               >
-                <select name="template" defaultValue="blank" className={inputClass}>
+                <select name="template" defaultValue="blank" className={selectClass}>
                   <option value="blank">A chime, then voicemail</option>
                   <option value="pizza">Restaurant starter menu</option>
                 </select>
@@ -137,6 +151,15 @@ export default async function FlowsPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/flows"
+        query={new URLSearchParams()}
+        page={flowsPage.page}
+        pageSize={flowsPage.pageSize}
+        total={flowsPage.total}
+        noun="flows"
+        labels="pages"
+      />
     </>
   );
 }
