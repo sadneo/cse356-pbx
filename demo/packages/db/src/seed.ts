@@ -1,4 +1,4 @@
-import { parseFlow, type FlowDefinitionInput } from '@pbx/ivr';
+import { buildDemoFlow, parseFlow } from '@pbx/ivr';
 import { and, eq } from 'drizzle-orm';
 import { createDatabase } from './client';
 import { requireDatabaseUrl } from './env';
@@ -40,77 +40,6 @@ const DEMO = {
   didNumber: '+15551230001',
   flowName: 'Main number',
 } as const;
-
-/** Pizza-shop menu used by seed until `@pbx/ivr` owns `buildDemoFlow`. */
-function demoFlowDefinition(timezone: string): FlowDefinitionInput {
-  return {
-    schemaVersion: 1,
-    entryNodeId: 'hours',
-    nodes: {
-      hours: {
-        type: 'hours',
-        id: 'hours',
-        label: 'Opening hours',
-        timezone,
-        windows: [
-          { days: ['mon', 'tue', 'wed', 'thu', 'sun'], open: '10:00', close: '22:00' },
-          { days: ['fri', 'sat'], open: '10:00', close: '24:00' },
-        ],
-        open: 'main-menu',
-        closed: 'closed-message',
-      },
-      'main-menu': {
-        type: 'menu',
-        id: 'main-menu',
-        label: 'Main menu',
-        prompt: { kind: 'builtin', name: 'chime' },
-        options: [
-          { digit: '1', next: 'kitchen' },
-          { digit: '2', next: 'counter-group' },
-          { digit: '3', next: 'please-hold' },
-          { digit: '9', next: 'voicemail' },
-        ],
-        onTimeout: 'counter-group',
-      },
-      kitchen: {
-        type: 'transfer',
-        id: 'kitchen',
-        label: 'Kitchen phone',
-        target: { kind: 'extension', extension: '101' },
-        onNoAnswer: 'voicemail',
-      },
-      'counter-group': {
-        type: 'ringGroup',
-        id: 'counter-group',
-        label: 'Counter and kitchen',
-        extensions: ['102', '101'],
-        strategy: 'simultaneous',
-        onNoAnswer: 'voicemail',
-      },
-      'please-hold': {
-        type: 'hold',
-        id: 'please-hold',
-        label: 'Hold with music',
-        announce: { kind: 'builtin', name: 'chime' },
-        durationSec: 15,
-        next: 'counter-group',
-      },
-      voicemail: {
-        type: 'voicemail',
-        id: 'voicemail',
-        label: 'Leave a message',
-        mailbox: 'general',
-      },
-      'closed-message': {
-        type: 'play',
-        id: 'closed-message',
-        label: 'We are closed',
-        audio: { kind: 'builtin', name: 'chime' },
-        next: 'voicemail',
-      },
-    },
-  };
-}
 
 async function main(): Promise<void> {
   if (process.env.NODE_ENV === 'production') {
@@ -171,7 +100,11 @@ async function main(): Promise<void> {
       .where(and(eq(ivrFlows.tenantId, tenant.id), eq(ivrFlows.name, DEMO.flowName)));
     if (!flow) throw new Error('Flow was not created');
 
-    const definition = demoFlowDefinition(tenant.timezone);
+    const definition = buildDemoFlow({
+      kitchenExtension: '101',
+      counterExtension: '102',
+      timezone: tenant.timezone,
+    });
     const parsed = parseFlow(definition);
     if (!parsed.ok) throw new Error(`Demo flow is invalid: ${JSON.stringify(parsed.errors)}`);
 
