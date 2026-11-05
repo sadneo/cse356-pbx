@@ -125,6 +125,7 @@ services:
       KAMAILIO_INTERNAL_PORT: ${KAMAILIO_INTERNAL_PORT:-5070}
       # Listener for phones on the private docker network (used by SIPp); not published.
       KAMAILIO_LAN_PORT: 5061
+      RTPENGINE_SOCKET: udp:172.28.0.21:2223
       KAMAILIO_LOG_LEVEL: ${KAMAILIO_LOG_LEVEL:-2}
       KAMAILIO_TLS_HOSTNAMES: ${KAMAILIO_TLS_HOSTNAMES:-localhost}
       # 2 = write-back registrations; 3 = database only (needed for active/active Kamailio nodes).
