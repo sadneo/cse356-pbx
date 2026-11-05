@@ -372,14 +372,14 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/tokens': {
         post: op(
           'Create an API key by logging in',
-          'Exchange an admin email and password for a new API key. Use this when the original key was lost. The plain apiKey is shown once.',
+          'Exchange an owner or admin email and password for a new API key. Members cannot do this. Use this when the original key was lost. Any earlier key named login for the account is revoked so keys do not pile up. The plain apiKey is shown once.',
           {
             tags: ['Accounts'],
             requestBody: jsonContent(
               obj(
                 'Login fields.',
                 {
-                  email: str('Account admin email.'),
+                  email: str('Owner or admin email.'),
                   password: str('Account password.'),
                 },
                 ['email', 'password'],
@@ -394,14 +394,14 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                     id: str('User id.'),
                     email: str('Login email.'),
                     name: str('Display name.'),
-                    role: str('owner, admin, or member.'),
+                    role: str('owner or admin.'),
                   }),
                   apiKey: str('Plain API secret, shown once.'),
                   apiKeyId: str('Id of the API key row.'),
                 }),
                 'Key created.',
               ),
-              '403': jsonContent(ref('Error'), 'Wrong email or password.'),
+              '403': jsonContent(ref('Error'), 'Wrong email or password, or the user is a member.'),
             },
           },
         ),
@@ -423,7 +423,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         ),
         patch: op(
           'Update the current account',
-          'Change the business name or toggle the international-calling and call-recording add-ons. Time zone is fixed at signup and cannot be changed here.',
+          'Change the business name or toggle the international-calling and call-recording add-ons. Time zone is fixed at signup. Extra extension slots cannot be patched here; they are added by creating an extension beyond the plan included count.',
           {
             tags: ['Accounts'],
             ...bearer(),
@@ -727,6 +727,10 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                   name: str('Label shown in the dashboard.'),
                   prefix: str('Prefix of the secret.'),
                   apiKey: str('Plain secret, shown once.'),
+                  lastUsedAt: str('Last successful request, ISO-8601, or null.', {
+                    nullable: true,
+                  }),
+                  createdAt: str('Created at, ISO-8601.'),
                 }),
                 'Created.',
               ),
@@ -1267,7 +1271,11 @@ export function buildOpenApiDocument(): Record<string, unknown> {
             ),
             responses: {
               '201': jsonContent(
-                obj('Created entry.', { id: str('UUID of this resource.') }),
+                obj('Created entry.', {
+                  id: str('Entry id.'),
+                  callerE164: str('Blocked caller in E.164.'),
+                  createdAt: str('When listed, ISO-8601.'),
+                }),
                 'Blocked.',
               ),
             },
@@ -1383,6 +1391,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                       outcome: str('answered, busy, no_answer, failed, or blocked.', {
                         nullable: true,
                       }),
+                      hangupCause: str('FreeSWITCH hangup cause, or null.', { nullable: true }),
                       vendor: str('us or intl for outbound PSTN, otherwise null.', {
                         nullable: true,
                       }),

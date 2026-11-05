@@ -100,4 +100,23 @@ describe('OpenAPI document', () => {
     expect(signup.toLowerCase()).toContain('setupintent');
     expect(signup.toLowerCase()).toContain('client_secret');
   });
+
+  it('documents fields the live JSON actually returns', () => {
+    const jsonSchema = (operation: Schema | undefined, code: string) =>
+      (operation?.responses as Record<string, Schema> | undefined)?.[code]?.content?.[
+        'application/json'
+      ]?.schema;
+
+    const callProps = jsonSchema(document.paths['/api/v1/calls']?.get, '200')?.properties?.calls
+      ?.items?.properties;
+    expect(callProps).toHaveProperty('hangupCause');
+
+    const blockProps = jsonSchema(document.paths['/api/v1/blocklist']?.post, '201')?.properties;
+    expect(blockProps).toHaveProperty('callerE164');
+    expect(blockProps).toHaveProperty('createdAt');
+
+    const keyProps = jsonSchema(document.paths['/api/v1/api-keys']?.post, '201')?.properties;
+    expect(keyProps).toHaveProperty('lastUsedAt');
+    expect(keyProps).toHaveProperty('createdAt');
+  });
 });

@@ -30,7 +30,7 @@ import { z } from 'zod';
 import { conflict, forbidden, notFound } from '../errors';
 import { iso } from '../serialize';
 import { createSetupIntent, ensureStripeCustomer } from './billing';
-import { createApiKey } from './keys';
+import { createApiKey, createLoginApiKey } from './keys';
 
 export const signupSchema = z.object({
   name: personNameSchema,
@@ -52,12 +52,37 @@ export const addUserSchema = z.object({
   role: z.enum(['admin', 'member']).default('member'),
 });
 
-/** Time zone is fixed at signup. Name and add-on flags can change later. */
-export const updateAccountSchema = z.object({
-  name: businessNameSchema.optional(),
-  internationalCalling: z.boolean().optional(),
-  callRecording: z.boolean().optional(),
-});
+/**
+ * Time zone is fixed at signup. Extra extension slots are purchased by creating an extension
+ * beyond the plan included count, not by patching this field.
+ */
+export const updateAccountSchema = z
+  .object({
+    name: businessNameSchema.optional(),
+    internationalCalling: z.boolean().optional(),
+    callRecording: z.boolean().optional(),
+    timezone: z.unknown().optional(),
+    extraExtensionSlots: z.unknown().optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.timezone !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['timezone'],
+        message: 'Time zone is fixed at signup and cannot be changed.',
+      });
+    }
+    if (value.extraExtensionSlots !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['extraExtensionSlots'],
+        message:
+          'Extra extension slots are added by creating an extension beyond the plan included count.',
+      });
+    }
+  })
+  .transform(({ timezone: _timezone, extraExtensionSlots: _slots, ...fields }) => fields);
 
 /** Hash compared when the email is unknown, so login timing does not leak existence. */
 let dummyHash: Promise<string> | undefined;
@@ -185,8 +210,11 @@ export async function loginForApiKey(input: z.infer<typeof loginSchema>) {
     .where(eq(memberships.userId, user.id))
     .limit(1);
   if (!membership) throw forbidden('This user has no business yet.');
+  if (membership.role !== 'owner' && membership.role !== 'admin') {
+    throw forbidden('Only owners and admins can create an API key by logging in.');
+  }
 
-  const key = await createApiKey(membership.tenantId, 'login');
+  const key = await createLoginApiKey(membership.tenantId);
   return {
     account: await getAccount(membership.tenantId),
     user: { id: user.id, email: user.email, name: user.name, role: membership.role },

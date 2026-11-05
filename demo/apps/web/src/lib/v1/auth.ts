@@ -25,7 +25,7 @@ export interface V1Auth {
   actor: V1Actor | null;
 }
 
-function bearerToken(request: Request): string | null {
+export function presentedApiKey(request: Request): string | null {
   const header = request.headers.get('authorization');
   if (header) {
     const match = /^Bearer\s+(\S+)/i.exec(header);
@@ -35,7 +35,7 @@ function bearerToken(request: Request): string | null {
   return key?.trim() || null;
 }
 
-async function authFromApiKey(token: string): Promise<V1Auth | null> {
+export async function authenticateApiKey(token: string): Promise<V1Auth | null> {
   if (!token.startsWith(API_KEY_PREFIX)) return null;
   const db = getDatabase();
   const [row] = await db
@@ -63,8 +63,8 @@ async function authFromSession(): Promise<V1Auth | null> {
 
 /** Resolves Bearer API key first, then the dashboard session cookie. */
 export async function authenticateV1(request: Request): Promise<V1Auth | null> {
-  const token = bearerToken(request);
-  if (token) return authFromApiKey(token);
+  const token = presentedApiKey(request);
+  if (token) return authenticateApiKey(token);
   return authFromSession();
 }
 
