@@ -1,0 +1,146 @@
+import { asc, eq, getDatabase, ivrFlows, phoneNumbers } from '@pbx/db';
+import { ActionForm } from '@/components/action-form';
+import {
+  Card,
+  EmptyState,
+  Field,
+  PageHeader,
+  Table,
+  Td,
+  Th,
+  inputBase,
+  inputClass,
+} from '@/components/ui';
+import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
+
+export default async function NumbersPage() {
+  const { tenant, role } = await requireTenantAuth();
+  const manage = canManage(role);
+  const db = getDatabase();
+
+  const [numbers, flows] = await Promise.all([
+    db
+      .select()
+      .from(phoneNumbers)
+      .where(eq(phoneNumbers.tenantId, tenant.id))
+      .orderBy(asc(phoneNumbers.e164)),
+    db.select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenant.id)).orderBy(asc(ivrFlows.name)),
+  ]);
+
+  const flowOptions = flows.map((flow) => (
+    <option key={flow.id} value={flow.id}>
+      {flow.name}
+      {flow.publishedVersion === null ? ' (not published)' : ''}
+    </option>
+  ));
+
+  return (
+    <>
+      <PageHeader
+        title="Phone numbers"
+        description="Business numbers that callers dial. Each number runs a call flow. A number must be published to a flow version before callers can reach it."
+      />
+
+      <div className="space-y-6">
+        <Card>
+          {numbers.length === 0 ? (
+            <EmptyState>No numbers yet. Add the number your customers call.</EmptyState>
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Number</Th>
+                  <Th>Label and call flow</Th>
+                  <Th>{manage ? 'Remove' : ''}</Th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {numbers.map((number) => (
+                  <tr key={number.id}>
+                    <Td className="whitespace-nowrap font-mono">{number.e164}</Td>
+                    <Td>
+                      {manage ? (
+                        <ActionForm
+                          action={updateNumberAction}
+                          submitLabel="Save"
+                          variant="secondary"
+                          inline
+                        >
+                          <input type="hidden" name="id" value={number.id} />
+                          <input
+                            name="label"
+                            defaultValue={number.label}
+                            aria-label="Label"
+                            placeholder="Label"
+                            maxLength={60}
+                            className={`${inputBase} w-44`}
+                          />
+                          <select
+                            name="flowId"
+                            defaultValue={number.ivrFlowId ?? ''}
+                            aria-label="Call flow"
+                            className={`${inputBase} w-56`}
+                          >
+                            <option value="">No call flow (calls are rejected)</option>
+                            {flowOptions}
+                          </select>
+                        </ActionForm>
+                      ) : (
+                        <span>
+                          {number.label}{' '}
+                          {flows.find((flow) => flow.id === number.ivrFlowId)?.name ?? ''}
+                        </span>
+                      )}
+                    </Td>
+                    <Td>
+                      {manage ? (
+                        <ActionForm
+                          action={deleteNumberAction}
+                          submitLabel="Remove"
+                          variant="danger"
+                          confirm={`Remove ${number.e164}? Callers will no longer reach your business on this number.`}
+                          inline
+                        >
+                          <input type="hidden" name="id" value={number.id} />
+                        </ActionForm>
+                      ) : null}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Card>
+
+        {manage ? (
+          <Card
+            title="Add a number"
+            description="Use the number exactly as your carrier delivers it, with country code."
+          >
+            <ActionForm
+              action={createNumberAction}
+              submitLabel="Add number"
+              pendingLabel="Adding…"
+              resetOnSuccess
+              className="max-w-md"
+            >
+              <Field label="Phone number" hint="For example +1 555 123 4567.">
+                <input name="e164" inputMode="tel" required className={inputClass} />
+              </Field>
+              <Field label="Label">
+                <input name="label" maxLength={60} placeholder="Main line" className={inputClass} />
+              </Field>
+              <Field label="Call flow">
+                <select name="flowId" defaultValue="" className={inputClass}>
+                  <option value="">No call flow yet</option>
+                  {flowOptions}
+                </select>
+              </Field>
+            </ActionForm>
+          </Card>
+        ) : null}
+      </div>
+    </>
+  );
+}
