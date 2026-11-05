@@ -1,4 +1,5 @@
-import { and, audioAssets, eq, getDatabase } from '@pbx/db';
+import { and, audioAssets, count, desc, eq, getDatabase } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { collectAssetIds } from '@pbx/ivr';
 import { storeUploadedAudio } from '@/lib/audio-assets';
 import { flowNamesUsing, loadActiveDefinitions } from '@/lib/flow-usage';
@@ -17,12 +18,29 @@ export function presentAudio(row: typeof audioAssets.$inferSelect) {
   };
 }
 
-export async function listAudio(tenantId: string) {
-  const rows = await getDatabase()
-    .select()
-    .from(audioAssets)
-    .where(eq(audioAssets.tenantId, tenantId));
-  return rows.map(presentAudio);
+export async function listAudio(tenantId: string): Promise<ReturnType<typeof presentAudio>[]>;
+export async function listAudio(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentAudio>>>;
+export async function listAudio(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = eq(audioAssets.tenantId, tenantId);
+  if (!page) {
+    const rows = await db.select().from(audioAssets).where(where);
+    return rows.map(presentAudio);
+  }
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(audioAssets).where(where),
+    db
+      .select()
+      .from(audioAssets)
+      .where(where)
+      .orderBy(desc(audioAssets.createdAt))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentAudio));
 }
 
 export async function uploadAudio(tenantId: string, name: string, bytes: Uint8Array) {

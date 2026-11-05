@@ -1,4 +1,5 @@
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -10,6 +11,7 @@ import {
   formatDateTime,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listInvoices } from '@/lib/v1/services/accounts';
 import { payInvoiceAction } from './actions';
 
@@ -24,10 +26,16 @@ function statusTone(status: string): 'green' | 'amber' | 'red' | 'slate' {
   return 'slate';
 }
 
-export default async function InvoicesPage() {
+export default async function InvoicesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const invoices = await listInvoices(tenant.id);
+  const list = parseListPage(await searchParams);
+  const result = await listInvoices(tenant.id, list);
+  const invoices = result.rows;
 
   return (
     <>
@@ -103,6 +111,14 @@ export default async function InvoicesPage() {
           ))
         )}
       </div>
+      <PageControls
+        pathname="/dashboard/invoices"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="invoices"
+      />
     </>
   );
 }

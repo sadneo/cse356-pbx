@@ -1,11 +1,19 @@
 import Link from 'next/link';
+import { PageControls } from '@/components/page-controls';
 import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from '@/components/ui';
 import { requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listRecordings } from '@/lib/v1/services/calls';
 
-export default async function RecordingsPage() {
+export default async function RecordingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant } = await requireTenantAuth();
-  const recordings = await listRecordings(tenant.id);
+  const list = parseListPage(await searchParams);
+  const result = await listRecordings(tenant.id, list);
+  const recordings = result.rows;
 
   return (
     <>
@@ -55,6 +63,14 @@ export default async function RecordingsPage() {
           </ul>
         )}
       </Card>
+      <PageControls
+        pathname="/dashboard/recordings"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="recordings"
+      />
     </>
   );
 }

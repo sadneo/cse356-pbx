@@ -205,7 +205,9 @@ in the root README until you have Traffic On numbers.
 - One Next.js process owns dashboard, OpenAPI, and every xml_curl. CPU there stalls IVR.
 - RTPEngine port span is 100 UDP ports.
 - Postgres is one container on the same VM as media.
-- Call-log search is SQL `ILIKE` + indexes; “millions of CDRs” is unproven.
+- Call-log browse uses `tenant_id + started_at`. Partial number search is SQL `ILIKE` plus
+  trigram GIN indexes (`packages/db/sql/002-search.sql`). Measure both with `pnpm load:probe`
+  before splitting Next.js into more processes.
 - No keepalived in this Compose file. Adding a VIP means Linux hosts, VRRP, and
   `KAMAILIO_USRLOC_DB_MODE=3` so two Kamailios share `location`. That is a new ops project.
 

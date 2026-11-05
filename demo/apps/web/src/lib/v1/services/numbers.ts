@@ -1,4 +1,5 @@
-import { and, eq, getDatabase, gt, isNull, ivrFlows, or, phoneNumbers } from '@pbx/db';
+import { and, asc, count, eq, getDatabase, gt, isNull, ivrFlows, or, phoneNumbers } from '@pbx/db';
+import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
 import { chargeNumberPurchase } from '@/lib/billing/engine';
 import { DidwwRequestError } from '@/lib/didww/client';
 import { getDidwwClient } from '@/lib/didww/config';
@@ -83,9 +84,29 @@ async function takenE164(): Promise<Set<string>> {
   return new Set(rows.map((row) => row.e164));
 }
 
-export async function listNumbers(tenantId: string) {
-  const rows = await getDatabase().select().from(phoneNumbers).where(liveNumberFilter(tenantId));
-  return rows.map(presentNumber);
+export async function listNumbers(tenantId: string): Promise<ReturnType<typeof presentNumber>[]>;
+export async function listNumbers(
+  tenantId: string,
+  page: ListPage,
+): Promise<Paged<ReturnType<typeof presentNumber>>>;
+export async function listNumbers(tenantId: string, page?: ListPage) {
+  const db = getDatabase();
+  const where = liveNumberFilter(tenantId);
+  if (!page) {
+    const rows = await db.select().from(phoneNumbers).where(where);
+    return rows.map(presentNumber);
+  }
+  const [[total], rows] = await Promise.all([
+    db.select({ total: count() }).from(phoneNumbers).where(where),
+    db
+      .select()
+      .from(phoneNumbers)
+      .where(where)
+      .orderBy(asc(phoneNumbers.e164))
+      .limit(page.pageSize)
+      .offset(pageOffset(page.page, page.pageSize)),
+  ]);
+  return toPaged(page, total?.total ?? 0, rows.map(presentNumber));
 }
 
 export async function searchAvailableNumbers(query: z.infer<typeof searchNumbersSchema>) {

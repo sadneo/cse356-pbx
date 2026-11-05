@@ -1,5 +1,6 @@
 import { asc, eq, getDatabase, ivrFlows } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
+import { PageControls } from '@/components/page-controls';
 import {
   Card,
   EmptyState,
@@ -14,20 +15,27 @@ import {
   selectClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listNumbers } from '@/lib/v1/services/numbers';
 import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
 import { ReleasedHint } from './released-hint';
 import { SearchBuy } from './search-buy';
 
-export default async function NumbersPage() {
+export default async function NumbersPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
   const db = getDatabase();
+  const list = parseListPage(await searchParams);
 
-  const [numbers, flows] = await Promise.all([
-    listNumbers(tenant.id),
+  const [numbersPage, flows] = await Promise.all([
+    listNumbers(tenant.id, list),
     db.select().from(ivrFlows).where(eq(ivrFlows.tenantId, tenant.id)).orderBy(asc(ivrFlows.name)),
   ]);
+  const numbers = numbersPage.rows;
 
   const flowOptions = flows.map((flow) => (
     <option key={flow.id} value={flow.id}>
@@ -160,6 +168,15 @@ export default async function NumbersPage() {
           </Card>
         ) : null}
       </div>
+      <PageControls
+        pathname="/dashboard/numbers"
+        query={new URLSearchParams()}
+        page={numbersPage.page}
+        pageSize={numbersPage.pageSize}
+        total={numbersPage.total}
+        noun="numbers"
+        labels="pages"
+      />
     </>
   );
 }

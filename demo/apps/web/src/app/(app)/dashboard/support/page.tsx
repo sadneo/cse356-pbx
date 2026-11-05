@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { PageControls } from '@/components/page-controls';
 import {
   Badge,
   Card,
@@ -10,13 +11,20 @@ import {
   formatDateTime,
 } from '@/components/ui';
 import { isPlatformAdmin, requireTenantAuth } from '@/lib/auth/guard';
+import { parseListPage } from '@/lib/pagination';
 import { listOpenTicketsForPlatform } from '@/lib/v1/services/tickets';
 
-export default async function SupportInboxPage() {
+export default async function SupportInboxPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; size?: string }>;
+}) {
   const { user } = await requireTenantAuth();
   if (!isPlatformAdmin(user.email)) redirect('/dashboard');
 
-  const rows = await listOpenTicketsForPlatform();
+  const list = parseListPage(await searchParams);
+  const result = await listOpenTicketsForPlatform(list);
+  const rows = result.rows;
 
   return (
     <>
@@ -58,6 +66,14 @@ export default async function SupportInboxPage() {
           </Table>
         )}
       </Card>
+      <PageControls
+        pathname="/dashboard/support"
+        query={new URLSearchParams()}
+        page={result.page}
+        pageSize={result.pageSize}
+        total={result.total}
+        noun="tickets"
+      />
     </>
   );
 }

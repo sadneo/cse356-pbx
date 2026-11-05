@@ -275,6 +275,38 @@ function op(summary: string, description: string, extra: Schema): Schema {
   return { summary, description, ...extra };
 }
 
+function pageQueryParams(): Schema[] {
+  return [
+    {
+      name: 'page',
+      in: 'query',
+      required: false,
+      description: 'Page number, starting at 1. Default 1.',
+      schema: integer('Page number, starting at 1.'),
+    },
+    {
+      name: 'pageSize',
+      in: 'query',
+      required: false,
+      description: 'Rows per page, 1–100. Default 50.',
+      schema: integer('Rows per page, from 1 to 100.'),
+    },
+  ];
+}
+
+function pagedListFields(
+  itemsKey: string,
+  items: Schema,
+  itemLabel: string,
+): Record<string, Schema> {
+  return {
+    page: integer('Current page, starting at 1.'),
+    pageSize: integer('Requested rows per page.'),
+    total: integer(`Total matching ${itemLabel}.`),
+    [itemsKey]: items,
+  };
+}
+
 export function buildOpenApiDocument(): Record<string, unknown> {
   return {
     openapi: '3.1.0',
@@ -596,15 +628,21 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/invoices': {
         get: op(
           'List invoices',
-          'Every invoice of the account. Listing also closes any ended 7-day period so course tools see usage and the next recurring charges without a separate tick. Each invoice is itemized: plan, extra extensions, numbers, add-ons, included-minute summary, and per-call usage.',
+          'Invoices of the account, newest first, paged. Listing also closes any ended 7-day period so course tools see usage and the next recurring charges without a separate tick. Each invoice is itemized: plan, extra extensions, numbers, add-ons, included-minute summary, and per-call usage.',
           {
             tags: ['Billing'],
             ...bearer(),
+            parameters: pageQueryParams(),
             responses: {
               '200': jsonContent(
-                obj('Invoice list.', {
-                  invoices: arr('Invoices.', ref('Invoice')),
-                }),
+                obj(
+                  'Paged invoices, newest first.',
+                  pagedListFields(
+                    'invoices',
+                    arr('Invoices on this page.', ref('Invoice')),
+                    'invoices',
+                  ),
+                ),
                 'Invoices.',
               ),
             },
@@ -1135,28 +1173,34 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/support/tickets': {
         get: op(
           'List every open ticket',
-          'Open support tickets of all accounts, newest first. Only a platform operator listed in PLATFORM_ADMIN_EMAILS may call this, using a dashboard session so the website can show incoming tickets as customers open them.',
+          'Open support tickets of all accounts, newest first, paged. Only a platform operator listed in PLATFORM_ADMIN_EMAILS may call this, using a dashboard session so the website can show incoming tickets as customers open them.',
           {
             tags: ['Support'],
             ...bearer(),
+            parameters: pageQueryParams(),
             responses: {
               '200': jsonContent(
-                obj('Open tickets of every account.', {
-                  tickets: arr(
-                    'Open tickets across accounts.',
-                    obj('One open ticket with the account that opened it.', {
-                      id: str('Ticket id.'),
-                      subject: str('Short subject line of the ticket.'),
-                      description: str("What went wrong, in the customer's words."),
-                      status: str('Always open on this list.'),
-                      createdAt: str('When the ticket was opened, ISO-8601.'),
-                      updatedAt: str('When the ticket was last changed, ISO-8601.'),
-                      closedAt: str('Always null for open tickets.', { nullable: true }),
-                      accountId: str('Account that opened the ticket.'),
-                      accountName: str('Business name of that account.'),
-                    }),
+                obj(
+                  'Paged open tickets of every account.',
+                  pagedListFields(
+                    'tickets',
+                    arr(
+                      'Open tickets on this page.',
+                      obj('One open ticket with the account that opened it.', {
+                        id: str('Ticket id.'),
+                        subject: str('Short subject line of the ticket.'),
+                        description: str("What went wrong, in the customer's words."),
+                        status: str('Always open on this list.'),
+                        createdAt: str('When the ticket was opened, ISO-8601.'),
+                        updatedAt: str('When the ticket was last changed, ISO-8601.'),
+                        closedAt: str('Always null for open tickets.', { nullable: true }),
+                        accountId: str('Account that opened the ticket.'),
+                        accountName: str('Business name of that account.'),
+                      }),
+                    ),
+                    'open tickets',
                   ),
-                }),
+                ),
                 'Open tickets of every account.',
               ),
             },
@@ -1166,7 +1210,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/tickets': {
         get: op(
           'List tickets',
-          'List the account support tickets with their status (open or closed). Filter with ?status=open or ?status=closed.',
+          'List the account support tickets with their status (open or closed), newest first, paged. Filter with ?status=open or ?status=closed.',
           {
             tags: ['Support'],
             ...bearer(),
@@ -1178,12 +1222,18 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                 description: 'open or closed. Omit to list both.',
                 schema: str('Restrict to open or closed tickets.', { enum: ['open', 'closed'] }),
               },
+              ...pageQueryParams(),
             ],
             responses: {
               '200': jsonContent(
-                obj('Support tickets of this account.', {
-                  tickets: arr('Support tickets of this account.', ref('Ticket')),
-                }),
+                obj(
+                  'Paged support tickets of this account.',
+                  pagedListFields(
+                    'tickets',
+                    arr('Support tickets on this page.', ref('Ticket')),
+                    'tickets',
+                  ),
+                ),
                 'Tickets of this account.',
               ),
             },
@@ -1329,7 +1379,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/calls': {
         get: op(
           'Search call history',
-          'Search calls by phone number (full or partial), time range (from, to), direction (incoming, outgoing, internal), extension, and outcome (answered, busy, no_answer, failed, blocked). Newest first, paged. Includes just-ended calls.',
+          'Browse or search call history. With no filters this is a newest-first page of the account CDRs (tenant + started_at index). With number, from, to, direction, extension, or outcome it runs a separate search query (partial numbers use trigram indexes). Includes just-ended calls.',
           {
             tags: ['Calls'],
             ...bearer(),
@@ -1433,15 +1483,21 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/voicemail': {
         get: op(
           'List voicemail',
-          'Voicemail messages of the account. Play the WAV at audioUrl (16-bit PCM mono 8 kHz).',
+          'Voicemail messages of the account, newest first, paged. Play the WAV at audioUrl (16-bit PCM mono 8 kHz).',
           {
             tags: ['Calls'],
             ...bearer(),
+            parameters: pageQueryParams(),
             responses: {
               '200': jsonContent(
-                obj('Voicemail of this account.', {
-                  voicemail: arr('Voicemail messages of this account.', ref('Voicemail')),
-                }),
+                obj(
+                  'Paged voicemail of this account.',
+                  pagedListFields(
+                    'voicemail',
+                    arr('Voicemail messages on this page.', ref('Voicemail')),
+                    'voicemail messages',
+                  ),
+                ),
                 'Voicemail messages.',
               ),
             },
@@ -1491,15 +1547,21 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       '/api/v1/recordings': {
         get: op(
           'List call recordings',
-          'WAV recordings of calls for accounts that bought the recording add-on. Empty until recording is enabled and calls are stored.',
+          'WAV recordings of calls for accounts that bought the recording add-on, newest first, paged. Empty until recording is enabled and calls are stored.',
           {
             tags: ['Media'],
             ...bearer(),
+            parameters: pageQueryParams(),
             responses: {
               '200': jsonContent(
-                obj('Call recordings of this account.', {
-                  recordings: arr('Call recordings of this account.', ref('Recording')),
-                }),
+                obj(
+                  'Paged call recordings of this account.',
+                  pagedListFields(
+                    'recordings',
+                    arr('Call recordings on this page.', ref('Recording')),
+                    'recordings',
+                  ),
+                ),
                 'Call recordings.',
               ),
             },
