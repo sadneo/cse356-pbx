@@ -29,6 +29,25 @@ const serverEnvSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((value) => value === 'true'),
+
+  /**
+   * Dashboard sessions use random tokens whose SHA-256 is stored in the database, so this secret
+   * does not sign anything today. It is required so deployments already provide a long random
+   * value for features that will need one (signed links, CSRF tokens).
+   */
+  SESSION_SECRET: z.string().min(32, 'must be at least 32 characters'),
+
+  /** Set to "false" on a closed deployment where accounts are created by an operator only. */
+  ALLOW_REGISTRATION: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+
+  /** New businesses get the SIP domain `<slug>.<suffix>`; the browser softphone reads the same value. */
+  NEXT_PUBLIC_SIP_DOMAIN_SUFFIX: z
+    .string()
+    .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/, 'must be a DNS name')
+    .default('sip.pbx.local'),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
