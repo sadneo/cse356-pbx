@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, callLogs, callRecordings, eq, getDatabase, tenants } from '@pbx/db';
-import { jsonResponse, rejectUnauthorizedInternal } from '@/lib/internal-route';
+import { jsonResponse, readMultipartForm, rejectUnauthorizedInternal } from '@/lib/internal-route';
 import { putObject } from '@/lib/storage';
 import { inspectWav } from '@/lib/wav';
 
@@ -15,7 +15,9 @@ export async function POST(request: Request): Promise<Response> {
   const denied = rejectUnauthorizedInternal(request);
   if (denied) return denied;
 
-  const form = await request.formData();
+  const form = await readMultipartForm(request);
+  if (form instanceof Response) return form;
+
   const audio = form.get('audio');
   const tenantId = String(form.get('tenantId') ?? '');
   const callUuid = String(form.get('callUuid') ?? '');

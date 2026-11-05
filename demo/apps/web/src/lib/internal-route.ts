@@ -29,3 +29,15 @@ export function xmlResponse(xml: string): Response {
 export function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 }
+
+/**
+ * Reads a multipart body from FreeSWITCH upload scripts. An empty or non-form POST must be 400,
+ * not 500: FreeSWITCH would otherwise retry a request that can never succeed.
+ */
+export async function readMultipartForm(request: Request): Promise<FormData | Response> {
+  try {
+    return await request.formData();
+  } catch {
+    return jsonResponse({ error: 'Expected a multipart form upload.' }, 400);
+  }
+}
