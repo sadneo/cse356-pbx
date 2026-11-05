@@ -12,6 +12,7 @@ import {
   deletePaymentMethod,
   savePaymentMethod,
 } from '@/lib/v1/services/billing';
+import { updateAccount } from '@/lib/v1/services/accounts';
 
 const schema = z.object({ name: businessNameSchema, timezone: timezoneSchema });
 
@@ -38,6 +39,24 @@ export async function updateBusinessAction(
       .where(eq(tenants.id, tenant.id));
     revalidatePath('/dashboard', 'layout');
     return succeed('Saved. Opening hours inside call flows keep their own time zone.');
+  });
+}
+
+export async function updateAddonsAction(
+  _previous: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  return runManagerAction(async ({ tenant }) => {
+    try {
+      await updateAccount(tenant.id, {
+        internationalCalling: formString(formData, 'internationalCalling') === 'true',
+        callRecording: formString(formData, 'callRecording') === 'true',
+      });
+      revalidatePath('/dashboard', 'layout');
+      return succeed('Add-ons saved.');
+    } catch (error) {
+      return fromService(error);
+    }
   });
 }
 

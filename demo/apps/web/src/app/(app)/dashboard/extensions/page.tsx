@@ -1,4 +1,3 @@
-import { asc, eq, extensions, getDatabase } from '@pbx/db';
 import { ActionForm } from '@/components/action-form';
 import {
   Badge,
@@ -13,27 +12,26 @@ import {
   inputClass,
 } from '@/components/ui';
 import { canManage, requireTenantAuth } from '@/lib/auth/guard';
+import { listExtensions } from '@/lib/v1/services/extensions';
 import {
   createExtensionAction,
   deleteExtensionAction,
   resetExtensionPasswordAction,
   setExtensionEnabledAction,
+  updateCallHandlingAction,
 } from './actions';
 
 export default async function ExtensionsPage() {
   const { tenant, role } = await requireTenantAuth();
   const manage = canManage(role);
-  const rows = await getDatabase()
-    .select()
-    .from(extensions)
-    .where(eq(extensions.tenantId, tenant.id))
-    .orderBy(asc(extensions.number));
+  const rows = await listExtensions(tenant.id);
+  rows.sort((a, b) => a.number.localeCompare(b.number));
 
   return (
     <>
       <PageHeader
         title="Extensions"
-        description="Staff phones, softphones and the browser test phone. Each extension is a SIP account that rings when a call flow transfers to it."
+        description="Staff phones, softphones and the browser test phone. Each extension is a SIP account that rings when a call flow transfers to it. Dial *98 from a registered phone to hear voicemail."
       />
 
       <div className="space-y-6">
@@ -101,6 +99,77 @@ export default async function ExtensionsPage() {
             </Table>
           )}
         </Card>
+
+        {manage
+          ? rows.map((row) => (
+              <Card
+                key={`handling-${row.id}`}
+                title={`Call handling · ${row.number} ${row.displayName}`}
+                description="Forwarding, simultaneous ring to extra numbers, and the voicemail box reached with *98."
+              >
+                <ActionForm
+                  action={updateCallHandlingAction}
+                  submitLabel="Save call handling"
+                  className="max-w-lg space-y-3"
+                >
+                  <input type="hidden" name="id" value={row.id} />
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      name="voicemailEnabled"
+                      value="true"
+                      defaultChecked={row.voicemailEnabled}
+                    />
+                    Voicemail box
+                  </label>
+                  <Field label="Forward when">
+                    <select
+                      name="forwardMode"
+                      defaultValue={row.forwardMode}
+                      className={inputClass}
+                    >
+                      <option value="none">Do not forward</option>
+                      <option value="always">Always</option>
+                      <option value="busy">When busy</option>
+                      <option value="no_answer">When unanswered</option>
+                    </select>
+                  </Field>
+                  <Field label="Forward to">
+                    <select
+                      name="forwardTargetKind"
+                      defaultValue={row.forwardTargetKind ?? ''}
+                      className={inputClass}
+                    >
+                      <option value="">Not set</option>
+                      <option value="extension">Another extension</option>
+                      <option value="external">External number</option>
+                    </select>
+                  </Field>
+                  <Field
+                    label="Forward destination"
+                    hint="Extension number, or E.164 such as +15551239999."
+                  >
+                    <input
+                      name="forwardTarget"
+                      defaultValue={row.forwardTarget ?? ''}
+                      maxLength={20}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field
+                    label="Simultaneous ring"
+                    hint="Extra E.164 numbers that ring with this extension, separated by commas."
+                  >
+                    <input
+                      name="ringNumbers"
+                      defaultValue={row.ringNumbers.join(', ')}
+                      className={inputClass}
+                    />
+                  </Field>
+                </ActionForm>
+              </Card>
+            ))
+          : null}
 
         {manage ? (
           <Card
