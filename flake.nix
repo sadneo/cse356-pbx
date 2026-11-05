@@ -48,6 +48,7 @@
               just
               nodejs_24
               pnpm
+              skopeo
               rustToolchain
             ];
 
