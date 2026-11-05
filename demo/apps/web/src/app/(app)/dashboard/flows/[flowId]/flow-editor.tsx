@@ -15,6 +15,7 @@ import {
   nextFreeDigit,
   removeNode,
 } from '@/lib/flow-editor';
+import { TimezoneInput } from '@/components/timezone-input';
 import { Badge, buttonClass, inputBase } from '@/components/ui';
 import { saveFlowAction } from '../actions';
 
@@ -52,6 +53,11 @@ const BUILTIN_OPTIONS: Option[] = [
 
 const fieldLabel = 'mb-1 block text-xs font-medium text-slate-600';
 const smallInput = `${inputBase} py-1.5`;
+/** Wide enough for "1"/"*" plus the native chevron, without a gap that sits on "go to". */
+const digitSelect =
+  'block w-12 shrink-0 rounded-md border border-slate-300 bg-white py-1.5 pl-2 pr-6 ' +
+  'text-center text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none ' +
+  'focus:ring-1 focus:ring-indigo-500';
 
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
@@ -410,7 +416,7 @@ function MenuFields({
           <div key={index} className="flex flex-wrap items-center gap-2">
             <select
               aria-label="Key"
-              className={`${smallInput} w-20`}
+              className={digitSelect}
               value={option.digit}
               onChange={(event) =>
                 onChange({
@@ -432,7 +438,7 @@ function MenuFields({
             <span className="text-sm text-slate-500">go to</span>
             <select
               aria-label="Go to"
-              className={`${smallInput} w-64`}
+              className={`${smallInput} min-w-0 flex-1`}
               value={option.next}
               onChange={(event) =>
                 onChange({
@@ -693,10 +699,11 @@ function HoursFields({
     <>
       <div>
         <label className={fieldLabel}>Time zone</label>
-        <input
-          className={`${smallInput} w-64`}
+        <TimezoneInput
+          name="hoursTimezone"
           value={node.timezone}
-          onChange={(event) => onChange({ ...node, timezone: event.target.value })}
+          onChange={(next) => onChange({ ...node, timezone: next })}
+          className={`${smallInput} w-full max-w-md cursor-pointer`}
         />
         {node.timezone !== timezone ? (
           <p className="mt-1 text-xs text-slate-500">Your business time zone is {timezone}.</p>

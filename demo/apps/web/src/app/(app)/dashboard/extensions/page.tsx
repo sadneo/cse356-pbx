@@ -126,7 +126,7 @@ export default async function ExtensionsPage() {
                     <select
                       name="forwardMode"
                       defaultValue={row.forwardMode}
-                      className={inputClass}
+                      className={`${inputClass} cursor-pointer`}
                     >
                       <option value="none">Do not forward</option>
                       <option value="always">Always</option>
@@ -138,7 +138,7 @@ export default async function ExtensionsPage() {
                     <select
                       name="forwardTargetKind"
                       defaultValue={row.forwardTargetKind ?? ''}
-                      className={inputClass}
+                      className={`${inputClass} cursor-pointer`}
                     >
                       <option value="">Not set</option>
                       <option value="extension">Another extension</option>
