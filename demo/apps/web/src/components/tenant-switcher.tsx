@@ -21,7 +21,7 @@ export function TenantSwitcher({
         id="tenant-switcher"
         name="tenantId"
         defaultValue={current}
-        className={inputClass}
+        className={`${inputClass} cursor-pointer`}
         onChange={(event) => event.currentTarget.form?.requestSubmit()}
       >
         {options.map((option) => (
