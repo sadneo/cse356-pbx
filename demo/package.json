@@ -7,6 +7,9 @@
   "engines": {
     "node": ">=20.9.0"
   },
-  "scripts": {},
+  "scripts": {
+    "check:english": "node scripts/check-english.mjs",
+    "normalize:eol": "node scripts/normalize-eol.mjs"
+  },
   "devDependencies": {}
 }
