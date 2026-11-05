@@ -1,0 +1,290 @@
+import { NODES_CONTEXT, encodeDigitDestination, encodeNodeDestination } from './destinations';
+import type { FlowDefinition } from './flow';
+import { isOpenAt } from './hours';
+import type {
+  AudioRef,
+  BuiltinSound,
+  FlowNode,
+  HangupNode,
+  HoldNode,
+  HoursNode,
+  MenuNode,
+  PlayNode,
+  RingGroupNode,
+  TransferNode,
+  VoicemailNode,
+} from './nodes';
+import { type DialplanAction, dialplanDocument, escapeRegex } from './xml';
+
+/** Everything the renderer needs to turn one node of a flow into FreeSWITCH XML. */
+export interface RenderContext {
+  tenantId: string;
+  /** SIP domain of the tenant, used as the host part of extension URIs (for example `pizza.sip.pbx.local`). */
+  sipDomain: string;
+  flowId: string;
+  flowVersionId: string;
+  flow: FlowDefinition;
+  /** Kamailio's internal SIP URI. All bridged legs are routed through it (`;fs_path=`). */
+  kamailioSipUri: string;
+  /** Returns a URL FreeSWITCH can fetch (http_cache) for an uploaded audio asset. */
+  audioUrl: (assetId: string) => string;
+  /** Current time, injected so opening hours are testable. */
+  now: Date;
+  /** Where FreeSWITCH writes voicemail recordings before upload. */
+  recordingsDir?: string;
+  /** Script that uploads a finished recording to the app. */
+  voicemailUploadScript?: string;
+  /** FreeSWITCH stream used for hold music and ringback. */
+  holdMusicStream?: string;
+}
+
+const DEFAULT_RECORDINGS_DIR = '/var/lib/freeswitch/recordings';
+const DEFAULT_UPLOAD_SCRIPT = '/usr/local/bin/upload-voicemail.sh';
+const DEFAULT_HOLD_STREAM = 'local_stream://moh';
+
+/** FreeSWITCH tone_stream definitions for the built-in sounds. */
+const BUILTIN_SOUND_URIS: Record<BuiltinSound, string> = {
+  beep: 'tone_stream://%(400,0,1000)',
+  chime: 'tone_stream://%(150,30,784);%(300,0,1047)',
+  ringback: 'tone_stream://%(1000,0,440,480)',
+  silence: 'silence_stream://500',
+};
+
+/** Converts an audio reference into something `playback`/`play_and_get_digits` accepts. */
+export function audioToUri(ref: AudioRef, ctx: Pick<RenderContext, 'audioUrl'>): string {
+  return ref.kind === 'asset' ? ctx.audioUrl(ref.assetId) : BUILTIN_SOUND_URIS[ref.name];
+}
+
+const nodeTarget = (ctx: RenderContext, nodeId: string): string =>
+  `${encodeNodeDestination(ctx.flowVersionId, nodeId)} XML ${NODES_CONTEXT}`;
+
+const transferToNode = (ctx: RenderContext, nodeId: string): DialplanAction => ({
+  application: 'transfer',
+  data: nodeTarget(ctx, nodeId),
+});
+
+/** Legs are always created through Kamailio so signaling and media policy stay centralized. */
+function extensionLeg(ctx: RenderContext, extension: string): string {
+  return `sofia/internal/${extension}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
+}
+
+function externalLeg(ctx: RenderContext, number: string): string {
+  return `sofia/internal/${number}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
+}
+
+function menuActions(ctx: RenderContext, node: MenuNode): DialplanAction[] {
+  const digits = node.options.map((option) => escapeRegex(option.digit)).join('');
+  const invalid = node.invalidPrompt
+    ? audioToUri(node.invalidPrompt, ctx)
+    : BUILTIN_SOUND_URIS.beep;
+
+  return [
+    { application: 'answer' },
+    // Clear a stale answer from an earlier visit to a menu in the same call.
+    { application: 'unset', data: 'ivr_digit' },
+    {
+      application: 'play_and_get_digits',
+      // min max tries timeout terminators prompt invalid var regex digit_timeout
+      data: [
+        1,
+        1,
+        node.maxAttempts,
+        node.timeoutMs,
+        'none',
+        audioToUri(node.prompt, ctx),
+        invalid,
+        'ivr_digit',
+        `^[${digits}]$`,
+        3000,
+      ].join(' '),
+    },
+    {
+      application: 'transfer',
+      data: `${encodeDigitDestination(ctx.flowVersionId, node.id, '${ivr_digit}')} XML ${NODES_CONTEXT}`,
+    },
+  ];
+}
+
+function playActions(ctx: RenderContext, node: PlayNode): DialplanAction[] {
+  return [
+    { application: 'answer' },
+    { application: 'playback', data: audioToUri(node.audio, ctx) },
+    node.next ? transferToNode(ctx, node.next) : { application: 'hangup' },
+  ];
+}
+
+/** Common settings for bridging so failures fall through to the next dialplan action. */
+function bridgeSettings(ctx: RenderContext, ringTimeoutSec: number): DialplanAction[] {
+  const hold = ctx.holdMusicStream ?? DEFAULT_HOLD_STREAM;
+  return [
+    { application: 'answer' },
+    { application: 'set', data: 'hangup_after_bridge=true' },
+    // When nobody answers, `bridge` returns and the next action runs (fallback node or hangup).
+    { application: 'set', data: 'continue_on_fail=true' },
+    { application: 'set', data: `call_timeout=${ringTimeoutSec}` },
+    // The caller is already answered, so play music instead of silence while the staff phone rings.
+    { application: 'set', data: 'ignore_early_media=true' },
+    { application: 'set', data: `ringback=${hold}` },
+    { application: 'set', data: `transfer_ringback=${hold}` },
+  ];
+}
+
+function afterBridge(ctx: RenderContext, onNoAnswer: string | undefined): DialplanAction {
+  return onNoAnswer ? transferToNode(ctx, onNoAnswer) : { application: 'hangup' };
+}
+
+function transferActions(ctx: RenderContext, node: TransferNode): DialplanAction[] {
+  const leg =
+    node.target.kind === 'extension'
+      ? extensionLeg(ctx, node.target.extension)
+      : externalLeg(ctx, node.target.number);
+  return [
+    ...bridgeSettings(ctx, node.ringTimeoutSec),
+    { application: 'bridge', data: leg },
+    afterBridge(ctx, node.onNoAnswer),
+  ];
+}
+
+function ringGroupActions(ctx: RenderContext, node: RingGroupNode): DialplanAction[] {
+  const legs = node.extensions.map((extension) => extensionLeg(ctx, extension));
+  // "," rings all legs at once, "|" tries them one after another.
+  const separator = node.strategy === 'simultaneous' ? ',' : '|';
+  return [
+    ...bridgeSettings(ctx, node.ringTimeoutSec),
+    { application: 'bridge', data: legs.join(separator) },
+    afterBridge(ctx, node.onNoAnswer),
+  ];
+}
+
+function holdActions(ctx: RenderContext, node: HoldNode): DialplanAction[] {
+  const hold = ctx.holdMusicStream ?? DEFAULT_HOLD_STREAM;
+  return [
+    { application: 'answer' },
+    ...(node.announce ? [{ application: 'playback', data: audioToUri(node.announce, ctx) }] : []),
+    // Schedule the exit first: the music stream never ends on its own.
+    {
+      application: 'sched_transfer',
+      data: `+${node.durationSec} ${nodeTarget(ctx, node.next)}`,
+    },
+    { application: 'playback', data: hold },
+    { application: 'hangup' },
+  ];
+}
+
+function voicemailActions(ctx: RenderContext, node: VoicemailNode): DialplanAction[] {
+  const recordingsDir = ctx.recordingsDir ?? DEFAULT_RECORDINGS_DIR;
+  const script = ctx.voicemailUploadScript ?? DEFAULT_UPLOAD_SCRIPT;
+  const greeting = node.greeting ? audioToUri(node.greeting, ctx) : BUILTIN_SOUND_URIS.chime;
+
+  return [
+    { application: 'answer' },
+    { application: 'set', data: `vm_file=${recordingsDir}/vm_\${uuid}.wav` },
+    { application: 'playback', data: greeting },
+    { application: 'playback', data: BUILTIN_SOUND_URIS.beep },
+    // Only values we generate are passed on the command line (the caller number is attacker
+    // controlled, so the app reads it from the CDR instead).
+    {
+      application: 'set',
+      data: `record_post_process_exec_api=system:${script} \${vm_file} ${ctx.tenantId} \${uuid} ${node.mailbox}`,
+    },
+    // record <file> <max seconds> <silence threshold> <silence seconds>
+    { application: 'record', data: `\${vm_file} ${node.maxSeconds} 200 4` },
+    { application: 'playback', data: BUILTIN_SOUND_URIS.chime },
+    { application: 'hangup' },
+  ];
+}
+
+function hoursActions(ctx: RenderContext, node: HoursNode): DialplanAction[] {
+  // The decision is made here, per call, so it always uses the current time and time zone.
+  const target = isOpenAt(node, ctx.now) ? node.open : node.closed;
+  return [transferToNode(ctx, target)];
+}
+
+function hangupActions(_ctx: RenderContext, node: HangupNode): DialplanAction[] {
+  return [{ application: 'hangup', data: node.cause }];
+}
+
+/** Dialplan actions that execute a single node. */
+export function nodeActions(ctx: RenderContext, node: FlowNode): DialplanAction[] {
+  switch (node.type) {
+    case 'menu':
+      return menuActions(ctx, node);
+    case 'play':
+      return playActions(ctx, node);
+    case 'transfer':
+      return transferActions(ctx, node);
+    case 'ringGroup':
+      return ringGroupActions(ctx, node);
+    case 'hold':
+      return holdActions(ctx, node);
+    case 'voicemail':
+      return voicemailActions(ctx, node);
+    case 'hours':
+      return hoursActions(ctx, node);
+    case 'hangup':
+      return hangupActions(ctx, node);
+  }
+}
+
+/** XML for one IVR node, answering the destination `node~<version>~<id>`. */
+export function renderNodeDocument(
+  ctx: RenderContext,
+  nodeId: string,
+  destination: string,
+): string | null {
+  const node = ctx.flow.nodes[nodeId];
+  if (!node) return null;
+  return dialplanDocument({
+    context: NODES_CONTEXT,
+    extensionName: `ivr-${node.type}-${node.id}`,
+    destination,
+    actions: nodeActions(ctx, node),
+  });
+}
+
+/**
+ * XML for the entry of a flow when a business number is dialed. Besides running the entry node
+ * it tags the channel with tenant and flow ids, which end up in the CDR.
+ */
+export function renderEntryDocument(
+  ctx: RenderContext,
+  options: { context: string; destination: string },
+): string | null {
+  const entry = ctx.flow.nodes[ctx.flow.entryNodeId];
+  if (!entry) return null;
+  return dialplanDocument({
+    context: options.context,
+    extensionName: `did-${options.destination}`,
+    destination: options.destination,
+    actions: [
+      { application: 'set', data: `tenant_id=${ctx.tenantId}` },
+      { application: 'set', data: `ivr_flow_id=${ctx.flowId}` },
+      { application: 'set', data: `ivr_flow_version_id=${ctx.flowVersionId}` },
+      ...nodeActions(ctx, entry),
+    ],
+  });
+}
+
+/** XML that rejects a call, for example when the dialed number does not exist. */
+export function renderRejectDocument(options: {
+  context: string;
+  destination: string;
+  code: 404 | 480 | 503;
+}): string {
+  return dialplanDocument({
+    context: options.context,
+    extensionName: `reject-${options.code}`,
+    destination: options.destination,
+    actions: [{ application: 'respond', data: String(options.code) }],
+  });
+}
+
+/**
+ * Resolves a digit pressed in a menu to the next node, or the menu's timeout target.
+ * Returns the id of the node to run, or null to hang up.
+ */
+export function resolveMenuDigit(menu: MenuNode, digit: string): string | null {
+  const match = menu.options.find((option) => option.digit === digit);
+  if (match) return match.next;
+  return menu.onTimeout ?? null;
+}

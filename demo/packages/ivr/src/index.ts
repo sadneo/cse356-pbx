@@ -6,3 +6,5 @@ export * from './extensions';
 export * from './flow';
 export * from './hours';
 export * from './nodes';
+export * from './render';
+export * from './xml';
