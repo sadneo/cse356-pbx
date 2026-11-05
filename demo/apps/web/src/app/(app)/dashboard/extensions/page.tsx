@@ -45,6 +45,7 @@ export default async function ExtensionsPage() {
               <thead>
                 <tr>
                   <Th>Number</Th>
+                  <Th>SIP username</Th>
                   <Th>Name</Th>
                   <Th>Status</Th>
                   <Th>{manage ? 'Actions' : ''}</Th>
@@ -54,6 +55,7 @@ export default async function ExtensionsPage() {
                 {rows.map((row) => (
                   <tr key={row.id}>
                     <Td className="font-mono">{row.number}</Td>
+                    <Td className="font-mono text-xs">{row.sipUsername}</Td>
                     <Td>{row.displayName}</Td>
                     <Td>
                       <Badge tone={row.enabled ? 'green' : 'slate'}>
@@ -132,7 +134,7 @@ export default async function ExtensionsPage() {
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">
             <dt className="text-slate-500">Username</dt>
             <dd>
-              the extension number, for example <Mono>101</Mono>
+              the SIP username in the table, for example <Mono>101</Mono> on the demo account
             </dd>
             <dt className="text-slate-500">Domain / realm</dt>
             <dd>

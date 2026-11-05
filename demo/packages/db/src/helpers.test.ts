@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { toE164 } from './phone';
-import { buildSipCredentialHashes, computeSipHa1, generateSipPassword } from './sip-auth';
+import {
+  buildSipCredentialHashes,
+  computeSipHa1,
+  generateSipPassword,
+  sipUsernameFor,
+} from './sip-auth';
 
 describe('computeSipHa1', () => {
   it('matches the RFC 2617 example vector', () => {
@@ -25,6 +30,10 @@ describe('computeSipHa1', () => {
     const first = generateSipPassword();
     expect(first).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(generateSipPassword()).not.toBe(first);
+  });
+
+  it('builds a globally unique SIP username from the tenant slug', () => {
+    expect(sipUsernameFor('demo-pizza', '101')).toBe('demo-pizza-101');
   });
 });
 

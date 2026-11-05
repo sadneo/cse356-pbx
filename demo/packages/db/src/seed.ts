@@ -10,10 +10,32 @@ import {
   ivrFlows,
   memberships,
   phoneNumbers,
+  plans,
+  priceCatalog,
   tenants,
   users,
 } from './schema';
 import { buildSipCredentialHashes } from './sip-auth';
+
+/** Default plan and catalog, under the spec price ceilings, so local signup has something to bill. */
+const DEFAULT_PLAN = {
+  name: 'Starter',
+  feeCents: 1000,
+  includedExtensions: 2,
+  includedUsMinutes: 100,
+  isDefault: true,
+} as const;
+
+const DEFAULT_PRICES = {
+  id: 'default',
+  extraExtensionCents: 1000,
+  localNumberCents: 300,
+  tollFreeNumberCents: 325,
+  internationalAddonCents: 400,
+  recordingAddonCents: 400,
+  usOveragePerMinuteCents: 5,
+  incomingTollFreePerMinuteCents: 5,
+} as const;
 
 /**
  * Demo data for local development:
@@ -49,7 +71,27 @@ async function main(): Promise<void> {
   const { db, client } = createDatabase(requireDatabaseUrl(), { max: 1 });
 
   try {
-    await db.insert(tenants).values(DEMO.tenant).onConflictDoNothing({ target: tenants.slug });
+    await db
+      .insert(priceCatalog)
+      .values(DEFAULT_PRICES)
+      .onConflictDoUpdate({ target: priceCatalog.id, set: DEFAULT_PRICES });
+
+    const [existingPlan] = await db.select().from(plans).where(eq(plans.isDefault, true)).limit(1);
+    let planId = existingPlan?.id;
+    if (!planId) {
+      const [created] = await db.insert(plans).values(DEFAULT_PLAN).returning({ id: plans.id });
+      planId = created?.id;
+    }
+    if (!planId) throw new Error('Default plan was not created');
+
+    await db
+      .insert(tenants)
+      .values({ ...DEMO.tenant, planId, status: 'active' })
+      .onConflictDoNothing({ target: tenants.slug });
+    await db
+      .update(tenants)
+      .set({ planId, status: 'active', updatedAt: new Date() })
+      .where(eq(tenants.slug, DEMO.tenant.slug));
     const [tenant] = await db.select().from(tenants).where(eq(tenants.slug, DEMO.tenant.slug));
     if (!tenant) throw new Error('Tenant was not created');
 
@@ -70,6 +112,8 @@ async function main(): Promise<void> {
       .onConflictDoNothing();
 
     // Credentials are refreshed on every run so the documented demo passwords keep working.
+    // SIP username equals the extension number for this seed only, so existing SIPp scenarios
+    // (`101@demo-pizza.sip.pbx.local`) keep working. New accounts use `sipUsernameFor`.
     for (const extension of DEMO.extensions) {
       const hashes = buildSipCredentialHashes({
         username: extension.number,
@@ -81,12 +125,18 @@ async function main(): Promise<void> {
         .values({
           tenantId: tenant.id,
           number: extension.number,
+          sipUsername: extension.number,
           displayName: extension.displayName,
           ...hashes,
         })
         .onConflictDoUpdate({
           target: [extensions.tenantId, extensions.number],
-          set: { displayName: extension.displayName, ...hashes, enabled: true },
+          set: {
+            displayName: extension.displayName,
+            sipUsername: extension.number,
+            ...hashes,
+            enabled: true,
+          },
         });
     }
 

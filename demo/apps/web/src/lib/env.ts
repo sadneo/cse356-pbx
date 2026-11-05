@@ -1,9 +1,26 @@
 import { z } from 'zod';
 
+/** Blank env values (common in generated .env.local files) are treated as unset. */
+const blankToUndefined = (value: unknown): unknown =>
+  value === undefined || value === null || value === '' ? undefined : value;
+
+const optionalUrl = z.preprocess(blankToUndefined, z.string().url().optional());
+const optionalSecret = z.preprocess(blankToUndefined, z.string().min(1).optional());
+const optionalSipUri = z.preprocess(
+  blankToUndefined,
+  z
+    .string()
+    .regex(/^sip:[^\s;]+$/, 'must look like sip:host:port')
+    .optional(),
+);
+
 /**
  * Server-side configuration, validated once so a missing secret fails loudly at the first request
  * instead of producing confusing errors later. `infra/scripts/stack.mjs` generates a matching
  * `apps/web/.env.local` for local development.
+ *
+ * Course-service keys are optional: local SIPp and the demo seed work without them. A VM
+ * deployment fills the same names; the process does not change.
  */
 const serverEnvSchema = z.object({
   DATABASE_URL: z.string().url(),
@@ -48,6 +65,34 @@ const serverEnvSchema = z.object({
     .string()
     .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/, 'must be a DNS name')
     .default('sip.pbx.local'),
+
+  /** DIDWW API v3. Empty locally; set on a host that buys numbers. */
+  DIDWW_API_BASE: optionalUrl,
+  DIDWW_API_KEY: optionalSecret,
+  /** Source IP of inbound INVITEs from the course DID provider. */
+  DIDWW_INBOUND_SOURCE: z.string().ip({ version: 'v4' }).default('130.245.136.142'),
+
+  PSTN_US_SIP_URI: optionalSipUri,
+  PSTN_US_USERNAME: optionalSecret,
+  PSTN_US_PASSWORD: optionalSecret,
+  PSTN_INTL_SIP_URI: optionalSipUri,
+  PSTN_INTL_USERNAME: optionalSecret,
+  PSTN_INTL_PASSWORD: optionalSecret,
+
+  STRIPE_API_BASE: optionalUrl,
+  STRIPE_SECRET_KEY: optionalSecret,
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: optionalSecret,
+
+  /** Comma-separated dashboard emails that can see every account's open tickets. */
+  PLATFORM_ADMIN_EMAILS: z
+    .string()
+    .optional()
+    .transform((value) =>
+      (value ?? '')
+        .split(',')
+        .map((entry) => entry.trim().toLowerCase())
+        .filter(Boolean),
+    ),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

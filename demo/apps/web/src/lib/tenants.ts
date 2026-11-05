@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { type Database, type Tenant, memberships, tenants } from '@pbx/db';
+import { type Database, type Tenant, eq, memberships, plans, tenants } from '@pbx/db';
 import { isUniqueViolation } from './db-errors';
 import { getServerEnv } from './env';
 import { sipDomainFor, slugify } from './validation';
@@ -16,6 +16,11 @@ export async function createTenantForUser(
 ): Promise<Tenant> {
   const domainSuffix = getServerEnv().NEXT_PUBLIC_SIP_DOMAIN_SUFFIX;
   const base = slugify(input.name);
+  const [defaultPlan] = await db
+    .select({ id: plans.id })
+    .from(plans)
+    .where(eq(plans.isDefault, true))
+    .limit(1);
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const slug = attempt === 0 ? base : `${base.slice(0, 24)}-${randomBytes(2).toString('hex')}`;
@@ -28,6 +33,8 @@ export async function createTenantForUser(
             slug,
             sipDomain: sipDomainFor(slug, domainSuffix),
             timezone: input.timezone,
+            planId: defaultPlan?.id,
+            status: 'active',
           })
           .returning();
         if (!tenant) throw new Error('Tenant insert returned no row');

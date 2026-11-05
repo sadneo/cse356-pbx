@@ -3,12 +3,16 @@ import {
   boolean,
   index,
   integer,
+  pgEnum,
   pgTable,
   text,
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { extensions } from './numbers';
 import { tenants } from './tenants';
+
+export const voicemailFolder = pgEnum('voicemail_folder', ['new', 'saved']);
 
 /** Uploaded prompts (greetings, closed messages). Files live in object storage. */
 export const audioAssets = pgTable(
@@ -38,6 +42,8 @@ export const voicemails = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
     mailbox: text('mailbox').notNull().default('general'),
+    folder: voicemailFolder('folder').notNull().default('new'),
+    extensionId: uuid('extension_id').references(() => extensions.id, { onDelete: 'set null' }),
     /** FreeSWITCH call uuid; joins to call_logs. */
     callUuid: text('call_uuid').notNull(),
     /** Filled from the CDR, which may arrive after the upload. */
