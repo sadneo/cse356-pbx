@@ -9,6 +9,7 @@ import {
   extensions,
   generateSipPassword,
   getDatabase,
+  sipUsernameFor,
 } from '@pbx/db';
 import { collectExtensionNumbers } from '@pbx/ivr';
 import { type ActionState, fail, invalid, succeed } from '@/lib/action-state';
@@ -33,15 +34,17 @@ export async function createExtensionAction(
     // The digest hashes bind the password to the tenant's SIP domain; the plain password is
     // returned once and never stored.
     const password = generateSipPassword();
+    const sipUsername = sipUsernameFor(tenant.slug, parsed.data.number);
     try {
       await getDatabase()
         .insert(extensions)
         .values({
           tenantId: tenant.id,
           number: parsed.data.number,
+          sipUsername,
           displayName: parsed.data.displayName,
           ...buildSipCredentialHashes({
-            username: parsed.data.number,
+            username: sipUsername,
             domain: tenant.sipDomain,
             password,
           }),
@@ -82,7 +85,7 @@ export async function resetExtensionPasswordAction(
       .update(extensions)
       .set(
         buildSipCredentialHashes({
-          username: extension.number,
+          username: extension.sipUsername,
           domain: tenant.sipDomain,
           password,
         }),
