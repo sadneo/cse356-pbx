@@ -253,7 +253,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
       { name: 'Numbers', description: 'Business phone numbers and the call flow they run.' },
       { name: 'Flows', description: 'IVR menus, ring groups, hours, and voicemail nodes.' },
       { name: 'Calls', description: 'Call history search and voicemail audio.' },
-      { name: 'Billing', description: 'Published prices and invoices.' },
+      { name: 'Billing', description: 'Published prices, invoices, saved cards, and charges.' },
       { name: 'Support', description: 'Support tickets and the caller blocklist.' },
       { name: 'Media', description: 'IVR prompts and call recordings as WAV files.' },
     ],
@@ -275,6 +275,17 @@ export function buildOpenApiDocument(): Record<string, unknown> {
         Voicemail: voicemailSchema,
         Audio: audioSchema,
         Recording: recordingSchema,
+        PaymentMethod: obj(
+          'A saved card. Only brand and last4 are stored; the number never reaches this server.',
+          {
+            id: str('Payment method id on this API.'),
+            brand: str('Card brand, for example visa.'),
+            last4: str('Last four digits of the card.'),
+            isDefault: bool('True when this card is charged for invoices.'),
+            createdAt: str('When the card was saved, ISO-8601.'),
+          },
+          ['id', 'brand', 'last4', 'isDefault'],
+        ),
       },
     },
     paths: {
@@ -313,7 +324,7 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                   apiKey: str('Plain API secret, shown once.'),
                   apiKeyId: str('Id of the API key row.'),
                   setupIntentClientSecret: str(
-                    'Stripe.js SetupIntent client_secret used to save a card in the browser. Null until the payment gateway is configured.',
+                    'Stripe.js SetupIntent client_secret used with confirmCardSetup to save a card in the browser. Null until the payment gateway is configured. Card numbers must never be sent to this server.',
                     { nullable: true },
                   ),
                 }),
@@ -397,6 +408,87 @@ export function buildOpenApiDocument(): Record<string, unknown> {
           },
         ),
       },
+      '/api/v1/account/setup-intents': {
+        post: op(
+          'Start saving a card',
+          'Create a SetupIntent so Stripe.js can collect a card in the browser. The response includes setupIntentClientSecret (the Stripe.js SetupIntent client_secret). Confirm it with confirmCardSetup, then POST /api/v1/account/payment-methods with the SetupIntent id. Card numbers must never be sent to this server.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            responses: {
+              '201': jsonContent(
+                obj(
+                  'SetupIntent for Stripe.js.',
+                  {
+                    setupIntentId: str('SetupIntent id to send back after confirmCardSetup.'),
+                    setupIntentClientSecret: str(
+                      'Stripe.js SetupIntent client_secret. Pass it to confirmCardSetup in the browser.',
+                    ),
+                  },
+                  ['setupIntentId', 'setupIntentClientSecret'],
+                ),
+                'Confirm this client_secret with Stripe.js, then attach the card.',
+              ),
+            },
+          },
+        ),
+      },
+      '/api/v1/account/payment-methods': {
+        get: op(
+          'List saved cards',
+          'Cards saved with a SetupIntent. Only brand and last4 are returned; the full number is never stored.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            responses: {
+              '200': jsonContent(
+                obj('Saved cards of this account.', {
+                  paymentMethods: arr('Saved cards of this account.', ref('PaymentMethod')),
+                }),
+                'Saved cards.',
+              ),
+            },
+          },
+        ),
+        post: op(
+          'Attach a card after Stripe.js',
+          'After Stripe.js confirmCardSetup succeeds, send the SetupIntent id. This stores brand and last4 only, charges any open or past_due invoices, and unblocks the account when those charges succeed.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            requestBody: jsonContent(
+              obj(
+                'Confirmed SetupIntent.',
+                {
+                  setupIntentId: str(
+                    'SetupIntent id returned by Stripe.js after confirmCardSetup.',
+                  ),
+                },
+                ['setupIntentId'],
+              ),
+              'The SetupIntent must already be succeeded. Do not send a card number.',
+            ),
+            responses: {
+              '201': jsonContent(
+                ref('PaymentMethod'),
+                'Card saved. Overdue invoices were charged if any existed.',
+              ),
+            },
+          },
+        ),
+      },
+      '/api/v1/account/payment-methods/{id}': {
+        delete: op(
+          'Remove a saved card',
+          'Detach the card at the payment gateway and delete the local last4 record.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            parameters: [pathId('id', 'Payment method id.')],
+            responses: { '200': jsonContent(okSchema, 'Card removed.') },
+          },
+        ),
+      },
       '/api/v1/prices': {
         get: op(
           'List prices',
@@ -462,6 +554,31 @@ export function buildOpenApiDocument(): Record<string, unknown> {
                   ),
                 }),
                 'Invoices.',
+              ),
+            },
+          },
+        ),
+      },
+      '/api/v1/invoices/{id}/pay': {
+        post: op(
+          'Charge an invoice',
+          'Create a Stripe PaymentIntent off-session against the default saved card. Succeeds only for open or past_due invoices. A declined card does not remove the card on file.',
+          {
+            tags: ['Billing'],
+            ...bearer(),
+            parameters: [pathId('id', 'Invoice id.')],
+            responses: {
+              '200': jsonContent(
+                obj('Invoice after the charge.', {
+                  id: str('Invoice id.'),
+                  status: str('paid when the PaymentIntent succeeded.'),
+                  subtotalCents: integer('Sum of line amounts in USD cents.'),
+                  totalCents: integer('Amount charged in USD cents.'),
+                  dueAt: str('When payment is due, ISO-8601, or null.', { nullable: true }),
+                  paidAt: str('When it was paid, ISO-8601, or null.', { nullable: true }),
+                  createdAt: str('When the invoice was created, ISO-8601.'),
+                }),
+                'Invoice after the PaymentIntent.',
               ),
             },
           },
