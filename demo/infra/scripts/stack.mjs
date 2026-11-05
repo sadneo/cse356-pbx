@@ -63,6 +63,21 @@ function ensureWebEnv() {
     `NEXT_PUBLIC_SIP_WS_URL=ws://localhost:${env.KAMAILIO_WS_PORT ?? 8080}`,
     'NEXT_PUBLIC_SIP_DOMAIN_SUFFIX=sip.pbx.local',
     '',
+    '# Course services (optional locally). Copy keys from Course Services; never commit them.',
+    'DIDWW_API_BASE=',
+    'DIDWW_API_KEY=',
+    `DIDWW_INBOUND_SOURCE=${env.DIDWW_INBOUND_SOURCE ?? '130.245.136.142'}`,
+    'PSTN_US_SIP_URI=',
+    'PSTN_US_USERNAME=',
+    'PSTN_US_PASSWORD=',
+    'PSTN_INTL_SIP_URI=',
+    'PSTN_INTL_USERNAME=',
+    'PSTN_INTL_PASSWORD=',
+    'STRIPE_API_BASE=',
+    'STRIPE_SECRET_KEY=',
+    'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=',
+    'PLATFORM_ADMIN_EMAILS=',
+    '',
   ];
   writeFileSync(WEB_ENV_FILE, lines.join('\n'));
   console.log(`Created ${WEB_ENV_FILE}.`);
