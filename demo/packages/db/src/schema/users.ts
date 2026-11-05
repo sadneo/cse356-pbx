@@ -51,4 +51,5 @@ export const sessions = pgTable(
 
 export type User = typeof users.$inferSelect;
 export type Membership = typeof memberships.$inferSelect;
+export type MembershipRole = Membership['role'];
 export type Session = typeof sessions.$inferSelect;

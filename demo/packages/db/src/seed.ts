@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { buildDemoFlow, parseFlow } from '@pbx/ivr';
 import { and, eq } from 'drizzle-orm';
 import { createDatabase } from './client';
 import { requireDatabaseUrl } from './env';
 import { hashPassword } from './password';
 import {
+  apiKeys,
   extensions,
   freeswitchNodes,
   ivrFlowVersions,
@@ -61,6 +63,8 @@ const DEMO = {
   ],
   didNumber: '+15551230001',
   flowName: 'Main number',
+  /** Development-only API key for `/api/v1`. Never use outside the local demo. */
+  apiKey: 'pbx_live_demo-local-not-for-production',
 } as const;
 
 async function main(): Promise<void> {
@@ -190,6 +194,17 @@ async function main(): Promise<void> {
       .values({ name: 'fs1', host: process.env.FREESWITCH_HOST ?? '172.28.0.22', port: 5080 })
       .onConflictDoNothing({ target: freeswitchNodes.name });
 
+    const apiKeyHash = createHash('sha256').update(DEMO.apiKey).digest('hex');
+    await db
+      .insert(apiKeys)
+      .values({
+        tenantId: tenant.id,
+        name: 'demo',
+        tokenHash: apiKeyHash,
+        prefix: DEMO.apiKey.slice(0, 16),
+      })
+      .onConflictDoNothing({ target: apiKeys.tokenHash });
+
     console.log('Seed complete.\n');
     console.log(`Dashboard login : ${DEMO.user.email} / ${DEMO.user.password}`);
     console.log(`SIP domain      : ${tenant.sipDomain}`);
@@ -199,6 +214,7 @@ async function main(): Promise<void> {
       );
     }
     console.log(`Business number : ${DEMO.didNumber} -> flow "${DEMO.flowName}"`);
+    console.log(`API key         : ${DEMO.apiKey}`);
   } finally {
     await client.end();
   }
