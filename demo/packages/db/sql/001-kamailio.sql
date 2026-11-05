@@ -99,7 +99,7 @@ CREATE INDEX IF NOT EXISTS location_attrs_last_modified_idx ON kamailio.location
 CREATE OR REPLACE VIEW kamailio.subscriber AS
 SELECT
     0::INTEGER AS id,
-    e.number::VARCHAR(64) AS username,
+    e.sip_username::VARCHAR(64) AS username,
     t.sip_domain::VARCHAR(64) AS domain,
     ''::VARCHAR(64) AS password,
     e.sip_ha1::VARCHAR(128) AS ha1,

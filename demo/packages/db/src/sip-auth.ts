@@ -25,6 +25,15 @@ export interface SipCredentialHashes {
   sipHa1b: string;
 }
 
+/**
+ * Globally unique SIP REGISTER username. The extension short code (`101`) stays the dialled
+ * number inside one account; this value is what phones put in the digest username so two
+ * businesses can both have an extension 101.
+ */
+export function sipUsernameFor(tenantSlug: string, extensionNumber: string): string {
+  return `${tenantSlug}-${extensionNumber}`;
+}
+
 /** Computes both hashes for an extension. The realm equals the tenant SIP domain. */
 export function buildSipCredentialHashes(input: {
   username: string;
