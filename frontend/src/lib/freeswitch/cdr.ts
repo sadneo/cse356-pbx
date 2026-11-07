@@ -1,6 +1,6 @@
-import { type Database, and, callLogs, eq, ivrFlows, tenants, voicemails } from '@pbx/db';
-import { rateCall } from '@/lib/billing/engine';
-import { z } from 'zod';
+import { type Database, and, callLogs, eq, ivrFlows, tenants, voicemails } from "@pbx/db";
+import { rateCall } from "@/lib/billing/engine";
+import { z } from "zod";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -23,7 +23,7 @@ const cdrSchema = z.object({
     .optional(),
 });
 
-export type CallOutcome = 'answered' | 'busy' | 'no_answer' | 'failed' | 'blocked';
+export type CallOutcome = "answered" | "busy" | "no_answer" | "failed" | "blocked";
 
 export interface ParsedCdr {
   callUuid: string;
@@ -33,7 +33,7 @@ export interface ParsedCdr {
   calleeNumber: string | null;
   didNumber: string | null;
   extensionNumber: string | null;
-  directionHint: 'incoming' | 'outgoing' | 'internal' | null;
+  directionHint: "incoming" | "outgoing" | "internal" | null;
   billNumber: string | null;
   startedAt: Date;
   answeredAt: Date | null;
@@ -53,7 +53,7 @@ function epochToDate(value: unknown): Date | null {
 }
 
 function text(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 /** FreeSWITCH stores SIP URI parts percent-encoded ("%2B1555..." for "+1555..."). */
@@ -71,9 +71,9 @@ function wholeSeconds(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
 }
 
-function directionHint(value: unknown): 'incoming' | 'outgoing' | 'internal' | null {
+function directionHint(value: unknown): "incoming" | "outgoing" | "internal" | null {
   const raw = text(value);
-  if (raw === 'incoming' || raw === 'outgoing' || raw === 'internal') return raw;
+  if (raw === "incoming" || raw === "outgoing" || raw === "internal") return raw;
   return null;
 }
 
@@ -82,19 +82,19 @@ function inferOutcome(
   answeredAt: Date | null,
   hangupCause: string | null,
 ): CallOutcome {
-  if (text(variables.pbx_outcome) === 'blocked') return 'blocked';
-  if (answeredAt) return 'answered';
-  if (hangupCause === 'USER_BUSY' || hangupCause === 'CALL_REJECTED') return 'busy';
+  if (text(variables.pbx_outcome) === "blocked") return "blocked";
+  if (answeredAt) return "answered";
+  if (hangupCause === "USER_BUSY" || hangupCause === "CALL_REJECTED") return "busy";
   if (
-    hangupCause === 'NO_ANSWER' ||
-    hangupCause === 'NO_USER_RESPONSE' ||
-    hangupCause === 'USER_NOT_REGISTERED' ||
-    hangupCause === 'ALLOTTED_TIMEOUT' ||
-    hangupCause === 'SUBSCRIBER_ABSENT'
+    hangupCause === "NO_ANSWER" ||
+    hangupCause === "NO_USER_RESPONSE" ||
+    hangupCause === "USER_NOT_REGISTERED" ||
+    hangupCause === "ALLOTTED_TIMEOUT" ||
+    hangupCause === "SUBSCRIBER_ABSENT"
   ) {
-    return 'no_answer';
+    return "no_answer";
   }
-  return 'failed';
+  return "failed";
 }
 
 /**
@@ -109,7 +109,7 @@ export function parseCdr(input: unknown): ParsedCdr | null {
   const callUuid = text(variables.uuid);
   if (!callUuid || !UUID_PATTERN.test(callUuid)) return null;
   // B-leg CDRs would double-count PSTN time already captured on the A-leg via pbx_bill_number.
-  if (text(variables.is_outbound) === 'true') return null;
+  if (text(variables.is_outbound) === "true") return null;
 
   const endedAt = epochToDate(variables.end_epoch);
   const startedAt = epochToDate(variables.start_epoch) ?? epochToDate(variables.created_epoch);

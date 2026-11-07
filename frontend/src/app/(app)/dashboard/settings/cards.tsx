@@ -1,12 +1,12 @@
-'use client';
+"use client";
 
-import { useRef, useState } from 'react';
-import { ActionForm } from '@/components/action-form';
-import { useNotice } from '@/components/notice';
-import { StripeCardField, type StripeCardHandle } from '@/components/stripe-card';
-import { buttonClass } from '@/components/ui';
-import { type StripeBrowserConfig } from '@/lib/stripe/config';
-import { attachSettingsCardAction, beginAddCardAction, deleteCardAction } from './actions';
+import { useRef, useState } from "react";
+import { ActionForm } from "@/components/action-form";
+import { useNotice } from "@/components/notice";
+import { StripeCardField, type StripeCardHandle } from "@/components/stripe-card";
+import { buttonClass } from "@/components/ui";
+import { type StripeBrowserConfig } from "@/lib/stripe/config";
+import { attachSettingsCardAction, beginAddCardAction, deleteCardAction } from "./actions";
 
 export function CardsPanel({
   stripe,
@@ -70,15 +70,15 @@ export function CardsPanel({
             setBusy(true);
             void beginAddCardAction().then((result) => {
               setBusy(false);
-              if (result.status === 'error') {
-                notify('error', result.message ?? 'Could not start card setup.');
+              if (result.status === "error") {
+                notify("error", result.message ?? "Could not start card setup.");
                 return;
               }
               setSecret(result.setupIntentClientSecret ?? null);
             });
           }}
         >
-          {busy ? 'Preparing…' : 'Add a card'}
+          {busy ? "Preparing…" : "Add a card"}
         </button>
       ) : null}
 
@@ -99,23 +99,23 @@ export function CardsPanel({
                 ?.confirmSetup(secret)
                 .then((confirmed) => attachSettingsCardAction(confirmed.setupIntentId))
                 .then((result) => {
-                  if (result.status === 'error') {
-                    notify('error', result.message ?? 'The card could not be saved.');
+                  if (result.status === "error") {
+                    notify("error", result.message ?? "The card could not be saved.");
                     return;
                   }
                   setSecret(null);
-                  notify('success', 'Card saved.');
+                  notify("success", "Card saved.");
                 })
                 .catch((error: unknown) => {
                   notify(
-                    'error',
-                    error instanceof Error ? error.message : 'The card could not be saved.',
+                    "error",
+                    error instanceof Error ? error.message : "The card could not be saved.",
                   );
                 })
                 .finally(() => setBusy(false));
             }}
           >
-            {busy ? 'Saving…' : 'Save card'}
+            {busy ? "Saving…" : "Save card"}
           </button>
         </div>
       ) : null}

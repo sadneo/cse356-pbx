@@ -1,16 +1,16 @@
-import { redirect } from 'next/navigation';
-import { ActionForm } from '@/components/action-form';
-import { TimezoneInput } from '@/components/timezone-input';
-import { Field, inputClass } from '@/components/ui';
-import { requireUser } from '@/lib/auth/guard';
-import { createBusinessAction } from '../actions';
+import { redirect } from "next/navigation";
+import { ActionForm } from "@/components/action-form";
+import { TimezoneInput } from "@/components/timezone-input";
+import { Field, inputClass } from "@/components/ui";
+import { requireUser } from "@/lib/auth/guard";
+import { createBusinessAction } from "../actions";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
 /** Shown to a logged-in user who does not belong to any business yet. */
 export default async function OnboardingPage() {
   const auth = await requireUser();
-  if (auth.tenant) redirect('/dashboard');
+  if (auth.tenant) redirect("/dashboard");
 
   return (
     <>

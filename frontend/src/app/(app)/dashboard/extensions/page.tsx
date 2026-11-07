@@ -1,5 +1,5 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -12,17 +12,17 @@ import {
   Th,
   inputClass,
   selectClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listExtensions } from '@/lib/v1/services/extensions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listExtensions } from "@/lib/v1/services/extensions";
 import {
   createExtensionAction,
   deleteExtensionAction,
   resetExtensionPasswordAction,
   setExtensionEnabledAction,
   updateCallHandlingAction,
-} from './actions';
+} from "./actions";
 
 export default async function ExtensionsPage({
   searchParams,
@@ -54,7 +54,7 @@ export default async function ExtensionsPage({
                   <Th>SIP username</Th>
                   <Th>Name</Th>
                   <Th>Status</Th>
-                  <Th>{manage ? 'Actions' : ''}</Th>
+                  <Th>{manage ? "Actions" : ""}</Th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -64,8 +64,8 @@ export default async function ExtensionsPage({
                     <Td className="font-mono text-xs">{row.sipUsername}</Td>
                     <Td>{row.displayName}</Td>
                     <Td>
-                      <Badge tone={row.enabled ? 'green' : 'slate'}>
-                        {row.enabled ? 'Enabled' : 'Disabled'}
+                      <Badge tone={row.enabled ? "green" : "slate"}>
+                        {row.enabled ? "Enabled" : "Disabled"}
                       </Badge>
                     </Td>
                     <Td>
@@ -82,7 +82,7 @@ export default async function ExtensionsPage({
                           </ActionForm>
                           <ActionForm
                             action={setExtensionEnabledAction}
-                            submitLabel={row.enabled ? 'Disable' : 'Enable'}
+                            submitLabel={row.enabled ? "Disable" : "Enable"}
                             variant="secondary"
                             inline
                           >
@@ -173,7 +173,7 @@ export default async function ExtensionsPage({
                   <Field label="Forward to">
                     <select
                       name="forwardTargetKind"
-                      defaultValue={row.forwardTargetKind ?? ''}
+                      defaultValue={row.forwardTargetKind ?? ""}
                       className={selectClass}
                     >
                       <option value="">Not set</option>
@@ -187,7 +187,7 @@ export default async function ExtensionsPage({
                   >
                     <input
                       name="forwardTarget"
-                      defaultValue={row.forwardTarget ?? ''}
+                      defaultValue={row.forwardTarget ?? ""}
                       maxLength={20}
                       className={inputClass}
                     />
@@ -198,7 +198,7 @@ export default async function ExtensionsPage({
                   >
                     <input
                       name="ringNumbers"
-                      defaultValue={row.ringNumbers.join(', ')}
+                      defaultValue={row.ringNumbers.join(", ")}
                       className={inputClass}
                     />
                   </Field>

@@ -1,9 +1,9 @@
-'use client';
+"use client";
 
-import { useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from "react";
 
 const HINT =
-  'Remove was used. The number keeps working until the prepaid period ends, then it is dropped.';
+  "Remove was used. The number keeps working until the prepaid period ends, then it is dropped.";
 
 /**
  * Hover/focus explanation for Released. The numbers table scrolls horizontally, so the bubble is

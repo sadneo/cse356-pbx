@@ -1,5 +1,5 @@
-import { getServerEnv } from './env';
-import { isAuthorizedInternalRequest } from './internal-auth';
+import { getServerEnv } from "./env";
+import { isAuthorizedInternalRequest } from "./internal-auth";
 
 /**
  * Guard for `/api/internal/*` routes. Returns a 401 response when the shared FreeSWITCH
@@ -7,14 +7,14 @@ import { isAuthorizedInternalRequest } from './internal-auth';
  */
 export function rejectUnauthorizedInternal(request: Request): Response | null {
   const env = getServerEnv();
-  const allowed = isAuthorizedInternalRequest(request.headers.get('authorization'), {
+  const allowed = isAuthorizedInternalRequest(request.headers.get("authorization"), {
     user: env.FREESWITCH_XML_CURL_USER,
     secret: env.FREESWITCH_XML_CURL_SECRET,
   });
   if (allowed) return null;
-  return new Response('Unauthorized', {
+  return new Response("Unauthorized", {
     status: 401,
-    headers: { 'WWW-Authenticate': 'Basic realm="pbx-demo internal"', 'Cache-Control': 'no-store' },
+    headers: { "WWW-Authenticate": 'Basic realm="pbx-demo internal"', "Cache-Control": "no-store" },
   });
 }
 
@@ -22,12 +22,12 @@ export function rejectUnauthorizedInternal(request: Request): Response | null {
 export function xmlResponse(xml: string): Response {
   return new Response(xml, {
     status: 200,
-    headers: { 'Content-Type': 'text/xml; charset=utf-8', 'Cache-Control': 'no-store' },
+    headers: { "Content-Type": "text/xml; charset=utf-8", "Cache-Control": "no-store" },
   });
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 /**
@@ -38,6 +38,6 @@ export async function readMultipartForm(request: Request): Promise<FormData | Re
   try {
     return await request.formData();
   } catch {
-    return jsonResponse({ error: 'Expected a multipart form upload.' }, 400);
+    return jsonResponse({ error: "Expected a multipart form upload." }, 400);
   }
 }

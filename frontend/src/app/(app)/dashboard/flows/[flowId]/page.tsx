@@ -1,5 +1,5 @@
-import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import Link from "next/link";
+import { notFound } from "next/navigation";
 import {
   and,
   asc,
@@ -12,8 +12,8 @@ import {
   ivrFlows,
   phoneNumbers,
   users,
-} from '@pbx/db';
-import { ActionForm } from '@/components/action-form';
+} from "@pbx/db";
+import { ActionForm } from "@/components/action-form";
 import {
   Badge,
   Card,
@@ -24,11 +24,11 @@ import {
   Th,
   formatDateTime,
   inputClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { uuidSchema } from '@/lib/validation';
-import { publishVersionAction, renameFlowAction } from '../actions';
-import { FlowEditor } from './flow-editor';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { uuidSchema } from "@/lib/validation";
+import { publishVersionAction, renameFlowAction } from "../actions";
+import { FlowEditor } from "./flow-editor";
 
 export default async function FlowEditorPage({
   params,
@@ -106,8 +106,8 @@ export default async function FlowEditorPage({
         )}
         <span className="text-slate-500">
           {assigned.length === 0
-            ? 'Not attached to a phone number yet.'
-            : `Used by ${assigned.map((entry) => entry.e164).join(', ')}`}
+            ? "Not attached to a phone number yet."
+            : `Used by ${assigned.map((entry) => entry.e164).join(", ")}`}
         </span>
       </div>
 
@@ -143,7 +143,7 @@ export default async function FlowEditorPage({
                 <tr key={entry.version}>
                   <Td>{entry.version}</Td>
                   <Td>{formatDateTime(entry.createdAt, tenant.timezone)}</Td>
-                  <Td>{entry.author ?? '-'}</Td>
+                  <Td>{entry.author ?? "-"}</Td>
                   <Td>
                     {entry.version === flow.publishedVersion ? (
                       <Badge tone="green">Live</Badge>
@@ -206,7 +206,7 @@ export default async function FlowEditorPage({
               <Field label="Description">
                 <input
                   name="description"
-                  defaultValue={flow.description ?? ''}
+                  defaultValue={flow.description ?? ""}
                   maxLength={200}
                   className={inputClass}
                 />

@@ -42,10 +42,10 @@ export function listPageHref(
   next: { page: number; size: number },
 ): string {
   const params = new URLSearchParams(current);
-  if (next.page > 1) params.set('page', String(next.page));
-  else params.delete('page');
-  if (next.size === DEFAULT_PAGE_SIZE) params.delete('size');
-  else params.set('size', String(next.size));
+  if (next.page > 1) params.set("page", String(next.page));
+  else params.delete("page");
+  if (next.size === DEFAULT_PAGE_SIZE) params.delete("size");
+  else params.set("size", String(next.size));
   const query = params.toString();
   return query ? `${pathname}?${query}` : pathname;
 }

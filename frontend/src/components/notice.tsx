@@ -1,9 +1,9 @@
-'use client';
+"use client";
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { buttonClass } from './ui';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { buttonClass } from "./ui";
 
-export type NoticeTone = 'success' | 'error';
+export type NoticeTone = "success" | "error";
 
 interface Notice {
   id: number;
@@ -28,7 +28,7 @@ interface NoticeContextValue {
 
 const DISMISS_MS = 4000;
 const MAX_NOTICES = 3;
-const STORAGE_KEY = 'pbx-notices';
+const STORAGE_KEY = "pbx-notices";
 const EMPTY: Notice[] = [];
 const EMPTY_SNAPSHOT: StoreSnapshot = { notices: EMPTY, secret: null };
 
@@ -45,7 +45,7 @@ function emit(): void {
 }
 
 function persist(): void {
-  if (typeof window === 'undefined') return;
+  if (typeof window === "undefined") return;
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(notices));
   } catch {
@@ -54,7 +54,7 @@ function persist(): void {
 }
 
 function hydrateFromStorage(): void {
-  if (hydrated || typeof window === 'undefined') return;
+  if (hydrated || typeof window === "undefined") return;
   hydrated = true;
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
@@ -180,7 +180,7 @@ function SecretCard({ secret: shown }: { secret: SecretNotice }) {
           });
         }}
       >
-        {copied ? 'Copied' : 'Copy'}
+        {copied ? "Copied" : "Copy"}
       </button>
     </div>
   );
@@ -193,14 +193,14 @@ function NoticeCard({ notice }: { notice: Notice }) {
     return () => window.clearTimeout(timer);
   }, [notice.id, notice.expiresAt]);
 
-  const error = notice.tone === 'error';
+  const error = notice.tone === "error";
   return (
     <div
-      role={error ? 'alert' : 'status'}
+      role={error ? "alert" : "status"}
       className={`pointer-events-auto rounded-md border px-3 py-2 text-sm shadow-lg ${
         error
-          ? 'border-red-200 bg-white text-red-800'
-          : 'border-emerald-200 bg-white text-emerald-900'
+          ? "border-red-200 bg-white text-red-800"
+          : "border-emerald-200 bg-white text-emerald-900"
       }`}
     >
       <div className="flex items-start gap-2">

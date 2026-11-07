@@ -4,23 +4,23 @@
  * Shared by the codec verification script and the SIP end-to-end tests. Only what those scripts
  * need is implemented: encoding, decoding and a request/response helper.
  */
-import dgram from 'node:dgram';
+import dgram from "node:dgram";
 
 /** Encodes numbers, strings, arrays and plain objects as bencode. */
 export function bencode(value) {
-  if (typeof value === 'number') return Buffer.from(`i${value}e`);
-  if (typeof value === 'string') {
+  if (typeof value === "number") return Buffer.from(`i${value}e`);
+  if (typeof value === "string") {
     const bytes = Buffer.from(value);
     return Buffer.concat([Buffer.from(`${bytes.length}:`), bytes]);
   }
   if (Array.isArray(value)) {
-    return Buffer.concat([Buffer.from('l'), ...value.map(bencode), Buffer.from('e')]);
+    return Buffer.concat([Buffer.from("l"), ...value.map(bencode), Buffer.from("e")]);
   }
   const keys = Object.keys(value).sort();
   return Buffer.concat([
-    Buffer.from('d'),
+    Buffer.from("d"),
     ...keys.flatMap((key) => [bencode(key), bencode(value[key])]),
-    Buffer.from('e'),
+    Buffer.from("e"),
   ]);
 }
 
@@ -29,20 +29,20 @@ export function bdecode(buffer) {
   let pos = 0;
   function readValue() {
     const marker = String.fromCharCode(buffer[pos]);
-    if (marker === 'i') {
+    if (marker === "i") {
       const end = buffer.indexOf(0x65, pos);
       const number = Number(buffer.subarray(pos + 1, end).toString());
       pos = end + 1;
       return number;
     }
-    if (marker === 'l') {
+    if (marker === "l") {
       pos += 1;
       const list = [];
       while (buffer[pos] !== 0x65) list.push(readValue());
       pos += 1;
       return list;
     }
-    if (marker === 'd') {
+    if (marker === "d") {
       pos += 1;
       const dict = {};
       while (buffer[pos] !== 0x65) {
@@ -67,8 +67,8 @@ export function bdecode(buffer) {
  * @param {{ port: number, host?: string, timeoutMs?: number }} options
  * @returns {{ request: (dictionary: object) => Promise<any>, close: () => void }}
  */
-export function createNgClient({ port, host = '127.0.0.1', timeoutMs = 5000 }) {
-  const socket = dgram.createSocket('udp4');
+export function createNgClient({ port, host = "127.0.0.1", timeoutMs = 5000 }) {
+  const socket = dgram.createSocket("udp4");
   let counter = 0;
 
   /** Sends one ng command and resolves with the decoded response dictionary. */
@@ -79,10 +79,10 @@ export function createNgClient({ port, host = '127.0.0.1', timeoutMs = 5000 }) {
         () => reject(new Error(`RTPEngine did not answer on ${host}:${port} (is the stack up?)`)),
         timeoutMs,
       );
-      socket.once('message', (message) => {
+      socket.once("message", (message) => {
         clearTimeout(timer);
-        const text = message.toString('latin1');
-        resolve(bdecode(Buffer.from(text.slice(text.indexOf(' ') + 1), 'latin1')));
+        const text = message.toString("latin1");
+        resolve(bdecode(Buffer.from(text.slice(text.indexOf(" ") + 1), "latin1")));
       });
       socket.send(Buffer.concat([Buffer.from(`${cookie} `), bencode(dictionary)]), port, host);
     });

@@ -1,10 +1,10 @@
-import { eq, getDatabase, voicemails } from '@pbx/db';
-import { getServerEnv } from '@/lib/env';
-import { verifyVoicemailSignature } from '@/lib/internal-auth';
-import { getObject } from '@/lib/storage';
+import { eq, getDatabase, voicemails } from "@pbx/db";
+import { getServerEnv } from "@/lib/env";
+import { verifyVoicemailSignature } from "@/lib/internal-auth";
+import { getObject } from "@/lib/storage";
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const FILE_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.wav$/i;
 
@@ -18,14 +18,14 @@ export async function GET(
 ): Promise<Response> {
   const { file } = await context.params;
   const match = FILE_PATTERN.exec(file);
-  const signature = new URL(request.url).searchParams.get('sig') ?? '';
+  const signature = new URL(request.url).searchParams.get("sig") ?? "";
   const messageId = match?.[1]?.toLowerCase();
 
   if (
     !messageId ||
     !verifyVoicemailSignature(messageId, signature, getServerEnv().FREESWITCH_XML_CURL_SECRET)
   ) {
-    return new Response('Forbidden', { status: 403 });
+    return new Response("Forbidden", { status: 403 });
   }
 
   const [message] = await getDatabase()
@@ -33,18 +33,18 @@ export async function GET(
     .from(voicemails)
     .where(eq(voicemails.id, messageId))
     .limit(1);
-  if (!message) return new Response('Not found', { status: 404 });
+  if (!message) return new Response("Not found", { status: 404 });
 
   const object = await getObject(message.objectKey);
-  if (!object) return new Response('Not found', { status: 404 });
+  if (!object) return new Response("Not found", { status: 404 });
 
   return new Response(object.body, {
     headers: {
-      'Content-Type': 'audio/wav',
+      "Content-Type": "audio/wav",
       ...(object.contentLength === undefined
         ? {}
-        : { 'Content-Length': String(object.contentLength) }),
-      'Cache-Control': 'private, max-age=3600',
+        : { "Content-Length": String(object.contentLength) }),
+      "Cache-Control": "private, max-age=3600",
     },
   });
 }

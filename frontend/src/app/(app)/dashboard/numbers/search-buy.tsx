@@ -1,10 +1,10 @@
-'use client';
+"use client";
 
-import { useState } from 'react';
-import { ActionForm } from '@/components/action-form';
-import { useNotice } from '@/components/notice';
-import { Field, buttonClass, inputClass, selectBase, selectClass } from '@/components/ui';
-import { buyNumberAction } from './actions';
+import { useState } from "react";
+import { ActionForm } from "@/components/action-form";
+import { useNotice } from "@/components/notice";
+import { Field, buttonClass, inputClass, selectBase, selectClass } from "@/components/ui";
+import { buyNumberAction } from "./actions";
 
 interface AvailableDid {
   id: string;
@@ -34,12 +34,12 @@ export function SearchBuy({
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           const params = new URLSearchParams();
-          const country = String(data.get('country') ?? 'US');
-          const areaCode = String(data.get('areaCode') ?? '').trim();
-          const kind = String(data.get('kind') ?? '');
-          params.set('country', country);
-          if (areaCode) params.set('areaCode', areaCode);
-          if (kind === 'local' || kind === 'toll_free') params.set('kind', kind);
+          const country = String(data.get("country") ?? "US");
+          const areaCode = String(data.get("areaCode") ?? "").trim();
+          const kind = String(data.get("kind") ?? "");
+          params.set("country", country);
+          if (areaCode) params.set("areaCode", areaCode);
+          if (kind === "local" || kind === "toll_free") params.set("kind", kind);
           setBusy(true);
           void fetch(`/api/v1/numbers/available?${params.toString()}`)
             .then(async (response) => {
@@ -47,11 +47,11 @@ export function SearchBuy({
                 available?: AvailableDid[];
                 error?: string;
               };
-              if (!response.ok) throw new Error(body.error ?? 'Search failed.');
+              if (!response.ok) throw new Error(body.error ?? "Search failed.");
               setRows(body.available ?? []);
             })
             .catch((cause: unknown) => {
-              notify('error', cause instanceof Error ? cause.message : 'Search failed.');
+              notify("error", cause instanceof Error ? cause.message : "Search failed.");
               setRows([]);
             })
             .finally(() => setBusy(false));
@@ -76,7 +76,7 @@ export function SearchBuy({
           </select>
         </Field>
         <button type="submit" disabled={busy} className={buttonClass.primary}>
-          {busy ? 'Searching…' : 'Search'}
+          {busy ? "Searching…" : "Search"}
         </button>
       </form>
 
@@ -108,13 +108,18 @@ export function SearchBuy({
                 <input type="hidden" name="availableDidId" value={row.id} />
                 <input type="hidden" name="skuId" value={row.skuId} />
                 <input type="hidden" name="kind" value={row.kind} />
-                <input type="hidden" name="label" value={row.city || row.region || ''} />
-                <select name="flowId" defaultValue="" aria-label="Call flow" className={selectClass}>
+                <input type="hidden" name="label" value={row.city || row.region || ""} />
+                <select
+                  name="flowId"
+                  defaultValue=""
+                  aria-label="Call flow"
+                  className={selectClass}
+                >
                   <option value="">No call flow yet</option>
                   {flows.map((flow) => (
                     <option key={flow.id} value={flow.id}>
                       {flow.name}
-                      {flow.publishedVersion === null ? ' (not published)' : ''}
+                      {flow.publishedVersion === null ? " (not published)" : ""}
                     </option>
                   ))}
                 </select>

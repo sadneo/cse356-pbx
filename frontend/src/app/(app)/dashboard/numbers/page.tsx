@@ -1,6 +1,6 @@
-import { asc, eq, getDatabase, ivrFlows } from '@pbx/db';
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { asc, eq, getDatabase, ivrFlows } from "@pbx/db";
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Card,
   EmptyState,
@@ -13,13 +13,13 @@ import {
   inputClass,
   selectBase,
   selectClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listNumbers } from '@/lib/v1/services/numbers';
-import { createNumberAction, deleteNumberAction, updateNumberAction } from './actions';
-import { ReleasedHint } from './released-hint';
-import { SearchBuy } from './search-buy';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listNumbers } from "@/lib/v1/services/numbers";
+import { createNumberAction, deleteNumberAction, updateNumberAction } from "./actions";
+import { ReleasedHint } from "./released-hint";
+import { SearchBuy } from "./search-buy";
 
 export default async function NumbersPage({
   searchParams,
@@ -40,7 +40,7 @@ export default async function NumbersPage({
   const flowOptions = flows.map((flow) => (
     <option key={flow.id} value={flow.id}>
       {flow.name}
-      {flow.publishedVersion === null ? ' (not published)' : ''}
+      {flow.publishedVersion === null ? " (not published)" : ""}
     </option>
   ));
 
@@ -61,7 +61,7 @@ export default async function NumbersPage({
                 <tr>
                   <Th>Number</Th>
                   <Th>Label and call flow</Th>
-                  <Th>{manage ? 'Remove' : ''}</Th>
+                  <Th>{manage ? "Remove" : ""}</Th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -90,7 +90,7 @@ export default async function NumbersPage({
                           />
                           <select
                             name="flowId"
-                            defaultValue={number.flowId ?? ''}
+                            defaultValue={number.flowId ?? ""}
                             aria-label="Call flow"
                             className={`${selectBase} w-64 py-2`}
                           >
@@ -100,8 +100,8 @@ export default async function NumbersPage({
                         </ActionForm>
                       ) : (
                         <span>
-                          {number.label}{' '}
-                          {flows.find((flow) => flow.id === number.flowId)?.name ?? ''}
+                          {number.label}{" "}
+                          {flows.find((flow) => flow.id === number.flowId)?.name ?? ""}
                         </span>
                       )}
                     </Td>

@@ -1,5 +1,5 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -12,14 +12,14 @@ import {
   formatDateTime,
   inputClass,
   selectClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listUsers } from '@/lib/v1/services/accounts';
-import { addUserAction } from './actions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listUsers } from "@/lib/v1/services/accounts";
+import { addUserAction } from "./actions";
 
-function roleTone(role: string): 'indigo' | 'slate' {
-  return role === 'owner' ? 'indigo' : 'slate';
+function roleTone(role: string): "indigo" | "slate" {
+  return role === "owner" ? "indigo" : "slate";
 }
 
 export default async function UsersPage({
@@ -64,7 +64,7 @@ export default async function UsersPage({
                     <Td className="whitespace-nowrap">
                       {row.createdAt
                         ? formatDateTime(new Date(row.createdAt), tenant.timezone)
-                        : ''}
+                        : ""}
                     </Td>
                   </tr>
                 ))}

@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { PAGE_SIZES, listPageHref } from '@/lib/pagination';
-import { buttonClass } from './ui';
+import Link from "next/link";
+import { PAGE_SIZES, listPageHref } from "@/lib/pagination";
+import { buttonClass } from "./ui";
 
 /**
  * Page size (10 / 25 / 50) plus previous/next. Newest-first lists use Newer/Older;
@@ -13,7 +13,7 @@ export function PageControls({
   pageSize,
   total,
   noun,
-  labels = 'newer',
+  labels = "newer",
 }: {
   pathname: string;
   query: URLSearchParams;
@@ -21,15 +21,15 @@ export function PageControls({
   pageSize: number;
   total: number;
   noun: string;
-  labels?: 'newer' | 'pages';
+  labels?: "newer" | "pages";
 }) {
   if (total <= 0) return null;
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const href = (nextPage: number, nextSize: number) =>
     listPageHref(pathname, query, { page: nextPage, size: nextSize });
-  const previous = labels === 'newer' ? 'Newer' : 'Previous';
-  const next = labels === 'newer' ? 'Older' : 'Next';
+  const previous = labels === "newer" ? "Newer" : "Previous";
+  const next = labels === "newer" ? "Older" : "Next";
 
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">

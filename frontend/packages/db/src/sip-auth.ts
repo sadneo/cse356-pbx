@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from "node:crypto";
 
-const md5 = (value: string): string => createHash('md5').update(value).digest('hex');
+const md5 = (value: string): string => createHash("md5").update(value).digest("hex");
 
 /**
  * SIP digest "HA1": md5(username:realm:password). Kamailio's auth_db module compares against
@@ -48,5 +48,5 @@ export function buildSipCredentialHashes(input: {
 
 /** Random SIP password, shown to the user exactly once. */
 export function generateSipPassword(): string {
-  return randomBytes(12).toString('base64url');
+  return randomBytes(12).toString("base64url");
 }

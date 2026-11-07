@@ -1,13 +1,13 @@
-import { cache } from 'react';
-import { redirect } from 'next/navigation';
-import { eq, getDatabase, memberships, tenants } from '@pbx/db';
-import type { Tenant } from '@pbx/db';
-import { isPlatformAdmin } from '@/lib/env';
-import { type SessionUser, readSession, setSessionTenant } from './session';
+import { cache } from "react";
+import { redirect } from "next/navigation";
+import { eq, getDatabase, memberships, tenants } from "@pbx/db";
+import type { Tenant } from "@pbx/db";
+import { isPlatformAdmin } from "@/lib/env";
+import { type SessionUser, readSession, setSessionTenant } from "./session";
 
 export { isPlatformAdmin };
 
-export type MembershipRole = 'owner' | 'admin' | 'member';
+export type MembershipRole = "owner" | "admin" | "member";
 
 export interface AuthContext {
   sessionId: string;
@@ -27,7 +27,7 @@ export interface TenantAuthContext extends AuthContext {
 
 /** Owners and admins may change configuration; plain members can only look. */
 export function canManage(role: MembershipRole | null): boolean {
-  return role === 'owner' || role === 'admin';
+  return role === "owner" || role === "admin";
 }
 
 /**
@@ -63,13 +63,13 @@ export const getAuth = cache(async (): Promise<AuthContext | null> => {
 /** For pages that need a login but not a business (onboarding). */
 export async function requireUser(): Promise<AuthContext> {
   const auth = await getAuth();
-  if (!auth) redirect('/login');
+  if (!auth) redirect("/login");
   return auth;
 }
 
 /** For everything inside the dashboard. */
 export async function requireTenantAuth(): Promise<TenantAuthContext> {
   const auth = await requireUser();
-  if (!auth.tenant || !auth.role) redirect('/onboarding');
+  if (!auth.tenant || !auth.role) redirect("/onboarding");
   return { ...auth, tenant: auth.tenant, role: auth.role };
 }

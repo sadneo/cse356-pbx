@@ -1,10 +1,10 @@
-'use client';
+"use client";
 
-import { useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
-import { WEEK_DAYS, collectExtensionNumbers, parseFlow } from '@pbx/ivr';
-import type { AudioRef, FlowNodeType } from '@pbx/ivr';
-import { idleState } from '@/lib/action-state';
+import { useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { WEEK_DAYS, collectExtensionNumbers, parseFlow } from "@pbx/ivr";
+import type { AudioRef, FlowNodeType } from "@pbx/ivr";
+import { idleState } from "@/lib/action-state";
 import {
   type EditorFlow,
   type EditorNode,
@@ -14,11 +14,11 @@ import {
   describeNode,
   nextFreeDigit,
   removeNode,
-} from '@/lib/flow-editor';
-import { notify } from '@/components/notice';
-import { TimezoneInput } from '@/components/timezone-input';
-import { Badge, buttonClass, inputBase, smallSelectClass } from '@/components/ui';
-import { saveFlowAction } from '../actions';
+} from "@/lib/flow-editor";
+import { notify } from "@/components/notice";
+import { TimezoneInput } from "@/components/timezone-input";
+import { Badge, buttonClass, inputBase, smallSelectClass } from "@/components/ui";
+import { saveFlowAction } from "../actions";
 
 interface Option {
   value: string;
@@ -44,25 +44,25 @@ interface EditorContext {
   assets: { id: string; name: string }[];
 }
 
-const DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '*', '#'] as const;
+const DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", "#"] as const;
 const BUILTIN_OPTIONS: Option[] = [
-  { value: 'builtin:chime', label: 'Built-in chime' },
-  { value: 'builtin:beep', label: 'Built-in beep' },
-  { value: 'builtin:ringback', label: 'Built-in ringback tone' },
-  { value: 'builtin:silence', label: 'Silence' },
+  { value: "builtin:chime", label: "Built-in chime" },
+  { value: "builtin:beep", label: "Built-in beep" },
+  { value: "builtin:ringback", label: "Built-in ringback tone" },
+  { value: "builtin:silence", label: "Silence" },
 ];
 
-const fieldLabel = 'mb-1 block text-xs font-medium text-slate-600';
+const fieldLabel = "mb-1 block text-xs font-medium text-slate-600";
 const smallInput = `${inputBase} py-1.5`;
 /** Wide enough for "1"/"*" plus the inset chevron, without a gap that sits on "go to". */
 const digitSelect =
   `${smallSelectClass} w-14 shrink-0 !pl-1.5 !pr-6 text-center ` +
-  'bg-[length:0.7rem_0.7rem] !bg-[right_0.35rem_center]';
+  "bg-[length:0.7rem_0.7rem] !bg-[right_0.35rem_center]";
 
 export function FlowEditor(props: FlowEditorProps) {
   const [flow, setFlow] = useState<EditorFlow>(props.initial);
-  const [newType, setNewType] = useState<FlowNodeType>('menu');
-  const [pending, setPending] = useState<'draft' | 'publish' | null>(null);
+  const [newType, setNewType] = useState<FlowNodeType>("menu");
+  const [pending, setPending] = useState<"draft" | "publish" | null>(null);
 
   const analysis = useMemo(() => parseFlow(flow), [flow]);
   const unknownExtensions = useMemo(() => {
@@ -90,11 +90,11 @@ export function FlowEditor(props: FlowEditorProps) {
         event.preventDefault();
         const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLElement | null;
         const data = new FormData(event.currentTarget, submitter);
-        setPending(data.get('publish') === 'true' ? 'publish' : 'draft');
+        setPending(data.get("publish") === "true" ? "publish" : "draft");
         void saveFlowAction(idleState, data)
           .then((result) => {
             if (result.message) {
-              notify(result.status === 'error' ? 'error' : 'success', result.message);
+              notify(result.status === "error" ? "error" : "success", result.message);
             }
           })
           .finally(() => setPending(null));
@@ -199,7 +199,7 @@ export function FlowEditor(props: FlowEditorProps) {
             disabled={pending !== null || problems.length > 0}
             className={buttonClass.secondary}
           >
-            {pending === 'draft' ? 'Saving…' : 'Save as draft version'}
+            {pending === "draft" ? "Saving…" : "Save as draft version"}
           </button>
           <button
             type="submit"
@@ -208,7 +208,7 @@ export function FlowEditor(props: FlowEditorProps) {
             disabled={pending !== null || problems.length > 0}
             className={buttonClass.primary}
           >
-            {pending === 'publish' ? 'Saving…' : 'Save and publish'}
+            {pending === "publish" ? "Saving…" : "Save and publish"}
           </button>
         </div>
       ) : (
@@ -253,7 +253,7 @@ function NodeCard({
             placeholder="Step name"
             maxLength={80}
             className={`${smallInput} w-48`}
-            value={node.label ?? ''}
+            value={node.label ?? ""}
             onChange={(event) => onChange({ ...node, label: event.target.value || undefined })}
           />
           <button type="button" className={buttonClass.danger} onClick={onRemove}>
@@ -280,9 +280,9 @@ function NodeFields({
   timezone: string;
 }) {
   switch (node.type) {
-    case 'menu':
+    case "menu":
       return <MenuFields node={node} onChange={onChange} context={context} />;
-    case 'play':
+    case "play":
       return (
         <>
           <AudioField
@@ -300,11 +300,11 @@ function NodeFields({
           />
         </>
       );
-    case 'transfer':
+    case "transfer":
       return <TransferFields node={node} onChange={onChange} context={context} />;
-    case 'ringGroup':
+    case "ringGroup":
       return <RingGroupFields node={node} onChange={onChange} context={context} />;
-    case 'hold':
+    case "hold":
       return (
         <>
           <AudioField
@@ -325,12 +325,12 @@ function NodeFields({
             label="Then continue with"
             value={node.next}
             required
-            onChange={(next) => onChange({ ...node, next: next ?? '' })}
+            onChange={(next) => onChange({ ...node, next: next ?? "" })}
             context={context}
           />
         </>
       );
-    case 'voicemail':
+    case "voicemail":
       return (
         <>
           <AudioField
@@ -345,7 +345,7 @@ function NodeFields({
               <label className={fieldLabel}>Mailbox name</label>
               <input
                 className={`${smallInput} w-full`}
-                value={node.mailbox ?? 'general'}
+                value={node.mailbox ?? "general"}
                 maxLength={32}
                 onChange={(event) => onChange({ ...node, mailbox: event.target.value })}
               />
@@ -360,17 +360,17 @@ function NodeFields({
           </div>
         </>
       );
-    case 'hours':
+    case "hours":
       return <HoursFields node={node} onChange={onChange} context={context} timezone={timezone} />;
-    case 'hangup':
+    case "hangup":
       return (
         <div>
           <label className={fieldLabel}>Reason sent to the caller</label>
           <select
             className={`${smallSelectClass} w-64`}
-            value={node.cause ?? 'NORMAL_CLEARING'}
+            value={node.cause ?? "NORMAL_CLEARING"}
             onChange={(event) =>
-              onChange({ ...node, cause: event.target.value as NodeOf<'hangup'>['cause'] })
+              onChange({ ...node, cause: event.target.value as NodeOf<"hangup">["cause"] })
             }
           >
             <option value="NORMAL_CLEARING">Normal hang up</option>
@@ -391,7 +391,7 @@ function MenuFields({
   onChange,
   context,
 }: {
-  node: NodeOf<'menu'>;
+  node: NodeOf<"menu">;
   onChange: (node: EditorNode) => void;
   context: EditorContext;
 }) {
@@ -473,7 +473,7 @@ function MenuFields({
               ...node,
               options: [
                 ...node.options,
-                { digit: free as (typeof DIGITS)[number], next: context.nodes[0]?.value ?? '' },
+                { digit: free as (typeof DIGITS)[number], next: context.nodes[0]?.value ?? "" },
               ],
             })
           }
@@ -520,7 +520,7 @@ function TransferFields({
   onChange,
   context,
 }: {
-  node: NodeOf<'transfer'>;
+  node: NodeOf<"transfer">;
   onChange: (node: EditorNode) => void;
   context: EditorContext;
 }) {
@@ -537,9 +537,9 @@ function TransferFields({
               onChange({
                 ...node,
                 target:
-                  event.target.value === 'extension'
-                    ? { kind: 'extension', extension: context.extensions[0]?.number ?? '' }
-                    : { kind: 'external', number: '' },
+                  event.target.value === "extension"
+                    ? { kind: "extension", extension: context.extensions[0]?.number ?? "" }
+                    : { kind: "external", number: "" },
               })
             }
           >
@@ -547,14 +547,14 @@ function TransferFields({
             <option value="external">An outside number</option>
           </select>
         </div>
-        {target.kind === 'extension' ? (
+        {target.kind === "extension" ? (
           <div>
             <label className={fieldLabel}>Extension</label>
             <select
               className={`${smallSelectClass} w-full`}
               value={target.extension}
               onChange={(event) =>
-                onChange({ ...node, target: { kind: 'extension', extension: event.target.value } })
+                onChange({ ...node, target: { kind: "extension", extension: event.target.value } })
               }
             >
               <option value="">Choose an extension…</option>
@@ -577,7 +577,7 @@ function TransferFields({
               value={target.number}
               placeholder="+15551230000"
               onChange={(event) =>
-                onChange({ ...node, target: { kind: 'external', number: event.target.value } })
+                onChange({ ...node, target: { kind: "external", number: event.target.value } })
               }
             />
           </div>
@@ -606,7 +606,7 @@ function RingGroupFields({
   onChange,
   context,
 }: {
-  node: NodeOf<'ringGroup'>;
+  node: NodeOf<"ringGroup">;
   onChange: (node: EditorNode) => void;
   context: EditorContext;
 }) {
@@ -646,9 +646,9 @@ function RingGroupFields({
           <label className={fieldLabel}>How they ring</label>
           <select
             className={`${smallSelectClass} w-full`}
-            value={node.strategy ?? 'simultaneous'}
+            value={node.strategy ?? "simultaneous"}
             onChange={(event) =>
-              onChange({ ...node, strategy: event.target.value as NodeOf<'ringGroup'>['strategy'] })
+              onChange({ ...node, strategy: event.target.value as NodeOf<"ringGroup">["strategy"] })
             }
           >
             <option value="simultaneous">All at once</option>
@@ -680,12 +680,12 @@ function HoursFields({
   context,
   timezone,
 }: {
-  node: NodeOf<'hours'>;
+  node: NodeOf<"hours">;
   onChange: (node: EditorNode) => void;
   context: EditorContext;
   timezone: string;
 }) {
-  const setWindow = (index: number, patch: Partial<NodeOf<'hours'>['windows'][number]>): void =>
+  const setWindow = (index: number, patch: Partial<NodeOf<"hours">["windows"][number]>): void =>
     onChange({
       ...node,
       windows: node.windows.map((window, at) => (at === index ? { ...window, ...patch } : window)),
@@ -764,7 +764,7 @@ function HoursFields({
           onClick={() =>
             onChange({
               ...node,
-              windows: [...node.windows, { days: ['sat'], open: '10:00', close: '14:00' }],
+              windows: [...node.windows, { days: ["sat"], open: "10:00", close: "14:00" }],
             })
           }
         >
@@ -780,14 +780,14 @@ function HoursFields({
           label="When open, go to"
           value={node.open}
           required
-          onChange={(open) => onChange({ ...node, open: open ?? '' })}
+          onChange={(open) => onChange({ ...node, open: open ?? "" })}
           context={context}
         />
         <TargetField
           label="When closed, go to"
           value={node.closed}
           required
-          onChange={(closed) => onChange({ ...node, closed: closed ?? '' })}
+          onChange={(closed) => onChange({ ...node, closed: closed ?? "" })}
           context={context}
         />
       </div>
@@ -805,7 +805,7 @@ function TargetField({
   onChange,
   context,
   required = false,
-  emptyLabel = 'Choose a step…',
+  emptyLabel = "Choose a step…",
 }: {
   label: string;
   value: string | undefined;
@@ -819,10 +819,10 @@ function TargetField({
       <label className={fieldLabel}>{label}</label>
       <select
         className={`${smallSelectClass} w-full`}
-        value={value ?? ''}
+        value={value ?? ""}
         onChange={(event) => onChange(event.target.value || undefined)}
       >
-        <option value="">{required ? 'Choose a step…' : emptyLabel}</option>
+        <option value="">{required ? "Choose a step…" : emptyLabel}</option>
         {context.nodes.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -865,15 +865,15 @@ function NumberField({
 }
 
 function audioToValue(ref: AudioRef | undefined): string {
-  if (!ref) return '';
-  return ref.kind === 'asset' ? `asset:${ref.assetId}` : `builtin:${ref.name}`;
+  if (!ref) return "";
+  return ref.kind === "asset" ? `asset:${ref.assetId}` : `builtin:${ref.name}`;
 }
 
 function valueToAudio(value: string): AudioRef | undefined {
-  const [kind, rest] = value.split(':');
-  if (kind === 'asset' && rest) return { kind: 'asset', assetId: rest };
-  if (kind === 'builtin' && rest) {
-    return { kind: 'builtin', name: rest as Extract<AudioRef, { kind: 'builtin' }>['name'] };
+  const [kind, rest] = value.split(":");
+  if (kind === "asset" && rest) return { kind: "asset", assetId: rest };
+  if (kind === "builtin" && rest) {
+    return { kind: "builtin", name: rest as Extract<AudioRef, { kind: "builtin" }>["name"] };
   }
   return undefined;
 }
@@ -893,7 +893,7 @@ function AudioField({
 }) {
   const current = audioToValue(value);
   const known =
-    current === '' ||
+    current === "" ||
     BUILTIN_OPTIONS.some((option) => option.value === current) ||
     context.assets.some((asset) => `asset:${asset.id}` === current);
 

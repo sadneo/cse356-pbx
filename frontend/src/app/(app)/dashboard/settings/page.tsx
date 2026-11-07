@@ -1,13 +1,13 @@
-import { createBusinessAction } from '@/app/(auth)/actions';
-import { ActionForm } from '@/components/action-form';
-import { TimezoneInput } from '@/components/timezone-input';
-import { Badge, Card, Field, Mono, PageHeader, inputClass } from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { stripeBrowserConfig } from '@/lib/stripe/config';
-import { getPrices } from '@/lib/v1/services/accounts';
-import { listPaymentMethods } from '@/lib/v1/services/billing';
-import { updateAddonsAction, updateBusinessAction } from './actions';
-import { CardsPanel } from './cards';
+import { createBusinessAction } from "@/app/(auth)/actions";
+import { ActionForm } from "@/components/action-form";
+import { TimezoneInput } from "@/components/timezone-input";
+import { Badge, Card, Field, Mono, PageHeader, inputClass } from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { stripeBrowserConfig } from "@/lib/stripe/config";
+import { getPrices } from "@/lib/v1/services/accounts";
+import { listPaymentMethods } from "@/lib/v1/services/billing";
+import { updateAddonsAction, updateBusinessAction } from "./actions";
+import { CardsPanel } from "./cards";
 
 export default async function SettingsPage() {
   const { tenant, role, tenants } = await requireTenantAuth();
@@ -105,8 +105,8 @@ export default async function SettingsPage() {
             </ActionForm>
           ) : (
             <p className="text-sm text-slate-700">
-              International calling {tenant.internationalEnabled ? 'on' : 'off'} · Call recording{' '}
-              {tenant.recordingEnabled ? 'on' : 'off'}
+              International calling {tenant.internationalEnabled ? "on" : "off"} · Call recording{" "}
+              {tenant.recordingEnabled ? "on" : "off"}
             </p>
           )}
         </Card>

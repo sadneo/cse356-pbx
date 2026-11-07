@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { inspectWav } from './wav';
+import { describe, expect, it } from "vitest";
+import { inspectWav } from "./wav";
 
 /** Builds a minimal PCM WAV file with silent samples. */
 function buildWav(options: {
@@ -17,10 +17,10 @@ function buildWav(options: {
   const write = (offset: number, text: string) =>
     [...text].forEach((char, index) => (buffer[offset + index] = char.charCodeAt(0)));
 
-  write(0, 'RIFF');
+  write(0, "RIFF");
   view.setUint32(4, 36 + dataLength, true);
-  write(8, 'WAVE');
-  write(12, 'fmt ');
+  write(8, "WAVE");
+  write(12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, encoding, true);
   view.setUint16(22, channels, true);
@@ -28,20 +28,20 @@ function buildWav(options: {
   view.setUint32(28, sampleRate * channels * (bits / 8), true);
   view.setUint16(32, channels * (bits / 8), true);
   view.setUint16(34, bits, true);
-  write(36, 'data');
+  write(36, "data");
   view.setUint32(40, options.dataSizeField ?? dataLength, true);
   return buffer;
 }
 
-describe('inspectWav', () => {
-  it('reads the format and duration of a PCM file', () => {
+describe("inspectWav", () => {
+  it("reads the format and duration of a PCM file", () => {
     expect(inspectWav(buildWav({ seconds: 2.5 }))).toEqual({
       ok: true,
       info: { channels: 1, sampleRate: 8000, bitsPerSample: 16, durationMs: 2500 },
     });
   });
 
-  it('supports stereo and wide-band audio', () => {
+  it("supports stereo and wide-band audio", () => {
     const result = inspectWav(buildWav({ channels: 2, sampleRate: 16000, seconds: 1 }));
     expect(result).toMatchObject({
       ok: true,
@@ -49,22 +49,22 @@ describe('inspectWav', () => {
     });
   });
 
-  it('uses the real data length when a recorder left the size field empty', () => {
+  it("uses the real data length when a recorder left the size field empty", () => {
     const result = inspectWav(buildWav({ seconds: 1, dataSizeField: 0 }));
     expect(result).toMatchObject({ ok: true, info: { durationMs: 1000 } });
   });
 
-  it('rejects everything that FreeSWITCH could not play natively', () => {
+  it("rejects everything that FreeSWITCH could not play natively", () => {
     expect(
-      inspectWav(new TextEncoder().encode('ID3 definitely not a wav file at all')),
+      inspectWav(new TextEncoder().encode("ID3 definitely not a wav file at all")),
     ).toMatchObject({ ok: false });
     expect(inspectWav(buildWav({ encoding: 3 }))).toMatchObject({
       ok: false,
-      reason: expect.stringContaining('PCM'),
+      reason: expect.stringContaining("PCM"),
     });
     expect(inspectWav(buildWav({ bits: 8 }))).toMatchObject({
       ok: false,
-      reason: expect.stringContaining('16-bit'),
+      reason: expect.stringContaining("16-bit"),
     });
     expect(inspectWav(buildWav({ channels: 6 }))).toMatchObject({ ok: false });
     expect(inspectWav(buildWav({ sampleRate: 4000 }))).toMatchObject({ ok: false });

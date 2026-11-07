@@ -8,7 +8,7 @@
 export function toE164(input: string): string | null {
   const trimmed = input.trim();
   if (!/^\+?[0-9 ().-]+$/.test(trimmed)) return null;
-  const digits = trimmed.replace(/[^0-9]/g, '');
+  const digits = trimmed.replace(/[^0-9]/g, "");
   if (digits.length < 7 || digits.length > 15) return null;
   return `+${digits}`;
 }
@@ -19,18 +19,18 @@ export function toE164(input: string): string | null {
  */
 export function normalizeDialedNumber(input: string): string | null {
   const trimmed = input.trim();
-  if (trimmed.startsWith('+')) return toE164(trimmed);
+  if (trimmed.startsWith("+")) return toE164(trimmed);
 
   if (!/^[0-9 ().-]+$/.test(trimmed)) return null;
-  const digits = trimmed.replace(/[^0-9]/g, '');
+  const digits = trimmed.replace(/[^0-9]/g, "");
 
-  if (digits.startsWith('011')) {
+  if (digits.startsWith("011")) {
     const rest = digits.slice(3);
     if (rest.length < 7 || rest.length > 15) return null;
     return `+${rest}`;
   }
   if (digits.length === 10) return `+1${digits}`;
-  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
   return toE164(trimmed);
 }
 
@@ -40,12 +40,12 @@ export function normalizeDialedNumber(input: string): string | null {
  */
 export function isExternalDial(input: string): boolean {
   const trimmed = input.trim();
-  if (trimmed.startsWith('+')) return Boolean(toE164(trimmed));
+  if (trimmed.startsWith("+")) return Boolean(toE164(trimmed));
   if (!/^[0-9 ().-]+$/.test(trimmed)) return false;
-  const digits = trimmed.replace(/[^0-9]/g, '');
-  if (digits.startsWith('011') && digits.length >= 10) return true;
+  const digits = trimmed.replace(/[^0-9]/g, "");
+  if (digits.startsWith("011") && digits.length >= 10) return true;
   if (digits.length === 10) return true;
-  if (digits.length === 11 && digits.startsWith('1')) return true;
+  if (digits.length === 11 && digits.startsWith("1")) return true;
   return false;
 }
 
@@ -60,12 +60,12 @@ const NON_US_NANP = new Set([
   264, 268, 284, 345, 441, 473, 649, 658, 664, 721, 758, 767, 784, 809, 829, 849, 868, 869, 876,
 ]);
 
-export type PstnVendor = 'us' | 'intl';
+export type PstnVendor = "us" | "intl";
 
 /** US vendor for US NANP; everyone else, including other +1 countries, uses the international vendor. */
 export function pstnVendorFor(e164: string): PstnVendor {
-  if (!e164.startsWith('+1') || e164.length !== 12) return 'intl';
+  if (!e164.startsWith("+1") || e164.length !== 12) return "intl";
   const npa = Number(e164.slice(2, 5));
-  if (!Number.isInteger(npa) || NON_US_NANP.has(npa)) return 'intl';
-  return 'us';
+  if (!Number.isInteger(npa) || NON_US_NANP.has(npa)) return "intl";
+  return "us";
 }

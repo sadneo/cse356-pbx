@@ -1,4 +1,4 @@
-import { and, asc, eq, extensions, getDatabase, phoneNumbers } from '@pbx/db';
+import { and, asc, eq, extensions, getDatabase, phoneNumbers } from "@pbx/db";
 
 /** Extensions and numbers the browser phone can register as and dial. */
 export async function loadSoftphoneDirectory(tenantId: string) {
@@ -22,7 +22,7 @@ export async function loadSoftphoneDirectory(tenantId: string) {
   return {
     extensions: staff,
     numbers: numbers.map((number) => number.e164),
-    wsUrl: process.env.NEXT_PUBLIC_SIP_WS_URL ?? 'ws://localhost:8080',
+    wsUrl: process.env.NEXT_PUBLIC_SIP_WS_URL ?? "ws://localhost:8080",
     stunUrl: process.env.NEXT_PUBLIC_STUN_URL || undefined,
   };
 }

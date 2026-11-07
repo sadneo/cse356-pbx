@@ -1,20 +1,20 @@
 // Flat ESLint config for the frontend workspace.
-import js from '@eslint/js';
-import nextPlugin from '@next/eslint-plugin-next';
-import reactHooks from 'eslint-plugin-react-hooks';
-import globals from 'globals';
-import tseslint from 'typescript-eslint';
+import js from "@eslint/js";
+import nextPlugin from "@next/eslint-plugin-next";
+import reactHooks from "eslint-plugin-react-hooks";
+import globals from "globals";
+import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
     ignores: [
-      '**/node_modules/**',
-      '**/.next/**',
-      '**/dist/**',
-      '**/coverage/**',
-      '**/next-env.d.ts',
-      'packages/db/drizzle/**',
-      'infra/**/*.cjs',
+      "**/node_modules/**",
+      "**/.next/**",
+      "**/dist/**",
+      "**/coverage/**",
+      "**/next-env.d.ts",
+      "packages/db/drizzle/**",
+      "infra/**/*.cjs",
     ],
   },
   js.configs.recommended,
@@ -24,35 +24,35 @@ export default tseslint.config(
       globals: { ...globals.node },
     },
     rules: {
-      '@typescript-eslint/consistent-type-imports': ['warn', { fixStyle: 'inline-type-imports' }],
-      '@typescript-eslint/no-unused-vars': [
-        'warn',
-        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      "@typescript-eslint/consistent-type-imports": ["warn", { fixStyle: "inline-type-imports" }],
+      "@typescript-eslint/no-unused-vars": [
+        "warn",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
     },
   },
   {
     // Next.js app: browser + React rules.
-    files: ['src/**/*.{ts,tsx}'],
+    files: ["src/**/*.{ts,tsx}"],
     languageOptions: {
       globals: { ...globals.browser, ...globals.node },
     },
     settings: {
-      next: { rootDir: '.' },
+      next: { rootDir: "." },
     },
     plugins: {
-      '@next/next': nextPlugin,
-      'react-hooks': reactHooks,
+      "@next/next": nextPlugin,
+      "react-hooks": reactHooks,
     },
     rules: {
       ...nextPlugin.configs.recommended.rules,
-      ...nextPlugin.configs['core-web-vitals'].rules,
+      ...nextPlugin.configs["core-web-vitals"].rules,
       ...reactHooks.configs.recommended.rules,
     },
   },
   {
     // Plain Node scripts (ESM) used for infra tooling.
-    files: ['**/*.mjs', 'infra/**/*.js'],
+    files: ["**/*.mjs", "infra/**/*.js"],
     languageOptions: {
       globals: { ...globals.node },
     },

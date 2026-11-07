@@ -6,7 +6,7 @@
 export interface StockDid {
   id: string;
   e164: string;
-  kind: 'local' | 'toll_free';
+  kind: "local" | "toll_free";
   country: string;
   region: string;
   city: string;
@@ -15,16 +15,16 @@ export interface StockDid {
 }
 
 const LOCAL: StockDid[] = [
-  stock('+15551230002', 'local', 'New York', 'New York', '555'),
-  stock('+15551230003', 'local', 'New York', 'New York', '555'),
-  stock('+15551234001', 'local', 'New Jersey', 'Hoboken', '555'),
-  stock('+18005551201', 'toll_free', 'United States', 'Nationwide', '800'),
-  stock('+18885551201', 'toll_free', 'United States', 'Nationwide', '888'),
+  stock("+15551230002", "local", "New York", "New York", "555"),
+  stock("+15551230003", "local", "New York", "New York", "555"),
+  stock("+15551234001", "local", "New Jersey", "Hoboken", "555"),
+  stock("+18005551201", "toll_free", "United States", "Nationwide", "800"),
+  stock("+18885551201", "toll_free", "United States", "Nationwide", "888"),
 ];
 
 function stock(
   e164: string,
-  kind: StockDid['kind'],
+  kind: StockDid["kind"],
   region: string,
   city: string,
   areaCode: string,
@@ -33,26 +33,26 @@ function stock(
     id: `dev:${e164}`,
     e164,
     kind,
-    country: 'US',
+    country: "US",
     region,
     city,
     areaCode,
-    skuId: kind === 'toll_free' ? 'dev-toll-free' : 'dev-local',
+    skuId: kind === "toll_free" ? "dev-toll-free" : "dev-local",
   };
 }
 
 export function listLocalStock(filter: {
   country?: string;
   areaCode?: string;
-  kind?: 'local' | 'toll_free';
+  kind?: "local" | "toll_free";
   taken: Set<string>;
 }): StockDid[] {
-  const country = (filter.country ?? 'US').toUpperCase();
+  const country = (filter.country ?? "US").toUpperCase();
   return LOCAL.filter((entry) => {
     if (filter.taken.has(entry.e164)) return false;
     if (country && entry.country !== country) return false;
     if (filter.kind && entry.kind !== filter.kind) return false;
-    if (filter.areaCode && entry.areaCode !== filter.areaCode.replace(/\D/g, '')) return false;
+    if (filter.areaCode && entry.areaCode !== filter.areaCode.replace(/\D/g, "")) return false;
     return true;
   });
 }

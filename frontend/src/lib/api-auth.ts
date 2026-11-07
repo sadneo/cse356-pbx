@@ -1,6 +1,6 @@
-import { type Tenant, type MembershipRole } from '@pbx/db';
-import { canManage, getAuth } from './auth/guard';
-import { authenticateApiKey, presentedApiKey } from './v1/auth';
+import { type Tenant, type MembershipRole } from "@pbx/db";
+import { canManage, getAuth } from "./auth/guard";
+import { authenticateApiKey, presentedApiKey } from "./v1/auth";
 
 /**
  * Browsers send an Origin header with every cross-site POST. Comparing it with the Host the
@@ -16,7 +16,7 @@ export function isSameOrigin(origin: string | null, host: string | null): boolea
 }
 
 function json(body: unknown, status: number): Response {
-  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 export interface ApiAuthOptions {
@@ -43,25 +43,25 @@ export async function authenticateApiRequest(
   if (token) {
     const auth = await authenticateApiKey(token);
     if (!auth) {
-      return json({ error: 'Not authenticated. Send Authorization: Bearer <apiKey>.' }, 401);
+      return json({ error: "Not authenticated. Send Authorization: Bearer <apiKey>." }, 401);
     }
     if (options.manage && !canManage(auth.role)) {
-      return json({ error: 'Only owners and admins can do this' }, 403);
+      return json({ error: "Only owners and admins can do this" }, 403);
     }
     return { tenant: auth.tenant, role: auth.role };
   }
 
   if (options.checkOrigin) {
-    const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-    if (!isSameOrigin(request.headers.get('origin'), host)) {
-      return json({ error: 'Cross-site request rejected' }, 403);
+    const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+    if (!isSameOrigin(request.headers.get("origin"), host)) {
+      return json({ error: "Cross-site request rejected" }, 403);
     }
   }
 
   const auth = await getAuth();
-  if (!auth?.tenant || !auth.role) return json({ error: 'Not logged in' }, 401);
+  if (!auth?.tenant || !auth.role) return json({ error: "Not logged in" }, 401);
   if (options.manage && !canManage(auth.role)) {
-    return json({ error: 'Only owners and admins can do this' }, 403);
+    return json({ error: "Only owners and admins can do this" }, 403);
   }
   return { tenant: auth.tenant, role: auth.role };
 }

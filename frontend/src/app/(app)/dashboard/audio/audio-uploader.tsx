@@ -1,11 +1,11 @@
-'use client';
+"use client";
 
-import { useRouter } from 'next/navigation';
-import { type FormEvent, useRef, useState } from 'react';
-import { useNotice } from '@/components/notice';
-import { buttonClass, inputClass } from '@/components/ui';
+import { useRouter } from "next/navigation";
+import { type FormEvent, useRef, useState } from "react";
+import { useNotice } from "@/components/notice";
+import { buttonClass, inputClass } from "@/components/ui";
 
-type Outcome = { kind: 'error'; message: string } | { kind: 'done'; message: string };
+type Outcome = { kind: "error"; message: string } | { kind: "done"; message: string };
 
 async function readError(response: Response): Promise<string> {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -25,19 +25,19 @@ export function AudioUploader() {
 
   async function uploadThroughServer(file: File, name: string): Promise<Outcome> {
     const form = new FormData();
-    form.set('file', file);
-    form.set('name', name);
-    const response = await fetch('/api/audio/upload', { method: 'POST', body: form });
+    form.set("file", file);
+    form.set("name", name);
+    const response = await fetch("/api/audio/upload", { method: "POST", body: form });
     return response.ok
-      ? { kind: 'done', message: 'Uploaded.' }
-      : { kind: 'error', message: await readError(response) };
+      ? { kind: "done", message: "Uploaded." }
+      : { kind: "error", message: await readError(response) };
   }
 
   async function uploadDirect(file: File, name: string): Promise<Outcome | null> {
     try {
-      const presign = await fetch('/api/audio/presign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const presign = await fetch("/api/audio/presign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ size: file.size }),
       });
       if (!presign.ok) return null;
@@ -47,21 +47,21 @@ export function AudioUploader() {
       };
 
       const put = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'audio/wav' },
+        method: "PUT",
+        headers: { "Content-Type": "audio/wav" },
         body: file,
       });
       if (!put.ok) return null;
 
-      const complete = await fetch('/api/audio/complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const complete = await fetch("/api/audio/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ assetId, name }),
       });
       // A rejected file would be rejected again by the fallback, so report it right away.
       return complete.ok
-        ? { kind: 'done', message: 'Uploaded.' }
-        : { kind: 'error', message: await readError(complete) };
+        ? { kind: "done", message: "Uploaded." }
+        : { kind: "error", message: await readError(complete) };
     } catch {
       return null; // Network or CORS failure while talking to storage.
     }
@@ -70,27 +70,27 @@ export function AudioUploader() {
   async function onSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const file = data.get('file');
-    const name = String(data.get('name') ?? '').trim();
+    const file = data.get("file");
+    const name = String(data.get("name") ?? "").trim();
     if (!(file instanceof File) || file.size === 0) {
-      notify('error', 'Choose a WAV file.');
+      notify("error", "Choose a WAV file.");
       return;
     }
     if (!name) {
-      notify('error', 'Enter a name for the recording.');
+      notify("error", "Enter a name for the recording.");
       return;
     }
 
     setBusy(true);
     try {
       const result = (await uploadDirect(file, name)) ?? (await uploadThroughServer(file, name));
-      notify(result.kind === 'done' ? 'success' : 'error', result.message);
-      if (result.kind === 'done') {
+      notify(result.kind === "done" ? "success" : "error", result.message);
+      if (result.kind === "done") {
         formRef.current?.reset();
         router.refresh();
       }
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : 'Upload failed.');
+      notify("error", error instanceof Error ? error.message : "Upload failed.");
     } finally {
       setBusy(false);
     }
@@ -123,7 +123,7 @@ export function AudioUploader() {
         </span>
       </label>
       <button type="submit" disabled={busy} className={buttonClass.primary}>
-        {busy ? 'Uploading…' : 'Upload'}
+        {busy ? "Uploading…" : "Upload"}
       </button>
     </form>
   );

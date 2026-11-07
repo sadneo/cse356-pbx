@@ -1,7 +1,7 @@
-import { dispatchV1 } from '@/lib/v1/router';
+import { dispatchV1 } from "@/lib/v1/router";
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 async function handle(
   method: string,
@@ -13,10 +13,10 @@ async function handle(
 }
 
 export const GET = (request: Request, context: { params: Promise<{ path: string[] }> }) =>
-  handle('GET', request, context);
+  handle("GET", request, context);
 export const POST = (request: Request, context: { params: Promise<{ path: string[] }> }) =>
-  handle('POST', request, context);
+  handle("POST", request, context);
 export const PATCH = (request: Request, context: { params: Promise<{ path: string[] }> }) =>
-  handle('PATCH', request, context);
+  handle("PATCH", request, context);
 export const DELETE = (request: Request, context: { params: Promise<{ path: string[] }> }) =>
-  handle('DELETE', request, context);
+  handle("DELETE", request, context);

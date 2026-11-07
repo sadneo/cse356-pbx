@@ -1,9 +1,9 @@
-import { and, eq, getDatabase, invoices, or, paymentMethods, tenants } from '@pbx/db';
-import { StripeRequestError } from '@/lib/stripe/client';
-import { getStripeClient } from '@/lib/stripe/config';
-import { z } from 'zod';
-import { ServiceError, badRequest, notFound } from '../errors';
-import { iso } from '../serialize';
+import { and, eq, getDatabase, invoices, or, paymentMethods, tenants } from "@pbx/db";
+import { StripeRequestError } from "@/lib/stripe/client";
+import { getStripeClient } from "@/lib/stripe/config";
+import { z } from "zod";
+import { ServiceError, badRequest, notFound } from "../errors";
+import { iso } from "../serialize";
 
 export const attachCardSchema = z.object({
   setupIntentId: z.string().trim().min(1).max(255),
@@ -33,23 +33,23 @@ interface StripePaymentIntent {
 
 function stripeId(value: string | { id: string } | null | undefined): string | null {
   if (!value) return null;
-  return typeof value === 'string' ? value : value.id;
+  return typeof value === "string" ? value : value.id;
 }
 
 function fromStripe(error: unknown): ServiceError {
   if (error instanceof StripeRequestError) {
-    if (error.status === 402 || error.code === 'card_declined') {
-      return new ServiceError(402, error.message, { card: 'Declined' });
+    if (error.status === 402 || error.code === "card_declined") {
+      return new ServiceError(402, error.message, { card: "Declined" });
     }
     if (error.status >= 400 && error.status < 500) return badRequest(error.message);
-    return new ServiceError(502, 'The payment gateway could not complete that request.');
+    return new ServiceError(502, "The payment gateway could not complete that request.");
   }
-  return new ServiceError(502, 'The payment gateway could not complete that request.');
+  return new ServiceError(502, "The payment gateway could not complete that request.");
 }
 
 function requireStripe() {
   const stripe = getStripeClient();
-  if (!stripe) throw badRequest('The payment gateway is not configured on this server.');
+  if (!stripe) throw badRequest("The payment gateway is not configured on this server.");
   return stripe;
 }
 
@@ -59,7 +59,7 @@ async function loadTenant(tenantId: string) {
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .limit(1);
-  if (!tenant) throw notFound('Unknown account');
+  if (!tenant) throw notFound("Unknown account");
   return tenant;
 }
 
@@ -96,8 +96,8 @@ export async function ensureStripeCustomer(
   const stripe = requireStripe();
   try {
     const customer = await stripe.request<StripeCustomer>(
-      'POST',
-      '/customers',
+      "POST",
+      "/customers",
       { email, name, metadata: { tenantId } },
       `customer:${tenantId}`,
     );
@@ -119,18 +119,18 @@ export async function createSetupIntent(tenantId: string) {
     tenant = await loadTenant(tenantId);
   }
   if (!tenant.stripeCustomerId) {
-    throw badRequest('This account has no payment customer yet.');
+    throw badRequest("This account has no payment customer yet.");
   }
   try {
-    const intent = await stripe.request<StripeSetupIntent>('POST', '/setup_intents', {
+    const intent = await stripe.request<StripeSetupIntent>("POST", "/setup_intents", {
       customer: tenant.stripeCustomerId,
-      usage: 'off_session',
-      payment_method_types: ['card'],
+      usage: "off_session",
+      payment_method_types: ["card"],
     });
     if (!intent.client_secret) {
       throw new ServiceError(
         502,
-        'The payment gateway did not return a SetupIntent client_secret.',
+        "The payment gateway did not return a SetupIntent client_secret.",
       );
     }
     return { setupIntentId: intent.id, setupIntentClientSecret: intent.client_secret };
@@ -157,7 +157,7 @@ async function setDefaultPaymentMethod(
     .where(eq(paymentMethods.id, paymentMethodRowId));
   if (tenant.stripeCustomerId) {
     const stripe = requireStripe();
-    await stripe.request('POST', `/customers/${tenant.stripeCustomerId}`, {
+    await stripe.request("POST", `/customers/${tenant.stripeCustomerId}`, {
       invoice_settings: { default_payment_method: stripePmId },
     });
   }
@@ -170,29 +170,29 @@ async function setDefaultPaymentMethod(
 export async function savePaymentMethod(tenantId: string, setupIntentId: string) {
   const stripe = requireStripe();
   const tenant = await loadTenant(tenantId);
-  if (!tenant.stripeCustomerId) throw badRequest('This account has no payment customer yet.');
+  if (!tenant.stripeCustomerId) throw badRequest("This account has no payment customer yet.");
 
   let intent: StripeSetupIntent;
   try {
-    intent = await stripe.request<StripeSetupIntent>('GET', `/setup_intents/${setupIntentId}`);
+    intent = await stripe.request<StripeSetupIntent>("GET", `/setup_intents/${setupIntentId}`);
   } catch (error) {
     throw fromStripe(error);
   }
 
   if (stripeId(intent.customer) !== tenant.stripeCustomerId) {
-    throw notFound('Unknown SetupIntent');
+    throw notFound("Unknown SetupIntent");
   }
-  if (intent.status !== 'succeeded') {
+  if (intent.status !== "succeeded") {
     throw badRequest(
-      'Confirm the SetupIntent with Stripe.js first. The card number must not be sent here.',
+      "Confirm the SetupIntent with Stripe.js first. The card number must not be sent here.",
     );
   }
   const stripePmId = stripeId(intent.payment_method);
-  if (!stripePmId) throw badRequest('The SetupIntent has no payment method.');
+  if (!stripePmId) throw badRequest("The SetupIntent has no payment method.");
 
   let pm: StripePaymentMethod;
   try {
-    pm = await stripe.request<StripePaymentMethod>('GET', `/payment_methods/${stripePmId}`);
+    pm = await stripe.request<StripePaymentMethod>("GET", `/payment_methods/${stripePmId}`);
   } catch (error) {
     throw fromStripe(error);
   }
@@ -204,7 +204,7 @@ export async function savePaymentMethod(tenantId: string, setupIntentId: string)
     .where(eq(paymentMethods.stripePaymentMethodId, stripePmId))
     .limit(1);
   if (existing) {
-    if (existing.tenantId !== tenantId) throw notFound('Unknown SetupIntent');
+    if (existing.tenantId !== tenantId) throw notFound("Unknown SetupIntent");
     await chargeOverdueInvoices(tenantId);
     return presentPaymentMethod(existing);
   }
@@ -220,12 +220,12 @@ export async function savePaymentMethod(tenantId: string, setupIntentId: string)
     .values({
       tenantId,
       stripePaymentMethodId: stripePmId,
-      brand: pm.card?.brand ?? 'unknown',
-      last4: pm.card?.last4 ?? '',
+      brand: pm.card?.brand ?? "unknown",
+      last4: pm.card?.last4 ?? "",
       isDefault: !others,
     })
     .returning();
-  if (!row) throw new Error('Payment method insert returned no row');
+  if (!row) throw new Error("Payment method insert returned no row");
   if (row.isDefault) {
     try {
       await setDefaultPaymentMethod(tenantId, row.id, stripePmId);
@@ -245,12 +245,12 @@ export async function deletePaymentMethod(tenantId: string, id: string): Promise
     .from(paymentMethods)
     .where(and(eq(paymentMethods.id, id), eq(paymentMethods.tenantId, tenantId)))
     .limit(1);
-  if (!row) throw notFound('Unknown card');
+  if (!row) throw notFound("Unknown card");
 
   const stripe = getStripeClient();
   if (stripe) {
     try {
-      await stripe.request('POST', `/payment_methods/${row.stripePaymentMethodId}/detach`);
+      await stripe.request("POST", `/payment_methods/${row.stripePaymentMethodId}/detach`);
     } catch (error) {
       if (!(error instanceof StripeRequestError) || error.status !== 404) throw fromStripe(error);
     }
@@ -295,14 +295,14 @@ export async function payInvoice(tenantId: string, invoiceId: string) {
     .from(invoices)
     .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId)))
     .limit(1);
-  if (!invoice) throw notFound('Unknown invoice');
-  if (invoice.status === 'paid' || invoice.status === 'void') return listOne(invoice);
+  if (!invoice) throw notFound("Unknown invoice");
+  if (invoice.status === "paid" || invoice.status === "void") return listOne(invoice);
 
   if (invoice.totalCents <= 0 || !getStripeClient()) {
     // Local demo has no payment gateway: record the invoice as paid so outbound stays open.
     const [paid] = await db
       .update(invoices)
-      .set({ status: 'paid', paidAt: new Date() })
+      .set({ status: "paid", paidAt: new Date() })
       .where(eq(invoices.id, invoice.id))
       .returning();
     await maybeUnblock(tenantId);
@@ -310,19 +310,19 @@ export async function payInvoice(tenantId: string, invoiceId: string) {
   }
 
   const tenant = await loadTenant(tenantId);
-  if (!tenant.stripeCustomerId) throw badRequest('This account has no card on file.');
+  if (!tenant.stripeCustomerId) throw badRequest("This account has no card on file.");
   const paymentMethod = await defaultStripePaymentMethodId(tenantId);
-  if (!paymentMethod) throw badRequest('This account has no card on file.');
+  if (!paymentMethod) throw badRequest("This account has no card on file.");
 
   const stripe = requireStripe();
   const attempt = invoice.attemptCount + 1;
   try {
     const intent = await stripe.request<StripePaymentIntent>(
-      'POST',
-      '/payment_intents',
+      "POST",
+      "/payment_intents",
       {
         amount: invoice.totalCents,
-        currency: 'usd',
+        currency: "usd",
         customer: tenant.stripeCustomerId,
         payment_method: paymentMethod,
         off_session: true,
@@ -331,13 +331,13 @@ export async function payInvoice(tenantId: string, invoiceId: string) {
       },
       `invoice:${invoice.id}:attempt:${attempt}`,
     );
-    if (intent.status !== 'succeeded') {
-      throw new ServiceError(402, `Payment is ${intent.status}.`, { card: 'Not charged' });
+    if (intent.status !== "succeeded") {
+      throw new ServiceError(402, `Payment is ${intent.status}.`, { card: "Not charged" });
     }
     const [paid] = await db
       .update(invoices)
       .set({
-        status: 'paid',
+        status: "paid",
         paidAt: new Date(),
         attemptCount: attempt,
         stripePaymentIntentId: intent.id,
@@ -372,14 +372,14 @@ async function maybeUnblock(tenantId: string) {
     .where(
       and(
         eq(invoices.tenantId, tenantId),
-        or(eq(invoices.status, 'open'), eq(invoices.status, 'past_due')),
+        or(eq(invoices.status, "open"), eq(invoices.status, "past_due")),
       ),
     )
     .limit(1);
   if (unpaid.length > 0) return;
   await getDatabase()
     .update(tenants)
-    .set({ status: 'active', updatedAt: new Date() })
+    .set({ status: "active", updatedAt: new Date() })
     .where(eq(tenants.id, tenantId));
 }
 
@@ -391,7 +391,7 @@ export async function chargeOverdueInvoices(tenantId: string): Promise<void> {
     .where(
       and(
         eq(invoices.tenantId, tenantId),
-        or(eq(invoices.status, 'open'), eq(invoices.status, 'past_due')),
+        or(eq(invoices.status, "open"), eq(invoices.status, "past_due")),
       ),
     );
   for (const row of rows) {

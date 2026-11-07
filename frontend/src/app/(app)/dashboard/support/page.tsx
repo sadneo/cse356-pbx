@@ -1,5 +1,5 @@
-import { redirect } from 'next/navigation';
-import { PageControls } from '@/components/page-controls';
+import { redirect } from "next/navigation";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -9,10 +9,10 @@ import {
   Td,
   Th,
   formatDateTime,
-} from '@/components/ui';
-import { isPlatformAdmin, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listOpenTicketsForPlatform } from '@/lib/v1/services/tickets';
+} from "@/components/ui";
+import { isPlatformAdmin, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listOpenTicketsForPlatform } from "@/lib/v1/services/tickets";
 
 export default async function SupportInboxPage({
   searchParams,
@@ -20,7 +20,7 @@ export default async function SupportInboxPage({
   searchParams: Promise<{ page?: string; size?: string }>;
 }) {
   const { user } = await requireTenantAuth();
-  if (!isPlatformAdmin(user.email)) redirect('/dashboard');
+  if (!isPlatformAdmin(user.email)) redirect("/dashboard");
 
   const list = parseListPage(await searchParams);
   const result = await listOpenTicketsForPlatform(list);
@@ -57,7 +57,7 @@ export default async function SupportInboxPage({
                   <Td className="whitespace-nowrap">
                     <div className="flex items-center gap-2">
                       <Badge tone="amber">open</Badge>
-                      {row.createdAt ? formatDateTime(new Date(row.createdAt), 'UTC') : ''}
+                      {row.createdAt ? formatDateTime(new Date(row.createdAt), "UTC") : ""}
                     </div>
                   </Td>
                 </tr>

@@ -1,7 +1,7 @@
-import { Card, EmptyState, PageHeader } from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
-import { loadSoftphoneDirectory } from '@/lib/softphone';
-import { Softphone } from './softphone';
+import { Card, EmptyState, PageHeader } from "@/components/ui";
+import { requireTenantAuth } from "@/lib/auth/guard";
+import { loadSoftphoneDirectory } from "@/lib/softphone";
+import { Softphone } from "./softphone";
 
 export default async function TestPhonePage() {
   const { tenant } = await requireTenantAuth();

@@ -1,5 +1,5 @@
 /** Indigo spinning ring used while a dashboard page is loading. */
-export function Spinner({ className = 'h-8 w-8' }: { className?: string }) {
+export function Spinner({ className = "h-8 w-8" }: { className?: string }) {
   return (
     <svg
       className={`animate-spin text-indigo-600 ${className}`}

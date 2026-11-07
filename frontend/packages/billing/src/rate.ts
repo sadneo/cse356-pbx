@@ -1,6 +1,6 @@
-import { billableSeconds, centsForSeconds } from './increment';
+import { billableSeconds, centsForSeconds } from "./increment";
 
-export type CallChargeKind = 'us' | 'intl' | 'incoming_toll_free' | 'free';
+export type CallChargeKind = "us" | "intl" | "incoming_toll_free" | "free";
 
 export interface PrefixRate {
   prefix: string;
@@ -9,7 +9,7 @@ export interface PrefixRate {
 
 /** Longest prefix of the E.164 digits (no plus) that has a rate. */
 export function longestPrefixRate(rates: PrefixRate[], e164: string): number | null {
-  const digits = e164.startsWith('+') ? e164.slice(1) : e164;
+  const digits = e164.startsWith("+") ? e164.slice(1) : e164;
   let best: { prefix: string; ratePerMinute: number } | null = null;
   for (const row of rates) {
     if (!digits.startsWith(row.prefix)) continue;
@@ -51,17 +51,17 @@ export interface CustomerCharge {
 /** Customer charge after 30/6 increment and the shared US included-minute pool. */
 export function customerCharge(input: CustomerChargeInput): CustomerCharge {
   const billableSec = billableSeconds(input.answeredSec);
-  if (billableSec === 0 || input.kind === 'free') {
+  if (billableSec === 0 || input.kind === "free") {
     return { billableSec, chargeCents: 0, includedUsSecondsUsed: 0 };
   }
-  if (input.kind === 'incoming_toll_free') {
+  if (input.kind === "incoming_toll_free") {
     return {
       billableSec,
       chargeCents: centsForSeconds(billableSec, input.incomingTollFreePerMinuteCents),
       includedUsSecondsUsed: 0,
     };
   }
-  if (input.kind === 'intl') {
+  if (input.kind === "intl") {
     return {
       billableSec,
       chargeCents: centsForSeconds(billableSec, input.intlPerMinuteCents),
@@ -79,14 +79,14 @@ export function customerCharge(input: CustomerChargeInput): CustomerCharge {
 }
 
 export function classifyCharge(options: {
-  direction: 'incoming' | 'outgoing' | 'internal';
-  vendor: 'us' | 'intl' | null;
-  didKind: 'local' | 'toll_free' | null;
+  direction: "incoming" | "outgoing" | "internal";
+  vendor: "us" | "intl" | null;
+  didKind: "local" | "toll_free" | null;
 }): CallChargeKind {
-  if (options.direction === 'outgoing' && options.vendor === 'intl') return 'intl';
-  if (options.direction === 'outgoing' && options.vendor === 'us') return 'us';
-  if (options.direction === 'incoming' && options.didKind === 'toll_free') {
-    return 'incoming_toll_free';
+  if (options.direction === "outgoing" && options.vendor === "intl") return "intl";
+  if (options.direction === "outgoing" && options.vendor === "us") return "us";
+  if (options.direction === "incoming" && options.didKind === "toll_free") {
+    return "incoming_toll_free";
   }
-  return 'free';
+  return "free";
 }

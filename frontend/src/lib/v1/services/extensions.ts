@@ -10,16 +10,16 @@ import {
   getDatabase,
   inArray,
   sipUsernameFor,
-} from '@pbx/db';
-import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
-import { collectExtensionNumbers } from '@pbx/ivr';
-import { chargeExtraExtensionIfNeeded } from '@/lib/billing/engine';
-import { isUniqueViolation } from '@/lib/db-errors';
-import { flowNamesUsing, loadActiveDefinitions } from '@/lib/flow-usage';
-import { displayNameSchema, extensionNumberSchema, phoneNumberSchema } from '@/lib/validation';
-import { z } from 'zod';
-import { badRequest, conflict, notFound } from '../errors';
-import { iso } from '../serialize';
+} from "@pbx/db";
+import { pageOffset, toPaged, type ListPage, type Paged } from "@/lib/pagination";
+import { collectExtensionNumbers } from "@pbx/ivr";
+import { chargeExtraExtensionIfNeeded } from "@/lib/billing/engine";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { flowNamesUsing, loadActiveDefinitions } from "@/lib/flow-usage";
+import { displayNameSchema, extensionNumberSchema, phoneNumberSchema } from "@/lib/validation";
+import { z } from "zod";
+import { badRequest, conflict, notFound } from "../errors";
+import { iso } from "../serialize";
 
 export const createExtensionSchema = z.object({
   number: extensionNumberSchema,
@@ -30,8 +30,8 @@ export const updateExtensionSchema = z.object({
   displayName: displayNameSchema.optional(),
   enabled: z.boolean().optional(),
   voicemailEnabled: z.boolean().optional(),
-  forwardMode: z.enum(['none', 'always', 'busy', 'no_answer']).optional(),
-  forwardTargetKind: z.enum(['extension', 'external']).nullable().optional(),
+  forwardMode: z.enum(["none", "always", "busy", "no_answer"]).optional(),
+  forwardTargetKind: z.enum(["extension", "external"]).nullable().optional(),
   forwardTarget: z.string().trim().max(20).nullable().optional(),
   ringNumbers: z.array(phoneNumberSchema).max(8).optional(),
 });
@@ -108,7 +108,7 @@ async function getOwned(tenantId: string, id: string) {
     .from(extensions)
     .where(and(eq(extensions.id, id), eq(extensions.tenantId, tenantId)))
     .limit(1);
-  if (!row) throw notFound('Unknown extension');
+  if (!row) throw notFound("Unknown extension");
   return row;
 }
 
@@ -124,28 +124,28 @@ async function resolveForward(
   if (!touching) return {};
 
   const mode = input.forwardMode ?? extension.forwardMode;
-  if (mode === 'none') {
-    return { forwardMode: 'none' as const, forwardTargetKind: null, forwardTarget: null };
+  if (mode === "none") {
+    return { forwardMode: "none" as const, forwardTargetKind: null, forwardTarget: null };
   }
 
   const kind =
     input.forwardTargetKind === undefined ? extension.forwardTargetKind : input.forwardTargetKind;
   const raw = input.forwardTarget === undefined ? extension.forwardTarget : input.forwardTarget;
   if (!kind || !raw) {
-    throw badRequest('Forwarding needs a destination.', {
-      forwardTarget: 'Enter an extension or an external number',
+    throw badRequest("Forwarding needs a destination.", {
+      forwardTarget: "Enter an extension or an external number",
     });
   }
-  if (kind === 'extension') {
+  if (kind === "extension") {
     const parsed = extensionNumberSchema.safeParse(raw);
     if (!parsed.success) {
-      throw badRequest('Forwarding target must be an extension number.', {
-        forwardTarget: 'Use 2 to 6 digits',
+      throw badRequest("Forwarding target must be an extension number.", {
+        forwardTarget: "Use 2 to 6 digits",
       });
     }
     if (parsed.data === extension.number) {
-      throw badRequest('An extension cannot forward to itself.', {
-        forwardTarget: 'Choose a different extension',
+      throw badRequest("An extension cannot forward to itself.", {
+        forwardTarget: "Choose a different extension",
       });
     }
     const [target] = await getDatabase()
@@ -155,7 +155,7 @@ async function resolveForward(
       .limit(1);
     if (!target) {
       throw badRequest(`Extension ${parsed.data} does not exist.`, {
-        forwardTarget: 'Unknown extension',
+        forwardTarget: "Unknown extension",
       });
     }
     return { forwardMode: mode, forwardTargetKind: kind, forwardTarget: parsed.data };
@@ -163,8 +163,8 @@ async function resolveForward(
 
   const parsed = phoneNumberSchema.safeParse(raw);
   if (!parsed.success) {
-    throw badRequest('Forwarding target must be an E.164 number.', {
-      forwardTarget: 'Enter 7 to 15 digits, for example +1 555 123 4567',
+    throw badRequest("Forwarding target must be an E.164 number.", {
+      forwardTarget: "Enter 7 to 15 digits, for example +1 555 123 4567",
     });
   }
   return { forwardMode: mode, forwardTargetKind: kind, forwardTarget: parsed.data };
@@ -191,12 +191,12 @@ export async function createExtension(
         }),
       })
       .returning();
-    if (!row) throw new Error('Extension insert returned no row');
+    if (!row) throw new Error("Extension insert returned no row");
     await chargeExtraExtensionIfNeeded(tenant.id);
     return presentExtension(row, { sipPassword: password, ringNumbers: [] });
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict(`Extension ${input.number} already exists.`, { number: 'Already in use' });
+      throw conflict(`Extension ${input.number} already exists.`, { number: "Already in use" });
     }
     throw error;
   }
@@ -220,7 +220,7 @@ export async function updateExtension(
     })
     .where(and(eq(extensions.id, id), eq(extensions.tenantId, tenantId)))
     .returning();
-  if (!row) throw notFound('Unknown extension');
+  if (!row) throw notFound("Unknown extension");
 
   if (input.ringNumbers !== undefined) {
     const unique = [...new Set(input.ringNumbers)];
@@ -267,7 +267,7 @@ export async function deleteExtension(tenantId: string, id: string): Promise<voi
   );
   if (usedBy.length > 0) {
     throw badRequest(
-      `Extension ${extension.number} is used by: ${usedBy.join(', ')}. Change the flow first.`,
+      `Extension ${extension.number} is used by: ${usedBy.join(", ")}. Change the flow first.`,
     );
   }
   await getDatabase().delete(extensions).where(eq(extensions.id, extension.id));

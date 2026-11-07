@@ -81,12 +81,8 @@
           "name": "billing_periods_tenant_id_tenants_id_fk",
           "tableFrom": "billing_periods",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -94,12 +90,8 @@
           "name": "billing_periods_plan_id_plans_id_fk",
           "tableFrom": "billing_periods",
           "tableTo": "plans",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["plan_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -109,10 +101,7 @@
         "billing_periods_tenant_start_unique": {
           "name": "billing_periods_tenant_start_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "starts_at"
-          ]
+          "columns": ["tenant_id", "starts_at"]
         }
       },
       "policies": {},
@@ -191,12 +180,8 @@
           "name": "invoice_lines_invoice_id_invoices_id_fk",
           "tableFrom": "invoice_lines",
           "tableTo": "invoices",
-          "columnsFrom": [
-            "invoice_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["invoice_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -204,12 +189,8 @@
           "name": "invoice_lines_call_log_id_call_logs_id_fk",
           "tableFrom": "invoice_lines",
           "tableTo": "call_logs",
-          "columnsFrom": [
-            "call_log_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["call_log_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -347,12 +328,8 @@
           "name": "invoices_tenant_id_tenants_id_fk",
           "tableFrom": "invoices",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -360,12 +337,8 @@
           "name": "invoices_period_id_billing_periods_id_fk",
           "tableFrom": "invoices",
           "tableTo": "billing_periods",
-          "columnsFrom": [
-            "period_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["period_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -450,12 +423,8 @@
           "name": "payment_methods_tenant_id_tenants_id_fk",
           "tableFrom": "payment_methods",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -465,9 +434,7 @@
         "payment_methods_stripe_payment_method_id_unique": {
           "name": "payment_methods_stripe_payment_method_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "stripe_payment_method_id"
-          ]
+          "columns": ["stripe_payment_method_id"]
         }
       },
       "policies": {},
@@ -519,10 +486,7 @@
         "pstn_rates_vendor_prefix_unique": {
           "name": "pstn_rates_vendor_prefix_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "vendor",
-            "prefix"
-          ]
+          "columns": ["vendor", "prefix"]
         }
       },
       "policies": {},
@@ -815,12 +779,8 @@
           "name": "call_logs_tenant_id_tenants_id_fk",
           "tableFrom": "call_logs",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         },
@@ -828,12 +788,8 @@
           "name": "call_logs_ivr_flow_id_ivr_flows_id_fk",
           "tableFrom": "call_logs",
           "tableTo": "ivr_flows",
-          "columnsFrom": [
-            "ivr_flow_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["ivr_flow_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -843,9 +799,7 @@
         "call_logs_call_uuid_unique": {
           "name": "call_logs_call_uuid_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "call_uuid"
-          ]
+          "columns": ["call_uuid"]
         }
       },
       "policies": {},
@@ -1044,12 +998,8 @@
           "name": "ivr_flow_versions_flow_id_ivr_flows_id_fk",
           "tableFrom": "ivr_flow_versions",
           "tableTo": "ivr_flows",
-          "columnsFrom": [
-            "flow_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["flow_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1057,12 +1007,8 @@
           "name": "ivr_flow_versions_created_by_users_id_fk",
           "tableFrom": "ivr_flow_versions",
           "tableTo": "users",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["created_by"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1072,10 +1018,7 @@
         "ivr_flow_versions_flow_version_unique": {
           "name": "ivr_flow_versions_flow_version_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "flow_id",
-            "version"
-          ]
+          "columns": ["flow_id", "version"]
         }
       },
       "policies": {},
@@ -1138,12 +1081,8 @@
           "name": "ivr_flows_tenant_id_tenants_id_fk",
           "tableFrom": "ivr_flows",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1153,10 +1092,7 @@
         "ivr_flows_tenant_name_unique": {
           "name": "ivr_flows_tenant_name_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "name"
-          ]
+          "columns": ["tenant_id", "name"]
         }
       },
       "policies": {},
@@ -1241,12 +1177,8 @@
           "name": "audio_assets_tenant_id_tenants_id_fk",
           "tableFrom": "audio_assets",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1256,9 +1188,7 @@
         "audio_assets_object_key_unique": {
           "name": "audio_assets_object_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "object_key"
-          ]
+          "columns": ["object_key"]
         }
       },
       "policies": {},
@@ -1391,12 +1321,8 @@
           "name": "voicemails_tenant_id_tenants_id_fk",
           "tableFrom": "voicemails",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1404,12 +1330,8 @@
           "name": "voicemails_extension_id_extensions_id_fk",
           "tableFrom": "voicemails",
           "tableTo": "extensions",
-          "columnsFrom": [
-            "extension_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["extension_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1419,9 +1341,7 @@
         "voicemails_object_key_unique": {
           "name": "voicemails_object_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "object_key"
-          ]
+          "columns": ["object_key"]
         }
       },
       "policies": {},
@@ -1500,9 +1420,7 @@
         "freeswitch_nodes_name_unique": {
           "name": "freeswitch_nodes_name_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "name"
-          ]
+          "columns": ["name"]
         }
       },
       "policies": {},
@@ -1562,12 +1480,8 @@
           "name": "extension_ring_numbers_extension_id_extensions_id_fk",
           "tableFrom": "extension_ring_numbers",
           "tableTo": "extensions",
-          "columnsFrom": [
-            "extension_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["extension_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1577,10 +1491,7 @@
         "extension_ring_numbers_unique": {
           "name": "extension_ring_numbers_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "extension_id",
-            "e164"
-          ]
+          "columns": ["extension_id", "e164"]
         }
       },
       "policies": {},
@@ -1699,12 +1610,8 @@
           "name": "extensions_tenant_id_tenants_id_fk",
           "tableFrom": "extensions",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -1714,17 +1621,12 @@
         "extensions_sip_username_unique": {
           "name": "extensions_sip_username_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "sip_username"
-          ]
+          "columns": ["sip_username"]
         },
         "extensions_tenant_number_unique": {
           "name": "extensions_tenant_number_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "number"
-          ]
+          "columns": ["tenant_id", "number"]
         }
       },
       "policies": {},
@@ -1837,12 +1739,8 @@
           "name": "phone_numbers_tenant_id_tenants_id_fk",
           "tableFrom": "phone_numbers",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1850,12 +1748,8 @@
           "name": "phone_numbers_ivr_flow_id_ivr_flows_id_fk",
           "tableFrom": "phone_numbers",
           "tableTo": "ivr_flows",
-          "columnsFrom": [
-            "ivr_flow_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["ivr_flow_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1865,9 +1759,7 @@
         "phone_numbers_e164_unique": {
           "name": "phone_numbers_e164_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "e164"
-          ]
+          "columns": ["e164"]
         }
       },
       "policies": {},
@@ -1960,12 +1852,8 @@
           "name": "call_recordings_tenant_id_tenants_id_fk",
           "tableFrom": "call_recordings",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -1973,12 +1861,8 @@
           "name": "call_recordings_call_log_id_call_logs_id_fk",
           "tableFrom": "call_recordings",
           "tableTo": "call_logs",
-          "columnsFrom": [
-            "call_log_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["call_log_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -1988,9 +1872,7 @@
         "call_recordings_object_key_unique": {
           "name": "call_recordings_object_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "object_key"
-          ]
+          "columns": ["object_key"]
         }
       },
       "policies": {},
@@ -2074,12 +1956,8 @@
           "name": "api_keys_tenant_id_tenants_id_fk",
           "tableFrom": "api_keys",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2089,9 +1967,7 @@
         "api_keys_token_hash_unique": {
           "name": "api_keys_token_hash_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "token_hash"
-          ]
+          "columns": ["token_hash"]
         }
       },
       "policies": {},
@@ -2151,12 +2027,8 @@
           "name": "caller_blocklist_tenant_id_tenants_id_fk",
           "tableFrom": "caller_blocklist",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2166,10 +2038,7 @@
         "caller_blocklist_tenant_number_unique": {
           "name": "caller_blocklist_tenant_number_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "caller_e164"
-          ]
+          "columns": ["tenant_id", "caller_e164"]
         }
       },
       "policies": {},
@@ -2316,12 +2185,8 @@
           "name": "tickets_tenant_id_tenants_id_fk",
           "tableFrom": "tickets",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -2329,12 +2194,8 @@
           "name": "tickets_opened_by_users_id_fk",
           "tableFrom": "tickets",
           "tableTo": "users",
-          "columnsFrom": [
-            "opened_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["opened_by"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -2443,12 +2304,8 @@
           "name": "tenants_plan_id_plans_id_fk",
           "tableFrom": "tenants",
           "tableTo": "plans",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["plan_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -2458,16 +2315,12 @@
         "tenants_slug_unique": {
           "name": "tenants_slug_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "slug"
-          ]
+          "columns": ["slug"]
         },
         "tenants_sip_domain_unique": {
           "name": "tenants_sip_domain_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "sip_domain"
-          ]
+          "columns": ["sip_domain"]
         }
       },
       "policies": {},
@@ -2519,12 +2372,8 @@
           "name": "memberships_user_id_users_id_fk",
           "tableFrom": "memberships",
           "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -2532,12 +2381,8 @@
           "name": "memberships_tenant_id_tenants_id_fk",
           "tableFrom": "memberships",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2547,10 +2392,7 @@
         "memberships_user_tenant_unique": {
           "name": "memberships_user_tenant_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "user_id",
-            "tenant_id"
-          ]
+          "columns": ["user_id", "tenant_id"]
         }
       },
       "policies": {},
@@ -2615,12 +2457,8 @@
           "name": "sessions_user_id_users_id_fk",
           "tableFrom": "sessions",
           "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -2628,12 +2466,8 @@
           "name": "sessions_tenant_id_tenants_id_fk",
           "tableFrom": "sessions",
           "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["tenant_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         }
@@ -2688,9 +2522,7 @@
         "users_email_unique": {
           "name": "users_email_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
+          "columns": ["email"]
         }
       },
       "policies": {},
@@ -2702,128 +2534,72 @@
     "public.invoice_line_kind": {
       "name": "invoice_line_kind",
       "schema": "public",
-      "values": [
-        "plan",
-        "extension",
-        "number",
-        "addon",
-        "usage",
-        "credit"
-      ]
+      "values": ["plan", "extension", "number", "addon", "usage", "credit"]
     },
     "public.invoice_status": {
       "name": "invoice_status",
       "schema": "public",
-      "values": [
-        "draft",
-        "open",
-        "paid",
-        "past_due",
-        "void"
-      ]
+      "values": ["draft", "open", "paid", "past_due", "void"]
     },
     "public.pstn_vendor": {
       "name": "pstn_vendor",
       "schema": "public",
-      "values": [
-        "us",
-        "intl"
-      ]
+      "values": ["us", "intl"]
     },
     "public.call_direction": {
       "name": "call_direction",
       "schema": "public",
-      "values": [
-        "incoming",
-        "outgoing",
-        "internal"
-      ]
+      "values": ["incoming", "outgoing", "internal"]
     },
     "public.call_outcome": {
       "name": "call_outcome",
       "schema": "public",
-      "values": [
-        "answered",
-        "busy",
-        "no_answer",
-        "failed",
-        "blocked"
-      ]
+      "values": ["answered", "busy", "no_answer", "failed", "blocked"]
     },
     "public.call_vendor": {
       "name": "call_vendor",
       "schema": "public",
-      "values": [
-        "us",
-        "intl"
-      ]
+      "values": ["us", "intl"]
     },
     "public.voicemail_folder": {
       "name": "voicemail_folder",
       "schema": "public",
-      "values": [
-        "new",
-        "saved"
-      ]
+      "values": ["new", "saved"]
     },
     "public.forward_mode": {
       "name": "forward_mode",
       "schema": "public",
-      "values": [
-        "none",
-        "always",
-        "busy",
-        "no_answer"
-      ]
+      "values": ["none", "always", "busy", "no_answer"]
     },
     "public.forward_target_kind": {
       "name": "forward_target_kind",
       "schema": "public",
-      "values": [
-        "extension",
-        "external"
-      ]
+      "values": ["extension", "external"]
     },
     "public.number_kind": {
       "name": "number_kind",
       "schema": "public",
-      "values": [
-        "local",
-        "toll_free"
-      ]
+      "values": ["local", "toll_free"]
     },
     "public.number_source": {
       "name": "number_source",
       "schema": "public",
-      "values": [
-        "dev",
-        "didww"
-      ]
+      "values": ["dev", "didww"]
     },
     "public.ticket_status": {
       "name": "ticket_status",
       "schema": "public",
-      "values": [
-        "open",
-        "closed"
-      ]
+      "values": ["open", "closed"]
     },
     "public.account_status": {
       "name": "account_status",
       "schema": "public",
-      "values": [
-        "active",
-        "past_due"
-      ]
+      "values": ["active", "past_due"]
     },
     "public.membership_role": {
       "name": "membership_role",
       "schema": "public",
-      "values": [
-        "owner",
-        "admin",
-        "member"
-      ]
+      "values": ["owner", "admin", "member"]
     }
   },
   "schemas": {},

@@ -1,4 +1,4 @@
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 
 // scrypt parameters (N = 2^14 is the OWASP minimum for interactive logins).
 const COST = 16384;
@@ -25,24 +25,24 @@ export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
   const key = await derive(password, salt, COST, BLOCK_SIZE, PARALLELISM);
   return [
-    'scrypt',
+    "scrypt",
     COST,
     BLOCK_SIZE,
     PARALLELISM,
-    salt.toString('base64url'),
-    key.toString('base64url'),
-  ].join('$');
+    salt.toString("base64url"),
+    key.toString("base64url"),
+  ].join("$");
 }
 
 /** Constant-time comparison against a hash from `hashPassword`. Returns false for malformed hashes. */
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [scheme, cost, blockSize, parallelism, salt, hash] = stored.split('$');
-  if (scheme !== 'scrypt' || !cost || !blockSize || !parallelism || !salt || !hash) return false;
+  const [scheme, cost, blockSize, parallelism, salt, hash] = stored.split("$");
+  if (scheme !== "scrypt" || !cost || !blockSize || !parallelism || !salt || !hash) return false;
 
-  const expected = Buffer.from(hash, 'base64url');
+  const expected = Buffer.from(hash, "base64url");
   const actual = await derive(
     password,
-    Buffer.from(salt, 'base64url'),
+    Buffer.from(salt, "base64url"),
     Number(cost),
     Number(blockSize),
     Number(parallelism),

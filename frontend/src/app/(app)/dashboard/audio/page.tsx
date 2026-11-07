@@ -1,11 +1,11 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
-import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listAudio } from '@/lib/v1/services/audio';
-import { deleteAudioAction } from './actions';
-import { AudioUploader } from './audio-uploader';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
+import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listAudio } from "@/lib/v1/services/audio";
+import { deleteAudioAction } from "./actions";
+import { AudioUploader } from "./audio-uploader";
 
 export default async function AudioPage({
   searchParams,
@@ -39,11 +39,11 @@ export default async function AudioPage({
                   <div>
                     <p className="font-medium text-slate-900">{asset.name}</p>
                     <p className="text-xs text-slate-500">
-                      {formatDuration(Math.round((asset.durationMs ?? 0) / 1000))} ·{' '}
-                      {Math.max(1, Math.round(asset.sizeBytes / 1024))} KB ·{' '}
+                      {formatDuration(Math.round((asset.durationMs ?? 0) / 1000))} ·{" "}
+                      {Math.max(1, Math.round(asset.sizeBytes / 1024))} KB ·{" "}
                       {asset.createdAt
                         ? formatDateTime(new Date(asset.createdAt), tenant.timezone)
-                        : ''}
+                        : ""}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3">

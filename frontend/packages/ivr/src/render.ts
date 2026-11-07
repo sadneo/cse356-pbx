@@ -1,6 +1,6 @@
-import { NODES_CONTEXT, encodeDigitDestination, encodeNodeDestination } from './destinations';
-import type { FlowDefinition } from './flow';
-import { isOpenAt } from './hours';
+import { NODES_CONTEXT, encodeDigitDestination, encodeNodeDestination } from "./destinations";
+import type { FlowDefinition } from "./flow";
+import { isOpenAt } from "./hours";
 import type {
   AudioRef,
   BuiltinSound,
@@ -13,8 +13,8 @@ import type {
   RingGroupNode,
   TransferNode,
   VoicemailNode,
-} from './nodes';
-import { type DialplanAction, dialplanDocument, escapeRegex } from './xml';
+} from "./nodes";
+import { type DialplanAction, dialplanDocument, escapeRegex } from "./xml";
 
 /** Everything the renderer needs to turn one node of a flow into FreeSWITCH XML. */
 export interface RenderContext {
@@ -43,35 +43,35 @@ export interface RenderContext {
   /** Caller ID presented on simultaneous-ring PSTN legs. */
   callerId?: string | null;
   /** Classifies extra ring numbers so Kamailio picks the US vs international vendor. */
-  vendorFor?: (e164: string) => 'us' | 'intl';
+  vendorFor?: (e164: string) => "us" | "intl";
   /** Prepended to the entry document (call recording). */
   prefixActions?: DialplanAction[];
   /** When false, IVR transfers to PSTN are rejected (past-due accounts). */
   allowPstn?: boolean;
 }
 
-const DEFAULT_RECORDINGS_DIR = '/var/lib/freeswitch/recordings';
-const DEFAULT_UPLOAD_SCRIPT = '/usr/local/bin/upload-voicemail.sh';
-const DEFAULT_HOLD_STREAM = 'local_stream://moh';
+const DEFAULT_RECORDINGS_DIR = "/var/lib/freeswitch/recordings";
+const DEFAULT_UPLOAD_SCRIPT = "/usr/local/bin/upload-voicemail.sh";
+const DEFAULT_HOLD_STREAM = "local_stream://moh";
 
 /** FreeSWITCH tone_stream definitions for the built-in sounds. */
 const BUILTIN_SOUND_URIS: Record<BuiltinSound, string> = {
-  beep: 'tone_stream://%(400,0,1000)',
-  chime: 'tone_stream://%(150,30,784);%(300,0,1047)',
-  ringback: 'tone_stream://%(1000,0,440,480)',
-  silence: 'silence_stream://500',
+  beep: "tone_stream://%(400,0,1000)",
+  chime: "tone_stream://%(150,30,784);%(300,0,1047)",
+  ringback: "tone_stream://%(1000,0,440,480)",
+  silence: "silence_stream://500",
 };
 
 /** Converts an audio reference into something `playback`/`play_and_get_digits` accepts. */
-export function audioToUri(ref: AudioRef, ctx: Pick<RenderContext, 'audioUrl'>): string {
-  return ref.kind === 'asset' ? ctx.audioUrl(ref.assetId) : BUILTIN_SOUND_URIS[ref.name];
+export function audioToUri(ref: AudioRef, ctx: Pick<RenderContext, "audioUrl">): string {
+  return ref.kind === "asset" ? ctx.audioUrl(ref.assetId) : BUILTIN_SOUND_URIS[ref.name];
 }
 
 const nodeTarget = (ctx: RenderContext, nodeId: string): string =>
   `${encodeNodeDestination(ctx.flowVersionId, nodeId)} XML ${NODES_CONTEXT}`;
 
 const transferToNode = (ctx: RenderContext, nodeId: string): DialplanAction => ({
-  application: 'transfer',
+  application: "transfer",
   data: nodeTarget(ctx, nodeId),
 });
 
@@ -87,53 +87,53 @@ function externalLeg(ctx: RenderContext, number: string): string {
   if (vendor) vars.push(`sip_h_X-Pbx-Vendor=${vendor}`);
   if (ctx.callerId) vars.push(`origination_caller_id_number=${ctx.callerId}`);
   const sofia = `sofia/internal/${number}@${ctx.sipDomain};fs_path=${ctx.kamailioSipUri}`;
-  return vars.length > 0 ? `[${vars.join(',')}]${sofia}` : sofia;
+  return vars.length > 0 ? `[${vars.join(",")}]${sofia}` : sofia;
 }
 
 /** Registered devices plus any simultaneous-ring PSTN numbers, comma-separated. */
 export function extensionBridgeData(ctx: RenderContext, extension: string): string {
   const extras = (ctx.simRingNumbers?.[extension] ?? []).map((number) => externalLeg(ctx, number));
-  return [extensionLeg(ctx, extension), ...extras].join(',');
+  return [extensionLeg(ctx, extension), ...extras].join(",");
 }
 
 function menuActions(ctx: RenderContext, node: MenuNode): DialplanAction[] {
-  const digits = node.options.map((option) => escapeRegex(option.digit)).join('');
+  const digits = node.options.map((option) => escapeRegex(option.digit)).join("");
   const invalid = node.invalidPrompt
     ? audioToUri(node.invalidPrompt, ctx)
     : BUILTIN_SOUND_URIS.beep;
 
   return [
-    { application: 'answer' },
+    { application: "answer" },
     // Clear a stale answer from an earlier visit to a menu in the same call.
-    { application: 'unset', data: 'ivr_digit' },
+    { application: "unset", data: "ivr_digit" },
     {
-      application: 'play_and_get_digits',
+      application: "play_and_get_digits",
       // min max tries timeout terminators prompt invalid var regex digit_timeout
       data: [
         1,
         1,
         node.maxAttempts,
         node.timeoutMs,
-        'none',
+        "none",
         audioToUri(node.prompt, ctx),
         invalid,
-        'ivr_digit',
+        "ivr_digit",
         `^[${digits}]$`,
         3000,
-      ].join(' '),
+      ].join(" "),
     },
     {
-      application: 'transfer',
-      data: `${encodeDigitDestination(ctx.flowVersionId, node.id, '${ivr_digit}')} XML ${NODES_CONTEXT}`,
+      application: "transfer",
+      data: `${encodeDigitDestination(ctx.flowVersionId, node.id, "${ivr_digit}")} XML ${NODES_CONTEXT}`,
     },
   ];
 }
 
 function playActions(ctx: RenderContext, node: PlayNode): DialplanAction[] {
   return [
-    { application: 'answer' },
-    { application: 'playback', data: audioToUri(node.audio, ctx) },
-    node.next ? transferToNode(ctx, node.next) : { application: 'hangup' },
+    { application: "answer" },
+    { application: "playback", data: audioToUri(node.audio, ctx) },
+    node.next ? transferToNode(ctx, node.next) : { application: "hangup" },
   ];
 }
 
@@ -141,37 +141,37 @@ function playActions(ctx: RenderContext, node: PlayNode): DialplanAction[] {
 function bridgeSettings(ctx: RenderContext, ringTimeoutSec: number): DialplanAction[] {
   const hold = ctx.holdMusicStream ?? DEFAULT_HOLD_STREAM;
   return [
-    { application: 'answer' },
-    { application: 'set', data: 'hangup_after_bridge=true' },
+    { application: "answer" },
+    { application: "set", data: "hangup_after_bridge=true" },
     // When nobody answers, `bridge` returns and the next action runs (fallback node or hangup).
-    { application: 'set', data: 'continue_on_fail=true' },
-    { application: 'set', data: `call_timeout=${ringTimeoutSec}` },
+    { application: "set", data: "continue_on_fail=true" },
+    { application: "set", data: `call_timeout=${ringTimeoutSec}` },
     // The caller is already answered, so play music instead of silence while the staff phone rings.
-    { application: 'set', data: 'ignore_early_media=true' },
-    { application: 'set', data: `ringback=${hold}` },
-    { application: 'set', data: `transfer_ringback=${hold}` },
+    { application: "set", data: "ignore_early_media=true" },
+    { application: "set", data: `ringback=${hold}` },
+    { application: "set", data: `transfer_ringback=${hold}` },
   ];
 }
 
 function afterBridge(ctx: RenderContext, onNoAnswer: string | undefined): DialplanAction {
-  return onNoAnswer ? transferToNode(ctx, onNoAnswer) : { application: 'hangup' };
+  return onNoAnswer ? transferToNode(ctx, onNoAnswer) : { application: "hangup" };
 }
 
 function transferActions(ctx: RenderContext, node: TransferNode): DialplanAction[] {
-  if (node.target.kind === 'extension') {
+  if (node.target.kind === "extension") {
     return [
       ...bridgeSettings(ctx, node.ringTimeoutSec),
-      { application: 'bridge', data: extensionBridgeData(ctx, node.target.extension) },
+      { application: "bridge", data: extensionBridgeData(ctx, node.target.extension) },
       afterBridge(ctx, node.onNoAnswer),
     ];
   }
   if (ctx.allowPstn === false) {
-    return [{ application: 'respond', data: '403' }];
+    return [{ application: "respond", data: "403" }];
   }
   return [
     ...bridgeSettings(ctx, node.ringTimeoutSec),
-    { application: 'set', data: `pbx_bill_number=${node.target.number}` },
-    { application: 'bridge', data: externalLeg(ctx, node.target.number) },
+    { application: "set", data: `pbx_bill_number=${node.target.number}` },
+    { application: "bridge", data: externalLeg(ctx, node.target.number) },
     afterBridge(ctx, node.onNoAnswer),
   ];
 }
@@ -179,10 +179,10 @@ function transferActions(ctx: RenderContext, node: TransferNode): DialplanAction
 function ringGroupActions(ctx: RenderContext, node: RingGroupNode): DialplanAction[] {
   const legs = node.extensions.map((extension) => extensionBridgeData(ctx, extension));
   // "," rings all legs at once, "|" tries them one after another.
-  const separator = node.strategy === 'simultaneous' ? ',' : '|';
+  const separator = node.strategy === "simultaneous" ? "," : "|";
   return [
     ...bridgeSettings(ctx, node.ringTimeoutSec),
-    { application: 'bridge', data: legs.join(separator) },
+    { application: "bridge", data: legs.join(separator) },
     afterBridge(ctx, node.onNoAnswer),
   ];
 }
@@ -190,15 +190,15 @@ function ringGroupActions(ctx: RenderContext, node: RingGroupNode): DialplanActi
 function holdActions(ctx: RenderContext, node: HoldNode): DialplanAction[] {
   const hold = ctx.holdMusicStream ?? DEFAULT_HOLD_STREAM;
   return [
-    { application: 'answer' },
-    ...(node.announce ? [{ application: 'playback', data: audioToUri(node.announce, ctx) }] : []),
+    { application: "answer" },
+    ...(node.announce ? [{ application: "playback", data: audioToUri(node.announce, ctx) }] : []),
     // Schedule the exit first: the music stream never ends on its own.
     {
-      application: 'sched_transfer',
+      application: "sched_transfer",
       data: `+${node.durationSec} ${nodeTarget(ctx, node.next)}`,
     },
-    { application: 'playback', data: hold },
-    { application: 'hangup' },
+    { application: "playback", data: hold },
+    { application: "hangup" },
   ];
 }
 
@@ -216,17 +216,17 @@ export function recordVoicemailActions(options: {
   const greeting = options.greeting ?? BUILTIN_SOUND_URIS.chime;
   const maxSeconds = options.maxSeconds ?? 120;
   return [
-    { application: 'answer' },
-    { application: 'set', data: `vm_file=${recordingsDir}/vm_\${uuid}.wav` },
-    { application: 'playback', data: greeting },
-    { application: 'playback', data: BUILTIN_SOUND_URIS.beep },
+    { application: "answer" },
+    { application: "set", data: `vm_file=${recordingsDir}/vm_\${uuid}.wav` },
+    { application: "playback", data: greeting },
+    { application: "playback", data: BUILTIN_SOUND_URIS.beep },
     {
-      application: 'set',
+      application: "set",
       data: `record_post_process_exec_api=system:${script} \${vm_file} ${options.tenantId} \${uuid} ${options.mailbox}`,
     },
-    { application: 'record', data: `\${vm_file} ${maxSeconds} 200 4` },
-    { application: 'playback', data: BUILTIN_SOUND_URIS.chime },
-    { application: 'hangup' },
+    { application: "record", data: `\${vm_file} ${maxSeconds} 200 4` },
+    { application: "playback", data: BUILTIN_SOUND_URIS.chime },
+    { application: "hangup" },
   ];
 }
 
@@ -248,27 +248,27 @@ function hoursActions(ctx: RenderContext, node: HoursNode): DialplanAction[] {
 }
 
 function hangupActions(_ctx: RenderContext, node: HangupNode): DialplanAction[] {
-  return [{ application: 'hangup', data: node.cause }];
+  return [{ application: "hangup", data: node.cause }];
 }
 
 /** Dialplan actions that execute a single node. */
 export function nodeActions(ctx: RenderContext, node: FlowNode): DialplanAction[] {
   switch (node.type) {
-    case 'menu':
+    case "menu":
       return menuActions(ctx, node);
-    case 'play':
+    case "play":
       return playActions(ctx, node);
-    case 'transfer':
+    case "transfer":
       return transferActions(ctx, node);
-    case 'ringGroup':
+    case "ringGroup":
       return ringGroupActions(ctx, node);
-    case 'hold':
+    case "hold":
       return holdActions(ctx, node);
-    case 'voicemail':
+    case "voicemail":
       return voicemailActions(ctx, node);
-    case 'hours':
+    case "hours":
       return hoursActions(ctx, node);
-    case 'hangup':
+    case "hangup":
       return hangupActions(ctx, node);
   }
 }
@@ -305,11 +305,11 @@ export function renderEntryDocument(
     destination: options.destination,
     actions: [
       ...(ctx.prefixActions ?? []),
-      { application: 'set', data: `tenant_id=${ctx.tenantId}` },
-      { application: 'set', data: 'pbx_direction=incoming' },
-      { application: 'set', data: `pbx_did=${options.destination}` },
-      { application: 'set', data: `ivr_flow_id=${ctx.flowId}` },
-      { application: 'set', data: `ivr_flow_version_id=${ctx.flowVersionId}` },
+      { application: "set", data: `tenant_id=${ctx.tenantId}` },
+      { application: "set", data: "pbx_direction=incoming" },
+      { application: "set", data: `pbx_did=${options.destination}` },
+      { application: "set", data: `ivr_flow_id=${ctx.flowId}` },
+      { application: "set", data: `ivr_flow_version_id=${ctx.flowVersionId}` },
       ...nodeActions(ctx, entry),
     ],
   });
@@ -325,7 +325,7 @@ export function renderRejectDocument(options: {
     context: options.context,
     extensionName: `reject-${options.code}`,
     destination: options.destination,
-    actions: [{ application: 'respond', data: String(options.code) }],
+    actions: [{ application: "respond", data: String(options.code) }],
   });
 }
 
@@ -334,7 +334,7 @@ export function renderOutboundDocument(options: {
   context: string;
   destination: string;
   e164: string;
-  vendor: 'us' | 'intl';
+  vendor: "us" | "intl";
   callerId: string;
   sipDomain: string;
   kamailioSipUri: string;
@@ -345,11 +345,11 @@ export function renderOutboundDocument(options: {
     extensionName: `pstn-${options.vendor}`,
     destination: options.destination,
     actions: [
-      { application: 'set', data: `sip_h_X-Pbx-Vendor=${options.vendor}` },
-      { application: 'set', data: `effective_caller_id_number=${options.callerId}` },
-      { application: 'set', data: `origination_caller_id_number=${options.callerId}` },
-      { application: 'set', data: 'hangup_after_bridge=true' },
-      { application: 'bridge', data: leg },
+      { application: "set", data: `sip_h_X-Pbx-Vendor=${options.vendor}` },
+      { application: "set", data: `effective_caller_id_number=${options.callerId}` },
+      { application: "set", data: `origination_caller_id_number=${options.callerId}` },
+      { application: "set", data: "hangup_after_bridge=true" },
+      { application: "bridge", data: leg },
     ],
   });
 }

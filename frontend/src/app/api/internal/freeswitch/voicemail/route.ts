@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { and, callLogs, eq, extensions, getDatabase, tenants, voicemails } from '@pbx/db';
-import { jsonResponse, readMultipartForm, rejectUnauthorizedInternal } from '@/lib/internal-route';
-import { putObject } from '@/lib/storage';
-import { inspectWav } from '@/lib/wav';
+import { randomUUID } from "node:crypto";
+import { and, callLogs, eq, extensions, getDatabase, tenants, voicemails } from "@pbx/db";
+import { jsonResponse, readMultipartForm, rejectUnauthorizedInternal } from "@/lib/internal-route";
+import { putObject } from "@/lib/storage";
+import { inspectWav } from "@/lib/wav";
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const MAX_VOICEMAIL_BYTES = 10 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,18 +19,18 @@ export async function POST(request: Request): Promise<Response> {
   const form = await readMultipartForm(request);
   if (form instanceof Response) return form;
 
-  const audio = form.get('audio');
-  const tenantId = String(form.get('tenantId') ?? '');
-  const callUuid = String(form.get('callUuid') ?? '');
-  const mailbox = String(form.get('mailbox') ?? 'general');
+  const audio = form.get("audio");
+  const tenantId = String(form.get("tenantId") ?? "");
+  const callUuid = String(form.get("callUuid") ?? "");
+  const mailbox = String(form.get("mailbox") ?? "general");
 
-  if (!(audio instanceof File)) return jsonResponse({ error: 'audio file is required' }, 400);
+  if (!(audio instanceof File)) return jsonResponse({ error: "audio file is required" }, 400);
   if (!UUID_PATTERN.test(tenantId) || !UUID_PATTERN.test(callUuid)) {
-    return jsonResponse({ error: 'tenantId and callUuid must be UUIDs' }, 400);
+    return jsonResponse({ error: "tenantId and callUuid must be UUIDs" }, 400);
   }
-  if (!MAILBOX_PATTERN.test(mailbox)) return jsonResponse({ error: 'invalid mailbox' }, 400);
+  if (!MAILBOX_PATTERN.test(mailbox)) return jsonResponse({ error: "invalid mailbox" }, 400);
   if (audio.size === 0 || audio.size > MAX_VOICEMAIL_BYTES) {
-    return jsonResponse({ error: 'recording is empty or too large' }, 413);
+    return jsonResponse({ error: "recording is empty or too large" }, 413);
   }
 
   const bytes = new Uint8Array(await audio.arrayBuffer());
@@ -43,7 +43,7 @@ export async function POST(request: Request): Promise<Response> {
     .from(tenants)
     .where(eq(tenants.id, tenantId))
     .limit(1);
-  if (!tenant) return jsonResponse({ error: 'unknown tenant' }, 404);
+  if (!tenant) return jsonResponse({ error: "unknown tenant" }, 404);
 
   // The call log usually does not exist yet (CDR arrives after hangup); the CDR handler fills it in.
   const [call] = await db
@@ -59,7 +59,7 @@ export async function POST(request: Request): Promise<Response> {
     .limit(1);
 
   const objectKey = `tenants/${tenantId}/voicemail/${callUuid}-${randomUUID()}.wav`;
-  await putObject(objectKey, bytes, 'audio/wav');
+  await putObject(objectKey, bytes, "audio/wav");
 
   const [row] = await db
     .insert(voicemails)

@@ -7,16 +7,16 @@ export interface DialplanAction {
 /** Escapes text for use inside XML attribute values and text nodes. */
 export function escapeXml(value: string): string {
   return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 /** Escapes text so it matches literally inside a regular expression. */
 export function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export interface DialplanDocumentOptions {
@@ -38,10 +38,10 @@ export interface DialplanDocumentOptions {
 function actionLines(actions: DialplanAction[]): string {
   return actions
     .map((action) => {
-      const data = action.data === undefined ? '' : ` data="${escapeXml(action.data)}"`;
+      const data = action.data === undefined ? "" : ` data="${escapeXml(action.data)}"`;
       return `          <action application="${escapeXml(action.application)}"${data}/>`;
     })
-    .join('\n');
+    .join("\n");
 }
 
 /** Wraps actions into the XML document mod_xml_curl expects for a dialplan lookup. */
@@ -52,12 +52,12 @@ export function dialplanDocument(options: DialplanDocumentOptions): string {
         `        <condition field="destination_number" expression="${destExpr}"/>`,
         `        <condition field="${escapeXml(options.extraCondition.field)}" expression="${escapeXml(options.extraCondition.expression)}">`,
         actionLines(options.actions),
-        '        </condition>',
+        "        </condition>",
       ]
     : [
         `        <condition field="destination_number" expression="${destExpr}">`,
         actionLines(options.actions),
-        '        </condition>',
+        "        </condition>",
       ];
 
   return [
@@ -67,12 +67,12 @@ export function dialplanDocument(options: DialplanDocumentOptions): string {
     `    <context name="${escapeXml(options.context)}">`,
     `      <extension name="${escapeXml(options.extensionName)}">`,
     ...body,
-    '      </extension>',
-    '    </context>',
-    '  </section>',
-    '</document>',
-    '',
-  ].join('\n');
+    "      </extension>",
+    "    </context>",
+    "  </section>",
+    "</document>",
+    "",
+  ].join("\n");
 }
 
 /** Several extensions in one document, tried in order (busy vs no-answer forwarding). */
@@ -88,20 +88,20 @@ export function dialplanDocumentSet(
             `        <condition field="destination_number" expression="${destExpr}"/>`,
             `        <condition field="${escapeXml(options.extraCondition.field)}" expression="${escapeXml(options.extraCondition.expression)}">`,
             actionLines(options.actions),
-            '        </condition>',
+            "        </condition>",
           ]
         : [
             `        <condition field="destination_number" expression="${destExpr}">`,
             actionLines(options.actions),
-            '        </condition>',
+            "        </condition>",
           ];
       return [
         `      <extension name="${escapeXml(options.extensionName)}">`,
         ...body,
-        '      </extension>',
-      ].join('\n');
+        "      </extension>",
+      ].join("\n");
     })
-    .join('\n');
+    .join("\n");
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -109,11 +109,11 @@ export function dialplanDocumentSet(
     '  <section name="dialplan" description="pbx-demo dynamic dialplan">',
     `    <context name="${escapeXml(context)}">`,
     inner,
-    '    </context>',
-    '  </section>',
-    '</document>',
-    '',
-  ].join('\n');
+    "    </context>",
+    "  </section>",
+    "</document>",
+    "",
+  ].join("\n");
 }
 
 /**
@@ -126,8 +126,8 @@ export function notFoundDocument(): string {
     '<document type="freeswitch/xml">',
     '  <section name="result">',
     '    <result status="not found"/>',
-    '  </section>',
-    '</document>',
-    '',
-  ].join('\n');
+    "  </section>",
+    "</document>",
+    "",
+  ].join("\n");
 }

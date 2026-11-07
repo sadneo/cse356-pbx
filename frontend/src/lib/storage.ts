@@ -7,9 +7,9 @@ import {
   PutBucketCorsCommand,
   PutObjectCommand,
   S3Client,
-} from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getServerEnv } from './env';
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { getServerEnv } from "./env";
 
 const globalForStorage = globalThis as unknown as {
   __pbxS3?: S3Client;
@@ -51,10 +51,10 @@ export function ensureBucket(): Promise<void> {
           CORSConfiguration: {
             CORSRules: [
               {
-                AllowedMethods: ['PUT', 'GET', 'HEAD'],
-                AllowedOrigins: ['http://localhost:3000', 'http://127.0.0.1:3000'],
-                AllowedHeaders: ['*'],
-                ExposeHeaders: ['ETag'],
+                AllowedMethods: ["PUT", "GET", "HEAD"],
+                AllowedOrigins: ["http://localhost:3000", "http://127.0.0.1:3000"],
+                AllowedHeaders: ["*"],
+                ExposeHeaders: ["ETag"],
                 MaxAgeSeconds: 3000,
               },
             ],
@@ -100,11 +100,11 @@ export async function getObject(key: string): Promise<StoredObject | null> {
     if (!result.Body) return null;
     return {
       body: result.Body.transformToWebStream() as ReadableStream<Uint8Array>,
-      contentType: result.ContentType ?? 'application/octet-stream',
+      contentType: result.ContentType ?? "application/octet-stream",
       contentLength: result.ContentLength,
     };
   } catch (error) {
-    if ((error as { name?: string }).name === 'NoSuchKey') return null;
+    if ((error as { name?: string }).name === "NoSuchKey") return null;
     throw error;
   }
 }
@@ -133,7 +133,7 @@ export async function headObjectSize(key: string): Promise<number | null> {
     return result.ContentLength ?? 0;
   } catch (error) {
     const name = (error as { name?: string }).name;
-    if (name === 'NotFound' || name === 'NoSuchKey') return null;
+    if (name === "NotFound" || name === "NoSuchKey") return null;
     throw error;
   }
 }
@@ -147,7 +147,7 @@ export async function getObjectBytes(key: string): Promise<Uint8Array | null> {
     );
     return result.Body ? await result.Body.transformToByteArray() : null;
   } catch (error) {
-    if ((error as { name?: string }).name === 'NoSuchKey') return null;
+    if ((error as { name?: string }).name === "NoSuchKey") return null;
     throw error;
   }
 }

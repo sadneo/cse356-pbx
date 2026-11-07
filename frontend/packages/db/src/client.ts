@@ -1,6 +1,6 @@
-import { drizzle } from 'drizzle-orm/postgres-js';
-import postgres from 'postgres';
-import * as schema from './schema';
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import * as schema from "./schema";
 
 export interface DatabaseHandle {
   db: ReturnType<typeof drizzle<typeof schema>>;
@@ -8,7 +8,7 @@ export interface DatabaseHandle {
   client: ReturnType<typeof postgres>;
 }
 
-export type Database = DatabaseHandle['db'];
+export type Database = DatabaseHandle["db"];
 
 /** Opens a connection pool and wraps it with Drizzle. */
 export function createDatabase(url: string, options: { max?: number } = {}): DatabaseHandle {
@@ -29,7 +29,7 @@ const globalForDatabase = globalThis as unknown as { __pbxDatabase?: DatabaseHan
 export function getDatabase(): Database {
   if (!globalForDatabase.__pbxDatabase) {
     const url = process.env.DATABASE_URL;
-    if (!url) throw new Error('DATABASE_URL is not set');
+    if (!url) throw new Error("DATABASE_URL is not set");
     globalForDatabase.__pbxDatabase = createDatabase(url);
   }
   return globalForDatabase.__pbxDatabase.db;

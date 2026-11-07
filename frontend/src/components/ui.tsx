@@ -1,12 +1,12 @@
-import type { ComponentPropsWithoutRef, ReactNode } from 'react';
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 /** Small presentational building blocks shared by all dashboard pages (no client state here). */
 
 /** Look of a text input without a width, for inputs that set their own width. */
 export const inputBase =
-  'block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ' +
-  'placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 ' +
-  'disabled:bg-slate-100 disabled:text-slate-500';
+  "block rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm " +
+  "placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 " +
+  "disabled:bg-slate-100 disabled:text-slate-500";
 
 /** Full-width input, the default in forms. */
 export const inputClass = `${inputBase} w-full`;
@@ -16,9 +16,9 @@ export const inputClass = `${inputBase} w-full`;
  * the extra right padding keeps the label from running into it.
  */
 export const selectBase =
-  'block cursor-pointer appearance-none rounded-md border border-slate-300 bg-white pl-3 pr-12 ' +
-  'text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none ' +
-  'focus:ring-1 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500';
+  "block cursor-pointer appearance-none rounded-md border border-slate-300 bg-white pl-3 pr-12 " +
+  "text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none " +
+  "focus:ring-1 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-500";
 
 /** Full-width select, the default in forms. */
 export const selectClass = `${selectBase} w-full py-2`;
@@ -28,17 +28,17 @@ export const smallSelectClass = `${selectBase} py-1.5`;
 
 export const buttonClass = {
   primary:
-    'inline-flex items-center justify-center rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white ' +
-    'shadow-sm hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 ' +
-    'disabled:cursor-not-allowed disabled:opacity-60',
+    "inline-flex items-center justify-center rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white " +
+    "shadow-sm hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 " +
+    "disabled:cursor-not-allowed disabled:opacity-60",
   secondary:
-    'inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-3 py-2 text-sm ' +
-    'font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 ' +
-    'focus:ring-indigo-500 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60',
+    "inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-3 py-2 text-sm " +
+    "font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 " +
+    "focus:ring-indigo-500 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60",
   danger:
-    'inline-flex items-center justify-center rounded-md border border-red-200 bg-white px-3 py-2 text-sm ' +
-    'font-medium text-red-700 shadow-sm hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 ' +
-    'focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60',
+    "inline-flex items-center justify-center rounded-md border border-red-200 bg-white px-3 py-2 text-sm " +
+    "font-medium text-red-700 shadow-sm hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 " +
+    "focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60",
 } as const;
 
 export type ButtonVariant = keyof typeof buttonClass;
@@ -69,7 +69,7 @@ export function Card({
   title,
   description,
   children,
-  className = '',
+  className = "",
 }: {
   title?: string;
   description?: string;
@@ -108,15 +108,15 @@ export function Field({
 }
 
 const badgeTone = {
-  slate: 'bg-slate-100 text-slate-700',
-  green: 'bg-emerald-100 text-emerald-800',
-  amber: 'bg-amber-100 text-amber-800',
-  red: 'bg-red-100 text-red-800',
-  indigo: 'bg-indigo-100 text-indigo-800',
+  slate: "bg-slate-100 text-slate-700",
+  green: "bg-emerald-100 text-emerald-800",
+  amber: "bg-amber-100 text-amber-800",
+  red: "bg-red-100 text-red-800",
+  indigo: "bg-indigo-100 text-indigo-800",
 } as const;
 
 export function Badge({
-  tone = 'slate',
+  tone = "slate",
   children,
 }: {
   tone?: keyof typeof badgeTone;
@@ -147,7 +147,7 @@ export function Table({ children }: { children: ReactNode }) {
   );
 }
 
-export function Th({ children, className = '' }: { children?: ReactNode; className?: string }) {
+export function Th({ children, className = "" }: { children?: ReactNode; className?: string }) {
   return (
     <th
       scope="col"
@@ -160,9 +160,9 @@ export function Th({ children, className = '' }: { children?: ReactNode; classNa
 
 export function Td({
   children,
-  className = '',
+  className = "",
   ...rest
-}: ComponentPropsWithoutRef<'td'> & { children?: ReactNode }) {
+}: ComponentPropsWithoutRef<"td"> & { children?: ReactNode }) {
   return (
     <td className={`px-3 py-2 align-middle text-slate-700 ${className}`} {...rest}>
       {children}
@@ -177,9 +177,9 @@ export function Mono({ children }: { children: ReactNode }) {
 
 /** Formats a timestamp in the business time zone. */
 export function formatDateTime(value: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
     hour12: false,
     timeZone,
   }).format(value);
@@ -188,5 +188,5 @@ export function formatDateTime(value: Date, timeZone: string): string {
 /** "75" -> "1:15" */
 export function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }

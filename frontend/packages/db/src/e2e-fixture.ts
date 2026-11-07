@@ -1,7 +1,7 @@
-import { canonicalJson, parseFlow, type FlowDefinitionInput } from '@pbx/ivr';
-import { and, eq } from 'drizzle-orm';
-import { createDatabase, type Database } from './client';
-import { requireDatabaseUrl } from './env';
+import { canonicalJson, parseFlow, type FlowDefinitionInput } from "@pbx/ivr";
+import { and, eq } from "drizzle-orm";
+import { createDatabase, type Database } from "./client";
+import { requireDatabaseUrl } from "./env";
 import {
   callerBlocklist,
   extensionRingNumbers,
@@ -10,8 +10,8 @@ import {
   ivrFlows,
   phoneNumbers,
   tenants,
-} from './schema';
-import { buildSipCredentialHashes } from './sip-auth';
+} from "./schema";
+import { buildSipCredentialHashes } from "./sip-auth";
 
 /**
  * Test fixture for the SIP end-to-end tests (`pnpm e2e:sip`).
@@ -32,76 +32,76 @@ import { buildSipCredentialHashes } from './sip-auth';
  *
  * Safe to run repeatedly. The result is printed as one JSON line for the test runner.
  */
-export const E2E_NUMBER = '+15551230099';
-export const E2E_BLOCKED_CALLER = '+15559991111';
-export const E2E_FORWARD_EXTENSION = '104';
-export const E2E_SIMRING_EXTENSION = '105';
-export const E2E_SIMRING_NUMBER = '+12015550188';
-const FLOW_NAME = 'E2E always open';
-const TENANT_SLUG = 'demo-pizza';
+export const E2E_NUMBER = "+15551230099";
+export const E2E_BLOCKED_CALLER = "+15559991111";
+export const E2E_FORWARD_EXTENSION = "104";
+export const E2E_SIMRING_EXTENSION = "105";
+export const E2E_SIMRING_NUMBER = "+12015550188";
+const FLOW_NAME = "E2E always open";
+const TENANT_SLUG = "demo-pizza";
 
 export function buildE2eFlow(): FlowDefinitionInput {
   return {
     schemaVersion: 1,
-    entryNodeId: 'menu',
+    entryNodeId: "menu",
     nodes: {
       menu: {
-        type: 'menu',
-        id: 'menu',
-        prompt: { kind: 'builtin', name: 'chime' },
+        type: "menu",
+        id: "menu",
+        prompt: { kind: "builtin", name: "chime" },
         timeoutMs: 6000,
         maxAttempts: 2,
         options: [
-          { digit: '1', next: 'kitchen' },
-          { digit: '2', next: 'group' },
-          { digit: '3', next: 'hold' },
-          { digit: '4', next: 'forward' },
-          { digit: '5', next: 'simring' },
-          { digit: '9', next: 'voicemail' },
+          { digit: "1", next: "kitchen" },
+          { digit: "2", next: "group" },
+          { digit: "3", next: "hold" },
+          { digit: "4", next: "forward" },
+          { digit: "5", next: "simring" },
+          { digit: "9", next: "voicemail" },
         ],
-        onTimeout: 'voicemail',
+        onTimeout: "voicemail",
       },
       kitchen: {
-        type: 'transfer',
-        id: 'kitchen',
-        target: { kind: 'extension', extension: '101' },
+        type: "transfer",
+        id: "kitchen",
+        target: { kind: "extension", extension: "101" },
         ringTimeoutSec: 20,
-        onNoAnswer: 'voicemail',
+        onNoAnswer: "voicemail",
       },
       group: {
-        type: 'ringGroup',
-        id: 'group',
-        extensions: ['102', '101'],
-        strategy: 'simultaneous',
+        type: "ringGroup",
+        id: "group",
+        extensions: ["102", "101"],
+        strategy: "simultaneous",
         ringTimeoutSec: 20,
-        onNoAnswer: 'voicemail',
+        onNoAnswer: "voicemail",
       },
       hold: {
-        type: 'hold',
-        id: 'hold',
-        announce: { kind: 'builtin', name: 'beep' },
+        type: "hold",
+        id: "hold",
+        announce: { kind: "builtin", name: "beep" },
         durationSec: 3,
-        next: 'kitchen',
+        next: "kitchen",
       },
       forward: {
-        type: 'transfer',
-        id: 'forward',
-        target: { kind: 'extension', extension: E2E_FORWARD_EXTENSION },
+        type: "transfer",
+        id: "forward",
+        target: { kind: "extension", extension: E2E_FORWARD_EXTENSION },
         ringTimeoutSec: 20,
-        onNoAnswer: 'voicemail',
+        onNoAnswer: "voicemail",
       },
       simring: {
-        type: 'transfer',
-        id: 'simring',
-        target: { kind: 'extension', extension: E2E_SIMRING_EXTENSION },
+        type: "transfer",
+        id: "simring",
+        target: { kind: "extension", extension: E2E_SIMRING_EXTENSION },
         ringTimeoutSec: 20,
-        onNoAnswer: 'voicemail',
+        onNoAnswer: "voicemail",
       },
       voicemail: {
-        type: 'voicemail',
-        id: 'voicemail',
-        greeting: { kind: 'builtin', name: 'beep' },
-        mailbox: 'e2e',
+        type: "voicemail",
+        id: "voicemail",
+        greeting: { kind: "builtin", name: "beep" },
+        mailbox: "e2e",
         maxSeconds: 20,
       },
     },
@@ -116,8 +116,8 @@ async function upsertExtension(
     number: string;
     displayName: string;
     password: string;
-    forwardMode?: 'none' | 'always' | 'busy' | 'no_answer';
-    forwardTargetKind?: 'extension' | 'external' | null;
+    forwardMode?: "none" | "always" | "busy" | "no_answer";
+    forwardTargetKind?: "extension" | "external" | null;
     forwardTarget?: string | null;
   },
 ) {
@@ -133,7 +133,7 @@ async function upsertExtension(
       number: input.number,
       sipUsername: input.number,
       displayName: input.displayName,
-      forwardMode: input.forwardMode ?? 'none',
+      forwardMode: input.forwardMode ?? "none",
       forwardTargetKind: input.forwardTargetKind ?? null,
       forwardTarget: input.forwardTarget ?? null,
       ...hashes,
@@ -143,7 +143,7 @@ async function upsertExtension(
       set: {
         displayName: input.displayName,
         sipUsername: input.number,
-        forwardMode: input.forwardMode ?? 'none',
+        forwardMode: input.forwardMode ?? "none",
         forwardTargetKind: input.forwardTargetKind ?? null,
         forwardTarget: input.forwardTarget ?? null,
         ...hashes,
@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   const { db, client } = createDatabase(requireDatabaseUrl(), { max: 1 });
   try {
     const [tenant] = await db.select().from(tenants).where(eq(tenants.slug, TENANT_SLUG));
-    if (!tenant) throw new Error('Demo tenant not found. Run `pnpm db:seed` first.');
+    if (!tenant) throw new Error("Demo tenant not found. Run `pnpm db:seed` first.");
 
     const definition = buildE2eFlow();
     const parsed = parseFlow(definition);
@@ -171,16 +171,16 @@ async function main(): Promise<void> {
 
     await upsertExtension(db, tenant.id, tenant.sipDomain, {
       number: E2E_FORWARD_EXTENSION,
-      displayName: 'E2E always-forward to kitchen',
-      password: 'demo-ext-104',
-      forwardMode: 'always',
-      forwardTargetKind: 'extension',
-      forwardTarget: '101',
+      displayName: "E2E always-forward to kitchen",
+      password: "demo-ext-104",
+      forwardMode: "always",
+      forwardTargetKind: "extension",
+      forwardTarget: "101",
     });
     const simring = await upsertExtension(db, tenant.id, tenant.sipDomain, {
       number: E2E_SIMRING_EXTENSION,
-      displayName: 'E2E simultaneous ring to PSTN',
-      password: 'demo-ext-105',
+      displayName: "E2E simultaneous ring to PSTN",
+      password: "demo-ext-105",
     });
     await db.delete(extensionRingNumbers).where(eq(extensionRingNumbers.extensionId, simring.id));
     await db
@@ -194,13 +194,13 @@ async function main(): Promise<void> {
 
     await db
       .insert(ivrFlows)
-      .values({ tenantId: tenant.id, name: FLOW_NAME, description: 'Fixture for pnpm e2e:sip' })
+      .values({ tenantId: tenant.id, name: FLOW_NAME, description: "Fixture for pnpm e2e:sip" })
       .onConflictDoNothing();
     const [flow] = await db
       .select()
       .from(ivrFlows)
       .where(and(eq(ivrFlows.tenantId, tenant.id), eq(ivrFlows.name, FLOW_NAME)));
-    if (!flow) throw new Error('E2E flow was not created');
+    if (!flow) throw new Error("E2E flow was not created");
 
     // Versions are immutable, so a changed fixture becomes a new version.
     const versions = await db
@@ -220,10 +220,10 @@ async function main(): Promise<void> {
 
     await db
       .insert(phoneNumbers)
-      .values({ tenantId: tenant.id, e164: E2E_NUMBER, label: 'E2E fixture', ivrFlowId: flow.id })
+      .values({ tenantId: tenant.id, e164: E2E_NUMBER, label: "E2E fixture", ivrFlowId: flow.id })
       .onConflictDoUpdate({
         target: phoneNumbers.e164,
-        set: { ivrFlowId: flow.id, label: 'E2E fixture' },
+        set: { ivrFlowId: flow.id, label: "E2E fixture" },
       });
 
     console.log(

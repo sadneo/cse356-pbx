@@ -1,10 +1,10 @@
-import { and, callerBlocklist, count, desc, eq, getDatabase } from '@pbx/db';
-import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
-import { isUniqueViolation } from '@/lib/db-errors';
-import { phoneNumberSchema } from '@/lib/validation';
-import { z } from 'zod';
-import { conflict, notFound } from '../errors';
-import { iso } from '../serialize';
+import { and, callerBlocklist, count, desc, eq, getDatabase } from "@pbx/db";
+import { pageOffset, toPaged, type ListPage, type Paged } from "@/lib/pagination";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { phoneNumberSchema } from "@/lib/validation";
+import { z } from "zod";
+import { conflict, notFound } from "../errors";
+import { iso } from "../serialize";
 
 export const addBlockSchema = z.object({ callerE164: phoneNumberSchema });
 
@@ -47,11 +47,11 @@ export async function addBlockedCaller(tenantId: string, callerE164: string) {
       .insert(callerBlocklist)
       .values({ tenantId, callerE164 })
       .returning();
-    if (!row) throw new Error('Blocklist insert returned no row');
+    if (!row) throw new Error("Blocklist insert returned no row");
     return presentBlock(row);
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict('That caller is already blocked.', { callerE164: 'Already listed' });
+      throw conflict("That caller is already blocked.", { callerE164: "Already listed" });
     }
     throw error;
   }
@@ -62,5 +62,5 @@ export async function removeBlockedCaller(tenantId: string, id: string): Promise
     .delete(callerBlocklist)
     .where(and(eq(callerBlocklist.id, id), eq(callerBlocklist.tenantId, tenantId)))
     .returning({ id: callerBlocklist.id });
-  if (!row) throw notFound('Unknown blocklist entry');
+  if (!row) throw notFound("Unknown blocklist entry");
 }

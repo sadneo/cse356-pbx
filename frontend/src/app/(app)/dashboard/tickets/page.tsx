@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import Link from "next/link";
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -12,11 +12,11 @@ import {
   Th,
   formatDateTime,
   inputClass,
-} from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
-import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from '@/lib/pagination';
-import { listTickets } from '@/lib/v1/services/tickets';
-import { closeTicketAction, createTicketAction } from './actions';
+} from "@/components/ui";
+import { requireTenantAuth } from "@/lib/auth/guard";
+import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from "@/lib/pagination";
+import { listTickets } from "@/lib/v1/services/tickets";
+import { closeTicketAction, createTicketAction } from "./actions";
 
 export default async function TicketsPage({
   searchParams,
@@ -25,15 +25,15 @@ export default async function TicketsPage({
 }) {
   const { tenant } = await requireTenantAuth();
   const params = await searchParams;
-  const status = params.status === 'open' || params.status === 'closed' ? params.status : undefined;
+  const status = params.status === "open" || params.status === "closed" ? params.status : undefined;
   const list = parseListPage(params);
   const result = await listTickets(tenant.id, list, status);
   const rows = result.rows;
   const filters = new URLSearchParams();
-  if (status) filters.set('status', status);
-  const statusHref = (next?: 'open' | 'closed') =>
+  if (status) filters.set("status", status);
+  const statusHref = (next?: "open" | "closed") =>
     listPageHref(
-      '/dashboard/tickets',
+      "/dashboard/tickets",
       next ? new URLSearchParams({ status: next }) : new URLSearchParams(),
       { page: 1, size: list.pageSize === DEFAULT_PAGE_SIZE ? DEFAULT_PAGE_SIZE : list.pageSize },
     );
@@ -47,22 +47,22 @@ export default async function TicketsPage({
       <div className="mb-4 flex gap-3 text-sm">
         <Link
           href={statusHref()}
-          className={!status ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'}
+          className={!status ? "font-medium text-indigo-700" : "text-slate-600 hover:underline"}
         >
           All
         </Link>
         <Link
-          href={statusHref('open')}
+          href={statusHref("open")}
           className={
-            status === 'open' ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'
+            status === "open" ? "font-medium text-indigo-700" : "text-slate-600 hover:underline"
           }
         >
           Open
         </Link>
         <Link
-          href={statusHref('closed')}
+          href={statusHref("closed")}
           className={
-            status === 'closed' ? 'font-medium text-indigo-700' : 'text-slate-600 hover:underline'
+            status === "closed" ? "font-medium text-indigo-700" : "text-slate-600 hover:underline"
           }
         >
           Closed
@@ -71,7 +71,7 @@ export default async function TicketsPage({
       <div className="space-y-6">
         <Card>
           {rows.length === 0 ? (
-            <EmptyState>No tickets{status ? ` that are ${status}` : ''}.</EmptyState>
+            <EmptyState>No tickets{status ? ` that are ${status}` : ""}.</EmptyState>
           ) : (
             <Table>
               <thead>
@@ -92,15 +92,15 @@ export default async function TicketsPage({
                       </p>
                     </Td>
                     <Td>
-                      <Badge tone={row.status === 'open' ? 'amber' : 'green'}>{row.status}</Badge>
+                      <Badge tone={row.status === "open" ? "amber" : "green"}>{row.status}</Badge>
                     </Td>
                     <Td className="whitespace-nowrap">
                       {row.createdAt
                         ? formatDateTime(new Date(row.createdAt), tenant.timezone)
-                        : ''}
+                        : ""}
                     </Td>
                     <Td>
-                      {row.status === 'open' ? (
+                      {row.status === "open" ? (
                         <ActionForm
                           action={closeTicketAction}
                           submitLabel="Close"

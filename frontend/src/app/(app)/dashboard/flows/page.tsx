@@ -1,7 +1,7 @@
-import Link from 'next/link';
-import { eq, getDatabase, phoneNumbers } from '@pbx/db';
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import Link from "next/link";
+import { eq, getDatabase, phoneNumbers } from "@pbx/db";
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -15,11 +15,11 @@ import {
   formatDateTime,
   inputClass,
   selectClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listFlows } from '@/lib/v1/services/flows';
-import { createFlowAction, deleteFlowAction } from './actions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listFlows } from "@/lib/v1/services/flows";
+import { createFlowAction, deleteFlowAction } from "./actions";
 
 export default async function FlowsPage({
   searchParams,
@@ -84,13 +84,13 @@ export default async function FlowsPage({
                       </Td>
                       <Td className="font-mono text-xs">
                         {assigned.length === 0
-                          ? '-'
-                          : assigned.map((number) => number.e164).join(', ')}
+                          ? "-"
+                          : assigned.map((number) => number.e164).join(", ")}
                       </Td>
                       <Td>
                         {flow.updatedAt
                           ? formatDateTime(new Date(flow.updatedAt), tenant.timezone)
-                          : ''}
+                          : ""}
                       </Td>
                       <Td>
                         <div className="flex items-start gap-2">
@@ -98,7 +98,7 @@ export default async function FlowsPage({
                             href={`/dashboard/flows/${flow.id}`}
                             className={buttonClass.secondary}
                           >
-                            {manage ? 'Edit' : 'View'}
+                            {manage ? "Edit" : "View"}
                           </Link>
                           {manage ? (
                             <ActionForm

@@ -8,7 +8,7 @@ export class DidwwRequestError extends Error {
 
   constructor(status: number, message: string) {
     super(message);
-    this.name = 'DidwwRequestError';
+    this.name = "DidwwRequestError";
     this.status = status;
   }
 }
@@ -37,7 +37,7 @@ export interface DidwwClientOptions {
 }
 
 export function didwwApiRoot(apiBase: string): string {
-  const trimmed = apiBase.replace(/\/+$/, '');
+  const trimmed = apiBase.replace(/\/+$/, "");
   return /\/v3$/i.test(trimmed) ? trimmed : `${trimmed}/v3`;
 }
 
@@ -62,14 +62,14 @@ export class DidwwClient {
   }
 
   async request(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: "GET" | "POST" | "PATCH",
     path: string,
     body?: unknown,
   ): Promise<JsonApiDocument> {
     const headers: Record<string, string> = {
-      Accept: 'application/vnd.api+json',
-      'Content-Type': 'application/vnd.api+json',
-      'Api-Key': this.apiKey,
+      Accept: "application/vnd.api+json",
+      "Content-Type": "application/vnd.api+json",
+      "Api-Key": this.apiKey,
     };
     const response = await this.fetchImpl(`${this.root}${path}`, {
       method,

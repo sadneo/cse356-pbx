@@ -1,23 +1,23 @@
-import type { FlowDefinitionInput } from './flow';
+import type { FlowDefinitionInput } from "./flow";
 
 /** Smallest useful flow: a chime, then the caller can leave a message. */
 export function buildBlankFlow(): FlowDefinitionInput {
   return {
     schemaVersion: 1,
-    entryNodeId: 'greeting',
+    entryNodeId: "greeting",
     nodes: {
       greeting: {
-        type: 'play',
-        id: 'greeting',
-        label: 'Greeting',
-        audio: { kind: 'builtin', name: 'chime' },
-        next: 'voicemail',
+        type: "play",
+        id: "greeting",
+        label: "Greeting",
+        audio: { kind: "builtin", name: "chime" },
+        next: "voicemail",
       },
       voicemail: {
-        type: 'voicemail',
-        id: 'voicemail',
-        label: 'Leave a message',
-        mailbox: 'general',
+        type: "voicemail",
+        id: "voicemail",
+        label: "Leave a message",
+        mailbox: "general",
       },
     },
   };
@@ -42,73 +42,73 @@ export interface DemoFlowOptions {
  */
 export function buildDemoFlow(options: DemoFlowOptions): FlowDefinitionInput {
   const greeting = options.greetingAssetId
-    ? ({ kind: 'asset', assetId: options.greetingAssetId } as const)
-    : ({ kind: 'builtin', name: 'chime' } as const);
+    ? ({ kind: "asset", assetId: options.greetingAssetId } as const)
+    : ({ kind: "builtin", name: "chime" } as const);
 
   return {
     schemaVersion: 1,
-    entryNodeId: 'hours',
+    entryNodeId: "hours",
     nodes: {
       hours: {
-        type: 'hours',
-        id: 'hours',
-        label: 'Opening hours',
+        type: "hours",
+        id: "hours",
+        label: "Opening hours",
         timezone: options.timezone,
         windows: [
-          { days: ['mon', 'tue', 'wed', 'thu', 'sun'], open: '10:00', close: '22:00' },
-          { days: ['fri', 'sat'], open: '10:00', close: '24:00' },
+          { days: ["mon", "tue", "wed", "thu", "sun"], open: "10:00", close: "22:00" },
+          { days: ["fri", "sat"], open: "10:00", close: "24:00" },
         ],
-        open: 'main-menu',
-        closed: 'closed-message',
+        open: "main-menu",
+        closed: "closed-message",
       },
-      'main-menu': {
-        type: 'menu',
-        id: 'main-menu',
-        label: 'Main menu',
+      "main-menu": {
+        type: "menu",
+        id: "main-menu",
+        label: "Main menu",
         prompt: greeting,
         options: [
-          { digit: '1', next: 'kitchen' },
-          { digit: '2', next: 'counter-group' },
-          { digit: '3', next: 'please-hold' },
-          { digit: '9', next: 'voicemail' },
+          { digit: "1", next: "kitchen" },
+          { digit: "2", next: "counter-group" },
+          { digit: "3", next: "please-hold" },
+          { digit: "9", next: "voicemail" },
         ],
-        onTimeout: 'counter-group',
+        onTimeout: "counter-group",
       },
       kitchen: {
-        type: 'transfer',
-        id: 'kitchen',
-        label: 'Kitchen phone',
-        target: { kind: 'extension', extension: options.kitchenExtension },
-        onNoAnswer: 'voicemail',
+        type: "transfer",
+        id: "kitchen",
+        label: "Kitchen phone",
+        target: { kind: "extension", extension: options.kitchenExtension },
+        onNoAnswer: "voicemail",
       },
-      'counter-group': {
-        type: 'ringGroup',
-        id: 'counter-group',
-        label: 'Counter and kitchen',
+      "counter-group": {
+        type: "ringGroup",
+        id: "counter-group",
+        label: "Counter and kitchen",
         extensions: [options.counterExtension, options.kitchenExtension],
-        strategy: 'simultaneous',
-        onNoAnswer: 'voicemail',
+        strategy: "simultaneous",
+        onNoAnswer: "voicemail",
       },
-      'please-hold': {
-        type: 'hold',
-        id: 'please-hold',
-        label: 'Hold with music',
-        announce: { kind: 'builtin', name: 'chime' },
+      "please-hold": {
+        type: "hold",
+        id: "please-hold",
+        label: "Hold with music",
+        announce: { kind: "builtin", name: "chime" },
         durationSec: 15,
-        next: 'counter-group',
+        next: "counter-group",
       },
       voicemail: {
-        type: 'voicemail',
-        id: 'voicemail',
-        label: 'Leave a message',
-        mailbox: 'general',
+        type: "voicemail",
+        id: "voicemail",
+        label: "Leave a message",
+        mailbox: "general",
       },
-      'closed-message': {
-        type: 'play',
-        id: 'closed-message',
-        label: 'We are closed',
-        audio: { kind: 'builtin', name: 'chime' },
-        next: 'voicemail',
+      "closed-message": {
+        type: "play",
+        id: "closed-message",
+        label: "We are closed",
+        audio: { kind: "builtin", name: "chime" },
+        next: "voicemail",
       },
     },
   };

@@ -1,5 +1,5 @@
-import { z } from 'zod';
-import { type FlowNode, IVR_SCHEMA_VERSION, flowNodeSchema, nodeIdSchema } from './nodes';
+import { z } from "zod";
+import { type FlowNode, IVR_SCHEMA_VERSION, flowNodeSchema, nodeIdSchema } from "./nodes";
 
 /**
  * A complete call flow: a graph of nodes keyed by id, starting at `entryNodeId`.
@@ -27,29 +27,29 @@ export interface FlowAnalysis {
 /** Ids of all nodes a node can continue to (its outgoing edges). */
 export function referencedNodeIds(node: FlowNode): string[] {
   switch (node.type) {
-    case 'menu':
+    case "menu":
       return [
         ...node.options.map((option) => option.next),
         ...(node.onTimeout ? [node.onTimeout] : []),
       ];
-    case 'play':
+    case "play":
       return node.next ? [node.next] : [];
-    case 'transfer':
-    case 'ringGroup':
+    case "transfer":
+    case "ringGroup":
       return node.onNoAnswer ? [node.onNoAnswer] : [];
-    case 'hold':
+    case "hold":
       return [node.next];
-    case 'hours':
+    case "hours":
       return [node.open, node.closed];
-    case 'voicemail':
-    case 'hangup':
+    case "voicemail":
+    case "hangup":
       return [];
   }
 }
 
 /** Converts "HH:MM" into minutes since midnight. */
 export function timeToMinutes(value: string): number {
-  const [hours = '0', minutes = '0'] = value.split(':');
+  const [hours = "0", minutes = "0"] = value.split(":");
   return Number(hours) * 60 + Number(minutes);
 }
 
@@ -61,7 +61,7 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
 
   if (!nodes[flow.entryNodeId]) {
     errors.push({
-      path: ['entryNodeId'],
+      path: ["entryNodeId"],
       message: `Entry node "${flow.entryNodeId}" does not exist`,
     });
   }
@@ -69,7 +69,7 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
   for (const [key, node] of Object.entries(nodes)) {
     if (node.id !== key) {
       errors.push({
-        path: ['nodes', key, 'id'],
+        path: ["nodes", key, "id"],
         message: `Node id "${node.id}" must match its key "${key}"`,
       });
     }
@@ -77,18 +77,18 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
     for (const target of referencedNodeIds(node)) {
       if (!nodes[target]) {
         errors.push({
-          path: ['nodes', key],
+          path: ["nodes", key],
           message: `Node "${key}" points to missing node "${target}"`,
         });
       }
     }
 
-    if (node.type === 'menu') {
+    if (node.type === "menu") {
       const seen = new Set<string>();
       node.options.forEach((option, index) => {
         if (seen.has(option.digit)) {
           errors.push({
-            path: ['nodes', key, 'options', index, 'digit'],
+            path: ["nodes", key, "options", index, "digit"],
             message: `Digit "${option.digit}" is used more than once in menu "${key}"`,
           });
         }
@@ -96,21 +96,21 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
       });
     }
 
-    if (node.type === 'hours') {
+    if (node.type === "hours") {
       node.windows.forEach((window, index) => {
         if (timeToMinutes(window.open) >= timeToMinutes(window.close)) {
           errors.push({
-            path: ['nodes', key, 'windows', index, 'close'],
+            path: ["nodes", key, "windows", index, "close"],
             message:
-              'Closing time must be later than opening time (use two windows for overnight hours)',
+              "Closing time must be later than opening time (use two windows for overnight hours)",
           });
         }
       });
       try {
-        new Intl.DateTimeFormat('en-US', { timeZone: node.timezone });
+        new Intl.DateTimeFormat("en-US", { timeZone: node.timezone });
       } catch {
         errors.push({
-          path: ['nodes', key, 'timezone'],
+          path: ["nodes", key, "timezone"],
           message: `Unknown time zone "${node.timezone}"`,
         });
       }
@@ -122,7 +122,7 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
   const reachable = collectReachable(flow);
   for (const key of Object.keys(nodes)) {
     if (!reachable.has(key)) {
-      warnings.push({ path: ['nodes', key], message: `Node "${key}" cannot be reached` });
+      warnings.push({ path: ["nodes", key], message: `Node "${key}" cannot be reached` });
     }
   }
 
@@ -136,23 +136,23 @@ export function analyzeFlow(flow: z.infer<typeof flowShapeSchema>): FlowAnalysis
 function findLoopsWithoutInput(flow: z.infer<typeof flowShapeSchema>): FlowIssue[] {
   const issues: FlowIssue[] = [];
   const nodes = flow.nodes;
-  const state = new Map<string, 'visiting' | 'done'>();
+  const state = new Map<string, "visiting" | "done">();
 
   const visit = (id: string, stack: string[]): void => {
     const node = nodes[id];
-    if (!node || node.type === 'menu') return; // Menus wait for input, which breaks the loop.
-    if (state.get(id) === 'done') return;
-    if (state.get(id) === 'visiting') {
+    if (!node || node.type === "menu") return; // Menus wait for input, which breaks the loop.
+    if (state.get(id) === "done") return;
+    if (state.get(id) === "visiting") {
       const loop = [...stack.slice(stack.indexOf(id)), id];
       issues.push({
-        path: ['nodes', id],
-        message: `Nodes ${loop.map((entry) => `"${entry}"`).join(' -> ')} loop forever without a menu`,
+        path: ["nodes", id],
+        message: `Nodes ${loop.map((entry) => `"${entry}"`).join(" -> ")} loop forever without a menu`,
       });
       return;
     }
-    state.set(id, 'visiting');
+    state.set(id, "visiting");
     for (const target of referencedNodeIds(node)) visit(target, [...stack, id]);
-    state.set(id, 'done');
+    state.set(id, "done");
   };
 
   for (const id of Object.keys(nodes)) visit(id, []);
@@ -185,7 +185,8 @@ export type FlowDefinition = z.infer<typeof flowDefinitionSchema>;
 export type FlowDefinitionInput = z.input<typeof flowDefinitionSchema>;
 
 export type ParseFlowResult =
-  { ok: true; flow: FlowDefinition; warnings: FlowIssue[] } | { ok: false; errors: FlowIssue[] };
+  | { ok: true; flow: FlowDefinition; warnings: FlowIssue[] }
+  | { ok: false; errors: FlowIssue[] };
 
 /** Validates unknown JSON and returns either the normalized flow or a list of readable issues. */
 export function parseFlow(input: unknown): ParseFlowResult {
@@ -194,7 +195,7 @@ export function parseFlow(input: unknown): ParseFlowResult {
     return {
       ok: false,
       errors: result.error.issues.map((issue) => ({
-        path: issue.path.filter((part): part is string | number => typeof part !== 'symbol'),
+        path: issue.path.filter((part): part is string | number => typeof part !== "symbol"),
         message: issue.message,
       })),
     };

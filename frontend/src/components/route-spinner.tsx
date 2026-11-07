@@ -1,8 +1,8 @@
-'use client';
+"use client";
 
-import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
-import { Spinner } from './spinner';
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { Spinner } from "./spinner";
 
 const SHOW_AFTER_MS = 80;
 const GIVE_UP_MS = 12_000;
@@ -29,11 +29,11 @@ export function RouteSpinner() {
     function onClick(event: MouseEvent): void {
       if (event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const anchor = (event.target as HTMLElement | null)?.closest('a');
+      const anchor = (event.target as HTMLElement | null)?.closest("a");
       if (!anchor) return;
-      if (anchor.target === '_blank' || anchor.hasAttribute('download')) return;
-      const href = anchor.getAttribute('href');
-      if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) {
+      if (anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+      const href = anchor.getAttribute("href");
+      if (!href || href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:")) {
         return;
       }
       let url: URL;
@@ -48,8 +48,8 @@ export function RouteSpinner() {
       }
       setIntent(true);
     }
-    document.addEventListener('click', onClick, true);
-    return () => document.removeEventListener('click', onClick, true);
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
   }, []);
 
   useEffect(() => {

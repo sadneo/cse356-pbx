@@ -1,4 +1,4 @@
-export { billableSeconds, centsForSeconds } from './increment';
+export { billableSeconds, centsForSeconds } from "./increment";
 export {
   type PeriodWindow,
   pastDueAt,
@@ -6,7 +6,7 @@ export {
   prorateCents,
   startOfDayInZone,
   weekdayInZone,
-} from './period';
+} from "./period";
 export {
   type CallChargeKind,
   type CustomerCharge,
@@ -17,4 +17,4 @@ export {
   intlCustomerRateCents,
   longestPrefixRate,
   vendorCostCents,
-} from './rate';
+} from "./rate";

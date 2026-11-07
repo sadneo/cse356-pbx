@@ -1,5 +1,5 @@
-import { getServerEnv } from '@/lib/env';
-import { StripeClient } from './client';
+import { getServerEnv } from "@/lib/env";
+import { StripeClient } from "./client";
 
 export interface StripeBrowserConfig {
   publishableKey: string;
@@ -13,9 +13,9 @@ export interface StripeBrowserConfig {
 export function deriveStripeJsUrl(apiBase: string): string {
   const url = new URL(apiBase);
   if (/\/v1\/?$/i.test(url.pathname)) {
-    url.pathname = url.pathname.replace(/\/v1\/?$/i, '/v3/');
+    url.pathname = url.pathname.replace(/\/v1\/?$/i, "/v3/");
   } else {
-    url.pathname = `${url.pathname.replace(/\/$/, '')}/v3/`;
+    url.pathname = `${url.pathname.replace(/\/$/, "")}/v3/`;
   }
   return url.toString();
 }

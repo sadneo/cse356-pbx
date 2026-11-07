@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { startOfDayInZone } from '@pbx/billing';
-import { PageControls } from '@/components/page-controls';
+import Link from "next/link";
+import { startOfDayInZone } from "@pbx/billing";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -14,10 +14,10 @@ import {
   formatDuration,
   inputClass,
   selectClass,
-} from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
-import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from '@/lib/pagination';
-import { searchCalls } from '@/lib/v1/services/calls';
+} from "@/components/ui";
+import { requireTenantAuth } from "@/lib/auth/guard";
+import { DEFAULT_PAGE_SIZE, listPageHref, parseListPage } from "@/lib/pagination";
+import { searchCalls } from "@/lib/v1/services/calls";
 
 function ymd(value: string | undefined): string | undefined {
   return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
@@ -28,16 +28,16 @@ function startOfDay(value: string, timeZone: string): Date {
 }
 
 function nextDayYmd(value: string): string {
-  const [year, month, day] = value.split('-').map(Number);
+  const [year, month, day] = value.split("-").map(Number);
   const utc = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, (day ?? 1) + 1));
   return utc.toISOString().slice(0, 10);
 }
 
-function outcomeTone(outcome: string | null): 'green' | 'amber' | 'red' | 'slate' {
-  if (outcome === 'answered') return 'green';
-  if (outcome === 'blocked' || outcome === 'failed') return 'red';
-  if (outcome === 'busy' || outcome === 'no_answer') return 'amber';
-  return 'slate';
+function outcomeTone(outcome: string | null): "green" | "amber" | "red" | "slate" {
+  if (outcome === "answered") return "green";
+  if (outcome === "blocked" || outcome === "failed") return "red";
+  if (outcome === "busy" || outcome === "no_answer") return "amber";
+  return "slate";
 }
 
 export default async function CallsPage({
@@ -61,18 +61,18 @@ export default async function CallsPage({
   const fromYmd = ymd(params.from);
   const toYmd = ymd(params.to);
   const direction =
-    params.direction === 'incoming' ||
-    params.direction === 'outgoing' ||
-    params.direction === 'internal'
+    params.direction === "incoming" ||
+    params.direction === "outgoing" ||
+    params.direction === "internal"
       ? params.direction
       : undefined;
   const extension = params.extension?.trim() || undefined;
   const outcome =
-    params.outcome === 'answered' ||
-    params.outcome === 'busy' ||
-    params.outcome === 'no_answer' ||
-    params.outcome === 'failed' ||
-    params.outcome === 'blocked'
+    params.outcome === "answered" ||
+    params.outcome === "busy" ||
+    params.outcome === "no_answer" ||
+    params.outcome === "failed" ||
+    params.outcome === "blocked"
       ? params.outcome
       : undefined;
 
@@ -92,12 +92,12 @@ export default async function CallsPage({
   });
 
   const query = new URLSearchParams();
-  if (number) query.set('number', number);
-  if (fromYmd) query.set('from', fromYmd);
-  if (toYmd) query.set('to', toYmd);
-  if (direction) query.set('direction', direction);
-  if (extension) query.set('extension', extension);
-  if (outcome) query.set('outcome', outcome);
+  if (number) query.set("number", number);
+  if (fromYmd) query.set("from", fromYmd);
+  if (toYmd) query.set("to", toYmd);
+  if (direction) query.set("direction", direction);
+  if (extension) query.set("extension", extension);
+  if (outcome) query.set("outcome", outcome);
 
   return (
     <>
@@ -111,22 +111,22 @@ export default async function CallsPage({
             <span className="mb-1 block font-medium text-slate-700">Number</span>
             <input
               name="number"
-              defaultValue={number ?? ''}
+              defaultValue={number ?? ""}
               placeholder="Full or partial"
               className={inputClass}
             />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">From</span>
-            <input name="from" type="date" defaultValue={fromYmd ?? ''} className={inputClass} />
+            <input name="from" type="date" defaultValue={fromYmd ?? ""} className={inputClass} />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">To</span>
-            <input name="to" type="date" defaultValue={toYmd ?? ''} className={inputClass} />
+            <input name="to" type="date" defaultValue={toYmd ?? ""} className={inputClass} />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">Direction</span>
-            <select name="direction" defaultValue={direction ?? ''} className={selectClass}>
+            <select name="direction" defaultValue={direction ?? ""} className={selectClass}>
               <option value="">Any</option>
               <option value="incoming">Incoming</option>
               <option value="outgoing">Outgoing</option>
@@ -137,14 +137,14 @@ export default async function CallsPage({
             <span className="mb-1 block font-medium text-slate-700">Extension</span>
             <input
               name="extension"
-              defaultValue={extension ?? ''}
+              defaultValue={extension ?? ""}
               placeholder="101"
               className={inputClass}
             />
           </label>
           <label className="block text-sm">
             <span className="mb-1 block font-medium text-slate-700">Outcome</span>
-            <select name="outcome" defaultValue={outcome ?? ''} className={selectClass}>
+            <select name="outcome" defaultValue={outcome ?? ""} className={selectClass}>
               <option value="">Any</option>
               <option value="answered">Answered</option>
               <option value="busy">Busy</option>
@@ -161,7 +161,7 @@ export default async function CallsPage({
               Search
             </button>
             <Link
-              href={listPageHref('/dashboard/calls', new URLSearchParams(), {
+              href={listPageHref("/dashboard/calls", new URLSearchParams(), {
                 page: 1,
                 size: list.pageSize,
               })}
@@ -193,13 +193,13 @@ export default async function CallsPage({
                   <Td className="whitespace-nowrap">
                     {call.startedAt
                       ? formatDateTime(new Date(call.startedAt), tenant.timezone)
-                      : ''}
+                      : ""}
                   </Td>
-                  <Td>{call.direction ?? '-'}</Td>
-                  <Td>{call.callerNumber ?? '-'}</Td>
-                  <Td className="font-mono text-xs">{call.calleeNumber ?? '-'}</Td>
+                  <Td>{call.direction ?? "-"}</Td>
+                  <Td>{call.callerNumber ?? "-"}</Td>
+                  <Td className="font-mono text-xs">{call.calleeNumber ?? "-"}</Td>
                   <Td>
-                    <Badge tone={outcomeTone(call.outcome)}>{call.outcome ?? 'unknown'}</Badge>
+                    <Badge tone={outcomeTone(call.outcome)}>{call.outcome ?? "unknown"}</Badge>
                   </Td>
                   <Td>{formatDuration(call.durationSec)}</Td>
                 </tr>

@@ -1,6 +1,6 @@
-import { cookies } from 'next/headers';
-import { and, eq, getDatabase, gt, sessions, users } from '@pbx/db';
-import { SESSION_COOKIE, SESSION_TTL_MS, generateSessionToken, hashSessionToken } from './tokens';
+import { cookies } from "next/headers";
+import { and, eq, getDatabase, gt, sessions, users } from "@pbx/db";
+import { SESSION_COOKIE, SESSION_TTL_MS, generateSessionToken, hashSessionToken } from "./tokens";
 
 export interface SessionUser {
   id: string;
@@ -18,10 +18,10 @@ export interface ActiveSession {
 function cookieOptions(expires: Date) {
   return {
     httpOnly: true,
-    sameSite: 'lax' as const,
+    sameSite: "lax" as const,
     // Plain HTTP is only used on localhost during development.
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
     expires,
   };
 }

@@ -17,25 +17,25 @@ import {
   tenants,
   users,
   verifyPassword,
-} from '@pbx/db';
-import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
-import { chargeAddonToggle, openFirstPeriod, runBillingTickForTenant } from '@/lib/billing/engine';
-import { customerDestinationRates, syncPstnRateDecks } from '@/lib/billing/rate-deck';
-import { isUniqueViolation } from '@/lib/db-errors';
-import { getServerEnv } from '@/lib/env';
-import { createTenantForUser } from '@/lib/tenants';
+} from "@pbx/db";
+import { pageOffset, toPaged, type ListPage, type Paged } from "@/lib/pagination";
+import { chargeAddonToggle, openFirstPeriod, runBillingTickForTenant } from "@/lib/billing/engine";
+import { customerDestinationRates, syncPstnRateDecks } from "@/lib/billing/rate-deck";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { getServerEnv } from "@/lib/env";
+import { createTenantForUser } from "@/lib/tenants";
 import {
   businessNameSchema,
   emailSchema,
   passwordSchema,
   personNameSchema,
   timezoneSchema,
-} from '@/lib/validation';
-import { z } from 'zod';
-import { conflict, forbidden, notFound } from '../errors';
-import { iso } from '../serialize';
-import { createSetupIntent, ensureStripeCustomer } from './billing';
-import { createApiKey, createLoginApiKey } from './keys';
+} from "@/lib/validation";
+import { z } from "zod";
+import { conflict, forbidden, notFound } from "../errors";
+import { iso } from "../serialize";
+import { createSetupIntent, ensureStripeCustomer } from "./billing";
+import { createApiKey, createLoginApiKey } from "./keys";
 
 export const signupSchema = z.object({
   name: personNameSchema,
@@ -47,14 +47,14 @@ export const signupSchema = z.object({
 
 export const loginSchema = z.object({
   email: emailSchema,
-  password: z.string().min(1, 'Enter your password').max(200),
+  password: z.string().min(1, "Enter your password").max(200),
 });
 
 export const addUserSchema = z.object({
   name: personNameSchema,
   email: emailSchema,
   password: passwordSchema,
-  role: z.enum(['admin', 'member']).default('member'),
+  role: z.enum(["admin", "member"]).default("member"),
 });
 
 /**
@@ -74,16 +74,16 @@ export const updateAccountSchema = z
     if (value.timezone !== undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['timezone'],
-        message: 'Time zone is fixed at signup and cannot be changed.',
+        path: ["timezone"],
+        message: "Time zone is fixed at signup and cannot be changed.",
       });
     }
     if (value.extraExtensionSlots !== undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['extraExtensionSlots'],
+        path: ["extraExtensionSlots"],
         message:
-          'Extra extension slots are added by creating an extension beyond the plan included count.',
+          "Extra extension slots are added by creating an extension beyond the plan included count.",
       });
     }
   })
@@ -122,7 +122,7 @@ export function presentAccount(
 export async function getAccount(tenantId: string) {
   const db = getDatabase();
   const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-  if (!tenant) throw notFound('Unknown account');
+  if (!tenant) throw notFound("Unknown account");
   const [plan] = tenant.planId
     ? await db.select().from(plans).where(eq(plans.id, tenant.planId)).limit(1)
     : [null];
@@ -138,10 +138,10 @@ export async function updateAccount(tenantId: string, input: z.infer<typeof upda
     return getAccount(tenantId);
   }
   if (input.internationalCalling === true) {
-    await chargeAddonToggle(tenantId, 'international', true);
+    await chargeAddonToggle(tenantId, "international", true);
   }
   if (input.callRecording === true) {
-    await chargeAddonToggle(tenantId, 'recording', true);
+    await chargeAddonToggle(tenantId, "recording", true);
   }
   await getDatabase()
     .update(tenants)
@@ -159,7 +159,7 @@ export async function updateAccount(tenantId: string, input: z.infer<typeof upda
 
 export async function signupAccount(input: z.infer<typeof signupSchema>) {
   if (!getServerEnv().ALLOW_REGISTRATION) {
-    throw forbidden('Sign-up is disabled on this server.');
+    throw forbidden("Sign-up is disabled on this server.");
   }
   const db = getDatabase();
   try {
@@ -171,13 +171,13 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
         passwordHash: await hashPassword(input.password),
       })
       .returning();
-    if (!user) throw new Error('User insert returned no row');
+    if (!user) throw new Error("User insert returned no row");
     const tenant = await createTenantForUser(db, {
       userId: user.id,
       name: input.businessName,
       timezone: input.timezone,
     });
-    const key = await createApiKey(tenant.id, 'default');
+    const key = await createApiKey(tenant.id, "default");
     await openFirstPeriod(tenant.id);
     const customerId = await ensureStripeCustomer(tenant.id, user.email, input.businessName);
     const setupIntentClientSecret = customerId
@@ -185,7 +185,7 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
       : null;
     return {
       account: await getAccount(tenant.id),
-      user: { id: user.id, email: user.email, name: user.name, role: 'owner' as const },
+      user: { id: user.id, email: user.email, name: user.name, role: "owner" as const },
       apiKey: key.apiKey,
       apiKeyId: key.id,
       /**
@@ -196,7 +196,7 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
     };
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict('An account with this email already exists.', { email: 'Already registered' });
+      throw conflict("An account with this email already exists.", { email: "Already registered" });
     }
     throw error;
   }
@@ -205,18 +205,18 @@ export async function signupAccount(input: z.infer<typeof signupSchema>) {
 export async function loginForApiKey(input: z.infer<typeof loginSchema>) {
   const db = getDatabase();
   const [user] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
-  dummyHash ??= hashPassword('not-a-real-password');
+  dummyHash ??= hashPassword("not-a-real-password");
   const valid = await verifyPassword(input.password, user?.passwordHash ?? (await dummyHash));
-  if (!user || !valid) throw forbidden('Email or password is incorrect.');
+  if (!user || !valid) throw forbidden("Email or password is incorrect.");
 
   const [membership] = await db
     .select({ tenantId: memberships.tenantId, role: memberships.role })
     .from(memberships)
     .where(eq(memberships.userId, user.id))
     .limit(1);
-  if (!membership) throw forbidden('This user has no business yet.');
-  if (membership.role !== 'owner' && membership.role !== 'admin') {
-    throw forbidden('Only owners and admins can create an API key by logging in.');
+  if (!membership) throw forbidden("This user has no business yet.");
+  if (membership.role !== "owner" && membership.role !== "admin") {
+    throw forbidden("Only owners and admins can create an API key by logging in.");
   }
 
   const key = await createLoginApiKey(membership.tenantId);
@@ -235,7 +235,7 @@ export async function getPrices() {
   const [catalog] = await db
     .select()
     .from(priceCatalog)
-    .where(eq(priceCatalog.id, 'default'))
+    .where(eq(priceCatalog.id, "default"))
     .limit(1);
   const rates = await db
     .select({
@@ -352,7 +352,7 @@ export async function getInvoice(tenantId: string, invoiceId: string) {
     .from(invoices)
     .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId)))
     .limit(1);
-  if (!row) throw notFound('Unknown invoice');
+  if (!row) throw notFound("Unknown invoice");
   const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, row.id));
   const [period] = row.periodId
     ? await db.select().from(billingPeriods).where(eq(billingPeriods.id, row.periodId)).limit(1)
@@ -364,7 +364,7 @@ function presentUserRow(row: {
   id: string;
   email: string;
   name: string;
-  role: (typeof memberships.$inferSelect)['role'];
+  role: (typeof memberships.$inferSelect)["role"];
   createdAt: Date;
 }) {
   return {
@@ -420,7 +420,7 @@ export async function addUser(tenantId: string, input: z.infer<typeof addUserSch
         passwordHash: await hashPassword(input.password),
       })
       .returning({ id: users.id, email: users.email, name: users.name });
-    if (!user) throw new Error('User insert returned no row');
+    if (!user) throw new Error("User insert returned no row");
     await db.insert(memberships).values({
       userId: user.id,
       tenantId,
@@ -429,7 +429,7 @@ export async function addUser(tenantId: string, input: z.infer<typeof addUserSch
     return { id: user.id, email: user.email, name: user.name, role: input.role };
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict('A user with this email already exists.', { email: 'Already registered' });
+      throw conflict("A user with this email already exists.", { email: "Already registered" });
     }
     throw error;
   }

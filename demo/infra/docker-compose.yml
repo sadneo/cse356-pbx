@@ -40,9 +40,9 @@ services:
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     ports:
       # Host 55432 avoids colliding with a local Postgres on 5432.
-      - '127.0.0.1:${POSTGRES_PORT:-55432}:5432'
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -62,7 +62,7 @@ services:
     volumes:
       - s3-data:/data
     ports:
-      - '127.0.0.1:${S3_PORT:-9000}:9000'
+      - "127.0.0.1:${S3_PORT:-9000}:9000"
     networks:
       telco:
         ipv4_address: 172.28.0.11
@@ -79,9 +79,9 @@ services:
       RTP_PORT_MAX: ${RTP_PORT_MAX:-30100}
       RTPENGINE_LOG_LEVEL: ${RTPENGINE_LOG_LEVEL:-6}
     ports:
-      - '${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}:${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}/udp'
+      - "${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}:${RTP_PORT_MIN:-30000}-${RTP_PORT_MAX:-30100}/udp"
       # The ng control protocol has no authentication: loopback only. Used by `pnpm verify:codecs`.
-      - '127.0.0.1:${RTPENGINE_NG_PORT:-22222}:2223/udp'
+      - "127.0.0.1:${RTPENGINE_NG_PORT:-22222}:2223/udp"
     networks:
       telco:
         ipv4_address: 172.28.0.21
@@ -97,7 +97,7 @@ services:
       FREESWITCH_XML_CURL_SECRET: ${FREESWITCH_XML_CURL_SECRET:?run the stack helper to generate infra/.env}
       FS_LOG_LEVEL: ${FS_LOG_LEVEL:-info}
     extra_hosts:
-      - 'host.docker.internal:host-gateway'
+      - "host.docker.internal:host-gateway"
     volumes:
       - freeswitch-data:/var/lib/freeswitch
     networks:
@@ -144,11 +144,11 @@ services:
     volumes:
       - kamailio-certs:/etc/kamailio/certs
     ports:
-      - '${KAMAILIO_SIP_PORT:-5060}:5060/udp'
-      - '${KAMAILIO_SIP_PORT:-5060}:5060/tcp'
-      - '${KAMAILIO_TLS_PORT:-5061}:5061/tcp'
-      - '${KAMAILIO_WS_PORT:-8080}:8080/tcp'
-      - '${KAMAILIO_WSS_PORT:-8443}:8443/tcp'
+      - "${KAMAILIO_SIP_PORT:-5060}:5060/udp"
+      - "${KAMAILIO_SIP_PORT:-5060}:5060/tcp"
+      - "${KAMAILIO_TLS_PORT:-5061}:5061/tcp"
+      - "${KAMAILIO_WS_PORT:-8080}:8080/tcp"
+      - "${KAMAILIO_WSS_PORT:-8443}:8443/tcp"
     networks:
       telco:
         ipv4_address: 172.28.0.20

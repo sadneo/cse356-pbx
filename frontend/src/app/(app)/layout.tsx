@@ -1,13 +1,13 @@
-import type { ReactNode } from 'react';
-import { and, count, eq, getDatabase, voicemails } from '@pbx/db';
-import { logoutAction, switchBusinessAction } from '@/app/(auth)/actions';
-import { RouteSpinner } from '@/components/route-spinner';
-import { SidebarNav } from '@/components/sidebar-nav';
-import { TenantSwitcher } from '@/components/tenant-switcher';
-import { buttonClass } from '@/components/ui';
-import { isPlatformAdmin, requireTenantAuth } from '@/lib/auth/guard';
+import type { ReactNode } from "react";
+import { and, count, eq, getDatabase, voicemails } from "@pbx/db";
+import { logoutAction, switchBusinessAction } from "@/app/(auth)/actions";
+import { RouteSpinner } from "@/components/route-spinner";
+import { SidebarNav } from "@/components/sidebar-nav";
+import { TenantSwitcher } from "@/components/tenant-switcher";
+import { buttonClass } from "@/components/ui";
+import { isPlatformAdmin, requireTenantAuth } from "@/lib/auth/guard";
 
-export const dynamic = 'force-dynamic';
+export const dynamic = "force-dynamic";
 
 /** Frame of every dashboard page: login check, business switcher and navigation. */
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
@@ -30,23 +30,23 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
           <SidebarNav
             items={[
-              { href: '/dashboard', label: 'Overview' },
-              { href: '/dashboard/numbers', label: 'Phone numbers' },
-              { href: '/dashboard/extensions', label: 'Extensions' },
-              { href: '/dashboard/flows', label: 'Call flows' },
-              { href: '/dashboard/audio', label: 'Audio' },
-              { href: '/dashboard/calls', label: 'Call log' },
-              { href: '/dashboard/recordings', label: 'Recordings' },
-              { href: '/dashboard/invoices', label: 'Invoices' },
-              { href: '/dashboard/voicemail', label: 'Voicemail', badge: unread?.total ?? 0 },
-              { href: '/dashboard/tickets', label: 'Tickets' },
+              { href: "/dashboard", label: "Overview" },
+              { href: "/dashboard/numbers", label: "Phone numbers" },
+              { href: "/dashboard/extensions", label: "Extensions" },
+              { href: "/dashboard/flows", label: "Call flows" },
+              { href: "/dashboard/audio", label: "Audio" },
+              { href: "/dashboard/calls", label: "Call log" },
+              { href: "/dashboard/recordings", label: "Recordings" },
+              { href: "/dashboard/invoices", label: "Invoices" },
+              { href: "/dashboard/voicemail", label: "Voicemail", badge: unread?.total ?? 0 },
+              { href: "/dashboard/tickets", label: "Tickets" },
               ...(isPlatformAdmin(auth.user.email)
-                ? [{ href: '/dashboard/support', label: 'Open tickets' }]
+                ? [{ href: "/dashboard/support", label: "Open tickets" }]
                 : []),
-              { href: '/dashboard/blocklist', label: 'Blocklist' },
-              { href: '/dashboard/phone', label: 'Test phone' },
-              { href: '/dashboard/users', label: 'Users' },
-              { href: '/dashboard/settings', label: 'Settings' },
+              { href: "/dashboard/blocklist", label: "Blocklist" },
+              { href: "/dashboard/phone", label: "Test phone" },
+              { href: "/dashboard/users", label: "Users" },
+              { href: "/dashboard/settings", label: "Settings" },
             ]}
           />
         </div>

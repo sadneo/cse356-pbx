@@ -1,6 +1,6 @@
-'use client';
+"use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 interface StripeCardElement {
   mount: (el: HTMLElement) => void;
@@ -9,7 +9,7 @@ interface StripeCardElement {
 }
 
 interface StripeBrowser {
-  elements: () => { create: (type: 'card', options?: object) => StripeCardElement };
+  elements: () => { create: (type: "card", options?: object) => StripeCardElement };
   confirmCardSetup: (
     clientSecret: string,
     data: { payment_method: { card: StripeCardElement } },
@@ -31,17 +31,17 @@ async function loadStripeJs(jsUrl: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${jsUrl}"]`);
     if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Stripe.js failed to load')), {
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => reject(new Error("Stripe.js failed to load")), {
         once: true,
       });
       return;
     }
-    const script = document.createElement('script');
+    const script = document.createElement("script");
     script.src = jsUrl;
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Stripe.js failed to load from the payment gateway.'));
+    script.onerror = () => reject(new Error("Stripe.js failed to load from the payment gateway."));
     document.head.appendChild(script);
   });
 }
@@ -66,13 +66,13 @@ export const StripeCardField = forwardRef<
         await loadStripeJs(jsUrl);
         if (cancelled || !window.Stripe || !hostRef.current) return;
         const stripe = window.Stripe(publishableKey);
-        const card = stripe.elements().create('card', { hidePostalCode: true });
+        const card = stripe.elements().create("card", { hidePostalCode: true });
         card.mount(hostRef.current);
         stripeRef.current = stripe;
         cardRef.current = card;
       } catch (cause) {
         if (!cancelled)
-          setError(cause instanceof Error ? cause.message : 'Stripe.js failed to load.');
+          setError(cause instanceof Error ? cause.message : "Stripe.js failed to load.");
       }
     })();
     return () => {
@@ -87,11 +87,11 @@ export const StripeCardField = forwardRef<
     async confirmSetup(clientSecret: string) {
       const stripe = stripeRef.current;
       const card = cardRef.current;
-      if (!stripe || !card) throw new Error('The card field is still loading.');
+      if (!stripe || !card) throw new Error("The card field is still loading.");
       const result = await stripe.confirmCardSetup(clientSecret, { payment_method: { card } });
-      if (result.error) throw new Error(result.error.message ?? 'The card could not be saved.');
+      if (result.error) throw new Error(result.error.message ?? "The card could not be saved.");
       const id = result.setupIntent?.id;
-      if (!id) throw new Error('Stripe.js did not return a SetupIntent id.');
+      if (!id) throw new Error("Stripe.js did not return a SetupIntent id.");
       return { setupIntentId: id };
     },
   }));

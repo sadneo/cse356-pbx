@@ -31,12 +31,12 @@ A hosted virtual PBX for small businesses (CSE 356). A customer signs up on the 
 phone numbers, draws an IVR, registers SIP desk phones and a browser softphone, pays by card,
 and opens support tickets. We sit between:
 
-| Course service | What it does for us |
-| --- | --- |
-| DIDWW | Inventory, buy, inbound INVITEs to our SIP edge |
-| US PSTN vendor | Digest SIP for US destinations |
-| International PSTN vendor | Everything else, including non-US `+1` |
-| Stripe clone | Cards and charges; 2.9% + $0.30 from the group bank. Cards you type yourself deposit nothing |
+| Course service            | What it does for us                                                                          |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| DIDWW                     | Inventory, buy, inbound INVITEs to our SIP edge                                              |
+| US PSTN vendor            | Digest SIP for US destinations                                                               |
+| International PSTN vendor | Everything else, including non-US `+1`                                                       |
+| Stripe clone              | Cards and charges; 2.9% + $0.30 from the group bank. Cards you type yourself deposit nothing |
 
 No real money moves. Simulated customers talk to **`/api/v1`** (OpenAPI at `/openapi.json`) and
 to the website. Their phones find us with SRV on the group FQDN.
@@ -54,13 +54,13 @@ pnpm db:seed
 pnpm dev               # http://localhost:3000
 ```
 
-| What | Value |
-| --- | --- |
-| Dashboard | `owner@demo.pbx.local` / `demo-password` |
-| Extensions | `101` Kitchen, `102` Counter, `103` Owner (browser) |
-| SIP passwords | `demo-ext-101`, `demo-ext-102`, `demo-ext-103` |
-| SIP domain | `demo-pizza.sip.pbx.local` |
-| Main DID | `+15551230001` |
+| What          | Value                                               |
+| ------------- | --------------------------------------------------- |
+| Dashboard     | `owner@demo.pbx.local` / `demo-password`            |
+| Extensions    | `101` Kitchen, `102` Counter, `103` Owner (browser) |
+| SIP passwords | `demo-ext-101`, `demo-ext-102`, `demo-ext-103`      |
+| SIP domain    | `demo-pizza.sip.pbx.local`                          |
+| Main DID      | `+15551230001`                                      |
 
 Local DIDWW / Stripe / PSTN keys stay **empty**. Search uses 555 stock. Outbound PSTN and DID
 inbound in tests use SIPp stubs on `172.28.0.40`–`.42`. Filling course keys on a laptop does not
@@ -118,15 +118,15 @@ flowchart LR
   Kam --> PG
 ```
 
-| Address | Role |
-| --- | --- |
-| `172.28.0.10` | Postgres |
-| `172.28.0.11` | Object storage (prompts, voicemail, recordings) |
-| `172.28.0.20` | Kamailio (edge). Internal SIP to FS: port **5070** |
-| `172.28.0.21` | RTPEngine |
-| `172.28.0.22` | FreeSWITCH (only Kamailio is allowed to talk SIP to it) |
+| Address             | Role                                                                         |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `172.28.0.10`       | Postgres                                                                     |
+| `172.28.0.11`       | Object storage (prompts, voicemail, recordings)                              |
+| `172.28.0.20`       | Kamailio (edge). Internal SIP to FS: port **5070**                           |
+| `172.28.0.21`       | RTPEngine                                                                    |
+| `172.28.0.22`       | FreeSWITCH (only Kamailio is allowed to talk SIP to it)                      |
 | `172.28.0.40`–`.42` | SIPp stubs (DID skip-auth, US vendor, intl vendor) while `pnpm e2e:sip` runs |
-| host `:3000` | Next. Containers reach it as `http://host.docker.internal:3000` |
+| host `:3000`        | Next. Containers reach it as `http://host.docker.internal:3000`              |
 
 keepalived is **not** in Compose. VRRP needs two Linux hosts. Locally there is no VIP.
 
@@ -174,17 +174,17 @@ and G.723.1 (libavcodec). FreeSWITCH stays on G.711 and Opus. Check a build with
 These are the load-bearing choices. Do not “simplify” them without a SIPp case that still
 passes.
 
-| Choice | Why |
-| --- | --- |
+| Choice                                                 | Why                                                                                                                                                                                                                                    |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One Next.js process for website, OpenAPI, and xml_curl | Course tools and the UI must call the **same** functions. Drift is a grading failure. The cost is that a heavy dashboard request shares CPU with INVITEs. Splitting xml_curl out later is an ops change, not a second source of truth. |
-| Kamailio in front of FreeSWITCH | Digest, DID skip-auth by source IP, PSTN `uac_auth`, WSS, SIPS belong at the edge. |
-| RTPEngine, not FS transcode | G.729/G.723.1 modules in FS are painful; RTPEngine already sits on the media path. |
-| Dialplan from Postgres on each lookup | Multi-tenant IVR cannot be static XML files. Each node is compiled to a destination (`node~…`) so the built-in `ivr` app is not used (it fetches `ivr.conf` with no tenant context). |
-| Globally unique `sipUsername` | Two businesses can both have extension `101`. REGISTER uses the generated SIP user, not `101`. |
-| `@pbx/billing` with no I/O | 30/6, periods, prefix match, proration are unit-tested. The web app writes invoices and 403s past-due outbound. |
-| Course HTTP behind env | Empty keys → 555 stock + SIPp stubs. Same binary on the VM with Course Services URLs. |
-| Cards only in Stripe.js | PAN never hits our server. SetupIntent `client_secret` is described in OpenAPI. |
-| `demo/` next to untouched Nix | Graded work cannot accidentally rewrite the old prototype. |
+| Kamailio in front of FreeSWITCH                        | Digest, DID skip-auth by source IP, PSTN `uac_auth`, WSS, SIPS belong at the edge.                                                                                                                                                     |
+| RTPEngine, not FS transcode                            | G.729/G.723.1 modules in FS are painful; RTPEngine already sits on the media path.                                                                                                                                                     |
+| Dialplan from Postgres on each lookup                  | Multi-tenant IVR cannot be static XML files. Each node is compiled to a destination (`node~…`) so the built-in `ivr` app is not used (it fetches `ivr.conf` with no tenant context).                                                   |
+| Globally unique `sipUsername`                          | Two businesses can both have extension `101`. REGISTER uses the generated SIP user, not `101`.                                                                                                                                         |
+| `@pbx/billing` with no I/O                             | 30/6, periods, prefix match, proration are unit-tested. The web app writes invoices and 403s past-due outbound.                                                                                                                        |
+| Course HTTP behind env                                 | Empty keys → 555 stock + SIPp stubs. Same binary on the VM with Course Services URLs.                                                                                                                                                  |
+| Cards only in Stripe.js                                | PAN never hits our server. SetupIntent `client_secret` is described in OpenAPI.                                                                                                                                                        |
+| `demo/` next to untouched Nix                          | Graded work cannot accidentally rewrite the old prototype.                                                                                                                                                                             |
 
 ## Call paths
 
@@ -276,16 +276,16 @@ Website and API do the same things. Members can read; owners/admins change setti
 Graph of steps, saved as an **immutable version**. Calls in progress keep the version they
 started. **Save and publish** is what inbound uses.
 
-| Step | What it does |
-| --- | --- |
-| Opening hours | Weekly windows in an IANA zone; open vs closed destination |
-| Menu | One DTMF digit (`0–9 * #`), timeout, retries, invalid audio |
-| Play a message | WAV then continue or hang up |
-| Transfer to a phone | Extension or E.164, ring timeout |
-| Ring group | Selected extensions, all-at-once or in order |
-| Hold with music | Park with MOH |
-| Voicemail | Record into a named mailbox, upload to S3 |
-| Hang up | Normal / busy / rejected |
+| Step                | What it does                                                |
+| ------------------- | ----------------------------------------------------------- |
+| Opening hours       | Weekly windows in an IANA zone; open vs closed destination  |
+| Menu                | One DTMF digit (`0–9 * #`), timeout, retries, invalid audio |
+| Play a message      | WAV then continue or hang up                                |
+| Transfer to a phone | Extension or E.164, ring timeout                            |
+| Ring group          | Selected extensions, all-at-once or in order                |
+| Hold with music     | Park with MOH                                               |
+| Voicemail           | Record into a named mailbox, upload to S3                   |
+| Hang up             | Normal / busy / rejected                                    |
 
 Audio: built-in chime/beep/ringback/silence, or uploads (16-bit PCM WAV, 8 kHz mono preferred).
 
@@ -330,13 +330,13 @@ Submit that URL on Course Services whenever it changes.
 Auth: `Authorization: Bearer <key>` or `x-api-key`. Cookie sessions also work from the
 dashboard origin. Mutations from a browser need a matching Origin.
 
-| Area | Prefix |
-| --- | --- |
-| Account, prices, invoices, cards | `/api/v1/accounts`, `/prices`, `/invoices`, `/account/payment-methods` |
-| Users, API keys | `/api/v1/users`, `/api-keys` |
-| Extensions, numbers, flows | `/api/v1/extensions`, `/numbers`, `/flows` |
-| Calls, voicemail, recordings, audio | `/api/v1/calls`, `/voicemail`, `/recordings`, `/audio` |
-| Tickets, platform inbox, blocklist | `/api/v1/tickets`, `/support/tickets`, `/blocklist` |
+| Area                                | Prefix                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------- |
+| Account, prices, invoices, cards    | `/api/v1/accounts`, `/prices`, `/invoices`, `/account/payment-methods` |
+| Users, API keys                     | `/api/v1/users`, `/api-keys`                                           |
+| Extensions, numbers, flows          | `/api/v1/extensions`, `/numbers`, `/flows`                             |
+| Calls, voicemail, recordings, audio | `/api/v1/calls`, `/voicemail`, `/recordings`, `/audio`                 |
+| Tickets, platform inbox, blocklist  | `/api/v1/tickets`, `/support/tickets`, `/blocklist`                    |
 
 Growing lists (`calls`, `invoices`, `voicemail`, `recordings`, `tickets`) take `page` and
 `pageSize` (default 50, max 100). Config lists (extensions, numbers, flows, users, blocklist)
@@ -349,15 +349,15 @@ same functions. Do not implement a behaviour twice.
 
 Basic-auth with `FREESWITCH_XML_CURL_SECRET`:
 
-| Path | Who |
-| --- | --- |
-| `POST /api/internal/freeswitch/dialplan` | xml_curl, every lookup |
-| `POST /api/internal/freeswitch/cdr` | JSON CDR |
-| `POST /api/internal/freeswitch/voicemail` | Upload script after a message |
+| Path                                      | Who                             |
+| ----------------------------------------- | ------------------------------- |
+| `POST /api/internal/freeswitch/dialplan`  | xml_curl, every lookup          |
+| `POST /api/internal/freeswitch/cdr`       | JSON CDR                        |
+| `POST /api/internal/freeswitch/voicemail` | Upload script after a message   |
 | `POST /api/internal/freeswitch/recording` | Upload script after a recording |
-| `GET /api/internal/freeswitch/audio/…` | Prompt bytes (signed) |
-| `GET /api/internal/freeswitch/vm/…` | `*98` playback (signed) |
-| `POST /api/internal/billing/tick` | `pnpm billing:tick` cron |
+| `GET /api/internal/freeswitch/audio/…`    | Prompt bytes (signed)           |
+| `GET /api/internal/freeswitch/vm/…`       | `*98` playback (signed)         |
+| `POST /api/internal/billing/tick`         | `pnpm billing:tick` cron        |
 
 ## Billing
 

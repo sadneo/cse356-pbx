@@ -1,15 +1,15 @@
-import { and, asc, count, eq, getDatabase, gt, isNull, ivrFlows, or, phoneNumbers } from '@pbx/db';
-import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
-import { chargeNumberPurchase } from '@/lib/billing/engine';
-import { DidwwRequestError } from '@/lib/didww/client';
-import { getDidwwClient } from '@/lib/didww/config';
-import { buyDidwwNumber, searchDidww, terminateDidwwNumber } from '@/lib/didww/provider';
-import { listLocalStock, localStockById } from '@/lib/didww/stock';
-import { isUniqueViolation } from '@/lib/db-errors';
-import { phoneLabelSchema, phoneNumberSchema, uuidSchema } from '@/lib/validation';
-import { z } from 'zod';
-import { ServiceError, badRequest, conflict, notFound } from '../errors';
-import { iso } from '../serialize';
+import { and, asc, count, eq, getDatabase, gt, isNull, ivrFlows, or, phoneNumbers } from "@pbx/db";
+import { pageOffset, toPaged, type ListPage, type Paged } from "@/lib/pagination";
+import { chargeNumberPurchase } from "@/lib/billing/engine";
+import { DidwwRequestError } from "@/lib/didww/client";
+import { getDidwwClient } from "@/lib/didww/config";
+import { buyDidwwNumber, searchDidww, terminateDidwwNumber } from "@/lib/didww/provider";
+import { listLocalStock, localStockById } from "@/lib/didww/stock";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { phoneLabelSchema, phoneNumberSchema, uuidSchema } from "@/lib/validation";
+import { z } from "zod";
+import { ServiceError, badRequest, conflict, notFound } from "../errors";
+import { iso } from "../serialize";
 
 const optionalFlowId = z.string().uuid().nullable().optional();
 
@@ -18,12 +18,12 @@ export const createNumberSchema = z
     e164: phoneNumberSchema.optional(),
     availableDidId: z.string().trim().min(1).max(80).optional(),
     skuId: z.string().trim().min(1).max(80).optional(),
-    label: phoneLabelSchema.default(''),
+    label: phoneLabelSchema.default(""),
     flowId: optionalFlowId,
-    kind: z.enum(['local', 'toll_free']).default('local'),
+    kind: z.enum(["local", "toll_free"]).default("local"),
   })
   .refine((value) => Boolean(value.e164 || value.availableDidId), {
-    message: 'Provide a number or an availableDidId from search.',
+    message: "Provide a number or an availableDidId from search.",
   });
 
 export const updateNumberSchema = z.object({
@@ -32,9 +32,9 @@ export const updateNumberSchema = z.object({
 });
 
 export const searchNumbersSchema = z.object({
-  country: z.string().trim().min(2).max(8).default('US'),
+  country: z.string().trim().min(2).max(8).default("US"),
   areaCode: z.string().trim().max(8).optional(),
-  kind: z.enum(['local', 'toll_free']).optional(),
+  kind: z.enum(["local", "toll_free"]).optional(),
 });
 
 function weekFromNow(): Date {
@@ -44,9 +44,9 @@ function weekFromNow(): Date {
 function fromDidww(error: unknown): ServiceError {
   if (error instanceof DidwwRequestError) {
     if (error.status >= 400 && error.status < 500) return badRequest(error.message);
-    return new ServiceError(502, 'The DID provider could not complete that request.');
+    return new ServiceError(502, "The DID provider could not complete that request.");
   }
-  return new ServiceError(502, 'The DID provider could not complete that request.');
+  return new ServiceError(502, "The DID provider could not complete that request.");
 }
 
 export function presentNumber(row: typeof phoneNumbers.$inferSelect) {
@@ -142,28 +142,28 @@ export async function searchAvailableNumbers(query: z.infer<typeof searchNumbers
 
 export async function createNumber(tenantId: string, input: z.infer<typeof createNumberSchema>) {
   if (input.flowId && !(await flowBelongs(input.flowId, tenantId))) {
-    throw badRequest('Unknown call flow.', { flowId: 'Unknown call flow' });
+    throw badRequest("Unknown call flow.", { flowId: "Unknown call flow" });
   }
 
   if (input.availableDidId) {
     return buyNumber(tenantId, input);
   }
 
-  if (!input.e164) throw badRequest('Provide a number or an availableDidId from search.');
+  if (!input.e164) throw badRequest("Provide a number or an availableDidId from search.");
   return insertOwnedNumber(tenantId, {
     e164: input.e164,
     label: input.label,
     kind: input.kind,
     flowId: input.flowId ?? null,
-    source: 'dev',
+    source: "dev",
     paidThrough: weekFromNow(),
   });
 }
 
 async function buyNumber(tenantId: string, input: z.infer<typeof createNumberSchema>) {
-  const availableDidId = input.availableDidId ?? '';
+  const availableDidId = input.availableDidId ?? "";
   if (getDidwwClient()) {
-    if (!input.skuId) throw badRequest('skuId from search is required to buy from the provider.');
+    if (!input.skuId) throw badRequest("skuId from search is required to buy from the provider.");
     try {
       const bought = await buyDidwwNumber({ availableDidId, skuId: input.skuId });
       return insertOwnedNumber(tenantId, {
@@ -171,7 +171,7 @@ async function buyNumber(tenantId: string, input: z.infer<typeof createNumberSch
         label: input.label,
         kind: input.kind,
         flowId: input.flowId ?? null,
-        source: 'didww',
+        source: "didww",
         didwwDidId: bought.didId,
         didwwOrderId: bought.orderId,
         paidThrough: bought.expiresAt ?? weekFromNow(),
@@ -182,13 +182,13 @@ async function buyNumber(tenantId: string, input: z.infer<typeof createNumberSch
   }
 
   const stock = localStockById(availableDidId);
-  if (!stock) throw badRequest('That number is not in local stock.');
+  if (!stock) throw badRequest("That number is not in local stock.");
   return insertOwnedNumber(tenantId, {
     e164: stock.e164,
     label: input.label,
     kind: stock.kind,
     flowId: input.flowId ?? null,
-    source: 'dev',
+    source: "dev",
     paidThrough: weekFromNow(),
   });
 }
@@ -198,9 +198,9 @@ async function insertOwnedNumber(
   input: {
     e164: string;
     label: string;
-    kind: 'local' | 'toll_free';
+    kind: "local" | "toll_free";
     flowId: string | null;
-    source: 'dev' | 'didww';
+    source: "dev" | "didww";
     didwwDidId?: string;
     didwwOrderId?: string;
     paidThrough: Date;
@@ -221,7 +221,7 @@ async function insertOwnedNumber(
         paidThrough: input.paidThrough,
       })
       .returning();
-    if (!row) throw new Error('Number insert returned no row');
+    if (!row) throw new Error("Number insert returned no row");
     const paidThrough = await chargeNumberPurchase(tenantId, input.kind, input.e164);
     if (!paidThrough) return presentNumber(row);
     const [updated] = await getDatabase()
@@ -232,8 +232,8 @@ async function insertOwnedNumber(
     return presentNumber(updated ?? row);
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict('This number is already registered on the platform.', {
-        e164: 'Already registered',
+      throw conflict("This number is already registered on the platform.", {
+        e164: "Already registered",
       });
     }
     throw error;
@@ -246,9 +246,9 @@ export async function updateNumber(
   input: z.infer<typeof updateNumberSchema>,
 ) {
   if (input.flowId && !(await flowBelongs(input.flowId, tenantId))) {
-    throw badRequest('Unknown call flow.');
+    throw badRequest("Unknown call flow.");
   }
-  if (!uuidSchema.safeParse(id).success) throw notFound('Unknown number');
+  if (!uuidSchema.safeParse(id).success) throw notFound("Unknown number");
   const [row] = await getDatabase()
     .update(phoneNumbers)
     .set({
@@ -257,7 +257,7 @@ export async function updateNumber(
     })
     .where(and(eq(phoneNumbers.id, id), liveNumberFilter(tenantId)))
     .returning();
-  if (!row) throw notFound('Unknown number');
+  if (!row) throw notFound("Unknown number");
   return presentNumber(row);
 }
 
@@ -271,9 +271,9 @@ export async function deleteNumber(tenantId: string, id: string): Promise<void> 
     .from(phoneNumbers)
     .where(and(eq(phoneNumbers.id, id), eq(phoneNumbers.tenantId, tenantId)))
     .limit(1);
-  if (!row) throw notFound('Unknown number');
+  if (!row) throw notFound("Unknown number");
 
-  if (row.source === 'didww' && row.didwwDidId) {
+  if (row.source === "didww" && row.didwwDidId) {
     try {
       await terminateDidwwNumber(row.didwwDidId);
     } catch (error) {

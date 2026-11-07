@@ -1,5 +1,5 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Card,
   EmptyState,
@@ -10,11 +10,11 @@ import {
   Th,
   formatDateTime,
   inputClass,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listBlocklist } from '@/lib/v1/services/blocklist';
-import { addBlockedCallerAction, removeBlockedCallerAction } from './actions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listBlocklist } from "@/lib/v1/services/blocklist";
+import { addBlockedCallerAction, removeBlockedCallerAction } from "./actions";
 
 export default async function BlocklistPage({
   searchParams,
@@ -43,7 +43,7 @@ export default async function BlocklistPage({
                 <tr>
                   <Th>Number</Th>
                   <Th>Added</Th>
-                  <Th>{manage ? 'Actions' : ''}</Th>
+                  <Th>{manage ? "Actions" : ""}</Th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -53,7 +53,7 @@ export default async function BlocklistPage({
                     <Td>
                       {row.createdAt
                         ? formatDateTime(new Date(row.createdAt), tenant.timezone)
-                        : ''}
+                        : ""}
                     </Td>
                     <Td>
                       {manage ? (

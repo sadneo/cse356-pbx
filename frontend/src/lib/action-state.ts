@@ -1,11 +1,11 @@
-import type { ZodError } from 'zod';
+import type { ZodError } from "zod";
 
 /**
  * Result of a server action as shown by the dashboard forms. It is plain data so it can cross the
  * server/client boundary; `secret` carries values that must be shown exactly once.
  */
 export interface ActionState {
-  status: 'idle' | 'success' | 'error';
+  status: "idle" | "success" | "error";
   message?: string;
   /** Validation messages keyed by form field name. */
   fieldErrors?: Record<string, string>;
@@ -17,24 +17,24 @@ export interface ActionState {
   setupIntentClientSecret?: string;
 }
 
-export const idleState: ActionState = { status: 'idle' };
+export const idleState: ActionState = { status: "idle" };
 
 export function succeed(
   message: string,
-  extra: Pick<ActionState, 'secret' | 'setupIntentClientSecret'> = {},
+  extra: Pick<ActionState, "secret" | "setupIntentClientSecret"> = {},
 ): ActionState {
-  return { status: 'success', message, ...extra };
+  return { status: "success", message, ...extra };
 }
 
 export function fail(message: string, fieldErrors?: Record<string, string>): ActionState {
-  return { status: 'error', message, ...(fieldErrors ? { fieldErrors } : {}) };
+  return { status: "error", message, ...(fieldErrors ? { fieldErrors } : {}) };
 }
 
 /** Keeps the first message per field, which is the most relevant one for a form. */
 export function zodFieldErrors(error: ZodError): Record<string, string> {
   const result: Record<string, string> = {};
   for (const issue of error.issues) {
-    const field = String(issue.path[0] ?? 'form');
+    const field = String(issue.path[0] ?? "form");
     result[field] ??= issue.message;
   }
   return result;
@@ -43,5 +43,5 @@ export function zodFieldErrors(error: ZodError): Record<string, string> {
 /** A validation failure as an action result. */
 export function invalid(error: ZodError): ActionState {
   const fieldErrors = zodFieldErrors(error);
-  return fail(Object.values(fieldErrors)[0] ?? 'Please check the form.', fieldErrors);
+  return fail(Object.values(fieldErrors)[0] ?? "Please check the form.", fieldErrors);
 }

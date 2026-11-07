@@ -1,9 +1,9 @@
-'use client';
+"use client";
 
-import { type ReactNode, useRef, useState } from 'react';
-import { type ActionState, idleState } from '@/lib/action-state';
-import { notify, showSecret } from './notice';
-import { type ButtonVariant, buttonClass } from './ui';
+import { type ReactNode, useRef, useState } from "react";
+import { type ActionState, idleState } from "@/lib/action-state";
+import { notify, showSecret } from "./notice";
+import { type ButtonVariant, buttonClass } from "./ui";
 
 export type FormAction = (previous: ActionState, formData: FormData) => Promise<ActionState>;
 
@@ -41,12 +41,12 @@ export function ActionForm({
   action,
   children,
   submitLabel,
-  pendingLabel = 'Saving…',
-  variant = 'primary',
+  pendingLabel = "Saving…",
+  variant = "primary",
   confirm,
   resetOnSuccess = false,
   inline = false,
-  className = '',
+  className = "",
   submitTestId,
 }: ActionFormProps) {
   const formRef = useRef<HTMLFormElement>(null);
@@ -56,7 +56,7 @@ export function ActionForm({
   return (
     <form
       ref={formRef}
-      className={`${inline ? 'flex flex-wrap items-center gap-2' : 'space-y-4'} ${className}`}
+      className={`${inline ? "flex flex-wrap items-center gap-2" : "space-y-4"} ${className}`}
       onSubmit={(event) => {
         event.preventDefault();
         if (confirm && !window.confirm(confirm)) return;
@@ -67,17 +67,17 @@ export function ActionForm({
           .then((result) => {
             setState(result.secret ? { ...result, secret: undefined } : result);
             if (result.secret) showSecret(result.secret);
-            if (resetOnSuccess && result.status === 'success') formRef.current?.reset();
+            if (resetOnSuccess && result.status === "success") formRef.current?.reset();
             if (!result.message) return;
-            if (result.status === 'success') notify('success', result.message);
-            if (result.status === 'error' && inline) notify('error', result.message);
+            if (result.status === "success") notify("success", result.message);
+            if (result.status === "error" && inline) notify("error", result.message);
           })
           .finally(() => setPending(false));
       }}
     >
       {children}
 
-      {!inline && state.status === 'error' && state.message ? (
+      {!inline && state.status === "error" && state.message ? (
         <p role="alert" className="text-sm text-red-700">
           {state.message}
         </p>

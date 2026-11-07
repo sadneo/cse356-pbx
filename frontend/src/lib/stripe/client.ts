@@ -12,7 +12,7 @@ export class StripeRequestError extends Error {
 
   constructor(status: number, message: string, code?: string) {
     super(message);
-    this.name = 'StripeRequestError';
+    this.name = "StripeRequestError";
     this.status = status;
     this.code = code;
   }
@@ -26,13 +26,13 @@ export interface StripeClientOptions {
 
 /** `/v1` is appended when the configured base is the gateway origin without a version suffix. */
 export function stripeApiRoot(apiBase: string): string {
-  const trimmed = apiBase.replace(/\/+$/, '');
+  const trimmed = apiBase.replace(/\/+$/, "");
   return /\/v1$/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
 }
 
 export function encodeStripeForm(
   value: Record<string, unknown>,
-  prefix = '',
+  prefix = "",
   params = new URLSearchParams(),
 ): URLSearchParams {
   for (const [key, entry] of Object.entries(value)) {
@@ -40,16 +40,16 @@ export function encodeStripeForm(
     const path = prefix ? `${prefix}[${key}]` : key;
     if (Array.isArray(entry)) {
       entry.forEach((item, index) => {
-        if (item !== undefined && item !== null && typeof item === 'object') {
+        if (item !== undefined && item !== null && typeof item === "object") {
           encodeStripeForm(item as Record<string, unknown>, `${path}[${index}]`, params);
         } else if (item !== undefined && item !== null) {
           params.append(`${path}[${index}]`, String(item));
         }
       });
-    } else if (typeof entry === 'object') {
+    } else if (typeof entry === "object") {
       encodeStripeForm(entry as Record<string, unknown>, path, params);
-    } else if (typeof entry === 'boolean') {
-      params.append(path, entry ? 'true' : 'false');
+    } else if (typeof entry === "boolean") {
+      params.append(path, entry ? "true" : "false");
     } else {
       params.append(path, String(entry));
     }
@@ -69,43 +69,45 @@ export class StripeClient {
   }
 
   async request<T>(
-    method: 'GET' | 'POST' | 'DELETE',
+    method: "GET" | "POST" | "DELETE",
     path: string,
     body?: Record<string, unknown>,
     idempotencyKey?: string,
   ): Promise<T> {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.secretKey}`,
-      Accept: 'application/json',
+      Accept: "application/json",
     };
-    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
 
     const init: RequestInit = { method, headers };
-    if (method !== 'GET' && body) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    if (method !== "GET" && body) {
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
       init.body = encodeStripeForm(body).toString();
     }
 
     const response = await this.fetchImpl(`${this.root}${path}`, init);
     const payload = (await response.json().catch(() => null)) as
-      { error?: { message?: string; code?: string }; message?: string } | T | null;
+      | { error?: { message?: string; code?: string }; message?: string }
+      | T
+      | null;
 
     if (
       payload &&
-      typeof payload === 'object' &&
-      'error' in payload &&
+      typeof payload === "object" &&
+      "error" in payload &&
       payload.error &&
-      typeof payload.error === 'object'
+      typeof payload.error === "object"
     ) {
       throw new StripeRequestError(
         response.status || 400,
-        payload.error.message ?? 'Payment gateway error',
+        payload.error.message ?? "Payment gateway error",
         payload.error.code,
       );
     }
     if (!response.ok) {
       const message =
-        payload && typeof payload === 'object' && 'message' in payload && payload.message
+        payload && typeof payload === "object" && "message" in payload && payload.message
           ? String(payload.message)
           : `Payment gateway returned ${response.status}`;
       throw new StripeRequestError(response.status, message);

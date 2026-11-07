@@ -3,10 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "description": "Next.js dashboard, admin API and FreeSWITCH config endpoints.",
-  "packageManager": "pnpm@12.9.0",
-  "engines": {
-    "node": ">=20.9.0"
-  },
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
@@ -48,5 +44,9 @@
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.0",
     "vitest": "^3.2.4"
-  }
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "packageManager": "pnpm@12.9.0"
 }

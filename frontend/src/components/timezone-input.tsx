@@ -1,22 +1,22 @@
-'use client';
+"use client";
 
-import { useEffect, useMemo, useState } from 'react';
-import { selectClass } from './ui';
+import { useEffect, useMemo, useState } from "react";
+import { selectClass } from "./ui";
 
 function listTimeZones(): string[] {
   // `supportedValuesOf` is missing from older TypeScript DOM typings, hence the cast.
   const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
-  const zones = intl.supportedValuesOf?.('timeZone') ?? [];
-  return zones.length > 0 ? zones : ['UTC'];
+  const zones = intl.supportedValuesOf?.("timeZone") ?? [];
+  return zones.length > 0 ? zones : ["UTC"];
 }
 
 function regionOf(zone: string): string {
-  const slash = zone.indexOf('/');
-  return slash === -1 ? 'Other' : zone.slice(0, slash);
+  const slash = zone.indexOf("/");
+  return slash === -1 ? "Other" : zone.slice(0, slash);
 }
 
 function labelOf(zone: string): string {
-  return zone.replaceAll('_', ' ');
+  return zone.replaceAll("_", " ");
 }
 
 /**
@@ -25,7 +25,7 @@ function labelOf(zone: string): string {
  * Signup defaults to the browser zone; the server validates the value again.
  */
 export function TimezoneInput({
-  name = 'timezone',
+  name = "timezone",
   defaultValue,
   value: valueProp,
   onChange,
@@ -39,13 +39,13 @@ export function TimezoneInput({
 }) {
   const controlled = valueProp !== undefined;
   const zones = useMemo(listTimeZones, []);
-  const [uncontrolled, setUncontrolled] = useState(defaultValue ?? 'UTC');
+  const [uncontrolled, setUncontrolled] = useState(defaultValue ?? "UTC");
   const value = controlled ? valueProp : uncontrolled;
 
   useEffect(() => {
     if (controlled || defaultValue) return;
     const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    setUncontrolled(zones.includes(detected) ? detected : 'UTC');
+    setUncontrolled(zones.includes(detected) ? detected : "UTC");
   }, [controlled, defaultValue, zones]);
 
   const groups = useMemo(() => {

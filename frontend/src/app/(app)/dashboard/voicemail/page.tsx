@@ -1,5 +1,5 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -7,11 +7,11 @@ import {
   PageHeader,
   formatDateTime,
   formatDuration,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listVoicemail } from '@/lib/v1/services/calls';
-import { deleteVoicemailAction, setVoicemailReadAction } from './actions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listVoicemail } from "@/lib/v1/services/calls";
+import { deleteVoicemailAction, setVoicemailReadAction } from "./actions";
 
 export default async function VoicemailPage({
   searchParams,
@@ -42,14 +42,14 @@ export default async function VoicemailPage({
               >
                 <div>
                   <p className="flex items-center gap-2 font-medium text-slate-900">
-                    {message.callerNumber ?? 'Unknown caller'}
+                    {message.callerNumber ?? "Unknown caller"}
                     {message.isRead ? null : <Badge tone="indigo">New</Badge>}
                     <Badge>{message.mailbox}</Badge>
                   </p>
                   <p className="text-xs text-slate-500">
                     {message.createdAt
                       ? formatDateTime(new Date(message.createdAt), tenant.timezone)
-                      : ''}{' '}
+                      : ""}{" "}
                     · {formatDuration(message.durationSec ?? 0)}
                   </p>
                 </div>
@@ -62,7 +62,7 @@ export default async function VoicemailPage({
                   />
                   <ActionForm
                     action={setVoicemailReadAction}
-                    submitLabel={message.isRead ? 'Mark unread' : 'Mark read'}
+                    submitLabel={message.isRead ? "Mark unread" : "Mark read"}
                     variant="secondary"
                     inline
                   >

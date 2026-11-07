@@ -10,7 +10,7 @@ import {
   weekdayInZone,
   type CallChargeKind,
   type PrefixRate,
-} from '@pbx/billing';
+} from "@pbx/billing";
 import {
   type Database,
   and,
@@ -36,13 +36,13 @@ import {
   sql,
   tenants,
   toE164,
-} from '@pbx/db';
-import { syncPstnRateDecks } from '@/lib/billing/rate-deck';
-import { payInvoice } from '@/lib/v1/services/billing';
+} from "@pbx/db";
+import { syncPstnRateDecks } from "@/lib/billing/rate-deck";
+import { payInvoice } from "@/lib/v1/services/billing";
 
 export interface RatedCall {
-  direction: 'incoming' | 'outgoing' | 'internal';
-  vendor: 'us' | 'intl' | null;
+  direction: "incoming" | "outgoing" | "internal";
+  vendor: "us" | "intl" | null;
   didNumber: string | null;
   billableSec: number;
   costCents: number;
@@ -50,7 +50,7 @@ export interface RatedCall {
 }
 
 async function catalog(db: Database) {
-  const [row] = await db.select().from(priceCatalog).where(eq(priceCatalog.id, 'default')).limit(1);
+  const [row] = await db.select().from(priceCatalog).where(eq(priceCatalog.id, "default")).limit(1);
   return row;
 }
 
@@ -60,7 +60,7 @@ async function loadPlan(db: Database, planId: string | null) {
   return row ?? null;
 }
 
-async function ratesFor(db: Database, vendor: 'us' | 'intl'): Promise<PrefixRate[]> {
+async function ratesFor(db: Database, vendor: "us" | "intl"): Promise<PrefixRate[]> {
   const rows = await db
     .select({ prefix: pstnRates.prefix, ratePerMinute: pstnRates.ratePerMinute })
     .from(pstnRates)
@@ -92,7 +92,7 @@ export async function ensureCurrentPeriod(
       endsAt: window.endsAt,
     })
     .returning();
-  if (!created) throw new Error('Billing period insert returned no row');
+  if (!created) throw new Error("Billing period insert returned no row");
   return created;
 }
 
@@ -110,8 +110,8 @@ async function includedUsSecondsUsed(
     .where(
       and(
         eq(callLogs.tenantId, tenantId),
-        eq(callLogs.direction, 'outgoing'),
-        eq(callLogs.vendor, 'us'),
+        eq(callLogs.direction, "outgoing"),
+        eq(callLogs.vendor, "us"),
         gte(callLogs.startedAt, from),
         lt(callLogs.startedAt, to),
       ),
@@ -132,7 +132,7 @@ export async function rateCall(
     answeredSec: number;
     destination: string | null;
     didNumber: string | null;
-    directionHint: 'incoming' | 'outgoing' | 'internal' | null;
+    directionHint: "incoming" | "outgoing" | "internal" | null;
     billNumber: string | null;
   },
 ): Promise<RatedCall> {
@@ -144,20 +144,20 @@ export async function rateCall(
   let direction = input.directionHint;
   if (!direction) {
     if (billE164 || (input.destination && isExternalDial(input.destination))) {
-      direction = 'outgoing';
+      direction = "outgoing";
     } else if (didE164) {
-      direction = 'incoming';
+      direction = "incoming";
     } else {
-      direction = 'internal';
+      direction = "internal";
     }
   }
 
   const originalDirection = direction;
-  if (billE164 && (direction === 'incoming' || direction === 'internal')) {
-    direction = 'outgoing';
+  if (billE164 && (direction === "incoming" || direction === "internal")) {
+    direction = "outgoing";
   }
 
-  const pstnE164 = billE164 ?? (direction === 'outgoing' ? destE164 : null);
+  const pstnE164 = billE164 ?? (direction === "outgoing" ? destE164 : null);
   const vendor = pstnE164 ? pstnVendorFor(pstnE164) : null;
 
   const [did] = didE164
@@ -171,7 +171,7 @@ export async function rateCall(
   const kind: CallChargeKind = classifyCharge({
     direction,
     vendor,
-    didKind: direction === 'incoming' ? didKind : null,
+    didKind: direction === "incoming" ? didKind : null,
   });
 
   const [tenant] = await db.select().from(tenants).where(eq(tenants.id, input.tenantId)).limit(1);
@@ -199,9 +199,9 @@ export async function rateCall(
   });
   const costCents = vendorRate !== null ? vendorCostCents(vendorRate, input.answeredSec) : 0;
 
-  if (didKind === 'toll_free' && originalDirection === 'incoming' && billE164) {
+  if (didKind === "toll_free" && originalDirection === "incoming" && billE164) {
     const inbound = customerCharge({
-      kind: 'incoming_toll_free',
+      kind: "incoming_toll_free",
       answeredSec: input.answeredSec,
       usOveragePerMinuteCents: prices.usOveragePerMinuteCents,
       incomingTollFreePerMinuteCents: prices.incomingTollFreePerMinuteCents,
@@ -228,7 +228,7 @@ async function insertInvoice(
     periodId: string | null;
     dueAt: Date;
     lines: {
-      kind: 'plan' | 'extension' | 'number' | 'addon' | 'usage' | 'credit';
+      kind: "plan" | "extension" | "number" | "addon" | "usage" | "credit";
       description: string;
       quantity?: number;
       amountCents: number;
@@ -242,13 +242,13 @@ async function insertInvoice(
     .values({
       tenantId: input.tenantId,
       periodId: input.periodId,
-      status: 'open',
+      status: "open",
       subtotalCents: subtotal,
       totalCents: subtotal,
       dueAt: input.dueAt,
     })
     .returning();
-  if (!invoice) throw new Error('Invoice insert returned no row');
+  if (!invoice) throw new Error("Invoice insert returned no row");
   if (input.lines.length > 0) {
     await db.insert(invoiceLines).values(
       input.lines.map((line) => ({
@@ -267,7 +267,7 @@ async function insertInvoice(
 export async function chargeImmediate(
   tenantId: string,
   lines: {
-    kind: 'plan' | 'extension' | 'number' | 'addon';
+    kind: "plan" | "extension" | "number" | "addon";
     description: string;
     amountCents: number;
   }[],
@@ -301,7 +301,7 @@ export async function openFirstPeriod(tenantId: string, now = new Date()): Promi
     tenantId,
     [
       {
-        kind: 'plan',
+        kind: "plan",
         description: `${plan.name} (prorated to period end)`,
         amountCents: amount,
       },
@@ -312,7 +312,7 @@ export async function openFirstPeriod(tenantId: string, now = new Date()): Promi
 
 export async function chargeNumberPurchase(
   tenantId: string,
-  kind: 'local' | 'toll_free',
+  kind: "local" | "toll_free",
   e164: string,
   now = new Date(),
 ): Promise<Date | null> {
@@ -322,14 +322,14 @@ export async function chargeNumberPurchase(
   const period = await ensureCurrentPeriod(db, tenant, now);
   const prices = await catalog(db);
   const full =
-    kind === 'toll_free' ? (prices?.tollFreeNumberCents ?? 0) : (prices?.localNumberCents ?? 0);
+    kind === "toll_free" ? (prices?.tollFreeNumberCents ?? 0) : (prices?.localNumberCents ?? 0);
   const amount = prorateCents(full, now, period.startsAt, period.endsAt);
   await chargeImmediate(
     tenantId,
     [
       {
-        kind: 'number',
-        description: `${kind === 'toll_free' ? 'Toll-free' : 'Local'} number ${e164} (prorated)`,
+        kind: "number",
+        description: `${kind === "toll_free" ? "Toll-free" : "Local"} number ${e164} (prorated)`,
         amountCents: amount,
       },
     ],
@@ -340,7 +340,7 @@ export async function chargeNumberPurchase(
 
 export async function chargeAddonToggle(
   tenantId: string,
-  addon: 'international' | 'recording',
+  addon: "international" | "recording",
   enabling: boolean,
   now = new Date(),
 ): Promise<void> {
@@ -348,12 +348,12 @@ export async function chargeAddonToggle(
   const db = getDatabase();
   const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   if (!tenant) return;
-  const already = addon === 'international' ? tenant.internationalEnabled : tenant.recordingEnabled;
+  const already = addon === "international" ? tenant.internationalEnabled : tenant.recordingEnabled;
   if (already) return;
   const period = await ensureCurrentPeriod(db, tenant, now);
   const prices = await catalog(db);
   const full =
-    addon === 'international'
+    addon === "international"
       ? (prices?.internationalAddonCents ?? 0)
       : (prices?.recordingAddonCents ?? 0);
   const amount = prorateCents(full, now, period.startsAt, period.endsAt);
@@ -361,8 +361,8 @@ export async function chargeAddonToggle(
     tenantId,
     [
       {
-        kind: 'addon',
-        description: `${addon === 'international' ? 'International calling' : 'Call recording'} (prorated)`,
+        kind: "addon",
+        description: `${addon === "international" ? "International calling" : "Call recording"} (prorated)`,
         amountCents: amount,
       },
     ],
@@ -402,8 +402,8 @@ export async function chargeExtraExtensionIfNeeded(
     tenantId,
     [
       {
-        kind: 'extension',
-        description: 'Extra extension slot (prorated)',
+        kind: "extension",
+        description: "Extra extension slot (prorated)",
         amountCents: amount,
       },
     ],
@@ -413,7 +413,7 @@ export async function chargeExtraExtensionIfNeeded(
 
 async function recurringLines(db: Database, tenant: typeof tenants.$inferSelect, periodEnd: Date) {
   const lines: {
-    kind: 'plan' | 'extension' | 'number' | 'addon';
+    kind: "plan" | "extension" | "number" | "addon";
     description: string;
     quantity?: number;
     amountCents: number;
@@ -421,27 +421,27 @@ async function recurringLines(db: Database, tenant: typeof tenants.$inferSelect,
   const plan = await loadPlan(db, tenant.planId);
   const prices = await catalog(db);
   if (plan) {
-    lines.push({ kind: 'plan', description: plan.name, amountCents: plan.feeCents });
+    lines.push({ kind: "plan", description: plan.name, amountCents: plan.feeCents });
   }
   if (tenant.extraExtensionSlots > 0 && prices) {
     lines.push({
-      kind: 'extension',
-      description: 'Extra extension slots',
+      kind: "extension",
+      description: "Extra extension slots",
       quantity: tenant.extraExtensionSlots,
       amountCents: tenant.extraExtensionSlots * prices.extraExtensionCents,
     });
   }
   if (tenant.internationalEnabled && prices) {
     lines.push({
-      kind: 'addon',
-      description: 'International calling',
+      kind: "addon",
+      description: "International calling",
       amountCents: prices.internationalAddonCents,
     });
   }
   if (tenant.recordingEnabled && prices) {
     lines.push({
-      kind: 'addon',
-      description: 'Call recording',
+      kind: "addon",
+      description: "Call recording",
       amountCents: prices.recordingAddonCents,
     });
   }
@@ -452,10 +452,10 @@ async function recurringLines(db: Database, tenant: typeof tenants.$inferSelect,
   for (const number of numbers) {
     if (!prices) break;
     const amount =
-      number.kind === 'toll_free' ? prices.tollFreeNumberCents : prices.localNumberCents;
+      number.kind === "toll_free" ? prices.tollFreeNumberCents : prices.localNumberCents;
     lines.push({
-      kind: 'number',
-      description: `${number.kind === 'toll_free' ? 'Toll-free' : 'Local'} number ${number.e164}`,
+      kind: "number",
+      description: `${number.kind === "toll_free" ? "Toll-free" : "Local"} number ${number.e164}`,
       amountCents: amount,
     });
     await db
@@ -476,13 +476,13 @@ async function usageLines(
   const usedSec = await includedUsSecondsUsed(db, tenant.id, period.startsAt, period.endsAt);
   const usedMinutes = Math.ceil(usedSec / 60);
   const lines: {
-    kind: 'usage';
+    kind: "usage";
     description: string;
     amountCents: number;
     callLogId?: string | null;
   }[] = [
     {
-      kind: 'usage',
+      kind: "usage",
       description: `US included minutes used: ${Math.min(usedMinutes, includedMinutes)} of ${includedMinutes}`,
       amountCents: 0,
     },
@@ -500,8 +500,8 @@ async function usageLines(
   for (const call of calls) {
     if (call.chargeCents <= 0) continue;
     lines.push({
-      kind: 'usage',
-      description: `${call.direction ?? 'call'} ${call.calleeNumber ?? ''} (${call.billableSec}s)`,
+      kind: "usage",
+      description: `${call.direction ?? "call"} ${call.calleeNumber ?? ""} (${call.billableSec}s)`,
       amountCents: call.chargeCents,
       callLogId: call.id,
     });
@@ -540,21 +540,21 @@ export async function markPastDue(db: Database, now = new Date()): Promise<void>
     .from(invoices)
     .where(
       and(
-        or(eq(invoices.status, 'open'), eq(invoices.status, 'past_due')),
+        or(eq(invoices.status, "open"), eq(invoices.status, "past_due")),
         lt(invoices.dueAt, now),
       ),
     );
   const tenantsToBlock = new Set<string>();
   for (const invoice of overdue) {
-    if (invoice.status !== 'past_due') {
-      await db.update(invoices).set({ status: 'past_due' }).where(eq(invoices.id, invoice.id));
+    if (invoice.status !== "past_due") {
+      await db.update(invoices).set({ status: "past_due" }).where(eq(invoices.id, invoice.id));
     }
     tenantsToBlock.add(invoice.tenantId);
   }
   for (const tenantId of tenantsToBlock) {
     await db
       .update(tenants)
-      .set({ status: 'past_due', updatedAt: now })
+      .set({ status: "past_due", updatedAt: now })
       .where(eq(tenants.id, tenantId));
   }
 }
@@ -577,7 +577,7 @@ export async function runBillingTick(now = new Date()): Promise<{ invoiced: numb
   const unpaid = await db
     .select({ id: invoices.id, tenantId: invoices.tenantId })
     .from(invoices)
-    .where(or(eq(invoices.status, 'open'), eq(invoices.status, 'past_due')));
+    .where(or(eq(invoices.status, "open"), eq(invoices.status, "past_due")));
   for (const row of unpaid) {
     try {
       await payInvoice(row.tenantId, row.id);

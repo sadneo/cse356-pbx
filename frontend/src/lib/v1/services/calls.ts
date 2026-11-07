@@ -11,25 +11,25 @@ import {
   lte,
   or,
   voicemails,
-} from '@pbx/db';
+} from "@pbx/db";
 import {
   hasCallSearchFilters,
   pageOffset,
   toPaged,
   type ListPage,
   type Paged,
-} from '@/lib/pagination';
-import { deleteObject, getObject } from '@/lib/storage';
-import { notFound } from '../errors';
-import { iso } from '../serialize';
+} from "@/lib/pagination";
+import { deleteObject, getObject } from "@/lib/storage";
+import { notFound } from "../errors";
+import { iso } from "../serialize";
 
 export interface CallSearch {
   number?: string;
   from?: Date;
   to?: Date;
-  direction?: 'incoming' | 'outgoing' | 'internal';
+  direction?: "incoming" | "outgoing" | "internal";
   extension?: string;
-  outcome?: 'answered' | 'busy' | 'no_answer' | 'failed' | 'blocked';
+  outcome?: "answered" | "busy" | "no_answer" | "failed" | "blocked";
   page: number;
   pageSize: number;
 }
@@ -65,7 +65,7 @@ export async function searchCalls(tenantId: string, query: CallSearch) {
   const filters = [eq(callLogs.tenantId, tenantId)];
   if (hasCallSearchFilters(query)) {
     if (query.number) {
-      const pattern = `%${query.number.replace(/[%_]/g, '')}%`;
+      const pattern = `%${query.number.replace(/[%_]/g, "")}%`;
       filters.push(
         or(ilike(callLogs.callerNumber, pattern), ilike(callLogs.calleeNumber, pattern))!,
       );
@@ -145,7 +145,7 @@ export async function deleteVoicemail(tenantId: string, id: string): Promise<voi
     .from(voicemails)
     .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
     .limit(1);
-  if (!message) throw notFound('Unknown voicemail');
+  if (!message) throw notFound("Unknown voicemail");
   await db.delete(voicemails).where(eq(voicemails.id, message.id));
   await deleteObject(message.objectKey);
 }
@@ -156,9 +156,9 @@ export async function voicemailAudio(tenantId: string, id: string) {
     .from(voicemails)
     .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
     .limit(1);
-  if (!message) throw notFound('Unknown voicemail');
+  if (!message) throw notFound("Unknown voicemail");
   const object = await getObject(message.objectKey);
-  if (!object) throw notFound('Unknown voicemail');
+  if (!object) throw notFound("Unknown voicemail");
   return object;
 }
 
@@ -168,7 +168,7 @@ export async function setVoicemailRead(tenantId: string, id: string, isRead: boo
     .set({ isRead })
     .where(and(eq(voicemails.id, id), eq(voicemails.tenantId, tenantId)))
     .returning();
-  if (!row) throw notFound('Unknown voicemail');
+  if (!row) throw notFound("Unknown voicemail");
   return presentVoicemail(row);
 }
 
@@ -179,7 +179,7 @@ export function presentRecording(row: {
   createdAt: Date;
   callerNumber: string | null;
   calleeNumber: string | null;
-  direction: (typeof callLogs.$inferSelect)['direction'] | null;
+  direction: (typeof callLogs.$inferSelect)["direction"] | null;
 }) {
   return {
     id: row.id,
@@ -227,8 +227,8 @@ export async function recordingAudio(tenantId: string, id: string) {
     .from(callRecordings)
     .where(and(eq(callRecordings.id, id), eq(callRecordings.tenantId, tenantId)))
     .limit(1);
-  if (!row) throw notFound('Unknown recording');
+  if (!row) throw notFound("Unknown recording");
   const object = await getObject(row.objectKey);
-  if (!object) throw notFound('Unknown recording');
+  if (!object) throw notFound("Unknown recording");
   return object;
 }

@@ -27,11 +27,11 @@
  *
  * SIPp message traces and rendered scenarios are written to infra/e2e/.out/ for troubleshooting.
  */
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createNgClient } from '../lib/ng.mjs';
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createNgClient } from "../lib/ng.mjs";
 import {
   buildSippImage,
   DOCKER_NETWORK,
@@ -39,10 +39,10 @@ import {
   runSipp,
   runSippToEnd,
   sleep,
-} from './lib/sipp.mjs';
+} from "./lib/sipp.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, '..', '..', '..');
+const repoRoot = join(here, "..", "..", "..");
 
 // ---------------------------------------------------------------------------------------------
 // Configuration
@@ -52,28 +52,28 @@ const repoRoot = join(here, '..', '..', '..');
 function readEnvFile(path) {
   const values = {};
   if (!existsSync(path)) return values;
-  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+  for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
     const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
     if (match) values[match[1]] = match[2];
   }
   return values;
 }
 
-const stackEnv = { ...readEnvFile(join(repoRoot, 'infra', '.env')), ...process.env };
-const WEB_URL = process.env.E2E_WEB_URL ?? 'http://127.0.0.1:3000';
+const stackEnv = { ...readEnvFile(join(repoRoot, "infra", ".env")), ...process.env };
+const WEB_URL = process.env.E2E_WEB_URL ?? "http://127.0.0.1:3000";
 const NG_PORT = Number(stackEnv.RTPENGINE_NG_PORT ?? 22222);
-const POSTGRES_CONTAINER = process.env.E2E_POSTGRES_CONTAINER ?? 'pbx-demo-postgres-1';
+const POSTGRES_CONTAINER = process.env.E2E_POSTGRES_CONTAINER ?? "pbx-demo-postgres-1";
 
 /** Demo data created by `pnpm db:seed` (fixed, development-only credentials). */
-const DOMAIN = 'demo-pizza.sip.pbx.local';
-const KITCHEN = { user: '101', password: 'demo-ext-101' };
-const OWNER = { user: '103', password: 'demo-ext-103' };
+const DOMAIN = "demo-pizza.sip.pbx.local";
+const KITCHEN = { user: "101", password: "demo-ext-101" };
+const OWNER = { user: "103", password: "demo-ext-103" };
 
 /** Fixed addresses of the SIPp containers (inside the 172.28.0.0/24 network of the stack). */
-const KITCHEN_IP = '172.28.0.31';
-const CALLER_IP = '172.28.0.30';
-const DID_STUB_IP = '172.28.0.40';
-const PSTN_US_IP = '172.28.0.41';
+const KITCHEN_IP = "172.28.0.31";
+const CALLER_IP = "172.28.0.30";
+const DID_STUB_IP = "172.28.0.40";
+const PSTN_US_IP = "172.28.0.41";
 const SIP_PORT = 5061;
 
 // ---------------------------------------------------------------------------------------------
@@ -83,29 +83,29 @@ const SIP_PORT = 5061;
 /** Runs a SQL statement in the Postgres container and returns the rows as arrays of strings. */
 function query(sql) {
   const result = spawnSync(
-    'docker',
+    "docker",
     [
-      'exec',
+      "exec",
       POSTGRES_CONTAINER,
-      'psql',
-      '-U',
-      stackEnv.POSTGRES_USER ?? 'pbx',
-      '-d',
-      stackEnv.POSTGRES_DB ?? 'pbx',
-      '-tA',
-      '-F',
-      '|',
-      '-c',
+      "psql",
+      "-U",
+      stackEnv.POSTGRES_USER ?? "pbx",
+      "-d",
+      stackEnv.POSTGRES_DB ?? "pbx",
+      "-tA",
+      "-F",
+      "|",
+      "-c",
       sql,
     ],
-    { encoding: 'utf8' },
+    { encoding: "utf8" },
   );
   if (result.status !== 0) throw new Error(`psql failed: ${result.stderr || result.stdout}`);
   return result.stdout
-    .split('\n')
+    .split("\n")
     .map((line) => line.trim())
     .filter(Boolean)
-    .map((line) => line.split('|'));
+    .map((line) => line.split("|"));
 }
 
 /** Polls `check` until it returns a truthy value or the time is up. */
@@ -125,36 +125,36 @@ function expect(condition, message) {
   if (!condition) throw new Failure(message);
 }
 
-function tail(text = '') {
-  return text.split('\n').slice(-25).join('\n');
+function tail(text = "") {
+  return text.split("\n").slice(-25).join("\n");
 }
 
 function runCommand(command, args, options = {}) {
   return spawnSync(command, args, {
-    encoding: 'utf8',
+    encoding: "utf8",
     cwd: repoRoot,
     // pnpm is a .cmd shim on Windows and needs a shell; docker is a real executable.
-    shell: command === 'pnpm' && process.platform === 'win32',
+    shell: command === "pnpm" && process.platform === "win32",
     ...options,
   });
 }
 
 /** Fails early with a helpful message when something the tests depend on is not running. */
 async function checkPreconditions() {
-  const ps = runCommand('docker', ['ps', '--format', '{{.Names}} {{.Status}}']);
-  if (ps.status !== 0) throw new Error('Docker is not available. Is Docker Desktop running?');
-  for (const service of ['kamailio', 'rtpengine', 'freeswitch', 'postgres']) {
-    const line = ps.stdout.split('\n').find((row) => row.startsWith(`pbx-demo-${service}-`));
+  const ps = runCommand("docker", ["ps", "--format", "{{.Names}} {{.Status}}"]);
+  if (ps.status !== 0) throw new Error("Docker is not available. Is Docker Desktop running?");
+  for (const service of ["kamailio", "rtpengine", "freeswitch", "postgres"]) {
+    const line = ps.stdout.split("\n").find((row) => row.startsWith(`pbx-demo-${service}-`));
     if (!line) {
       throw new Error(`Container pbx-demo-${service}-1 is not running. Run \`pnpm stack:up\`.`);
     }
     if (/unhealthy|starting/.test(line)) {
-      throw new Error(`Container ${line.split(' ')[0]} is not healthy yet: ${line}`);
+      throw new Error(`Container ${line.split(" ")[0]} is not healthy yet: ${line}`);
     }
   }
 
   try {
-    const response = await fetch(`${WEB_URL}/api/internal/freeswitch/dialplan`, { method: 'POST' });
+    const response = await fetch(`${WEB_URL}/api/internal/freeswitch/dialplan`, { method: "POST" });
     // 401 proves the route exists and is protected.
     if (response.status !== 401) {
       throw new Error(`unexpected HTTP ${response.status} from the dialplan endpoint`);
@@ -165,13 +165,13 @@ async function checkPreconditions() {
     );
   }
 
-  const network = runCommand('docker', ['network', 'inspect', DOCKER_NETWORK]);
+  const network = runCommand("docker", ["network", "inspect", DOCKER_NETWORK]);
   if (network.status !== 0) throw new Error(`Docker network ${DOCKER_NETWORK} does not exist.`);
 
   // Kamailio loads dispatcher at start. `pnpm db:seed` often runs afterwards, so reload now.
-  const kamailio = process.env.E2E_KAMAILIO_CONTAINER ?? 'pbx-demo-kamailio-1';
-  for (const cmd of ['dispatcher.reload', 'permissions.addressReload']) {
-    const reload = runCommand('docker', ['exec', kamailio, 'kamcmd', cmd]);
+  const kamailio = process.env.E2E_KAMAILIO_CONTAINER ?? "pbx-demo-kamailio-1";
+  for (const cmd of ["dispatcher.reload", "permissions.addressReload"]) {
+    const reload = runCommand("docker", ["exec", kamailio, "kamcmd", cmd]);
     if (reload.status !== 0) {
       throw new Error(
         `Could not run kamcmd ${cmd} (${reload.stderr || reload.stdout}). Is kamailio healthy?`,
@@ -182,14 +182,20 @@ async function checkPreconditions() {
 
 /** Adds the always-open IVR flow and its business number; returns the fixture description. */
 function applyFixture() {
-  const result = runCommand('pnpm', ['--dir', join(repoRoot, '..', 'frontend'), '--filter', '@pbx/db', 'e2e:fixture']);
+  const result = runCommand("pnpm", [
+    "--dir",
+    join(repoRoot, "..", "frontend"),
+    "--filter",
+    "@pbx/db",
+    "e2e:fixture",
+  ]);
   if (result.status !== 0) {
     throw new Error(`Fixture failed (did you run \`pnpm db:seed\`?):\n${result.stderr}`);
   }
   const line = result.stdout
-    .split('\n')
+    .split("\n")
     .reverse()
-    .find((row) => row.startsWith('{'));
+    .find((row) => row.startsWith("{"));
   if (!line) throw new Error(`Fixture printed no result:\n${result.stdout}`);
   return JSON.parse(line);
 }
@@ -202,7 +208,7 @@ function applyFixture() {
 function register(user, password, ip, port, expires, name) {
   return runSippToEnd({
     name,
-    template: 'register.xml',
+    template: "register.xml",
     tokens: { USER: user, DOMAIN, EXPIRES: expires },
     ip,
     port,
@@ -222,7 +228,7 @@ async function placeCall({
   name,
   number,
   digit,
-  dtmf = 'info',
+  dtmf = "info",
   preMs = 2500,
   talkMs = 4000,
   kitchen,
@@ -246,7 +252,7 @@ async function placeCall({
     expect(registered.code === 0, `kitchen registration failed:\n${registered.output}`);
     kitchenRun = runSipp({
       name: `${name}-kitchen`,
-      template: 'uas-answer.xml',
+      template: "uas-answer.xml",
       tokens: { USER: KITCHEN.user, RING_MS: 500 },
       ip: KITCHEN_IP,
       port: SIP_PORT,
@@ -260,11 +266,11 @@ async function placeCall({
   }
 
   const dtmfBlock = !digit
-    ? ''
-    : dtmf === 'rfc2833'
+    ? ""
+    : dtmf === "rfc2833"
       ? `<nop>
     <action>
-      <exec play_pcap_audio="/usr/share/sip-tester/dtmf_2833_${digit === '#' ? 'pound' : digit === '*' ? 'star' : digit}.pcap"/>
+      <exec play_pcap_audio="/usr/share/sip-tester/dtmf_2833_${digit === "#" ? "pound" : digit === "*" ? "star" : digit}.pcap"/>
     </action>
   </nop>`
       : `<send retrans="500">
@@ -289,7 +295,7 @@ async function placeCall({
 
   const callerRun = runSipp({
     name: `${name}-caller`,
-    template: 'uac-ivr-call.xml',
+    template: "uac-ivr-call.xml",
     tokens: {
       USER: OWNER.user,
       DOMAIN,
@@ -298,14 +304,14 @@ async function placeCall({
       DTMF_BLOCK: dtmfBlock,
       // After a DTMF pcap the caller keeps talking so FreeSWITCH (voicemail) has audio to record.
       AFTER_DTMF:
-        digit && dtmf === 'rfc2833'
+        digit && dtmf === "rfc2833"
           ? `<pause milliseconds="1500"/>
   <nop>
     <action>
       <exec play_pcap_audio="/usr/share/sip-tester/g711a.pcap"/>
     </action>
   </nop>`
-          : '',
+          : "",
     },
     ip: CALLER_IP,
     port: SIP_PORT,
@@ -378,8 +384,8 @@ async function monitorMedia(callId, finished) {
   try {
     while (!isDone) {
       try {
-        const response = await ng.request({ command: 'query', 'call-id': callId });
-        if (response.result === 'ok') {
+        const response = await ng.request({ command: "query", "call-id": callId });
+        if (response.result === "ok") {
           best.seen = true;
           const streams = collectStreamStats(response);
           const total = Number(response.totals?.RTP?.packets ?? 0);
@@ -413,7 +419,7 @@ function expectBridgedCall(result) {
     result.kitchen?.code === 0,
     `kitchen phone (extension 101) did not complete a call:\n${tail(result.kitchen?.output)}`,
   );
-  expect(result.media.seen, 'RTPEngine never reported the call (media was not anchored)');
+  expect(result.media.seen, "RTPEngine never reported the call (media was not anchored)");
   expect(
     result.media.totalPackets > 50,
     `almost no RTP went through RTPEngine (${result.media.totalPackets} packets)`,
@@ -458,12 +464,12 @@ async function expectCdr(result, number) {
 function startPstnUsStub(name) {
   return runSipp({
     name,
-    template: 'uas-pstn-digest.xml',
-    tokens: { REALM: 'pstn-us' },
+    template: "uas-pstn-digest.xml",
+    tokens: { REALM: "pstn-us" },
     ip: PSTN_US_IP,
     port: 5060,
-    user: 'pbx-us',
-    password: 'demo-pstn-us',
+    user: "pbx-us",
+    password: "demo-pstn-us",
     callCount: 1000,
     timeoutSec: 45,
   });
@@ -481,8 +487,8 @@ function setTenantStatus(status) {
 
 const cases = [
   {
-    name: 'register',
-    title: 'REGISTER with digest authentication works, a wrong password is rejected',
+    name: "register",
+    title: "REGISTER with digest authentication works, a wrong password is rejected",
     async run() {
       const ok = await register(
         OWNER.user,
@@ -490,19 +496,19 @@ const cases = [
         CALLER_IP,
         SIP_PORT,
         120,
-        'register-103',
+        "register-103",
       );
       expect(ok.code === 0, `valid credentials were rejected:\n${tail(ok.output)}`);
 
       const bad = await register(
         OWNER.user,
-        'wrong-password',
+        "wrong-password",
         CALLER_IP,
         SIP_PORT,
         120,
-        'register-bad',
+        "register-bad",
       );
-      expect(bad.code !== 0, 'a REGISTER with a wrong password was accepted');
+      expect(bad.code !== 0, "a REGISTER with a wrong password was accepted");
 
       const unregister = await register(
         OWNER.user,
@@ -510,45 +516,45 @@ const cases = [
         CALLER_IP,
         SIP_PORT,
         0,
-        'unregister-103',
+        "unregister-103",
       );
       expect(unregister.code === 0, `unregister failed:\n${tail(unregister.output)}`);
     },
   },
   {
-    name: 'spoof',
-    title: 'An INVITE with wrong credentials never reaches the IVR',
+    name: "spoof",
+    title: "An INVITE with wrong credentials never reaches the IVR",
     async run() {
       const result = await runSippToEnd({
-        name: 'spoof-caller',
-        template: 'uac-ivr-call.xml',
+        name: "spoof-caller",
+        template: "uac-ivr-call.xml",
         tokens: {
           USER: OWNER.user,
           DOMAIN,
           PRE_MS: 500,
           TALK_MS: 500,
-          DTMF_BLOCK: '',
-          AFTER_DTMF: '',
+          DTMF_BLOCK: "",
+          AFTER_DTMF: "",
         },
         ip: CALLER_IP,
         port: SIP_PORT,
         service: fixture.number,
         user: OWNER.user,
-        password: 'not-the-password',
+        password: "not-the-password",
         timeoutSec: 20,
       });
-      expect(result.code !== 0, 'an INVITE with a wrong password was accepted');
+      expect(result.code !== 0, "an INVITE with a wrong password was accepted");
     },
   },
   {
-    name: 'press-1-info',
-    title: 'Press 1 (SIP INFO) -> kitchen phone answers, media flows, CDR is stored',
+    name: "press-1-info",
+    title: "Press 1 (SIP INFO) -> kitchen phone answers, media flows, CDR is stored",
     async run() {
       const result = await placeCall({
-        name: 'press-1-info',
+        name: "press-1-info",
         number: fixture.number,
-        digit: '1',
-        dtmf: 'info',
+        digit: "1",
+        dtmf: "info",
         kitchen: true,
       });
       expectBridgedCall(result);
@@ -556,59 +562,59 @@ const cases = [
     },
   },
   {
-    name: 'press-1-rfc2833',
-    title: 'Press 1 (RFC 2833 telephone-event RTP) -> kitchen phone answers',
+    name: "press-1-rfc2833",
+    title: "Press 1 (RFC 2833 telephone-event RTP) -> kitchen phone answers",
     async run() {
       const result = await placeCall({
-        name: 'press-1-rfc2833',
+        name: "press-1-rfc2833",
         number: fixture.number,
-        digit: '1',
-        dtmf: 'rfc2833',
+        digit: "1",
+        dtmf: "rfc2833",
         kitchen: true,
       });
       expectBridgedCall(result);
     },
   },
   {
-    name: 'press-2-ring-group',
-    title: 'Press 2 -> ring group with an offline member still reaches the kitchen phone',
+    name: "press-2-ring-group",
+    title: "Press 2 -> ring group with an offline member still reaches the kitchen phone",
     async run() {
       const result = await placeCall({
-        name: 'press-2-ring-group',
+        name: "press-2-ring-group",
         number: fixture.number,
-        digit: '2',
-        dtmf: 'info',
+        digit: "2",
+        dtmf: "info",
         kitchen: true,
       });
       expectBridgedCall(result);
     },
   },
   {
-    name: 'press-3-hold',
-    title: 'Press 3 -> hold with music, then the kitchen phone rings',
+    name: "press-3-hold",
+    title: "Press 3 -> hold with music, then the kitchen phone rings",
     async run() {
       const started = Date.now();
       const result = await placeCall({
-        name: 'press-3-hold',
+        name: "press-3-hold",
         number: fixture.number,
-        digit: '3',
-        dtmf: 'info',
+        digit: "3",
+        dtmf: "info",
         talkMs: 6000,
         kitchen: true,
       });
       expectBridgedCall(result);
-      expect(Date.now() - started > 8000, 'the call was connected without the hold period');
+      expect(Date.now() - started > 8000, "the call was connected without the hold period");
     },
   },
   {
-    name: 'press-9-voicemail',
-    title: 'Press 9 -> message is recorded, uploaded to object storage and listed',
+    name: "press-9-voicemail",
+    title: "Press 9 -> message is recorded, uploaded to object storage and listed",
     async run() {
       const result = await placeCall({
-        name: 'press-9-voicemail',
+        name: "press-9-voicemail",
         number: fixture.number,
-        digit: '9',
-        dtmf: 'rfc2833',
+        digit: "9",
+        dtmf: "rfc2833",
         talkMs: 6000,
         kitchen: false,
       });
@@ -626,21 +632,21 @@ const cases = [
         },
         { timeoutMs: 20000 },
       );
-      expect(rows, 'no voicemail row after the call (is the upload script reaching the web app?)');
+      expect(rows, "no voicemail row after the call (is the upload script reaching the web app?)");
       const [, durationSec, sizeBytes, key] = rows[0];
       expect(Number(sizeBytes) > 2000, `voicemail file is too small (${sizeBytes} bytes)`);
       expect(Number(durationSec) >= 1, `voicemail is too short (${durationSec} s)`);
-      expect(key?.startsWith('tenants/'), `unexpected storage key "${key}"`);
+      expect(key?.startsWith("tenants/"), `unexpected storage key "${key}"`);
     },
   },
   {
-    name: 'did-inbound',
-    title: 'Unauthenticated DID inbound from the provider source reaches the IVR',
+    name: "did-inbound",
+    title: "Unauthenticated DID inbound from the provider source reaches the IVR",
     async run() {
       const result = await runSippToEnd({
-        name: 'did-inbound',
-        template: 'uac-did-inbound.xml',
-        tokens: { USER: '+15559990000', DOMAIN, TALK_MS: 3000 },
+        name: "did-inbound",
+        template: "uac-did-inbound.xml",
+        tokens: { USER: "+15559990000", DOMAIN, TALK_MS: 3000 },
         ip: DID_STUB_IP,
         port: 5060,
         service: fixture.number,
@@ -649,19 +655,19 @@ const cases = [
       expect(result.code === 0, `DID inbound failed:\n${tail(result.output)}`);
       expect(
         !/SIP\/2.0 407/.test(result.trace),
-        'DID inbound was challenged; the source IP is not on the skip-auth list',
+        "DID inbound was challenged; the source IP is not on the skip-auth list",
       );
     },
   },
   {
-    name: 'pstn-outbound',
-    title: 'Outbound US call authenticates to the PSTN vendor with digest',
+    name: "pstn-outbound",
+    title: "Outbound US call authenticates to the PSTN vendor with digest",
     async run() {
-      const stub = startPstnUsStub('pstn-us-stub');
+      const stub = startPstnUsStub("pstn-us-stub");
       await sleep(1000);
       const result = await placeCall({
-        name: 'pstn-outbound',
-        number: '2015550199',
+        name: "pstn-outbound",
+        number: "2015550199",
         preMs: 500,
         talkMs: 2500,
         kitchen: false,
@@ -672,18 +678,18 @@ const cases = [
         /WWW-Authenticate/i.test(stubResult.trace) && /Authorization/i.test(stubResult.trace),
         `PSTN stub did not complete digest:\n${tail(stubResult.trace)}`,
       );
-      const cdr = await expectCdr(result, '2015550199');
-      expect(cdr.vendor === 'us', `CDR vendor is "${cdr.vendor}", expected "us"`);
-      expect(cdr.outcome === 'answered', `CDR outcome is "${cdr.outcome}", expected answered`);
+      const cdr = await expectCdr(result, "2015550199");
+      expect(cdr.vendor === "us", `CDR vendor is "${cdr.vendor}", expected "us"`);
+      expect(cdr.outcome === "answered", `CDR outcome is "${cdr.outcome}", expected answered`);
     },
   },
   {
-    name: 'star98',
-    title: '*98 answers with the Cisco Unity voicemail conversation',
+    name: "star98",
+    title: "*98 answers with the Cisco Unity voicemail conversation",
     async run() {
       const result = await placeCall({
-        name: 'star98',
-        number: '*98',
+        name: "star98",
+        number: "*98",
         preMs: 500,
         talkMs: 4000,
         kitchen: false,
@@ -692,11 +698,11 @@ const cases = [
     },
   },
   {
-    name: 'internal-101',
-    title: 'Extension 103 dials 101 and the kitchen phone answers',
+    name: "internal-101",
+    title: "Extension 103 dials 101 and the kitchen phone answers",
     async run() {
       const result = await placeCall({
-        name: 'internal-101',
+        name: "internal-101",
         number: KITCHEN.user,
         preMs: 500,
         talkMs: 3000,
@@ -706,13 +712,13 @@ const cases = [
     },
   },
   {
-    name: 'blocklist',
-    title: 'A blocked DID caller is rejected with 603',
+    name: "blocklist",
+    title: "A blocked DID caller is rejected with 603",
     async run() {
       const result = await runSippToEnd({
-        name: 'did-blocked',
-        template: 'uac-did-reject.xml',
-        tokens: { USER: fixture.blockedCaller, DOMAIN, CODE: '603' },
+        name: "did-blocked",
+        template: "uac-did-reject.xml",
+        tokens: { USER: fixture.blockedCaller, DOMAIN, CODE: "603" },
         ip: DID_STUB_IP,
         port: 5060,
         service: fixture.number,
@@ -722,17 +728,17 @@ const cases = [
         result.code === 0,
         `blocked DID inbound was not rejected with 603:\n${tail(result.output)}`,
       );
-      expect(/SIP\/2.0 603/.test(result.trace), 'the 603 never appeared in the SIP trace');
+      expect(/SIP\/2.0 603/.test(result.trace), "the 603 never appeared in the SIP trace");
     },
   },
   {
-    name: 'always-forward',
-    title: 'Dialling 104 always-forwards to the kitchen phone',
+    name: "always-forward",
+    title: "Dialling 104 always-forwards to the kitchen phone",
     async run() {
       // IVR transfer nodes bridge a SIP user directly; forwarding runs when the dialled
       // destination is the extension itself (the same path as a colleague dialling 104).
       const result = await placeCall({
-        name: 'always-forward',
+        name: "always-forward",
         number: fixture.forwardExtension,
         preMs: 500,
         talkMs: 3000,
@@ -742,16 +748,16 @@ const cases = [
     },
   },
   {
-    name: 'press-5-simring',
-    title: 'Press 5 -> simultaneous ring reaches the US PSTN stub',
+    name: "press-5-simring",
+    title: "Press 5 -> simultaneous ring reaches the US PSTN stub",
     async run() {
-      const stub = startPstnUsStub('simring-pstn-stub');
+      const stub = startPstnUsStub("simring-pstn-stub");
       await sleep(1000);
       const result = await placeCall({
-        name: 'press-5-simring',
+        name: "press-5-simring",
         number: fixture.number,
-        digit: '5',
-        dtmf: 'info',
+        digit: "5",
+        dtmf: "info",
         talkMs: 4000,
         kitchen: false,
       });
@@ -764,18 +770,18 @@ const cases = [
     },
   },
   {
-    name: 'past-due-outbound',
-    title: 'A past-due account cannot place a new outbound PSTN call',
+    name: "past-due-outbound",
+    title: "A past-due account cannot place a new outbound PSTN call",
     async run() {
-      setTenantStatus('past_due');
+      setTenantStatus("past_due");
       try {
         const result = await runSippToEnd({
-          name: 'past-due-outbound',
-          template: 'uac-auth-reject.xml',
-          tokens: { USER: OWNER.user, DOMAIN, CODE: '403' },
+          name: "past-due-outbound",
+          template: "uac-auth-reject.xml",
+          tokens: { USER: OWNER.user, DOMAIN, CODE: "403" },
           ip: CALLER_IP,
           port: SIP_PORT,
-          service: '2015550199',
+          service: "2015550199",
           user: OWNER.user,
           password: OWNER.password,
           timeoutSec: 20,
@@ -785,21 +791,21 @@ const cases = [
           `past-due outbound was not rejected with 403:\n${tail(result.output)}`,
         );
       } finally {
-        setTenantStatus('active');
+        setTenantStatus("active");
       }
     },
   },
   {
-    name: 'intl-blocked',
-    title: 'International dialling without the add-on is rejected with 403',
+    name: "intl-blocked",
+    title: "International dialling without the add-on is rejected with 403",
     async run() {
       const result = await runSippToEnd({
-        name: 'intl-blocked',
-        template: 'uac-auth-reject.xml',
-        tokens: { USER: OWNER.user, DOMAIN, CODE: '403' },
+        name: "intl-blocked",
+        template: "uac-auth-reject.xml",
+        tokens: { USER: OWNER.user, DOMAIN, CODE: "403" },
         ip: CALLER_IP,
         port: SIP_PORT,
-        service: '0114415550100',
+        service: "0114415550100",
         user: OWNER.user,
         password: OWNER.password,
         timeoutSec: 20,
@@ -817,7 +823,7 @@ const cases = [
 // ---------------------------------------------------------------------------------------------
 
 async function main() {
-  const onlyIndex = process.argv.indexOf('--only');
+  const onlyIndex = process.argv.indexOf("--only");
   const only = onlyIndex >= 0 ? process.argv[onlyIndex + 1] : undefined;
 
   await checkPreconditions();
@@ -839,14 +845,14 @@ async function main() {
     } catch (error) {
       failed += 1;
       console.log(`FAIL  ${testCase.title}`);
-      console.log(`      ${String(error.message).split('\n').join('\n      ')}`);
+      console.log(`      ${String(error.message).split("\n").join("\n      ")}`);
       if (!(error instanceof Failure)) console.log(error.stack);
     }
   }
 
   // Leave the demo tenant callable and drop the kitchen registration for the next run.
-  setTenantStatus('active');
-  await register(KITCHEN.user, KITCHEN.password, KITCHEN_IP, SIP_PORT, 0, 'cleanup-101');
+  setTenantStatus("active");
+  await register(KITCHEN.user, KITCHEN.password, KITCHEN_IP, SIP_PORT, 0, "cleanup-101");
 
   console.log(`\n${executed - failed}/${executed} cases passed. Traces: infra/e2e/.out/`);
   process.exit(failed === 0 && executed > 0 ? 0 : 1);

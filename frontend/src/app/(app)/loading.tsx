@@ -1,4 +1,4 @@
-import { Spinner } from '@/components/spinner';
+import { Spinner } from "@/components/spinner";
 
 /** Shown in the main column while the next dashboard page is streaming in. */
 export default function DashboardLoading() {

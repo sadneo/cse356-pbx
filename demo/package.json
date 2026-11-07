@@ -3,10 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "description": "Docker Compose telephony stack for the hosted PBX demo (Kamailio, RTPEngine, FreeSWITCH). The Next.js app lives in ../frontend.",
-  "packageManager": "pnpm@12.9.0",
-  "engines": {
-    "node": ">=20.9.0"
-  },
   "scripts": {
     "dev": "pnpm --dir ../frontend dev",
     "db:generate": "pnpm --dir ../frontend db:generate",
@@ -22,5 +18,9 @@
     "verify:codecs": "node infra/scripts/verify-codecs.mjs",
     "billing:tick": "node scripts/billing-tick.mjs",
     "load:probe": "node scripts/load-probe.mjs"
-  }
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "packageManager": "pnpm@12.9.0"
 }

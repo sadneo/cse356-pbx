@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from "next/link";
 import {
   and,
   callLogs,
@@ -11,7 +11,7 @@ import {
   ivrFlows,
   phoneNumbers,
   voicemails,
-} from '@pbx/db';
+} from "@pbx/db";
 import {
   Badge,
   Card,
@@ -22,10 +22,10 @@ import {
   Th,
   formatDateTime,
   formatDuration,
-} from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
-import { loadSoftphoneDirectory } from '@/lib/softphone';
-import { Softphone } from './phone/softphone';
+} from "@/components/ui";
+import { requireTenantAuth } from "@/lib/auth/guard";
+import { loadSoftphoneDirectory } from "@/lib/softphone";
+import { Softphone } from "./phone/softphone";
 
 export default async function OverviewPage() {
   const { tenant } = await requireTenantAuth();
@@ -55,32 +55,32 @@ export default async function OverviewPage() {
   ]);
 
   const stats = [
-    { label: 'Calls today', value: today?.total ?? 0, href: '/dashboard/calls' },
-    { label: 'Unread voicemail', value: unread?.total ?? 0, href: '/dashboard/voicemail' },
-    { label: 'Phone numbers', value: numbers?.total ?? 0, href: '/dashboard/numbers' },
-    { label: 'Extensions', value: phones?.total ?? 0, href: '/dashboard/extensions' },
+    { label: "Calls today", value: today?.total ?? 0, href: "/dashboard/calls" },
+    { label: "Unread voicemail", value: unread?.total ?? 0, href: "/dashboard/voicemail" },
+    { label: "Phone numbers", value: numbers?.total ?? 0, href: "/dashboard/numbers" },
+    { label: "Extensions", value: phones?.total ?? 0, href: "/dashboard/extensions" },
   ];
 
   const steps = [
     {
       done: (phones?.total ?? 0) > 0,
-      label: 'Add extensions for your staff phones',
-      href: '/dashboard/extensions',
+      label: "Add extensions for your staff phones",
+      href: "/dashboard/extensions",
     },
     {
       done: (flows?.total ?? 0) > 0,
-      label: 'Build a call flow (menu, hold, voicemail)',
-      href: '/dashboard/flows',
+      label: "Build a call flow (menu, hold, voicemail)",
+      href: "/dashboard/flows",
     },
     {
       done: (numbers?.total ?? 0) > 0,
-      label: 'Attach a business number to the flow',
-      href: '/dashboard/numbers',
+      label: "Attach a business number to the flow",
+      href: "/dashboard/numbers",
     },
     {
       done: recent.length > 0,
-      label: 'Call your number from the test phone',
-      href: '/dashboard/phone',
+      label: "Call your number from the test phone",
+      href: "/dashboard/phone",
     },
   ];
 
@@ -138,8 +138,8 @@ export default async function OverviewPage() {
                 {recent.map((call) => (
                   <tr key={call.id}>
                     <Td>{formatDateTime(call.startedAt, tenant.timezone)}</Td>
-                    <Td>{call.callerNumber ?? '-'}</Td>
-                    <Td>{call.calleeNumber ?? '-'}</Td>
+                    <Td>{call.callerNumber ?? "-"}</Td>
+                    <Td>{call.calleeNumber ?? "-"}</Td>
                     <Td>{formatDuration(call.durationSec)}</Td>
                   </tr>
                 ))}
@@ -152,7 +152,7 @@ export default async function OverviewPage() {
           <ol className="space-y-3 text-sm">
             {steps.map((step) => (
               <li key={step.label} className="flex items-start gap-2">
-                <Badge tone={step.done ? 'green' : 'slate'}>{step.done ? 'Done' : 'To do'}</Badge>
+                <Badge tone={step.done ? "green" : "slate"}>{step.done ? "Done" : "To do"}</Badge>
                 <Link
                   href={step.href}
                   className="text-slate-700 hover:text-indigo-700 hover:underline"

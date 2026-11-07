@@ -1,8 +1,8 @@
-import { runBillingTick } from '@/lib/billing/engine';
-import { jsonResponse, rejectUnauthorizedInternal } from '@/lib/internal-route';
+import { runBillingTick } from "@/lib/billing/engine";
+import { jsonResponse, rejectUnauthorizedInternal } from "@/lib/internal-route";
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 /**
  * Refreshes PSTN prefix decks when Course Services URLs are set, closes ended 7-day periods,

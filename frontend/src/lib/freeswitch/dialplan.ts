@@ -1,4 +1,4 @@
-import { isExternalDial, normalizeDialedNumber, pstnVendorFor, toE164 } from '@pbx/db';
+import { isExternalDial, normalizeDialedNumber, pstnVendorFor, toE164 } from "@pbx/db";
 import {
   NODES_CONTEXT,
   type FlowDefinition,
@@ -12,7 +12,7 @@ import {
   renderNodeDocument,
   renderRejectDocument,
   resolveMenuDigit,
-} from '@pbx/ivr';
+} from "@pbx/ivr";
 import {
   type ExtensionFeature,
   type FeatureHop,
@@ -31,14 +31,14 @@ import {
   renderUnityPlay,
   renderUnitySavedPrompt,
   unityMenuTarget,
-} from './features';
+} from "./features";
 
 /** The tenant fields the dialplan logic needs. */
 export interface TenantRef {
   id: string;
   sipDomain: string;
   timezone: string;
-  status: 'active' | 'past_due';
+  status: "active" | "past_due";
   internationalEnabled: boolean;
   recordingEnabled: boolean;
 }
@@ -54,7 +54,7 @@ export interface FlowSnapshot {
 
 export interface MailboxMessage {
   id: string;
-  folder: 'new' | 'saved';
+  folder: "new" | "saved";
 }
 
 export interface ExtensionRingMap {
@@ -82,10 +82,10 @@ export interface DialplanRepository {
   listMailbox(
     tenantId: string,
     mailbox: string,
-    folder: 'new' | 'saved',
+    folder: "new" | "saved",
   ): Promise<MailboxMessage[]>;
   getVoicemail(tenantId: string, id: string): Promise<MailboxMessage | null>;
-  setVoicemailFolder(id: string, folder: 'new' | 'saved'): Promise<void>;
+  setVoicemailFolder(id: string, folder: "new" | "saved"): Promise<void>;
   deleteVoicemail(id: string): Promise<void>;
 }
 
@@ -106,7 +106,7 @@ function firstParam(params: URLSearchParams, ...names: string[]): string {
     const value = params.get(name);
     if (value) return value;
   }
-  return '';
+  return "";
 }
 
 function featureSettings(settings: DialplanSettings): FeatureSettings {
@@ -139,14 +139,14 @@ function renderContext(
     now: settings.now(),
     recordingsDir: settings.recordingsDir,
     voicemailUploadScript: settings.voicemailUploadScript,
-    allowPstn: snapshot.tenant.status !== 'past_due',
+    allowPstn: snapshot.tenant.status !== "past_due",
   };
 }
 
 /** Past-due accounts keep inbound ringing; PSTN legs on forward/simring are dropped. */
 function restrictPstn(tenant: TenantRef, extension: ExtensionFeature): ExtensionFeature {
-  if (tenant.status !== 'past_due') return extension;
-  const dropExternal = extension.forwardTargetKind === 'external';
+  if (tenant.status !== "past_due") return extension;
+  const dropExternal = extension.forwardTargetKind === "external";
   return {
     ...extension,
     ringNumbers: [],
@@ -177,7 +177,7 @@ function readFlow(snapshot: FlowSnapshot, settings: DialplanSettings): FlowDefin
   const parsed = parseFlow(snapshot.definition);
   if (!parsed.ok) {
     settings.log?.(
-      `flow version ${snapshot.flowVersionId} is invalid: ${parsed.errors.map((issue) => issue.message).join('; ')}`,
+      `flow version ${snapshot.flowVersionId} is invalid: ${parsed.errors.map((issue) => issue.message).join("; ")}`,
     );
     return null;
   }
@@ -201,21 +201,21 @@ async function tenantFromRequest(
   host: string,
   repo: DialplanRepository,
 ): Promise<TenantRef | null> {
-  const id = firstParam(params, 'variable_tenant_id');
+  const id = firstParam(params, "variable_tenant_id");
   if (id) return repo.findTenantById(id);
   if (host) return repo.findTenantByDomain(host);
   return null;
 }
 
 function mailboxOf(params: URLSearchParams, fallback: string): string {
-  return firstParam(params, 'variable_unity_mailbox') || fallback;
+  return firstParam(params, "variable_unity_mailbox") || fallback;
 }
 
 async function playMessage(
   destination: string,
   tenantId: string,
   messageId: string,
-  phase: 'during' | 'after',
+  phase: "during" | "after",
   repo: DialplanRepository,
   settings: DialplanSettings,
 ): Promise<string> {
@@ -234,25 +234,25 @@ async function firstInFolder(
   destination: string,
   tenantId: string,
   mailbox: string,
-  folder: 'new' | 'saved',
+  folder: "new" | "saved",
   repo: DialplanRepository,
   settings: DialplanSettings,
 ): Promise<string> {
   const list = await repo.listMailbox(tenantId, mailbox, folder);
   const first = list[0];
   if (!first) return renderUnityEmpty(destination);
-  return playMessage(destination, tenantId, first.id, 'during', repo, settings);
+  return playMessage(destination, tenantId, first.id, "during", repo, settings);
 }
 
 async function afterUnityDigit(
-  hop: Extract<FeatureHop, { kind: 'unity-digit' }>,
+  hop: Extract<FeatureHop, { kind: "unity-digit" }>,
   destination: string,
   tenantId: string,
   mailbox: string,
   repo: DialplanRepository,
   settings: DialplanSettings,
 ): Promise<string> {
-  if (hop.phase === 'during' && hop.digit === '') {
+  if (hop.phase === "during" && hop.digit === "") {
     return renderSimpleTransfer(
       destination,
       `unity~play~${hop.messageId}~after XML ${PUBLIC_CONTEXT}`,
@@ -263,14 +263,14 @@ async function afterUnityDigit(
   const index = list.findIndex((message) => message.id === hop.messageId);
   const next = index >= 0 ? list[index + 1] : undefined;
 
-  if (hop.digit === '1') {
-    return playMessage(destination, tenantId, hop.messageId, 'during', repo, settings);
+  if (hop.digit === "1") {
+    return playMessage(destination, tenantId, hop.messageId, "during", repo, settings);
   }
-  if (hop.digit === '2') await repo.setVoicemailFolder(hop.messageId, 'saved');
-  if (hop.digit === '3') await repo.deleteVoicemail(hop.messageId);
-  if (hop.digit === '2' || hop.digit === '3' || hop.digit === '#' || hop.digit === '##') {
+  if (hop.digit === "2") await repo.setVoicemailFolder(hop.messageId, "saved");
+  if (hop.digit === "3") await repo.deleteVoicemail(hop.messageId);
+  if (hop.digit === "2" || hop.digit === "3" || hop.digit === "#" || hop.digit === "##") {
     if (!next) return renderUnityEmpty(destination);
-    return playMessage(destination, tenantId, next.id, 'during', repo, settings);
+    return playMessage(destination, tenantId, next.id, "during", repo, settings);
   }
   return renderSimpleTransfer(destination, `unity XML ${PUBLIC_CONTEXT}`);
 }
@@ -287,15 +287,15 @@ async function handleHop(
     renderRejectDocument({ context: PUBLIC_CONTEXT, destination, code });
   const fromUser = firstParam(
     params,
-    'variable_sip_from_user',
-    'Caller-Caller-ID-Number',
-    'Hunt-Caller-ID-Number',
+    "variable_sip_from_user",
+    "Caller-Caller-ID-Number",
+    "Hunt-Caller-ID-Number",
   );
-  const mailbox = mailboxOf(params, '');
+  const mailbox = mailboxOf(params, "");
 
-  if (hop.kind === 'star98' || hop.kind === 'unity-main') {
+  if (hop.kind === "star98" || hop.kind === "unity-main") {
     const extension =
-      hop.kind === 'star98'
+      hop.kind === "star98"
         ? await repo.findExtensionByCaller(tenant.id, fromUser)
         : mailbox
           ? await repo.getExtension(tenant.id, mailbox)
@@ -311,28 +311,28 @@ async function handleHop(
     });
   }
 
-  if (hop.kind === 'unity-menu') {
+  if (hop.kind === "unity-menu") {
     return renderSimpleTransfer(destination, unityMenuTarget(hop.digit));
   }
-  if (hop.kind === 'unity-saved-prompt') return renderUnitySavedPrompt(destination);
-  if (hop.kind === 'unity-saved-digit') {
-    if (hop.digit !== '1') return renderSimpleTransfer(destination, `unity XML ${PUBLIC_CONTEXT}`);
-    return firstInFolder(destination, tenant.id, mailbox, 'saved', repo, settings);
+  if (hop.kind === "unity-saved-prompt") return renderUnitySavedPrompt(destination);
+  if (hop.kind === "unity-saved-digit") {
+    if (hop.digit !== "1") return renderSimpleTransfer(destination, `unity XML ${PUBLIC_CONTEXT}`);
+    return firstInFolder(destination, tenant.id, mailbox, "saved", repo, settings);
   }
-  if (hop.kind === 'unity-new') {
-    return firstInFolder(destination, tenant.id, mailbox, 'new', repo, settings);
+  if (hop.kind === "unity-new") {
+    return firstInFolder(destination, tenant.id, mailbox, "new", repo, settings);
   }
-  if (hop.kind === 'unity-play') {
+  if (hop.kind === "unity-play") {
     return playMessage(destination, tenant.id, hop.messageId, hop.phase, repo, settings);
   }
-  if (hop.kind === 'unity-digit') {
+  if (hop.kind === "unity-digit") {
     return afterUnityDigit(hop, destination, tenant.id, mailbox, repo, settings);
   }
 
   const extension = await repo.getExtension(tenant.id, hop.number);
   if (!extension) return reject(404);
   const callerId = await repo.outboundCallerId(tenant.id);
-  if (hop.kind === 'fail') {
+  if (hop.kind === "fail") {
     return renderExtensionFail({
       destination,
       tenantId: tenant.id,
@@ -363,12 +363,12 @@ async function lookupPublic(
   const reject = (code: 403 | 404 | 480 | 503) =>
     renderRejectDocument({ context: PUBLIC_CONTEXT, destination, code });
 
-  const host = firstParam(params, 'variable_sip_req_host', 'variable_sip_to_host').toLowerCase();
+  const host = firstParam(params, "variable_sip_req_host", "variable_sip_to_host").toLowerCase();
   const callerRaw = firstParam(
     params,
-    'Caller-Caller-ID-Number',
-    'variable_effective_caller_id_number',
-    'variable_sip_from_user',
+    "Caller-Caller-ID-Number",
+    "variable_effective_caller_id_number",
+    "variable_sip_from_user",
   );
   const callerE164 = normalizeDialedNumber(callerRaw) ?? toE164(callerRaw);
 
@@ -421,9 +421,9 @@ async function lookupPublic(
     }
 
     if (tenant && isExternalDial(destination) && e164) {
-      if (tenant.status === 'past_due') return reject(403);
+      if (tenant.status === "past_due") return reject(403);
       const vendor = pstnVendorFor(e164);
-      if (vendor === 'intl' && !tenant.internationalEnabled) return reject(403);
+      if (vendor === "intl" && !tenant.internationalEnabled) return reject(403);
       const callerId = await repo.outboundCallerId(tenant.id);
       if (!callerId) return reject(480);
       return renderOutboundWithPrefix({
@@ -457,12 +457,12 @@ async function lookupNodes(
   if (!flow) return notFoundDocument();
   const ctx = await withRing(renderContext(snapshot, flow, settings), snapshot.tenant.id, repo);
 
-  if (parsed.kind === 'node') {
+  if (parsed.kind === "node") {
     return renderNodeDocument(ctx, parsed.nodeId, destination) ?? notFoundDocument();
   }
 
   const menu = flow.nodes[parsed.menuNodeId];
-  if (!menu || menu.type !== 'menu') return notFoundDocument();
+  if (!menu || menu.type !== "menu") return notFoundDocument();
   const next = resolveMenuDigit(menu, parsed.digit);
   return dialplanDocument({
     context: NODES_CONTEXT,
@@ -471,11 +471,11 @@ async function lookupNodes(
     actions: next
       ? [
           {
-            application: 'transfer',
+            application: "transfer",
             data: `${encodeNodeDestination(parsed.flowVersionId, next)} XML ${NODES_CONTEXT}`,
           },
         ]
-      : [{ application: 'hangup', data: 'NORMAL_CLEARING' }],
+      : [{ application: "hangup", data: "NORMAL_CLEARING" }],
   });
 }
 
@@ -488,10 +488,10 @@ export async function buildDialplanResponse(
   repo: DialplanRepository,
   settings: DialplanSettings,
 ): Promise<string> {
-  if (params.get('section') !== 'dialplan') return notFoundDocument();
+  if (params.get("section") !== "dialplan") return notFoundDocument();
 
-  const context = firstParam(params, 'Hunt-Context', 'Caller-Context', 'key_value');
-  const destination = firstParam(params, 'Hunt-Destination-Number', 'Caller-Destination-Number');
+  const context = firstParam(params, "Hunt-Context", "Caller-Context", "key_value");
+  const destination = firstParam(params, "Hunt-Destination-Number", "Caller-Destination-Number");
   if (!destination) return notFoundDocument();
 
   if (context === NODES_CONTEXT) return lookupNodes(destination, repo, settings);

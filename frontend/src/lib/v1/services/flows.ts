@@ -10,19 +10,19 @@ import {
   ivrFlowVersions,
   ivrFlows,
   phoneNumbers,
-} from '@pbx/db';
-import { pageOffset, toPaged, type ListPage, type Paged } from '@/lib/pagination';
+} from "@pbx/db";
+import { pageOffset, toPaged, type ListPage, type Paged } from "@/lib/pagination";
 import {
   type FlowDefinitionInput,
   buildBlankFlow,
   canonicalJson,
   collectAssetIds,
   parseFlow,
-} from '@pbx/ivr';
-import { isUniqueViolation } from '@/lib/db-errors';
-import { z } from 'zod';
-import { badRequest, conflict, notFound } from '../errors';
-import { iso } from '../serialize';
+} from "@pbx/ivr";
+import { isUniqueViolation } from "@/lib/db-errors";
+import { z } from "zod";
+import { badRequest, conflict, notFound } from "../errors";
+import { iso } from "../serialize";
 
 export const createFlowSchema = z.object({
   name: z.string().trim().min(1).max(60),
@@ -92,7 +92,7 @@ async function ownedFlow(tenantId: string, id: string) {
     .from(ivrFlows)
     .where(and(eq(ivrFlows.id, id), eq(ivrFlows.tenantId, tenantId)))
     .limit(1);
-  if (!flow) throw notFound('Unknown flow');
+  if (!flow) throw notFound("Unknown flow");
   return flow;
 }
 
@@ -125,7 +125,7 @@ export async function createFlow(
           description: input.description ?? null,
         })
         .returning();
-      if (!flow) throw new Error('Flow insert returned no row');
+      if (!flow) throw new Error("Flow insert returned no row");
       await tx.insert(ivrFlowVersions).values({
         flowId: flow.id,
         version: 1,
@@ -137,7 +137,7 @@ export async function createFlow(
     return getFlow(tenantId, created.id);
   } catch (error) {
     if (isUniqueViolation(error)) {
-      throw conflict('A flow with this name already exists.', { name: 'Already in use' });
+      throw conflict("A flow with this name already exists.", { name: "Already in use" });
     }
     throw error;
   }
@@ -163,7 +163,7 @@ export async function saveFlow(
         })
         .where(eq(ivrFlows.id, flow.id));
     } catch (error) {
-      if (isUniqueViolation(error)) throw conflict('A flow with this name already exists.');
+      if (isUniqueViolation(error)) throw conflict("A flow with this name already exists.");
       throw error;
     }
   }
@@ -175,7 +175,7 @@ export async function saveFlow(
         `The flow has problems: ${parsed.errors
           .slice(0, 3)
           .map((issue) => issue.message)
-          .join('; ')}`,
+          .join("; ")}`,
       );
     }
     const assetIds = collectAssetIds(parsed.flow);
@@ -185,7 +185,7 @@ export async function saveFlow(
         .from(audioAssets)
         .where(and(eq(audioAssets.tenantId, tenantId), inArray(audioAssets.id, assetIds)));
       if (found.length !== assetIds.length) {
-        throw badRequest('The flow uses an audio file that does not exist anymore.');
+        throw badRequest("The flow uses an audio file that does not exist anymore.");
       }
     }
     await db.transaction(async (tx) => {
@@ -221,7 +221,7 @@ export async function saveFlow(
       .where(eq(ivrFlowVersions.flowId, flow.id))
       .orderBy(desc(ivrFlowVersions.version))
       .limit(1);
-    if (!latest) throw badRequest('Save a definition before publishing.');
+    if (!latest) throw badRequest("Save a definition before publishing.");
     await db
       .update(ivrFlows)
       .set({ publishedVersion: latest.version, updatedAt: new Date() })
@@ -245,7 +245,7 @@ export async function deleteFlow(tenantId: string, id: string): Promise<void> {
     .where(and(eq(phoneNumbers.ivrFlowId, flow.id), eq(phoneNumbers.tenantId, tenantId)));
   if (assigned.length > 0) {
     throw badRequest(
-      `Used by ${assigned.map((entry) => entry.e164).join(', ')}. Point those numbers at another flow first.`,
+      `Used by ${assigned.map((entry) => entry.e164).join(", ")}. Point those numbers at another flow first.`,
     );
   }
   await getDatabase().delete(ivrFlows).where(eq(ivrFlows.id, flow.id));

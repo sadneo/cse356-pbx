@@ -1,5 +1,5 @@
-import { type ActionState, fail } from './action-state';
-import { type TenantAuthContext, canManage, requireTenantAuth } from './auth/guard';
+import { type ActionState, fail } from "./action-state";
+import { type TenantAuthContext, canManage, requireTenantAuth } from "./auth/guard";
 
 /**
  * Runs a server action that changes configuration. Checks the login and the role first, because
@@ -10,7 +10,7 @@ export async function runManagerAction(
 ): Promise<ActionState> {
   const auth = await requireTenantAuth();
   if (!canManage(auth.role)) {
-    return fail('Only owners and admins can change this.');
+    return fail("Only owners and admins can change this.");
   }
   return handler(auth);
 }

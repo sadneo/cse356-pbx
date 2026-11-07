@@ -1,8 +1,8 @@
-import { intlCustomerRateCents } from '@pbx/billing';
-import { eq, getDatabase, pstnRates } from '@pbx/db';
-import { getServerEnv } from '@/lib/env';
+import { intlCustomerRateCents } from "@pbx/billing";
+import { eq, getDatabase, pstnRates } from "@pbx/db";
+import { getServerEnv } from "@/lib/env";
 
-export type PstnVendor = 'us' | 'intl';
+export type PstnVendor = "us" | "intl";
 
 export interface ParsedPrefixRate {
   prefix: string;
@@ -31,21 +31,21 @@ export function resetRateDeckSyncCache(): void {
  */
 export function parseRateDeckCsv(text: string): ParsedPrefixRate[] {
   const body = text
-    .replace(/^\uFEFF/, '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n');
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
   const lines = body
-    .split('\n')
+    .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
   if (lines.length === 0) return [];
 
-  const first = splitCsvLine(lines[0] ?? '');
-  const header = first.map((cell) => cell.toLowerCase().replace(/[^a-z0-9]+/g, ''));
-  const hasHeader = header.some((cell) => cell === 'prefix' || cell.includes('prefix'));
-  const prefixIndex = hasHeader ? indexOfHeader(header, ['prefix', 'destprefix']) : 0;
+  const first = splitCsvLine(lines[0] ?? "");
+  const header = first.map((cell) => cell.toLowerCase().replace(/[^a-z0-9]+/g, ""));
+  const hasHeader = header.some((cell) => cell === "prefix" || cell.includes("prefix"));
+  const prefixIndex = hasHeader ? indexOfHeader(header, ["prefix", "destprefix"]) : 0;
   const rateIndex = hasHeader
-    ? indexOfHeader(header, ['priceperminute', 'rateperminute', 'price', 'rate'])
+    ? indexOfHeader(header, ["priceperminute", "rateperminute", "price", "rate"])
     : Math.max(first.length - 1, 1);
   if (prefixIndex < 0 || rateIndex < 0) return [];
 
@@ -53,9 +53,9 @@ export function parseRateDeckCsv(text: string): ParsedPrefixRate[] {
   const byPrefix = new Map<string, string>();
   for (const line of dataLines) {
     const cells = splitCsvLine(line);
-    const prefix = normalizePrefix(cells[prefixIndex] ?? '');
+    const prefix = normalizePrefix(cells[prefixIndex] ?? "");
     if (prefix === null) continue;
-    const rate = parseUsdRate(cells[rateIndex] ?? '');
+    const rate = parseUsdRate(cells[rateIndex] ?? "");
     if (rate === null) continue;
     byPrefix.set(prefix, rate);
   }
@@ -71,13 +71,13 @@ export function customerDestinationRates(
     prefix: row.prefix,
     kind: row.vendor,
     centsPerMinute:
-      row.vendor === 'us' ? usOveragePerMinuteCents : intlCustomerRateCents(row.ratePerMinute),
+      row.vendor === "us" ? usOveragePerMinuteCents : intlCustomerRateCents(row.ratePerMinute),
   }));
-  if (!result.some((row) => row.kind === 'us')) {
-    result.push({ prefix: '1', kind: 'us', centsPerMinute: usOveragePerMinuteCents });
+  if (!result.some((row) => row.kind === "us")) {
+    result.push({ prefix: "1", kind: "us", centsPerMinute: usOveragePerMinuteCents });
   }
   result.sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === 'us' ? -1 : 1;
+    if (a.kind !== b.kind) return a.kind === "us" ? -1 : 1;
     if (b.prefix.length !== a.prefix.length) return b.prefix.length - a.prefix.length;
     return a.prefix.localeCompare(b.prefix);
   });
@@ -98,8 +98,8 @@ export async function syncPstnRateDecks(options: { force?: boolean } = {}): Prom
   }
   lastSyncAt = now;
   const env = getServerEnv();
-  const us = await syncOneVendor('us', env.PSTN_US_RATES_URL);
-  const intl = await syncOneVendor('intl', env.PSTN_INTL_RATES_URL);
+  const us = await syncOneVendor("us", env.PSTN_US_RATES_URL);
+  const intl = await syncOneVendor("intl", env.PSTN_INTL_RATES_URL);
   return { us, intl };
 }
 
@@ -108,7 +108,7 @@ async function syncOneVendor(vendor: PstnVendor, url: string | undefined): Promi
   try {
     const response = await fetch(url, {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { Accept: 'text/csv, text/plain, */*' },
+      headers: { Accept: "text/csv, text/plain, */*" },
     });
     if (!response.ok) {
       console.error(`[pstn-rates] ${vendor} deck HTTP ${response.status}`);
@@ -140,7 +140,7 @@ async function syncOneVendor(vendor: PstnVendor, url: string | undefined): Promi
 
 function splitCsvLine(line: string): string[] {
   const cells: string[] = [];
-  let current = '';
+  let current = "";
   let inQuotes = false;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
@@ -157,9 +157,9 @@ function splitCsvLine(line: string): string[] {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === ",") {
       cells.push(current.trim());
-      current = '';
+      current = "";
     } else {
       current += ch;
     }
@@ -179,15 +179,15 @@ function indexOfHeader(header: string[], names: string[]): number {
 /** Digits only; empty string is the international catch-all. Null means skip the row. */
 function normalizePrefix(raw: string): string | null {
   const trimmed = raw.trim();
-  if (trimmed === '' || trimmed === '+' || trimmed === '*') return '';
-  const digits = trimmed.replace(/^\+/, '').replace(/\D/g, '');
+  if (trimmed === "" || trimmed === "+" || trimmed === "*") return "";
+  const digits = trimmed.replace(/^\+/, "").replace(/\D/g, "");
   if (digits.length > 15) return null;
-  if (digits.length === 0 && trimmed.replace(/^\+/, '') !== '') return null;
+  if (digits.length === 0 && trimmed.replace(/^\+/, "") !== "") return null;
   return digits;
 }
 
 function parseUsdRate(raw: string): string | null {
-  const value = Number.parseFloat(raw.replace(/[^0-9.+-]/g, ''));
+  const value = Number.parseFloat(raw.replace(/[^0-9.+-]/g, ""));
   if (!Number.isFinite(value) || value < 0 || value >= 100) return null;
   return value.toFixed(6);
 }

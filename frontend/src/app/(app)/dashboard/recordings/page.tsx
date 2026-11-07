@@ -1,9 +1,9 @@
-import Link from 'next/link';
-import { PageControls } from '@/components/page-controls';
-import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from '@/components/ui';
-import { requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listRecordings } from '@/lib/v1/services/calls';
+import Link from "next/link";
+import { PageControls } from "@/components/page-controls";
+import { Card, EmptyState, PageHeader, formatDateTime, formatDuration } from "@/components/ui";
+import { requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listRecordings } from "@/lib/v1/services/calls";
 
 export default async function RecordingsPage({
   searchParams,
@@ -25,10 +25,10 @@ export default async function RecordingsPage({
         {recordings.length === 0 ? (
           <EmptyState>
             {tenant.recordingEnabled ? (
-              'No recordings yet. Answered calls are stored here.'
+              "No recordings yet. Answered calls are stored here."
             ) : (
               <>
-                Turn on call recording under{' '}
+                Turn on call recording under{" "}
                 <Link href="/dashboard/settings" className="text-indigo-700 hover:underline">
                   Settings
                 </Link>
@@ -42,14 +42,14 @@ export default async function RecordingsPage({
               <li key={row.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div>
                   <p className="font-medium text-slate-900">
-                    {row.callerNumber ?? 'Unknown'}
+                    {row.callerNumber ?? "Unknown"}
                     <span className="font-normal text-slate-400"> → </span>
-                    {row.calleeNumber ?? 'Unknown'}
+                    {row.calleeNumber ?? "Unknown"}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {row.createdAt ? formatDateTime(new Date(row.createdAt), tenant.timezone) : ''}
-                    {row.durationSec != null ? ` · ${formatDuration(row.durationSec)}` : ''}
-                    {row.direction ? ` · ${row.direction}` : ''}
+                    {row.createdAt ? formatDateTime(new Date(row.createdAt), tenant.timezone) : ""}
+                    {row.durationSec != null ? ` · ${formatDuration(row.durationSec)}` : ""}
+                    {row.direction ? ` · ${row.direction}` : ""}
                   </p>
                 </div>
                 <audio

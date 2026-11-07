@@ -1,4 +1,4 @@
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 export interface PeriodWindow {
   startsAt: Date;
@@ -9,24 +9,24 @@ function zoneParts(
   date: Date,
   timeZone: string,
 ): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
-  const parts = new Intl.DateTimeFormat('en-US', {
+  const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
     hour12: false,
   }).formatToParts(date);
   const read = (type: string) => Number(parts.find((part) => part.type === type)?.value);
   return {
-    year: read('year'),
-    month: read('month'),
-    day: read('day'),
-    hour: read('hour') % 24,
-    minute: read('minute'),
-    second: read('second'),
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour") % 24,
+    minute: read("minute"),
+    second: read("second"),
   };
 }
 
@@ -67,7 +67,7 @@ function addCalendarDays(
 
 /** 0 = Sunday … 6 = Saturday, in the account time zone. */
 export function weekdayInZone(date: Date, timeZone: string): number {
-  const name = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(date);
+  const name = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(date);
   const index = WEEKDAYS.indexOf(name as (typeof WEEKDAYS)[number]);
   return index === -1 ? 0 : index;
 }

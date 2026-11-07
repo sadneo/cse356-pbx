@@ -3,17 +3,17 @@
 // Output: infra/freeswitch/moh/default-moh.wav (8 kHz, mono, 16-bit PCM), which matches the
 // telephony sample rate so FreeSWITCH streams it without resampling. Replace the generated file
 // with licensed music for production deployments.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SAMPLE_RATE = 8000;
 const OUT_FILE = join(
   dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'freeswitch',
-  'moh',
-  'default-moh.wav',
+  "..",
+  "freeswitch",
+  "moh",
+  "default-moh.wav",
 );
 
 // Notes in Hz: a calm C major / A minor progression played as arpeggios.
@@ -67,10 +67,10 @@ mix.forEach((value, index) => {
 
 // Minimal RIFF/WAVE header for 16-bit mono PCM.
 const header = Buffer.alloc(44);
-header.write('RIFF', 0);
+header.write("RIFF", 0);
 header.writeUInt32LE(36 + pcm.length, 4);
-header.write('WAVE', 8);
-header.write('fmt ', 12);
+header.write("WAVE", 8);
+header.write("fmt ", 12);
 header.writeUInt32LE(16, 16);
 header.writeUInt16LE(1, 20); // PCM
 header.writeUInt16LE(1, 22); // mono
@@ -78,7 +78,7 @@ header.writeUInt32LE(SAMPLE_RATE, 24);
 header.writeUInt32LE(SAMPLE_RATE * 2, 28);
 header.writeUInt16LE(2, 32);
 header.writeUInt16LE(16, 34);
-header.write('data', 36);
+header.write("data", 36);
 header.writeUInt32LE(pcm.length, 40);
 
 mkdirSync(dirname(OUT_FILE), { recursive: true });

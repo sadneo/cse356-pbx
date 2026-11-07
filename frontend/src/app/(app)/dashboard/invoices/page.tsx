@@ -1,5 +1,5 @@
-import { ActionForm } from '@/components/action-form';
-import { PageControls } from '@/components/page-controls';
+import { ActionForm } from "@/components/action-form";
+import { PageControls } from "@/components/page-controls";
 import {
   Badge,
   Card,
@@ -9,21 +9,21 @@ import {
   Td,
   Th,
   formatDateTime,
-} from '@/components/ui';
-import { canManage, requireTenantAuth } from '@/lib/auth/guard';
-import { parseListPage } from '@/lib/pagination';
-import { listInvoices } from '@/lib/v1/services/accounts';
-import { payInvoiceAction } from './actions';
+} from "@/components/ui";
+import { canManage, requireTenantAuth } from "@/lib/auth/guard";
+import { parseListPage } from "@/lib/pagination";
+import { listInvoices } from "@/lib/v1/services/accounts";
+import { payInvoiceAction } from "./actions";
 
 function usd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-function statusTone(status: string): 'green' | 'amber' | 'red' | 'slate' {
-  if (status === 'paid') return 'green';
-  if (status === 'open') return 'amber';
-  if (status === 'past_due') return 'red';
-  return 'slate';
+function statusTone(status: string): "green" | "amber" | "red" | "slate" {
+  if (status === "paid") return "green";
+  if (status === "open") return "amber";
+  if (status === "past_due") return "red";
+  return "slate";
 }
 
 export default async function InvoicesPage({
@@ -52,7 +52,7 @@ export default async function InvoicesPage({
           invoices.map((invoice) => (
             <Card
               key={invoice.id}
-              title={`${usd(invoice.totalCents)} · ${invoice.status.replace('_', ' ')}`}
+              title={`${usd(invoice.totalCents)} · ${invoice.status.replace("_", " ")}`}
               description={
                 invoice.periodStartsAt && invoice.periodEndsAt
                   ? `Period ${formatDateTime(new Date(invoice.periodStartsAt), tenant.timezone)} – ${formatDateTime(new Date(invoice.periodEndsAt), tenant.timezone)}`
@@ -72,7 +72,7 @@ export default async function InvoicesPage({
                     Due {formatDateTime(new Date(invoice.dueAt), tenant.timezone)}
                   </span>
                 ) : null}
-                {manage && (invoice.status === 'open' || invoice.status === 'past_due') ? (
+                {manage && (invoice.status === "open" || invoice.status === "past_due") ? (
                   <ActionForm
                     action={payInvoiceAction}
                     submitLabel="Pay"

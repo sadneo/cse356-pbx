@@ -16,10 +16,10 @@ import {
   phoneNumbers,
   tenants,
   voicemails,
-} from '@pbx/db';
-import { deleteObject } from '@/lib/storage';
-import type { DialplanRepository, ExtensionRingMap, FlowSnapshot, TenantRef } from './dialplan';
-import type { ExtensionFeature } from './features';
+} from "@pbx/db";
+import { deleteObject } from "@/lib/storage";
+import type { DialplanRepository, ExtensionRingMap, FlowSnapshot, TenantRef } from "./dialplan";
+import type { ExtensionFeature } from "./features";
 
 const tenantColumns = {
   id: tenants.id,
@@ -39,7 +39,7 @@ async function toFeature(
     .from(extensionRingNumbers)
     .where(eq(extensionRingNumbers.extensionId, row.id));
   let forwardSipUser: string | null = null;
-  if (row.forwardTargetKind === 'extension' && row.forwardTarget) {
+  if (row.forwardTargetKind === "extension" && row.forwardTarget) {
     const [target] = await db
       .select({ sipUsername: extensions.sipUsername })
       .from(extensions)
@@ -234,7 +234,7 @@ export function createDialplanRepository(db: Database): DialplanRepository {
           and(
             eq(voicemails.tenantId, tenantId),
             eq(voicemails.mailbox, mailbox),
-            eq(voicemails.folder, 'new'),
+            eq(voicemails.folder, "new"),
           ),
         );
       const [saved] = await db
@@ -244,7 +244,7 @@ export function createDialplanRepository(db: Database): DialplanRepository {
           and(
             eq(voicemails.tenantId, tenantId),
             eq(voicemails.mailbox, mailbox),
-            eq(voicemails.folder, 'saved'),
+            eq(voicemails.folder, "saved"),
           ),
         );
       return { newCount: fresh?.total ?? 0, savedCount: saved?.total ?? 0 };
@@ -276,7 +276,7 @@ export function createDialplanRepository(db: Database): DialplanRepository {
     async setVoicemailFolder(id, folder) {
       await db
         .update(voicemails)
-        .set({ folder, isRead: folder === 'saved' })
+        .set({ folder, isRead: folder === "saved" })
         .where(eq(voicemails.id, id));
     },
 

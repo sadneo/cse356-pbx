@@ -1,10 +1,10 @@
-import { and, apiKeys, eq, getDatabase, isNull } from '@pbx/db';
-import { generateApiKey, hashApiKey } from '@/lib/auth/tokens';
-import { iso } from '../serialize';
-import { notFound } from '../errors';
+import { and, apiKeys, eq, getDatabase, isNull } from "@pbx/db";
+import { generateApiKey, hashApiKey } from "@/lib/auth/tokens";
+import { iso } from "../serialize";
+import { notFound } from "../errors";
 
 /** Keys issued by POST /api/v1/tokens. A new login replaces the previous one. */
-export const LOGIN_API_KEY_NAME = 'login';
+export const LOGIN_API_KEY_NAME = "login";
 
 export function presentApiKey(row: typeof apiKeys.$inferSelect, token?: string) {
   return {
@@ -32,7 +32,7 @@ export async function createApiKey(tenantId: string, name: string) {
     .insert(apiKeys)
     .values({ tenantId, name, tokenHash: hashApiKey(token), prefix })
     .returning();
-  if (!row) throw new Error('API key insert returned no row');
+  if (!row) throw new Error("API key insert returned no row");
   return presentApiKey(row, token);
 }
 
@@ -57,5 +57,5 @@ export async function revokeApiKey(tenantId: string, id: string): Promise<void> 
     .set({ revokedAt: new Date() })
     .where(and(eq(apiKeys.id, id), eq(apiKeys.tenantId, tenantId), isNull(apiKeys.revokedAt)))
     .returning({ id: apiKeys.id });
-  if (!row) throw notFound('Unknown API key');
+  if (!row) throw notFound("Unknown API key");
 }

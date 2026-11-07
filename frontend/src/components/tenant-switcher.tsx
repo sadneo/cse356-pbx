@@ -1,6 +1,6 @@
-'use client';
+"use client";
 
-import { selectClass } from './ui';
+import { selectClass } from "./ui";
 
 /** Dropdown that switches the active business; it submits as soon as the selection changes. */
 export function TenantSwitcher({
