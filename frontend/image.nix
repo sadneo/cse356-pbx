@@ -18,8 +18,19 @@ let
       fileset = lib.fileset.unions [
         ./package.json
         ./pnpm-lock.yaml
-        ./next.config.mjs
-        ./app
+        ./pnpm-workspace.yaml
+        ./tsconfig.json
+        ./tsconfig.base.json
+        ./next.config.ts
+        ./postcss.config.mjs
+        ./src
+        # Not the whole ./packages: `path:` builds would pick up untracked node_modules.
+        ./packages/billing/package.json
+        ./packages/billing/src
+        ./packages/db/package.json
+        ./packages/db/src
+        ./packages/ivr/package.json
+        ./packages/ivr/src
       ];
     };
     nativeBuildInputs = [
@@ -31,7 +42,7 @@ let
       inherit (finalAttrs) pname version src;
       inherit pnpm;
       fetcherVersion = 5;
-      hash = "sha256-mS69miYdYGg8RATB2/3juWu65l2aSnbj9noVnXK0+ls=";
+      hash = "sha256-DpvEskIyMoGoRlglmWwhFKg9lx0OPsn4dtirRFmBrnQ=";
     };
     NEXT_TELEMETRY_DISABLED = "1";
     buildPhase = ''
@@ -60,7 +71,12 @@ dockerTools.buildLayeredImage {
         ];
       }
       ''
-        export HOSTNAME=127.0.0.1 PORT=3000
+        export HOSTNAME=127.0.0.1 PORT=3000 NODE_ENV=production
+        # Placeholders that satisfy src/lib/env.ts; same as k3s/frontend.yaml.
+        export DATABASE_URL=postgres://pbx@postgres.invalid/pbx
+        export FREESWITCH_XML_CURL_SECRET=placeholder-not-a-secret
+        export S3_ACCESS_KEY_ID=placeholder S3_SECRET_ACCESS_KEY=placeholder
+        export SESSION_SECRET=placeholder-session-secret-0123456789ab
         export BASE_URL=http://127.0.0.1:3000
         node ${frontend}/server.js &
         server=$!
