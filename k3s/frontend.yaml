@@ -3,7 +3,8 @@ kind: Deployment
 metadata:
   name: frontend
 spec:
-  replicas: 2
+  # ponytail: 1 replica, the 1 vCPU / 2 GB VM thrashes with more; raise when the VM grows.
+  replicas: 1
   selector:
     matchLabels:
       app: frontend
@@ -43,12 +44,14 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 2
+            timeoutSeconds: 10
             failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 5
+            timeoutSeconds: 10
 ---
 apiVersion: v1
 kind: Service
