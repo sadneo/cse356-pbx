@@ -4,8 +4,4 @@ dist
 coverage
 pnpm-lock.yaml
 packages/db/drizzle
-infra/**/*.cfg
-infra/**/*.xml
-infra/**/*.conf
-infra/**/*.sql
 *.log

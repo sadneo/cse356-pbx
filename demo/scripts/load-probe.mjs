@@ -6,9 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const postgres = createRequire(join(ROOT, 'packages/db/package.json'))('postgres');
+const postgres = createRequire(join(ROOT, '../frontend/packages/db/package.json'))('postgres');
 
-const WEB_ENV_FILE = join(ROOT, 'apps', 'web', '.env.local');
+const WEB_ENV_FILE = join(ROOT, '..', 'frontend', '.env.local');
 
 function parseEnv(text) {
   const values = {};
@@ -89,7 +89,7 @@ const curlUser = values.FREESWITCH_XML_CURL_USER ?? 'freeswitch';
 const curlSecret = values.FREESWITCH_XML_CURL_SECRET;
 
 if (!databaseUrl) {
-  console.error('DATABASE_URL is missing (apps/web/.env.local).');
+  console.error('DATABASE_URL is missing (frontend/.env.local).');
   process.exit(1);
 }
 

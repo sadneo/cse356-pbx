@@ -182,7 +182,7 @@ async function checkPreconditions() {
 
 /** Adds the always-open IVR flow and its business number; returns the fixture description. */
 function applyFixture() {
-  const result = runCommand('pnpm', ['--filter', '@pbx/db', 'e2e:fixture']);
+  const result = runCommand('pnpm', ['--dir', join(repoRoot, '..', 'frontend'), '--filter', '@pbx/db', 'e2e:fixture']);
   if (result.status !== 0) {
     throw new Error(`Fixture failed (did you run \`pnpm db:seed\`?):\n${result.stderr}`);
   }

@@ -1,4 +1,4 @@
-// Flat ESLint config shared by the demo monorepo.
+// Flat ESLint config for the frontend workspace.
 import js from '@eslint/js';
 import nextPlugin from '@next/eslint-plugin-next';
 import reactHooks from 'eslint-plugin-react-hooks';
@@ -33,12 +33,12 @@ export default tseslint.config(
   },
   {
     // Next.js app: browser + React rules.
-    files: ['apps/web/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}'],
     languageOptions: {
       globals: { ...globals.browser, ...globals.node },
     },
     settings: {
-      next: { rootDir: 'apps/web' },
+      next: { rootDir: '.' },
     },
     plugins: {
       '@next/next': nextPlugin,

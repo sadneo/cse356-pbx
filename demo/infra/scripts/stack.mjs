@@ -1,7 +1,7 @@
 // Helper for the development stack: `node infra/scripts/stack.mjs <up|down|reset|logs|ps|env>`.
 //
 // - Creates infra/.env from infra/.env.example, replacing every "change-me" with a random secret.
-// - Creates apps/web/.env.local with matching credentials so the Next.js app can reach the stack.
+// - Creates frontend/.env.local with matching credentials so the Next.js app can reach the stack.
 // - Normalizes line endings (CRLF breaks shell scripts inside Linux containers).
 // - Runs docker compose with the right project file.
 // - Migrates Postgres after it is healthy so Kamailio can start against the views.
@@ -15,7 +15,7 @@ const INFRA_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(INFRA_DIR, '..');
 const ENV_FILE = join(INFRA_DIR, '.env');
 const ENV_EXAMPLE = join(INFRA_DIR, '.env.example');
-const WEB_ENV_FILE = join(ROOT, 'apps', 'web', '.env.local');
+const WEB_ENV_FILE = join(ROOT, '..', 'frontend', '.env.local');
 const COMPOSE_FILE = join(INFRA_DIR, 'docker-compose.yml');
 
 /** Generates a URL-safe random secret (hex keeps it safe inside connection strings). */
@@ -95,7 +95,7 @@ function normalizeLineEndings() {
 /** Applies Drizzle migrations and the Kamailio views (idempotent). */
 function migrateDatabase() {
   const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-  const result = spawnSync(pnpm, ['--filter', '@pbx/db', 'migrate'], {
+  const result = spawnSync(pnpm, ['--dir', join(ROOT, '..', 'frontend'), '--filter', '@pbx/db', 'migrate'], {
     cwd: ROOT,
     stdio: 'inherit',
     shell: process.platform === 'win32',

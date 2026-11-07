@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const WEB_ENV_FILE = join(ROOT, 'apps', 'web', '.env.local');
+const WEB_ENV_FILE = join(ROOT, '..', 'frontend', '.env.local');
 
 function parseEnv(text) {
   const values = {};
@@ -26,7 +26,7 @@ const user = values.FREESWITCH_XML_CURL_USER ?? 'freeswitch';
 const secret = values.FREESWITCH_XML_CURL_SECRET;
 const base = values.BILLING_TICK_URL ?? 'http://127.0.0.1:3000';
 if (!secret) {
-  console.error('FREESWITCH_XML_CURL_SECRET is missing (apps/web/.env.local).');
+  console.error('FREESWITCH_XML_CURL_SECRET is missing (frontend/.env.local).');
   process.exit(1);
 }
 

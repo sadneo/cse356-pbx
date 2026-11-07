@@ -2,23 +2,18 @@
   "name": "cse356-pbx-demo",
   "version": "0.1.0",
   "private": true,
-  "description": "Temporary Docker Compose demo of the hosted PBX (Kamailio, RTPEngine, FreeSWITCH, Next.js).",
-  "packageManager": "pnpm@9.15.9",
+  "description": "Docker Compose telephony stack for the hosted PBX demo (Kamailio, RTPEngine, FreeSWITCH). The Next.js app lives in ../frontend.",
+  "packageManager": "pnpm@12.9.0",
   "engines": {
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "pnpm --filter @pbx/web dev",
-    "typecheck": "pnpm -r --if-present typecheck",
-    "lint": "eslint .",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "dev": "pnpm --dir ../frontend dev",
+    "db:generate": "pnpm --dir ../frontend db:generate",
+    "db:migrate": "pnpm --dir ../frontend db:migrate",
+    "db:seed": "pnpm --dir ../frontend db:seed",
     "check:english": "node scripts/check-english.mjs",
     "normalize:eol": "node scripts/normalize-eol.mjs",
-    "test": "pnpm -r --if-present test",
-    "db:generate": "pnpm --filter @pbx/db generate",
-    "db:migrate": "pnpm --filter @pbx/db migrate",
-    "db:seed": "pnpm --filter @pbx/db seed",
     "stack:up": "node infra/scripts/stack.mjs up",
     "stack:down": "node infra/scripts/stack.mjs down",
     "stack:logs": "node infra/scripts/stack.mjs logs",
@@ -27,25 +22,5 @@
     "verify:codecs": "node infra/scripts/verify-codecs.mjs",
     "billing:tick": "node scripts/billing-tick.mjs",
     "load:probe": "node scripts/load-probe.mjs"
-  },
-  "devDependencies": {
-    "@eslint/js": "^9.17.0",
-    "@next/eslint-plugin-next": "^15.1.0",
-    "eslint": "^9.17.0",
-    "eslint-plugin-react-hooks": "^5.1.0",
-    "globals": "^15.14.0",
-    "prettier": "^3.4.2",
-    "typescript": "^5.7.2",
-    "typescript-eslint": "^8.19.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "sharp"
-    ],
-    "overrides": {
-      "vite": "^6.3.5",
-      "magic-string": "^0.30.17"
-    }
   }
 }

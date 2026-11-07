@@ -17,7 +17,7 @@ const optionalSipUri = z.preprocess(
 /**
  * Server-side configuration, validated once so a missing secret fails loudly at the first request
  * instead of producing confusing errors later. `infra/scripts/stack.mjs` generates a matching
- * `apps/web/.env.local` for local development.
+ * `.env.local` for local development.
  *
  * Course-service keys are optional: local SIPp and the demo seed work without them. A VM
  * deployment fills the same names; the process does not change.
