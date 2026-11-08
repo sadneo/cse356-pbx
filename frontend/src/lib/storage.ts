@@ -24,6 +24,9 @@ export function getS3Client(): S3Client {
       region: env.S3_REGION,
       endpoint: env.S3_ENDPOINT,
       forcePathStyle: env.S3_FORCE_PATH_STYLE,
+      // The SDK default signs a CRC32 of the empty body into presigned PUTs; strict servers
+      // (Garage, AWS) then reject the real upload with InvalidDigest.
+      requestChecksumCalculation: "WHEN_REQUIRED",
       credentials: { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY },
     });
   }
