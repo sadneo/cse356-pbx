@@ -20,17 +20,15 @@ spec:
           ports:
             - name: http
               containerPort: 3000
-          # ponytail: placeholders so src/lib/env.ts validates with no backend; move to a Secret
-          # with real values once Postgres/S3/FreeSWITCH exist.
+          # DATABASE_URL and S3_*: written by pbx-storage-setup (flake/nixos/roles/web/storage.nix).
+          envFrom:
+            - secretRef:
+                name: pbx-storage
+          # ponytail: placeholders so src/lib/env.ts validates; move to a Secret once FreeSWITCH
+          # talks to the app.
           env:
-            - name: DATABASE_URL
-              value: postgres://pbx@postgres.invalid/pbx
             - name: FREESWITCH_XML_CURL_SECRET
               value: placeholder-not-a-secret
-            - name: S3_ACCESS_KEY_ID
-              value: placeholder
-            - name: S3_SECRET_ACCESS_KEY
-              value: placeholder
             - name: SESSION_SECRET
               value: placeholder-session-secret-0123456789ab
           resources:

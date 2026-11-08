@@ -19,5 +19,6 @@
     '';
 
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
+    checks.storage-vm = pkgs.callPackage ./tests/storage.nix { };
   };
 }

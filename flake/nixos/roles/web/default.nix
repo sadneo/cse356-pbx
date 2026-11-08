@@ -1,4 +1,6 @@
 {
+  imports = [ ./storage.nix ];
+
   networking.firewall = {
     allowedTCPPorts = [ 80 ];
     # Allow pod-to-host traffic, including access to the Kubernetes API.
