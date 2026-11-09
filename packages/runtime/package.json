@@ -1,0 +1,25 @@
+{
+  "name": "@pbx/runtime",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./http": "./src/http.ts",
+    "./auth": "./src/auth.ts",
+    "./database": "./src/database.ts",
+    "./messaging": "./src/messaging.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "@orpc/client": "1.16.2",
+    "@orpc/contract": "1.16.2",
+    "@orpc/openapi": "1.16.2",
+    "@orpc/server": "1.16.2",
+    "@orpc/zod": "1.16.2",
+    "@pbx/contracts": "workspace:*",
+    "amqplib": "2.3.1",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.17",
+    "postgres": "4.1.0",
+    "zod": "4.6.7"
+  }
+}

@@ -1,0 +1,103 @@
+import { fileURLToPath } from "node:url";
+import { and, eq } from "drizzle-orm";
+import { implement, ORPCError } from "@orpc/server";
+import { telephonyApi } from "@pbx/contracts/api";
+import { database } from "@pbx/runtime/database";
+import { actor } from "@pbx/runtime/auth";
+import {
+  createApp,
+  listen,
+  mountApi,
+  requiredEnv,
+  requireInternal,
+  type RequestContext,
+} from "@pbx/runtime/http";
+import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
+import { cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import { directoryXml, notFound } from "./xml.ts";
+import { parseFreeSwitchCdr } from "./cdr.ts";
+
+const { sql, db } = await database(
+  "telephony",
+  fileURLToPath(new URL("../drizzle", import.meta.url)),
+);
+const { channel, connection } = await broker();
+await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
+  if (message.type !== "extension.upserted") return;
+  const e = message.payload;
+  // Full snapshots, not deltas: a newer revision can safely supersede an older one.
+  await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled, revision)
+    VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled}, ${e.revision})
+    ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
+      display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
+      enabled = EXCLUDED.enabled, revision = EXCLUDED.revision
+    WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
+});
+startOutbox(sql, "telephony", channel);
+
+const base = implement(telephonyApi).$context<RequestContext>();
+const router = base.router({
+  runtime: {
+    extension: base.runtime.extension.handler(async ({ input, context }) => {
+      const who = await actor(context.headers);
+      const [extension] = await db
+        .select({
+          id: sipDirectory.id,
+          revision: sipDirectory.revision,
+          enabled: sipDirectory.enabled,
+        })
+        .from(sipDirectory)
+        .where(and(eq(sipDirectory.id, input.id), eq(sipDirectory.businessId, who.businessId)));
+      if (!extension)
+        throw new ORPCError("NOT_FOUND", { message: "Extension has not reached the runtime" });
+      return extension;
+    }),
+  },
+});
+
+const app = createApp(sql);
+mountApi(app, router);
+app.post("/internal/freeswitch/xml", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const input = await c.req.parseBody();
+  let xml = notFound;
+  if (
+    input.section === "directory" &&
+    input.domain === requiredEnv("SIP_REALM") &&
+    typeof input.user === "string"
+  ) {
+    const [extension] = await db
+      .select()
+      .from(sipDirectory)
+      .where(and(eq(sipDirectory.sipUsername, input.user), eq(sipDirectory.enabled, true)));
+    if (extension) xml = directoryXml(extension, requiredEnv("SIP_REALM"));
+  }
+  // Unknown feature routes fail closed; internal calls will be handled directly by Kamailio.
+  return c.body(xml, 200, { "content-type": "application/xml" });
+});
+app.post("/internal/freeswitch/cdr", async (c) => {
+  requireInternal(c.req.raw.headers);
+  let input: Record<string, unknown>;
+  try {
+    input = c.req.header("content-type")?.startsWith("application/json")
+      ? await c.req.json()
+      : await c.req.parseBody();
+    if (typeof input.cdr === "string") input = JSON.parse(input.cdr);
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
+  } catch {
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid CDR document" });
+  }
+  const parsed = parseFreeSwitchCdr(input);
+  const stored = await db.transaction(async (tx) => {
+    const [receipt] = await tx
+      .insert(cdrReceipts)
+      .values({ source: parsed.source, sourceLegId: parsed.sourceLegId, payload: parsed })
+      .onConflictDoNothing()
+      .returning();
+    if (!receipt) return false;
+    await tx.insert(outbox).values(event("call.leg.ended", parsed.sessionId, 1, parsed));
+    return true;
+  });
+  return c.json({ stored }, 202);
+});
+listen(app);

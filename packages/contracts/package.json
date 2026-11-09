@@ -1,0 +1,14 @@
+{
+  "name": "@pbx/contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./api": "./src/api.ts"
+  },
+  "dependencies": {
+    "@orpc/contract": "1.16.2",
+    "@orpc/openapi": "1.16.2",
+    "zod": "4.6.7"
+  }
+}

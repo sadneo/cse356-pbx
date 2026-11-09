@@ -3,6 +3,6 @@
     ./nixos
     ./overlay.nix
     ./checks.nix
-    ./frontend.nix
+    ./platform.nix
   ];
 }

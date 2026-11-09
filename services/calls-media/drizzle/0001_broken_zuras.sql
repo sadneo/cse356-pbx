@@ -1,0 +1,1 @@
+CREATE INDEX "outbox_pending_idx" ON "calls_media"."outbox" USING btree ("occurred_at","id") WHERE not "calls_media"."outbox"."published";

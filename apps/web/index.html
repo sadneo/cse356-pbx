@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PBX</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/src/client.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>PBX</h1>
+      <p id="message" role="status"></p>
+      <section id="authentication">
+        <h2>Log in</h2>
+        <form id="login">
+          <label
+            >Email
+            <input
+              name="email"
+              type="email"
+              autocomplete="username"
+              data-testid="login-email"
+              required
+          /></label>
+          <label
+            >Password
+            <input
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              data-testid="login-password"
+              required
+          /></label>
+          <button data-testid="login-submit">Log in</button>
+        </form>
+        <details>
+          <summary>
+            Create a business (development slice; purchasing is not implemented yet)
+          </summary>
+          <form id="signup">
+            <label>Business name <input name="businessName" required /></label>
+            <label>Your name <input name="name" required /></label>
+            <label>Timezone <input name="timezone" value="America/New_York" required /></label>
+            <label
+              >Email <input name="email" type="email" autocomplete="username" required
+            /></label>
+            <label
+              >Password
+              <input
+                name="password"
+                type="password"
+                autocomplete="new-password"
+                minlength="8"
+                required
+            /></label>
+            <button>Create business</button>
+          </form>
+        </details>
+      </section>
+      <section id="dashboard" hidden>
+        <p id="identity"></p>
+        <button id="logout">Log out</button>
+        <h2>Softphone</h2>
+        <p id="phone-status">No extension assigned.</p>
+        <label
+          >Extension
+          <select id="phone-extension" data-testid="softphone-extension"></select
+        ></label>
+        <label>Destination <input id="phone-number" data-testid="softphone-number" /></label>
+        <div id="phone-buttons">
+          <button id="call" data-testid="softphone-call">Call</button>
+          <button id="answer" data-testid="softphone-answer">Answer</button>
+          <button id="hangup" data-testid="softphone-hangup">Hang up</button>
+          <button id="hold" data-testid="softphone-hold">Hold / resume</button>
+          <button id="blind" data-testid="softphone-transfer-blind">Blind transfer</button>
+          <button id="attended" data-testid="softphone-transfer-attended">
+            Start attended transfer
+          </button>
+          <button id="complete" data-testid="softphone-transfer-complete">Complete transfer</button>
+        </div>
+        <p id="incoming" data-testid="softphone-incoming" hidden>Incoming call</p>
+        <div id="dtmf"></div>
+        <audio id="remote-audio" autoplay></audio>
+        <div id="administration" hidden>
+          <h2>Members</h2>
+          <ul id="members"></ul>
+          <form id="create-member">
+            <label>Name <input name="name" required /></label>
+            <label>Email <input name="email" type="email" required /></label>
+            <label
+              >Initial password <input name="password" type="password" minlength="8" required
+            /></label>
+            <button>Create member</button>
+          </form>
+          <h2>Create extension</h2>
+          <form id="create-extension">
+            <label>Number <input name="number" pattern="[0-9]{2,8}" required /></label>
+            <label>Display name <input name="displayName" required /></label>
+            <label
+              >Assign to
+              <select name="assignedUserId" id="assignment"></select
+            ></label>
+            <button>Create extension</button>
+          </form>
+          <pre id="credentials" hidden></pre>
+        </div>
+        <h2>Extensions</h2>
+        <ul id="extensions"></ul>
+        <h2>Call history</h2>
+        <form id="search-calls">
+          <label>Phone number <input name="q" /></label><button>Search</button>
+        </form>
+        <ul id="calls"></ul>
+      </section>
+    </main>
+  </body>
+</html>

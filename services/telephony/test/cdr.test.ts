@@ -1,0 +1,51 @@
+import { expect, test } from "vitest";
+import { parseFreeSwitchCdr } from "../src/cdr.ts";
+import { directoryXml } from "../src/xml.ts";
+
+const id = "11111111-1111-4111-8111-111111111111";
+const variables = {
+  uuid: id,
+  pbx_business_id: id,
+  pbx_direction: "outgoing",
+  start_epoch: "1700000000",
+  answer_epoch: "1700000002",
+  end_epoch: "1700000012",
+  billsec: "10",
+};
+
+test("external B-legs are retained rather than discarded", () => {
+  const result = parseFreeSwitchCdr({
+    variables: { ...variables, is_outbound: "true", pbx_external: "true", pbx_vendor: "us" },
+  });
+  expect(result.external).toBe(true);
+  expect(result.answeredSeconds).toBe(10);
+  expect(result.outcome).toBe("answered");
+});
+
+test("CDRs require tenant attribution and coherent timestamps", () => {
+  expect(() =>
+    parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
+  expect(() =>
+    parseFreeSwitchCdr({ variables: { ...variables, end_epoch: "1600000000" } }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
+  expect(() =>
+    parseFreeSwitchCdr({ variables: { ...variables, uuid: "not-a-uuid" } }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
+});
+
+test("directory XML escapes names and refuses disabled accounts", () => {
+  const extension = {
+    id,
+    businessId: id,
+    assignedUserId: null,
+    number: "101",
+    displayName: 'A < B & "C"',
+    sipUsername: "test",
+    sipHa1: "a".repeat(32),
+    enabled: true,
+    revision: 1,
+  };
+  expect(directoryXml(extension, "sip.example.com")).toContain("A &lt; B &amp; &quot;C&quot;");
+  expect(directoryXml({ ...extension, enabled: false }, "sip.example.com")).toContain("not found");
+});

@@ -8,3 +8,9 @@ result
 frontend/node_modules/
 frontend/.next/
 *.tar
+
+# Service workspace
+node_modules/
+/dist/
+**/dist/
+/test/.state/

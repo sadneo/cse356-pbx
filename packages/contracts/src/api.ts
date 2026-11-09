@@ -1,0 +1,342 @@
+import { oc } from "@orpc/contract";
+import { z } from "zod";
+
+export const id = z.uuid().describe("Globally unique resource identifier.");
+const text = z.string().min(1).max(200);
+const password = z
+  .string()
+  .min(8)
+  .max(256)
+  .describe("Website password, at least eight characters.");
+const email = z
+  .email()
+  .max(254)
+  .transform((value) => value.toLowerCase())
+  .describe("User email address, unique across businesses.");
+const empty = z.object({}).describe("No input parameters.");
+const ok = z
+  .object({ ok: z.literal(true).describe("Whether the operation succeeded.") })
+  .describe("Operation result.");
+
+export const actorSchema = z
+  .object({
+    userId: id.describe("Authenticated user identifier."),
+    businessId: id.describe("The user's sole business identifier."),
+    role: z.enum(["admin", "member"]).describe("Business administrator or member."),
+    name: text.describe("User display name."),
+  })
+  .describe("Authenticated website identity.");
+
+export const userSchema = z
+  .object({
+    id: id.describe("User identifier."),
+    name: text.describe("User display name."),
+    email: z.string().describe("Normalized email address."),
+    role: z.enum(["admin", "member"]).describe("Business role."),
+  })
+  .describe("A business user; contains no password material.");
+
+const session = z
+  .object({
+    token: z
+      .string()
+      .describe(
+        "Session token for REST Bearer authentication; a matching HttpOnly cookie is also set for browsers.",
+      ),
+    actor: actorSchema,
+  })
+  .describe("Successful login and session creation.");
+
+const operation = (
+  method: "GET" | "POST" | "PATCH",
+  path: `/${string}`,
+  description: string,
+  successStatus = 200,
+) =>
+  oc.route({
+    method,
+    path,
+    description,
+    successStatus,
+    spec: (spec) =>
+      path === "/auth/login" || path === "/auth/signup" ? { ...spec, security: [] } : spec,
+  });
+
+export const identityApi = {
+  auth: {
+    signup: operation(
+      "POST",
+      "/auth/signup",
+      "Create a business and its administrator. Development slice: plan/card onboarding is not implemented yet.",
+      201,
+    )
+      .input(
+        z.object({
+          businessName: text.describe("Business display name."),
+          name: text.describe("Administrator display name."),
+          timezone: text
+            .refine((value) => {
+              try {
+                new Intl.DateTimeFormat("en", { timeZone: value });
+                return true;
+              } catch {
+                return false;
+              }
+            }, "Invalid timezone")
+            .describe("Immutable IANA business timezone."),
+          email,
+          password,
+        }),
+      )
+      .output(session),
+    login: operation(
+      "POST",
+      "/auth/login",
+      "Log in with a website email and password; creates a session usable through cookies or Bearer authentication.",
+    )
+      .input(
+        z.object({ email, password: z.string().min(1).max(256).describe("Website password.") }),
+      )
+      .output(session),
+    logout: operation(
+      "POST",
+      "/auth/logout",
+      "Revoke the current session and clear its browser cookie.",
+    )
+      .input(empty)
+      .output(ok),
+    me: operation("GET", "/auth/me", "Return the currently authenticated user and business.")
+      .input(empty)
+      .output(actorSchema),
+  },
+  users: {
+    list: operation("GET", "/users", "List the business's users. Administrator only.")
+      .input(empty)
+      .output(z.array(userSchema).describe("Business users.")),
+    create: operation(
+      "POST",
+      "/users",
+      "Create a member in the administrator's business with an initial password. Administrator only.",
+      201,
+    )
+      .input(z.object({ name: text.describe("Member display name."), email, password }).strict())
+      .output(userSchema),
+  },
+};
+
+export const extensionSchema = z
+  .object({
+    id,
+    businessId: id.describe("Owning business identifier."),
+    assignedUserId: id
+      .nullable()
+      .describe("Assigned business user, or null for an unassigned extension."),
+    number: z
+      .string()
+      .regex(/^\d{2,8}$/)
+      .describe("Short extension number, unique inside the business."),
+    displayName: text.describe("Extension display name."),
+    sipUsername: z.string().describe("Globally unique SIP authentication username."),
+    enabled: z.boolean().describe("Whether this extension may authenticate."),
+    revision: z
+      .int()
+      .positive()
+      .describe(
+        "Configuration revision; compare with the runtime revision to observe provisioning.",
+      ),
+  })
+  .describe("Extension configuration without SIP authentication secrets.");
+
+export const extensionSnapshotSchema = extensionSchema.extend({
+  sipHa1: z
+    .string()
+    .regex(/^[0-9a-f]{32}$/)
+    .describe("Secret SIP digest HA1, never included in public extension listings."),
+});
+
+export const softphoneSchema = z
+  .object({
+    extensionId: id,
+    number: z.string().describe("Assigned extension's short number."),
+    displayName: z.string().describe("Assigned extension's display name."),
+    sipUsername: z.string().describe("SIP authentication username."),
+    realm: z.string().describe("Shared SIP domain and digest realm."),
+    authorizationHa1: z
+      .string()
+      .describe("Secret SIP digest HA1 for SIP.js; keep in memory, never log or persist."),
+    wsUrl: z.url().describe("Kamailio WebSocket signaling URL."),
+  })
+  .describe("Sensitive browser softphone bootstrap for the caller's assigned extension only.");
+
+export const pbxApi = {
+  extensions: {
+    list: operation(
+      "GET",
+      "/extensions",
+      "List extensions in the current business without SIP secrets.",
+    )
+      .input(empty)
+      .output(z.array(extensionSchema).describe("Business extensions.")),
+    create: operation(
+      "POST",
+      "/extensions",
+      "Create an extension, optionally assigning a business user. Returns the SIP password exactly once. Runtime provisioning is asynchronous. Administrator only.",
+      201,
+    )
+      .input(
+        extensionSchema.pick({ number: true, displayName: true }).extend({
+          assignedUserId: id
+            .nullable()
+            .optional()
+            .describe("Optional business user assignment; at most one extension per user."),
+        }),
+      )
+      .output(
+        extensionSchema.extend({
+          sipPassword: z
+            .string()
+            .describe("Generated SIP password. Save it now: it is not retrievable later."),
+          realm: z.string().describe("Shared SIP domain and digest realm."),
+          provisioningStatus: z
+            .literal("pending")
+            .describe("Check the runtime revision to observe activation."),
+        }),
+      ),
+    update: operation(
+      "PATCH",
+      "/extensions/{id}",
+      "Change extension display name, assignment, or enabled state. Administrator only; changes reach telephony asynchronously.",
+    )
+      .input(
+        extensionSchema
+          .pick({ id: true })
+          .extend({
+            displayName: text.optional().describe("Replacement display name."),
+            assignedUserId: id
+              .nullable()
+              .optional()
+              .describe("New assigned business user, or null to unassign."),
+            enabled: z.boolean().optional().describe("Whether the extension should be enabled."),
+          })
+          .strict(),
+      )
+      .output(extensionSchema),
+  },
+  softphone: operation(
+    "GET",
+    "/me/softphone",
+    "Get secret SIP authentication material for the current user's enabled assigned extension. Response must not be cached.",
+  )
+    .input(empty)
+    .output(softphoneSchema),
+};
+
+export const telephonyApi = {
+  runtime: {
+    extension: operation(
+      "GET",
+      "/runtime/extensions/{id}",
+      "Observe the revision applied to the local telephony directory. Returns 404 until first provisioning.",
+    )
+      .input(z.object({ id }))
+      .output(extensionSchema.pick({ id: true, revision: true, enabled: true })),
+  },
+};
+
+export const callLegSchema = z
+  .object({
+    source: z.enum(["freeswitch", "kamailio"]).describe("Accounting producer."),
+    sourceLegId: z.string().min(1).max(200).describe("Stable producer-specific leg identity."),
+    sessionId: id.describe("Correlation identifier joining all legs of a call."),
+    businessId: id.describe("Business to which this leg is attributed."),
+    direction: z
+      .enum(["incoming", "outgoing", "internal"])
+      .describe("Business-relative call direction."),
+    caller: text.describe("Calling number or SIP user."),
+    callee: text.describe("Called number or SIP user."),
+    extensionId: id.nullable().describe("Related extension, if known."),
+    did: z.string().nullable().describe("Related DID, if any."),
+    external: z
+      .boolean()
+      .describe(
+        "Whether this is a placed external leg, independently billable even for forwarding or ringing.",
+      ),
+    vendor: z.string().nullable().describe("PSTN vendor, if used."),
+    startedAt: z.iso.datetime().describe("Call-leg start time in UTC."),
+    answeredAt: z.iso.datetime().nullable().describe("Answer time, or null if never answered."),
+    endedAt: z.iso.datetime().describe("Call-leg end time in UTC."),
+    answeredSeconds: z
+      .int()
+      .nonnegative()
+      .describe("Actual answered seconds before customer billing increments."),
+    outcome: z
+      .enum(["answered", "busy", "no_answer", "failed", "blocked"])
+      .describe("Call-leg outcome."),
+  })
+  .describe("Completed call leg; includes external B-legs rather than discarding them.");
+
+export const callsApi = {
+  calls: {
+    list: operation(
+      "GET",
+      "/calls",
+      "Search the business's completed call legs, newest first. Ingestion is asynchronous; unrated amounts are null, not zero.",
+    )
+      .input(
+        z.object({
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .default(50)
+            .describe("Page size, at most 100."),
+          cursor: z
+            .string()
+            .max(500)
+            .optional()
+            .describe("Opaque continuation cursor from the previous page."),
+          q: z
+            .string()
+            .max(100)
+            .optional()
+            .describe("Literal full or partial caller/callee number."),
+          direction: callLegSchema.shape.direction.optional(),
+          outcome: callLegSchema.shape.outcome.optional(),
+          extensionId: id.optional().describe("Filter by extension identifier."),
+          from: z.iso.datetime().optional().describe("Inclusive call start lower bound."),
+          to: z.iso.datetime().optional().describe("Inclusive call start upper bound."),
+        }),
+      )
+      .output(
+        z.object({
+          items: z
+            .array(
+              callLegSchema.extend({
+                id,
+                costCents: z
+                  .int()
+                  .nullable()
+                  .describe("Vendor cost in USD cents, null while unrated."),
+                chargeCents: z
+                  .int()
+                  .nullable()
+                  .describe("Customer charge in USD cents, null while unrated."),
+              }),
+            )
+            .describe("Matching call legs."),
+          nextCursor: z
+            .string()
+            .nullable()
+            .describe("Next-page cursor, or null when no further results exist."),
+        }),
+      ),
+  },
+};
+
+export const publicApi = { ...identityApi, ...pbxApi, ...telephonyApi, ...callsApi };
+
+export const identityRpc = {
+  introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
+  user: oc.input(z.object({ id })).output(actorSchema),
+};

@@ -1,0 +1,62 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #17202a;
+  background: #f7f9fb;
+}
+main {
+  max-width: 70rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+section,
+details {
+  background: white;
+  padding: 1rem;
+  margin: 1rem 0;
+  border: 1px solid #d5dce3;
+  border-radius: 0.4rem;
+}
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.8rem;
+  margin: 1rem 0;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+button,
+input,
+select {
+  font: inherit;
+  padding: 0.5rem;
+}
+button {
+  cursor: pointer;
+}
+#message {
+  white-space: pre-wrap;
+}
+#credentials {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #fff5d6;
+  padding: 1rem;
+}
+#phone-buttons {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.8rem;
+}
+#dtmf {
+  display: grid;
+  grid-template-columns: repeat(3, 3rem);
+  margin: 1rem 0;
+}
+[hidden] {
+  display: none !important;
+}

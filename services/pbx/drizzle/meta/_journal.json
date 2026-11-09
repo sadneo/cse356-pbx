@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1794198484167,
+      "tag": "0000_damp_hex",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794199777225,
+      "tag": "0001_misty_star_brand",
+      "breakpoints": true
+    }
+  ]
+}

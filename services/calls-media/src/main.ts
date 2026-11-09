@@ -1,0 +1,90 @@
+import { fileURLToPath } from "node:url";
+import { and, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-orm";
+import { implement, ORPCError } from "@orpc/server";
+import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
+import { database } from "@pbx/runtime/database";
+import { actor } from "@pbx/runtime/auth";
+import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
+import { broker, consume } from "@pbx/runtime/messaging";
+import { callLegs } from "./schema.ts";
+
+const { sql, db } = await database(
+  "calls_media",
+  fileURLToPath(new URL("../drizzle", import.meta.url)),
+);
+const { connection } = await broker();
+await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
+  if (message.type !== "call.leg.ended") return;
+  const c = message.payload;
+  await tx`INSERT INTO calls_media.call_sessions (id, business_id, started_at, ended_at)
+    VALUES (${c.sessionId}, ${c.businessId}, ${c.startedAt}, ${c.endedAt})
+    ON CONFLICT (id) DO UPDATE SET started_at = LEAST(calls_media.call_sessions.started_at, EXCLUDED.started_at),
+      ended_at = GREATEST(calls_media.call_sessions.ended_at, EXCLUDED.ended_at)
+    WHERE calls_media.call_sessions.business_id = EXCLUDED.business_id`;
+  await tx`INSERT INTO calls_media.call_legs
+    (session_id, business_id, source, source_leg_id, direction, caller, callee, extension_id, did,
+     external, vendor, started_at, answered_at, ended_at, answered_seconds, outcome)
+    VALUES (${c.sessionId}, ${c.businessId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
+      ${c.extensionId}, ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
+    ON CONFLICT (source, source_leg_id) DO NOTHING`;
+});
+
+const base = implement(callsApi).$context<RequestContext>();
+const router = base.router({
+  calls: {
+    list: base.calls.list.handler(async ({ input, context }) => {
+      const who = await actor(context.headers);
+      const filters = [eq(callLegs.businessId, who.businessId)];
+      if (input.q) {
+        const literal = input.q.replace(/[\\%_]/g, "\\$&");
+        filters.push(
+          or(ilike(callLegs.caller, `%${literal}%`), ilike(callLegs.callee, `%${literal}%`))!,
+        );
+      }
+      if (input.direction) filters.push(eq(callLegs.direction, input.direction));
+      if (input.outcome) filters.push(eq(callLegs.outcome, input.outcome));
+      if (input.extensionId) filters.push(eq(callLegs.extensionId, input.extensionId));
+      if (input.from) filters.push(gte(callLegs.startedAt, new Date(input.from)));
+      if (input.to) filters.push(lte(callLegs.startedAt, new Date(input.to)));
+      if (input.cursor) {
+        try {
+          const [date, cursorId] = JSON.parse(Buffer.from(input.cursor, "base64url").toString());
+          const timestamp = new Date(date);
+          if (!Number.isFinite(timestamp.getTime())) throw new Error();
+          filters.push(
+            expression`(${callLegs.endedAt}, ${callLegs.id}) < (${timestamp.toISOString()}::timestamptz, ${id.parse(cursorId)}::uuid)`,
+          );
+        } catch {
+          throw new ORPCError("BAD_REQUEST", { message: "Invalid cursor" });
+        }
+      }
+      const rows = await db
+        .select()
+        .from(callLegs)
+        .where(and(...filters))
+        .orderBy(desc(callLegs.endedAt), desc(callLegs.id))
+        .limit(input.limit + 1);
+      const items = rows.slice(0, input.limit).map((row) => ({
+        ...callLegSchema.parse({
+          ...row,
+          startedAt: row.startedAt.toISOString(),
+          answeredAt: row.answeredAt?.toISOString() ?? null,
+          endedAt: row.endedAt.toISOString(),
+        }),
+        id: row.id,
+        costCents: row.costCents,
+        chargeCents: row.chargeCents,
+      }));
+      const last = items.at(-1);
+      const nextCursor =
+        rows.length > input.limit && last
+          ? Buffer.from(JSON.stringify([last.endedAt, last.id])).toString("base64url")
+          : null;
+      return { items, nextCursor };
+    }),
+  },
+});
+
+const app = createApp(sql);
+mountApi(app, router);
+listen(app);

@@ -1,0 +1,32 @@
+{
+  "name": "pbx",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "lint": "oxlint --deny-warnings apps services packages scripts test vitest.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "db:generate": "pnpm -r --if-present db:generate",
+    "secrets:generate": "tsx scripts/secrets.ts"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.2.1",
+    "@testcontainers/rabbitmq": "12.2.1",
+    "@types/amqplib": "0.10.8",
+    "@types/node": "26.6.6",
+    "drizzle-kit": "0.31.11",
+    "oxlint": "1.92.0",
+    "postgres": "4.1.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "8.3.6",
+    "vitest": "5.1.0",
+    "yaml": "2.9.1"
+  },
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "packageManager": "pnpm@12.9.0"
+}

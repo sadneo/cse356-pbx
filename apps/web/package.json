@@ -1,0 +1,24 @@
+{
+  "name": "@pbx/web-client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build --mode server && vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.6",
+    "@orpc/client": "1.16.2",
+    "@orpc/contract": "1.16.2",
+    "@orpc/openapi": "1.16.2",
+    "@orpc/openapi-client": "1.16.2",
+    "@orpc/zod": "1.16.2",
+    "@pbx/contracts": "workspace:*",
+    "@pbx/runtime": "workspace:*",
+    "hono": "4.13.17",
+    "sip.js": "0.21.2"
+  },
+  "devDependencies": {
+    "@pbx/build": "workspace:*"
+  }
+}
