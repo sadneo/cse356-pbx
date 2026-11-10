@@ -565,6 +565,7 @@ describe("deployed workspace slice", () => {
           pbx_business_id: admin.actor.businessId,
           pbx_direction: "outgoing",
           pbx_external: "true",
+          pbx_vendor: "us",
           is_outbound: "true",
           sip_from_user: "101",
           destination_number: `+1201555010${i}`,

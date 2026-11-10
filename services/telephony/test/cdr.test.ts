@@ -42,6 +42,9 @@ test("CDRs name a known PSTN vendor or none", () => {
   expect(() => parseFreeSwitchCdr({ variables: { ...variables, pbx_vendor: "US" } })).toThrowError(
     expect.objectContaining({ status: 400 }),
   );
+  expect(() =>
+    parseFreeSwitchCdr({ variables: { ...variables, pbx_external: "true" } }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
 });
 
 test("directory XML escapes names and refuses disabled accounts", () => {

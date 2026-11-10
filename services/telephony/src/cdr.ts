@@ -34,6 +34,11 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const vendor = v.pbx_vendor === undefined || v.pbx_vendor === "" ? null : v.pbx_vendor;
   if (vendor !== null && !callVendor.safeParse(vendor).success)
     throw new ORPCError("BAD_REQUEST", { message: "Invalid pbx_vendor; expected us or intl" });
+  // Every placed external leg leaves through a PSTN vendor, and Billing needs that vendor's rate
+  // deck to compute its cost, so an external leg without one is rejected for the same reason.
+  const external = v.pbx_external === "true";
+  if (external && vendor === null)
+    throw new ORPCError("BAD_REQUEST", { message: "External legs require pbx_vendor" });
   const startedAt = epoch(v.start_epoch ?? v.created_epoch, true)!;
   const endedAt = epoch(v.end_epoch, true)!;
   if (endedAt < startedAt || (answeredAt && (answeredAt < startedAt || answeredAt > endedAt)))
@@ -48,7 +53,7 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     callee: v.pbx_callee ?? v.destination_number ?? v.sip_req_user ?? "unknown",
     extensionId: v.pbx_extension_id ?? null,
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
-    external: v.pbx_external === "true",
+    external,
     vendor,
     startedAt,
     answeredAt,
