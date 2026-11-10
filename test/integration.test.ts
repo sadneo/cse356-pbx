@@ -17,7 +17,7 @@ import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
-const services = ["identity", "pbx", "telephony", "calls-media"] as const;
+const services = ["identity", "pbx", "telephony", "calls-media", "billing"] as const;
 type Service = (typeof services)[number];
 type Application = Service | "web";
 const roles: Record<Service, string> = {
@@ -25,6 +25,7 @@ const roles: Record<Service, string> = {
   pbx: "pbx_configuration",
   telephony: "pbx_telephony",
   "calls-media": "pbx_calls_media",
+  billing: "pbx_billing",
 };
 const processes: ChildProcess[] = [];
 const running = new Map<string, ChildProcess>();
@@ -178,7 +179,9 @@ beforeAll(async () => {
         ? "pbx"
         : /^\/api\/v1\/calls(?:\/|\?|$)/.test(path)
           ? "calls-media"
-          : "web";
+          : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
+            ? "billing"
+            : "web";
     const upstream = proxyRequest(
       new URL(path, required(urls, owner)),
       {
@@ -226,11 +229,12 @@ describe("deployed workspace slice", () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {
       openapi: string;
-      paths: Record<string, { post?: { description?: string } }>;
+      paths: Record<string, { get?: unknown; post?: { description?: string } }>;
     };
     expect(spec.openapi).toMatch(/^3\.1\./);
     expect(spec.paths["/auth/login"]?.post?.description).toBeTruthy();
     expect(spec.paths["/extensions"]?.post).toBeDefined();
+    expect(spec.paths["/billing/account"]?.get).toBeDefined();
     const html = await (await request("web", "/")).text();
     const asset = html.match(/src="([^"]+\.js)"/)?.[1];
     if (!asset) throw new Error("Built HTML has no JavaScript asset");
@@ -606,6 +610,25 @@ describe("deployed workspace slice", () => {
     expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
       { count: 2 },
     ]);
+  });
+
+  test("billing account route is mounted and unprovisioned accounts return 404", async () => {
+    expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
+    const admin = await signup("billing@example.test");
+    expect(
+      (
+        await request("billing", "/api/v1/billing/account", {
+          token: admin.token,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await request("web", "/api/v1/billing/account", {
+          token: admin.token,
+        })
+      ).status,
+    ).toBe(404);
   });
 
   test("database roles cannot read other modules' tables", async () => {

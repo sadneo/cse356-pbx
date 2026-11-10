@@ -15,6 +15,7 @@
           configuration-image
           telephony-image
           calls-media-image
+          billing-image
           web-image
           ;
       }

@@ -11,6 +11,7 @@ let
     pbx = "pbx_configuration";
     telephony = "pbx_telephony";
     calls-media = "pbx_calls_media";
+    billing = "pbx_billing";
   };
 in
 [
