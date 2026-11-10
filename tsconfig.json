@@ -14,5 +14,5 @@
     "test/**/*.ts",
     "vitest.config.ts"
   ],
-  "exclude": ["**/node_modules/**", "**/dist/**", "apps/web/src/client.ts"]
+  "exclude": ["**/node_modules/**", "**/dist/**", "apps/web/src/client/**"]
 }

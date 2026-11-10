@@ -56,6 +56,8 @@
             RUSTFLAGS = "";
           };
 
+          treefmt.settings.global.excludes = [ "apps/web/src/client/routeTree.gen.ts" ];
+
           treefmt.programs = {
             # actionlint.enable = true;
             deadnix.enable = true;

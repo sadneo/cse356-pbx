@@ -18,6 +18,7 @@
     "@types/node": "24.19.2",
     "drizzle-kit": "0.31.11",
     "oxlint": "1.92.0",
+    "playwright": "1.65.0",
     "postgres": "4.1.0",
     "tsdown": "0.23.7",
     "tsx": "4.23.15",

@@ -11,3 +11,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - amqplib@2.3.1
+  - "@vitejs/plugin-react@6.3.0"

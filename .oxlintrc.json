@@ -1,10 +1,14 @@
 {
+  "plugins": ["typescript", "unicorn", "oxc", "react"],
   "rules": {
     "eqeqeq": "error",
     "no-var": "error",
     "prefer-const": "error",
     "typescript/consistent-type-imports": "error",
-    "typescript/no-explicit-any": "error"
+    "typescript/no-explicit-any": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/jsx-key": "error"
   },
-  "ignorePatterns": ["**/node_modules/**", "**/dist/**"]
+  "ignorePatterns": ["**/node_modules/**", "**/dist/**", "apps/web/src/client/routeTree.gen.ts"]
 }

@@ -1,8 +1,21 @@
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
+import react from "@vitejs/plugin-react";
+import { tanstackRouter } from "@tanstack/router-plugin/vite";
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
+  plugins: [
+    tanstackRouter({
+      target: "react",
+      routesDirectory: "./src/client/routes",
+      generatedRouteTree: "./src/client/routeTree.gen.ts",
+      quoteStyle: "double",
+      semicolons: true,
+      autoCodeSplitting: true,
+    }),
+    react(),
+  ],
   build: { outDir: "dist/public", emptyOutDir: true },
   server: {
     proxy: {

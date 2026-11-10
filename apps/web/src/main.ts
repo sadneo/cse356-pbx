@@ -44,5 +44,12 @@ app.use("*", async (c, next) => {
   );
   await next();
 });
-app.get("*", serveStatic({ root: fileURLToPath(new URL("./public", import.meta.url)) }));
+const publicRoot = fileURLToPath(new URL("./public", import.meta.url));
+app.get("*", serveStatic({ root: publicRoot }));
+app.use("*", async (c, next) => {
+  const path = c.req.path;
+  if (/^\/(?:api|internal|assets)(?:\/|$)/.test(path) || path.split("/").at(-1)?.includes("."))
+    return c.notFound();
+  return serveStatic({ root: publicRoot, path: "index.html" })(c, next);
+});
 listen(app);
