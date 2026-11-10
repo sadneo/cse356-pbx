@@ -275,6 +275,12 @@ export const callLegSchema = z
   })
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
 
+/** Nonnegative exact decimal amount of USD cents, kept as a string so it never passes through floats. */
+export const centsAmount = z
+  .string()
+  .regex(/^\d+(\.\d+)?$/)
+  .describe("Exact decimal amount of USD cents.");
+
 export const callsApi = {
   calls: {
     list: operation(
@@ -314,14 +320,16 @@ export const callsApi = {
             .array(
               callLegSchema.extend({
                 id,
-                costCents: z
-                  .int()
+                costCents: centsAmount
                   .nullable()
-                  .describe("Vendor cost in USD cents, null while unrated."),
-                chargeCents: z
-                  .int()
+                  .describe(
+                    'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
+                  ),
+                chargeCents: centsAmount
                   .nullable()
-                  .describe("Customer charge in USD cents, null while unrated."),
+                  .describe(
+                    'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
+                  ),
               }),
             )
             .describe("Matching call legs."),

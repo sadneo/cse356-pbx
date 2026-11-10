@@ -15,6 +15,13 @@
       "when": 1794199776534,
       "tag": "0001_broken_zuras",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794339436201,
+      "tag": "0002_tough_risque",
+      "breakpoints": true
     }
   ]
 }

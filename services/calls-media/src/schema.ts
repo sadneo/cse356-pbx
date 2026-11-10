@@ -2,6 +2,7 @@ import {
   boolean,
   index,
   integer,
+  numeric,
   pgSchema,
   text,
   timestamp,
@@ -42,8 +43,13 @@ export const callLegs = callsMedia.table(
     endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
     answeredSeconds: integer("answered_seconds").notNull(),
     outcome: text("outcome").notNull(),
-    costCents: integer("cost_cents"),
-    chargeCents: integer("charge_cents"),
+    // Exact numeric cents, filled in by Billing; null means not rated yet. Per-call amounts are
+    // often fractional (30/6 makes 61s bill as 1.1 min, so 1.1 x 6c = 6.6c). Rounding each call
+    // to whole cents would accumulate error and, rounding up, exceed the per-minute price
+    // ceiling, so only the invoice total is rounded. The driver returns numeric as a string;
+    // never convert it with Number() for arithmetic.
+    costCents: numeric("cost_cents"),
+    chargeCents: numeric("charge_cents"),
   },
   (table) => [
     unique("leg_source_identity_unique").on(table.source, table.sourceLegId),

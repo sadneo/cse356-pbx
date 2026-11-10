@@ -551,7 +551,7 @@ describe("deployed workspace slice", () => {
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
-    const legs = [randomUUID(), randomUUID()];
+    const legs = [randomUUID(), randomUUID()] as const;
     const consumer = required(running, "calls-media");
     const exited = once(consumer, "exit");
     consumer.kill("SIGTERM");
@@ -607,6 +607,16 @@ describe("deployed workspace slice", () => {
     expect(first.items[0]?.id).toBeTypeOf("string");
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
     expect(second.nextCursor).toBeNull();
+    // Rated amounts are fractional cents and must reach the API exactly, without float rounding.
+    await sql`UPDATE calls_media.call_legs SET cost_cents = 0.508, charge_cents = 6.6
+      WHERE source_leg_id = ${legs[0]}`;
+    const rated = (await (
+      await request("calls-media", "/api/v1/calls?q=201555", { token: admin.token })
+    ).json()) as PublicApiOutputs["calls"]["list"];
+    expect(rated.items.find((item) => item.sourceLegId === legs[0])).toMatchObject({
+      costCents: "0.508",
+      chargeCents: "6.6",
+    });
     expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
       { count: 2 },
     ]);
