@@ -325,6 +325,7 @@ Current exchange is durable topic exchange `pbx.events`. Current durable quorum 
 | ---------------------- | -------------------- | -------------------- | ----------- |
 | `telephony.extensions` | `extension.upserted` | PBX                  | Telephony   |
 | `calls_media.legs`     | `call.leg.ended`     | Telephony CDR intake | Calls/media |
+| `billing.legs`         | `call.leg.ended`     | Telephony CDR intake | Billing     |
 
 Each has a durable sibling `.failed` queue. Queue topology is declared before publishers proceed, including when another service has not started yet, so an early event is not lost merely because its consumer was deployed later.
 
