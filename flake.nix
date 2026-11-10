@@ -72,8 +72,6 @@
             };
             # zizmor.enable = true;
           };
-
-          packages.pbx = pkgs.callPackage ./backend/package.nix { };
         };
     };
 }

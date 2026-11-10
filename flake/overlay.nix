@@ -11,7 +11,6 @@
     // withSystem prev.stdenv.hostPlatform.system (
       { config, ... }: {
         inherit (config.packages)
-          pbx
           identity-image
           configuration-image
           telephony-image

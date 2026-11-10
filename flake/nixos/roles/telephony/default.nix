@@ -1,10 +1,7 @@
 { pkgs, ... }:
 
 {
-  imports = [
-    ./backend
-    ./freeswitch
-  ];
+  imports = [ ./freeswitch ];
 
   environment.systemPackages = with pkgs; [
     broot

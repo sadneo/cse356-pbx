@@ -1,2 +1,0 @@
-CREATE INDEX "call_logs_tenant_extension_idx" ON "call_logs" USING btree ("tenant_id","extension_number","started_at");--> statement-breakpoint
-CREATE INDEX "tickets_tenant_status_idx" ON "tickets" USING btree ("tenant_id","status","created_at");
