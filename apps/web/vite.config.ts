@@ -25,6 +25,7 @@ export default defineConfig({
       "/api/v1/me/softphone": "http://localhost:3002",
       "/api/v1/runtime": "http://localhost:3003",
       "/api/v1/calls": "http://localhost:3004",
+      "/api/v1/billing": "http://localhost:3005",
       "/openapi.json": "http://localhost:3000",
     },
   },
