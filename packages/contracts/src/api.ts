@@ -243,6 +243,11 @@ export const telephonyApi = {
   },
 };
 
+// Billing picks the vendor's rate deck from this value to compute cost, so it is a closed set
+// agreed with Telephony rather than free text: a typo such as "US" would otherwise leave legs
+// unrateable without any visible error.
+export const callVendor = z.enum(["us", "intl"]);
+
 export const callLegSchema = z
   .object({
     source: z.enum(["freeswitch", "kamailio"]).describe("Accounting producer."),
@@ -261,7 +266,9 @@ export const callLegSchema = z
       .describe(
         "Whether this is a placed external leg, independently billable even for forwarding or ringing.",
       ),
-    vendor: z.string().nullable().describe("PSTN vendor, if used."),
+    vendor: callVendor
+      .nullable()
+      .describe("PSTN vendor that carried the leg: us or intl; null when no vendor was used."),
     startedAt: z.iso.datetime().describe("Call-leg start time in UTC."),
     answeredAt: z.iso.datetime().nullable().describe("Answer time, or null if never answered."),
     endedAt: z.iso.datetime().describe("Call-leg end time in UTC."),
