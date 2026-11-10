@@ -11,12 +11,24 @@ import {
   mountApi,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, startOutbox } from "@pbx/runtime/messaging";
+import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { accounts } from "./schema.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
-const { channel } = await broker();
+const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
+await consume(sql, "billing", connection, "billing.legs", async (tx, message) => {
+  if (message.type !== "call.leg.ended") return;
+  const c = message.payload;
+  // Only placed external legs and incoming DID legs can carry usage charges.
+  if (!c.external && !(c.direction === "incoming" && c.did !== null)) return;
+  await tx`INSERT INTO billing.usage_legs
+    (business_id, session_id, source, source_leg_id, direction, callee, did, external, vendor,
+     answered_at, ended_at, answered_seconds, outcome)
+    VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.callee},
+      ${c.did}, ${c.external}, ${c.vendor}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
+    ON CONFLICT (source, source_leg_id) DO NOTHING`;
+});
 
 const implementer = implement(billingApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);

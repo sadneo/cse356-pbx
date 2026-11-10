@@ -610,6 +610,17 @@ describe("deployed workspace slice", () => {
     expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
       { count: 2 },
     ]);
+    // Billing receives the same accounting independently and keeps each external leg once.
+    await eventually(async () => {
+      const usage = await sql`SELECT source_leg_id, answered_seconds FROM billing.usage_legs
+        WHERE business_id = ${admin.actor.businessId}`;
+      expect(usage).toHaveLength(2);
+      expect(usage).toEqual(
+        expect.arrayContaining(
+          legs.map((legId, i) => ({ source_leg_id: legId, answered_seconds: 10 + i })),
+        ),
+      );
+    });
   });
 
   test("billing account route is mounted and unprovisioned accounts return 404", async () => {
