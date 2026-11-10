@@ -16,6 +16,7 @@ let
     ../../services/pbx
     ../../services/telephony
     ../../services/calls-media
+    ../../services/billing
   ];
   # pnpm needs all manifests to validate the lockfile. Individual builds include
   # only the selected application's implementation and the shared packages.

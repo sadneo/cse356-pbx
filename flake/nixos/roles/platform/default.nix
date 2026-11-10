@@ -20,6 +20,7 @@ in
       pbx = lib.mkPackageOption pkgs "configuration-image" { };
       telephony = lib.mkPackageOption pkgs "telephony-image" { };
       calls-media = lib.mkPackageOption pkgs "calls-media-image" { };
+      billing = lib.mkPackageOption pkgs "billing-image" { };
       web = lib.mkPackageOption pkgs "web-image" { };
     };
     postgresInstances = lib.mkOption {

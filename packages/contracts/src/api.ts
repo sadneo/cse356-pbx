@@ -334,7 +334,33 @@ export const callsApi = {
   },
 };
 
-export const publicApi = { ...identityApi, ...pbxApi, ...telephonyApi, ...callsApi };
+export const billingAccountSchema = z
+  .object({
+    businessId: id.describe("Business whose financial account this is."),
+    status: z
+      .enum(["active", "past_due"])
+      .describe("Whether the account may place new outbound external legs."),
+    timezone: text.describe("Billing-period timezone copied at account provisioning."),
+  })
+  .describe("Billing account status; catalog, invoices, and payments are not implemented yet.");
+
+export const billingApi = {
+  account: operation(
+    "GET",
+    "/billing/account",
+    "Return the caller's billing account status. Development slice: account provisioning, catalog, invoices, and payments are not implemented yet.",
+  )
+    .input(empty)
+    .output(billingAccountSchema),
+};
+
+export const publicApi = {
+  ...identityApi,
+  ...pbxApi,
+  ...telephonyApi,
+  ...callsApi,
+  ...billingApi,
+};
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
