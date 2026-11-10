@@ -6,6 +6,7 @@
 }:
 let
   namespace = "pbx";
+
   roles = {
     identity = "pbx_identity";
     pbx = "pbx_configuration";
@@ -13,24 +14,43 @@ let
     calls-media = "pbx_calls_media";
     billing = "pbx_billing";
   };
+
+  resources = {
+    requests = {
+      cpu = "100m";
+      memory = "256Mi";
+    };
+    limits.memory = "512Mi";
+  };
+
+  metadata = name: { inherit name namespace; };
+
+  traefikIngress = port: {
+    from = [
+      {
+        namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "kube-system";
+        podSelector.matchLabels."app.kubernetes.io/name" = "traefik";
+      }
+    ];
+    ports = [
+      {
+        protocol = "TCP";
+        inherit port;
+      }
+    ];
+  };
 in
 [
   {
     apiVersion = "v1";
     kind = "ConfigMap";
-    metadata = {
-      name = "pbx-postgres-bootstrap";
-      inherit namespace;
-    };
-    data."bootstrap.sql" = builtins.readFile ../scripts/bootstrap.sql;
+    metadata = metadata "pbx-postgres-bootstrap";
+    data."bootstrap.sql" = builtins.readFile ../../../../scripts/bootstrap.sql;
   }
   {
     apiVersion = "postgresql.cnpg.io/v1";
     kind = "Cluster";
-    metadata = {
-      name = "postgres";
-      inherit namespace;
-    };
+    metadata = metadata "postgres";
     spec = {
       instances = postgresInstances;
       imageName = "ghcr.io/cloudnative-pg/postgresql:18.3";
@@ -43,13 +63,7 @@ in
         size = "10Gi";
         inherit storageClass;
       };
-      resources = {
-        requests = {
-          cpu = "100m";
-          memory = "256Mi";
-        };
-        limits.memory = "512Mi";
-      };
+      inherit resources;
       postgresql.parameters = {
         shared_buffers = "128MB";
         max_connections = "100";
@@ -83,25 +97,16 @@ in
   {
     apiVersion = "rabbitmq.com/v1beta1";
     kind = "RabbitmqCluster";
-    metadata = {
-      name = "rabbitmq";
-      inherit namespace;
-    };
+    metadata = metadata "rabbitmq";
     spec = {
       replicas = rabbitmqReplicas;
       persistence = {
         storage = "5Gi";
         storageClassName = storageClass;
       };
-      resources = {
-        requests = {
-          cpu = "100m";
-          memory = "256Mi";
-        };
-        limits.memory = "512Mi";
-      };
+      inherit resources;
       rabbitmq.additionalConfig = ''
-        quorum_queue.initial_group_size = 3
+        quorum_queue.initial_cluster_size = 3
         quorum_queue.continuous_membership_reconciliation.enabled = true
         quorum_queue.continuous_membership_reconciliation.target_group_size = 3
       '';
@@ -110,10 +115,7 @@ in
   {
     apiVersion = "networking.k8s.io/v1";
     kind = "NetworkPolicy";
-    metadata = {
-      name = "internal-ingress";
-      inherit namespace;
-    };
+    metadata = metadata "internal-ingress";
     spec = {
       podSelector = { };
       policyTypes = [ "Ingress" ];
@@ -121,21 +123,18 @@ in
         { from = [ { podSelector = { }; } ]; }
         { from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "cnpg-system"; } ]; }
         { from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "rabbitmq-system"; } ]; }
-        {
-          from = [
-            {
-              namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "kube-system";
-              podSelector.matchLabels."app.kubernetes.io/name" = "traefik";
-            }
-          ];
-          ports = [
-            {
-              protocol = "TCP";
-              port = 3000;
-            }
-          ];
-        }
+        (traefikIngress 3000)
       ];
+    };
+  }
+  {
+    apiVersion = "networking.k8s.io/v1";
+    kind = "NetworkPolicy";
+    metadata = metadata "acme-http01-ingress";
+    spec = {
+      podSelector.matchLabels."acme.cert-manager.io/http01-solver" = "true";
+      policyTypes = [ "Ingress" ];
+      ingress = [ (traefikIngress 8089) ];
     };
   }
 ]

@@ -2,6 +2,10 @@
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
 
+    colmena = {
+      url = "github:nix-community/colmena/v0.5.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     flake-parts.url = "github:hercules-ci/flake-parts";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -45,12 +49,14 @@
 
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
+              colmena
+              docker-compose
               just
               nodejs_24
+              openstackclient-full
               pnpm
-              skopeo
               rustToolchain
-              docker-compose
+              skopeo
             ];
 
             RUSTFLAGS = "";

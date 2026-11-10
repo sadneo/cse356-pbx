@@ -7,14 +7,18 @@
 let
   cfg = config.services.pbx.platform;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
+  publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
+  imports = [ ../../modules/k3s-cluster.nix ];
+
   options.services.pbx.platform = {
     deploy = lib.mkOption {
       type = lib.types.bool;
       default = coordinator;
       description = "Install shared PBX manifests on this node. Joining nodes only need the images.";
     };
+
     images = {
       identity = lib.mkPackageOption pkgs "identity-image" { };
       pbx = lib.mkPackageOption pkgs "configuration-image" { };
@@ -23,6 +27,7 @@ in
       billing = lib.mkPackageOption pkgs "billing-image" { };
       web = lib.mkPackageOption pkgs "web-image" { };
     };
+
     postgresInstances = lib.mkOption {
       type = lib.types.enum [
         1
@@ -31,6 +36,7 @@ in
       default = 1;
       description = "PostgreSQL instances; use three on the three-node cluster.";
     };
+
     rabbitmqReplicas = lib.mkOption {
       type = lib.types.enum [
         1
@@ -39,31 +45,37 @@ in
       default = 1;
       description = "RabbitMQ members; use three for quorum queue availability.";
     };
+
     storageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
       description = "Persistent storage class for PostgreSQL and RabbitMQ.";
     };
+
     secretsFile = lib.mkOption {
       type = lib.types.str;
       default = "/var/lib/pbx-platform/secrets.yaml";
       description = "Runtime Kubernetes Secret manifest, supplied outside the Nix store (for example by sops-nix).";
     };
+
     publicOrigin = lib.mkOption {
       type = lib.types.str;
       default = "https://pbx.local";
       description = "Exact public website origin, used for cookies and CSRF checks.";
     };
+
     sipRealm = lib.mkOption {
       type = lib.types.str;
       default = "pbx.local";
       description = "Immutable shared SIP realm; set before creating extensions.";
     };
+
     sipWebSocketUrl = lib.mkOption {
       type = lib.types.str;
       default = "wss://pbx.local:8443";
       description = "Browser-facing Kamailio WSS URL.";
     };
+
     tlsSecretName = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -72,25 +84,15 @@ in
   };
 
   config = {
-    boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
     networking.firewall = {
       allowedTCPPorts = [
         80
         443
       ];
-      trustedInterfaces = [
-        "cni0"
-        "flannel.1"
-      ];
-      checkReversePath = "loose";
     };
 
-    # Joining nodes use the standard services.k3s role/serverAddr/tokenFile options.
-    # Private-interface firewall rules belong in each host's configuration.
     services.k3s = {
-      enable = true;
       clusterInit = lib.mkDefault coordinator;
-      extraFlags = lib.optional (config.services.k3s.role == "server") "--secrets-encryption";
       images = lib.attrValues cfg.images;
       autoDeployCharts = lib.mkIf cfg.deploy {
         cloudnative-pg = {
@@ -109,11 +111,15 @@ in
           metadata.name = "pbx";
         };
         "01-pbx-secrets".source = cfg.secretsFile;
+        "05-cert-manager".source = pkgs.fetchurl {
+          url = "https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.yaml";
+          hash = "sha256-wEpRKVrdorGndRRnUflz54cZB3jH81GAhh2WeIduXHQ=";
+        };
         "10-rabbitmq-operator".source = pkgs.fetchurl {
           url = "https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.2/cluster-operator.yml";
           hash = "sha256-WLdL1RV2cSPDujvN0BAW6AhWXJP9pQHrTwVnm/Tcdz8=";
         };
-        "20-pbx-infrastructure".content = import ../../../../k3s/infrastructure.nix {
+        "20-pbx-infrastructure".content = import ./infrastructure.nix {
           inherit lib;
           inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
         };
@@ -132,7 +138,8 @@ in
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
         };
-        "40-pbx-services".content = import ../../../../k3s/services.nix {
+        "40-pbx-services".content = import ./services.nix {
+          inherit lib publicHost;
           inherit (cfg) images tlsSecretName;
         };
       };
