@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useForm } from "@tanstack/react-form";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { orpc } from "../api.ts";
-import { ErrorNotice, Field } from "../components.tsx";
+import { ErrorNotice } from "../components.tsx";
+import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/calls")({
   validateSearch: z.object({ q: z.string().max(100).catch("") }),
@@ -18,7 +18,7 @@ function CallsPage() {
 function Calls({ q }: { q: string }) {
   const navigate = Route.useNavigate();
   const calls = useQuery(orpc.calls.list.queryOptions({ input: { q } }));
-  const form = useForm({
+  const form = useAppForm({
     defaultValues: { q },
     validators: { onSubmit: z.object({ q: z.string().max(100) }) },
     onSubmit: async ({ value }) => {
@@ -28,26 +28,11 @@ function Calls({ q }: { q: string }) {
   return (
     <section>
       <h2>Call history</h2>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        <form.Field name="q">
-          {(field) => (
-            <Field label="Phone number" errors={field.state.meta.errors}>
-              <input
-                name="q"
-                value={field.state.value}
-                onBlur={field.handleBlur}
-                onChange={(event) => field.handleChange(event.target.value)}
-              />
-            </Field>
-          )}
-        </form.Field>
-        <button>Search</button>
-      </form>
+      <form.AppForm>
+        <form.Form submit="Search">
+          <form.AppField name="q">{(field) => <field.Input label="Phone number" />}</form.AppField>
+        </form.Form>
+      </form.AppForm>
       <button onClick={() => void calls.refetch()} disabled={calls.isFetching}>
         Refresh calls
       </button>

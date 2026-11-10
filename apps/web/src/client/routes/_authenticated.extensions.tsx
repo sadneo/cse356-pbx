@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { useForm } from "@tanstack/react-form";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Field } from "../components.tsx";
+import { ErrorNotice } from "../components.tsx";
+import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/extensions")({ component: Extensions });
 
@@ -38,89 +38,58 @@ function Extensions() {
 function CreateExtension() {
   const queryClient = useQueryClient();
   const members = useQuery(orpc.users.list.queryOptions({ input: {} }));
-  const [error, setError] = useState<unknown>();
+  const { error, submit } = useSubmission();
   const [credentials, setCredentials] = useState<PublicApiOutputs["extensions"]["create"]>();
-  const form = useForm({
+  const form = useAppForm({
     defaultValues: { number: "", displayName: "", assignedUserId: "" },
     validators: {
       onSubmit: z.object({
-        number: z.string().regex(/^\d{2,8}$/, "Use 2–8 digits"),
+        number: z.string().regex(/^\d{2,8}$/, "Use 2-8 digits"),
         displayName: z.string().min(1).max(200),
         assignedUserId: z.union([z.literal(""), z.uuid()]),
       }),
     },
-    onSubmit: async ({ value, formApi }) => {
-      setError(undefined);
-      setCredentials(undefined);
-      try {
+    onSubmit: ({ value, formApi }) =>
+      submit(async () => {
+        setCredentials(undefined);
         // The one-time SIP password lives only in this mounted component.
         setCredentials(
           await api.extensions.create({ ...value, assignedUserId: value.assignedUserId || null }),
         );
         formApi.reset();
         await queryClient.invalidateQueries({ queryKey: orpc.extensions.key() });
-      } catch (cause) {
-        setError(cause);
-      }
-    },
+      }),
   });
   return (
     <>
       <h3>Create extension</h3>
       <ErrorNotice error={error ?? members.error} />
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        {(
-          [
-            { name: "number", label: "Number" },
-            { name: "displayName", label: "Display name" },
-          ] as const
-        ).map(({ name, label }) => (
-          <form.Field key={name} name={name}>
+      <form.AppForm>
+        <form.Form submit="Create extension" pending="Creating…">
+          {(
+            [
+              { name: "number", label: "Number" },
+              { name: "displayName", label: "Display name" },
+            ] as const
+          ).map(({ name, label }) => (
+            <form.AppField key={name} name={name}>
+              {(field) => <field.Input label={label} required />}
+            </form.AppField>
+          ))}
+          <form.AppField name="assignedUserId">
             {(field) => (
-              <Field label={label} errors={field.state.meta.errors}>
-                <input
-                  name={name}
-                  required
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(event) => field.handleChange(event.target.value)}
-                />
-              </Field>
-            )}
-          </form.Field>
-        ))}
-        <form.Field name="assignedUserId">
-          {(field) => (
-            <Field label="Assign to" errors={field.state.meta.errors}>
-              <select
-                aria-label="Assign to"
-                name={field.name}
-                value={field.state.value}
-                onBlur={field.handleBlur}
-                onChange={(event) => field.handleChange(event.target.value)}
-                disabled={!members.isSuccess}
-              >
+              <field.Input as="select" label="Assign to" disabled={!members.isSuccess}>
                 <option value="">Unassigned</option>
                 {members.data?.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
                   </option>
                 ))}
-              </select>
-            </Field>
-          )}
-        </form.Field>
-        <form.Subscribe selector={(state) => state.isSubmitting}>
-          {(pending) => (
-            <button disabled={pending}>{pending ? "Creating…" : "Create extension"}</button>
-          )}
-        </form.Subscribe>
-      </form>
+              </field.Input>
+            )}
+          </form.AppField>
+        </form.Form>
+      </form.AppForm>
       {credentials && (
         <div>
           <p>

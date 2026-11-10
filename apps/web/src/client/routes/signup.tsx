@@ -1,9 +1,9 @@
-import { useState } from "react";
-import { useForm } from "@tanstack/react-form";
-import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { z } from "zod";
-import { api, clearSession } from "../api.ts";
-import { ErrorNotice, Field } from "../components.tsx";
+import { api } from "../api.ts";
+import { useAuthentication } from "../authentication.ts";
+import { ErrorNotice } from "../components.tsx";
+import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/signup")({ component: Signup });
 const schema = z.object({
@@ -32,10 +32,8 @@ const fields = [
 ] as const;
 
 function Signup() {
-  const navigate = useNavigate();
-  const router = useRouter();
-  const [error, setError] = useState<unknown>();
-  const form = useForm({
+  const { error, authenticate } = useAuthentication();
+  const form = useAppForm({
     defaultValues: {
       businessName: "",
       name: "",
@@ -44,18 +42,7 @@ function Signup() {
       password: "",
     },
     validators: { onSubmit: schema },
-    onSubmit: async ({ value, formApi }) => {
-      setError(undefined);
-      try {
-        await api.auth.signup(value);
-        formApi.reset();
-        await clearSession();
-        router.clearCache();
-        await navigate({ to: "/", replace: true });
-      } catch (cause) {
-        setError(cause);
-      }
-    },
+    onSubmit: ({ value, formApi }) => authenticate(() => api.auth.signup(value), formApi.reset),
   });
   return (
     <section>
@@ -64,35 +51,17 @@ function Signup() {
         Development slice: plan selection, purchasing, and card onboarding are not implemented yet.
       </p>
       <ErrorNotice error={error} />
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        {fields.map(({ name, label, type, autoComplete }) => (
-          <form.Field key={name} name={name}>
-            {(field) => (
-              <Field label={label} errors={field.state.meta.errors}>
-                <input
-                  name={name}
-                  type={type}
-                  autoComplete={autoComplete}
-                  required
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(event) => field.handleChange(event.target.value)}
-                />
-              </Field>
-            )}
-          </form.Field>
-        ))}
-        <form.Subscribe selector={(state) => state.isSubmitting}>
-          {(pending) => (
-            <button disabled={pending}>{pending ? "Creating…" : "Create business"}</button>
-          )}
-        </form.Subscribe>
-      </form>
+      <form.AppForm>
+        <form.Form submit="Create business" pending="Creating…">
+          {fields.map(({ name, label, type, autoComplete }) => (
+            <form.AppField key={name} name={name}>
+              {(field) => (
+                <field.Input label={label} type={type} autoComplete={autoComplete} required />
+              )}
+            </form.AppField>
+          ))}
+        </form.Form>
+      </form.AppForm>
       <Link to="/login">Already have an account? Log in</Link>
     </section>
   );
