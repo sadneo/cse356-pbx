@@ -11,6 +11,7 @@ frontend/.next/
 
 # Service workspace
 node_modules/
+.tanstack/
 /dist/
 **/dist/
 /test/.state/

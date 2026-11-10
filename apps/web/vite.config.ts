@@ -19,13 +19,13 @@ export default defineConfig({
   build: { outDir: "dist/public", emptyOutDir: true },
   server: {
     proxy: {
-      "/api/v1/auth": "http://localhost:3001",
-      "/api/v1/users": "http://localhost:3001",
-      "/api/v1/extensions": "http://localhost:3002",
-      "/api/v1/me/softphone": "http://localhost:3002",
-      "/api/v1/runtime": "http://localhost:3003",
-      "/api/v1/calls": "http://localhost:3004",
-      "/openapi.json": "http://localhost:3000",
+      "/api/v1/auth": process.env.IDENTITY_URL ?? "http://localhost:3001",
+      "/api/v1/users": process.env.IDENTITY_URL ?? "http://localhost:3001",
+      "/api/v1/extensions": process.env.PBX_URL ?? "http://localhost:3002",
+      "/api/v1/me/softphone": process.env.PBX_URL ?? "http://localhost:3002",
+      "/api/v1/runtime": process.env.TELEPHONY_URL ?? "http://localhost:3003",
+      "/api/v1/calls": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
+      "/openapi.json": process.env.WEB_URL ?? "http://localhost:3000",
     },
   },
 });
