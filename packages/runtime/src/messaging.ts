@@ -7,7 +7,7 @@ import {
   index,
   integer,
   jsonb,
-  pgSchema,
+  type pgSchema,
   text,
   timestamp,
   uuid,

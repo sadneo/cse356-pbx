@@ -3,26 +3,43 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:net";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import postgres from "postgres";
 import { sipHa1 } from "../packages/runtime/src/auth.ts";
+import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
 const services = ["identity", "pbx", "telephony", "calls-media"] as const;
-const roles = ["pbx_identity", "pbx_configuration", "pbx_telephony", "pbx_calls_media"];
+type Service = (typeof services)[number];
+type Application = Service | "web";
+const roles: Record<Service, string> = {
+  identity: "pbx_identity",
+  pbx: "pbx_configuration",
+  telephony: "pbx_telephony",
+  "calls-media": "pbx_calls_media",
+};
 const processes: ChildProcess[] = [];
 const running = new Map<string, ChildProcess>();
 const commands = new Map<string, { entry: string; env: NodeJS.ProcessEnv }>();
-const urls: Record<string, string> = {};
-const databases: Record<string, string> = {};
+const urls = new Map<Application, string>();
+const databases = new Map<Service, string>();
+let deployed: string | undefined;
 let pg: StartedPostgreSqlContainer;
 let rabbit: StartedRabbitMQContainer;
 let sql: ReturnType<typeof postgres>;
 const logs: string[] = [];
+
+function required<K, V>(values: Map<K, V>, key: K): V {
+  const value = values.get(key);
+  if (value === undefined) throw new Error(`Missing test fixture: ${key}`);
+  return value;
+}
 
 afterEach(async ({ task }) => {
   if (task.result?.state === "fail") {
@@ -49,22 +66,24 @@ async function eventually(check: () => Promise<void>) {
   await vi.waitFor(check, { timeout: 15_000, interval: 100 });
 }
 
-async function startService(name: string) {
-  const { entry, env } = commands.get(name)!;
+async function startService(name: Application) {
+  const { entry, env } = required(commands, name);
   const child = spawn(process.execPath, [entry], { env, stdio: ["ignore", "pipe", "pipe"] });
   processes.push(child);
   running.set(name, child);
   child.stdout?.on("data", (chunk) => logs.push(`${name}: ${chunk}`));
   child.stderr?.on("data", (chunk) => logs.push(`${name}: ${chunk}`));
   try {
-    await eventually(async () => expect((await fetch(`${urls[name]}/readyz`)).status).toBe(200));
+    await eventually(async () =>
+      expect((await fetch(`${required(urls, name)}/readyz`)).status).toBe(200),
+    );
   } catch (error) {
     throw new Error(`${name} failed to start:\n${logs.join("")}`, { cause: error });
   }
 }
 
 async function request(
-  service: string,
+  service: Application,
   path: string,
   options: {
     method?: string;
@@ -73,14 +92,14 @@ async function request(
     headers?: Record<string, string>;
   } = {},
 ) {
-  return fetch(`${urls[service]}${path}`, {
+  return fetch(`${required(urls, service)}${path}`, {
     method: options.method ?? (options.data ? "POST" : "GET"),
     headers: {
       ...(options.data ? { "content-type": "application/json" } : {}),
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       ...options.headers,
     },
-    body: options.data ? JSON.stringify(options.data) : undefined,
+    ...(options.data ? { body: JSON.stringify(options.data) } : {}),
   });
 }
 
@@ -96,43 +115,45 @@ async function signup(email: string) {
   });
   expect(response.status).toBe(201);
   expect(response.headers.get("set-cookie")).toContain("HttpOnly");
-  return response.json() as Promise<{
-    token: string;
-    actor: { userId: string; businessId: string };
-  }>;
+  return response.json() as Promise<PublicApiOutputs["auth"]["signup"]>;
 }
 
 beforeAll(async () => {
   await run("pnpm", ["build"]);
+  // Run only deployment artifacts, without access to workspace node_modules.
+  deployed = await mkdtemp(join(tmpdir(), "pbx-integration-"));
   [pg, rabbit] = await Promise.all([
     new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start(),
     new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
   ]);
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   await sql.unsafe(await readFile("scripts/bootstrap.sql", "utf8"));
-  for (const [i, name] of services.entries()) {
-    await sql.unsafe(`ALTER ROLE ${roles[i]} PASSWORD 'integration-only-password'`);
+  for (const name of services) {
+    await sql.unsafe(`ALTER ROLE ${roles[name]} PASSWORD 'integration-only-password'`);
     const url = new URL(pg.getConnectionUri());
-    url.username = roles[i];
+    url.username = roles[name];
     url.password = "integration-only-password";
-    databases[name] = url.toString();
+    databases.set(name, url.toString());
     const port = await freePort();
-    urls[name] = `http://127.0.0.1:${port}`;
+    urls.set(name, `http://127.0.0.1:${port}`);
   }
-  for (const name of [...services, "web"]) {
-    if (name === "web") urls.web = `http://127.0.0.1:${await freePort()}`;
-    const entry =
-      name === "web" ? "apps/web/dist/src/main.mjs" : `services/${name}/dist/src/main.mjs`;
+  for (const name of [...services, "web"] as const) {
+    if (name === "web") urls.set("web", `http://127.0.0.1:${await freePort()}`);
+    const directory = join(deployed, name);
+    await cp(name === "web" ? "apps/web/dist" : `services/${name}/dist`, directory, {
+      recursive: true,
+    });
+    const entry = join(directory, "main.mjs");
     const env = {
       ...process.env,
-      DATABASE_URL: databases[name],
+      ...(name !== "web" ? { DATABASE_URL: required(databases, name) } : {}),
       AMQP_URL: rabbit.getAmqpUrl(),
       INTERNAL_TOKEN: internalToken,
-      IDENTITY_URL: urls.identity,
+      IDENTITY_URL: required(urls, "identity"),
       PUBLIC_ORIGIN: "http://localhost:5173",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
-      PORT: new URL(urls[name]).port,
+      PORT: new URL(required(urls, name)).port,
     };
     if (name !== "web") {
       await run(process.execPath, [entry, "--migrate"], { env });
@@ -157,20 +178,25 @@ afterAll(async () => {
   );
   await sql?.end();
   await Promise.all([pg?.stop(), rabbit?.stop()]);
+  if (deployed) await rm(deployed, { recursive: true, force: true });
 });
 
 describe("deployed workspace slice", () => {
   test("publishes OpenAPI 3.1 and a Vite-built frontend", async () => {
-    const response = await fetch(`${urls.web}/openapi.json`);
-    const spec = await response.json();
+    const response = await request("web", "/openapi.json");
+    const spec = (await response.json()) as {
+      openapi: string;
+      paths: Record<string, { post?: { description?: string } }>;
+    };
     expect(spec.openapi).toMatch(/^3\.1\./);
-    expect(spec.paths["/auth/login"].post.description).toBeTruthy();
-    expect(spec.paths["/extensions"].post).toBeDefined();
-    const html = await (await fetch(urls.web)).text();
+    expect(spec.paths["/auth/login"]?.post?.description).toBeTruthy();
+    expect(spec.paths["/extensions"]?.post).toBeDefined();
+    const html = await (await request("web", "/")).text();
     expect(html).toContain("/assets/");
     expect(html).toContain('data-testid="login-email"');
-    const asset = html.match(/src="([^"]+\.js)"/)!;
-    expect((await fetch(`${urls.web}${asset[1]}`)).status).toBe(200);
+    const asset = html.match(/src="([^"]+\.js)"/)?.[1];
+    if (!asset) throw new Error("Built HTML has no JavaScript asset");
+    expect((await request("web", asset)).status).toBe(200);
   });
 
   test("session login, member assignment, RabbitMQ projection, secret bootstrap, and disable propagation", async () => {
@@ -181,28 +207,29 @@ describe("deployed workspace slice", () => {
       data: { name: "Member", email: "member@example.test", password: "member-test-password" },
     });
     expect(createdMember.status).toBe(201);
-    const member = await createdMember.json();
+    const member = (await createdMember.json()) as PublicApiOutputs["users"]["create"];
     const loginResponse = await request("identity", "/api/v1/auth/login", {
       data: { email: "member@example.test", password: "member-test-password" },
     });
     expect(loginResponse.status).toBe(200);
-    const login = await loginResponse.json();
+    const login = (await loginResponse.json()) as PublicApiOutputs["auth"]["login"];
     const created = await request("pbx", "/api/v1/extensions", {
       token: admin.token,
       data: { number: "101", displayName: "Member <phone>", assignedUserId: member.id },
     });
     expect(created.status).toBe(201);
-    const extension = await created.json();
+    const extension = (await created.json()) as PublicApiOutputs["extensions"]["create"];
     expect(extension.sipPassword).toBeTruthy();
-    expect(extension.sipHa1).toBeUndefined();
-    const listing = await (
+    expect(extension).not.toHaveProperty("sipHa1");
+    const listing = (await (
       await request("pbx", "/api/v1/extensions", { token: admin.token })
-    ).json();
-    expect(listing[0].sipPassword).toBeUndefined();
-    expect(listing[0].sipHa1).toBeUndefined();
+    ).json()) as PublicApiOutputs["extensions"]["list"];
+    expect(listing).toHaveLength(1);
+    expect(listing[0]).not.toHaveProperty("sipPassword");
+    expect(listing[0]).not.toHaveProperty("sipHa1");
     const bootstrapResponse = await request("pbx", "/api/v1/me/softphone", { token: login.token });
     expect(bootstrapResponse.headers.get("cache-control")).toBe("no-store");
-    const bootstrap = await bootstrapResponse.json();
+    const bootstrap = (await bootstrapResponse.json()) as PublicApiOutputs["softphone"];
     expect(bootstrap.authorizationHa1).toBe(
       sipHa1(extension.sipUsername, extension.realm, extension.sipPassword),
     );
@@ -240,10 +267,10 @@ describe("deployed workspace slice", () => {
         token: admin.token,
       });
       expect(response.status).toBe(200);
-      expect((await response.json()).revision).toBe(1);
+      expect(await response.json()).toMatchObject({ revision: 1 });
     });
     const xmlRequest = () =>
-      fetch(`${urls.telephony}/internal/freeswitch/xml`, {
+      fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${internalToken}`,
@@ -290,7 +317,7 @@ describe("deployed workspace slice", () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
     const legs = [randomUUID(), randomUUID()];
-    const consumer = running.get("calls-media")!;
+    const consumer = required(running, "calls-media");
     const exited = once(consumer, "exit");
     consumer.kill("SIGTERM");
     await exited;
@@ -318,7 +345,7 @@ describe("deployed workspace slice", () => {
           data,
         });
         expect(response.status).toBe(202);
-        expect((await response.json()).stored).toBe(attempt === 0);
+        expect(await response.json()).toMatchObject({ stored: attempt === 0 });
       }
     }
     await startService("calls-media");
@@ -327,28 +354,31 @@ describe("deployed workspace slice", () => {
         token: admin.token,
       });
       expect(response.status).toBe(200);
-      const result = await response.json();
+      const result = (await response.json()) as PublicApiOutputs["calls"]["list"];
       expect(result.items).toHaveLength(2);
-      expect(result.items[0].chargeCents).toBeNull();
-      expect(result.items[0].external).toBe(true);
+      expect(result.items[0]).toMatchObject({ chargeCents: null, external: true });
     });
-    const first = await (
+    const first = (await (
       await request("calls-media", "/api/v1/calls?limit=1", { token: admin.token })
-    ).json();
+    ).json()) as PublicApiOutputs["calls"]["list"];
     expect(first.nextCursor).toBeTruthy();
-    const second = await (
+    const second = (await (
       await request("calls-media", `/api/v1/calls?limit=1&cursor=${first.nextCursor}`, {
         token: admin.token,
       })
-    ).json();
+    ).json()) as PublicApiOutputs["calls"]["list"];
     expect(second.items).toHaveLength(1);
-    expect(second.items[0].id).not.toBe(first.items[0].id);
+    expect(second.items[0]?.id).toBeTypeOf("string");
+    expect(first.items[0]?.id).toBeTypeOf("string");
+    expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
     expect(second.nextCursor).toBeNull();
-    expect((await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`)[0].count).toBe(2);
+    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
+      { count: 2 },
+    ]);
   });
 
   test("database roles cannot read other modules' tables", async () => {
-    const identity = postgres(databases.identity);
+    const identity = postgres(required(databases, "identity"));
     try {
       await expect(identity`SELECT * FROM pbx.extensions`).rejects.toMatchObject({ code: "42501" });
     } finally {
@@ -365,7 +395,7 @@ describe("deployed workspace slice", () => {
         })
       ).status,
     ).toBe(403);
-    const response = await fetch(`${urls.identity}/api/v1/auth/logout`, {
+    const response = await fetch(`${required(urls, "identity")}/api/v1/auth/logout`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: "",

@@ -44,5 +44,5 @@ app.use("*", async (c, next) => {
   );
   await next();
 });
-app.get("*", serveStatic({ root: fileURLToPath(new URL("../public", import.meta.url)) }));
+app.get("*", serveStatic({ root: fileURLToPath(new URL("./public", import.meta.url)) }));
 listen(app);

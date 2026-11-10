@@ -4,7 +4,6 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
-    "vite": "8.3.6",
-    "vite-plugin-static-copy": "4.1.1"
+    "tsdown": "0.23.7"
   }
 }

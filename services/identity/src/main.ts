@@ -26,7 +26,7 @@ import { businesses, sessions, users } from "./schema.ts";
 
 const { sql, db } = await database(
   "identity",
-  fileURLToPath(new URL("../drizzle", import.meta.url)),
+  fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 let hashing = 0;
@@ -115,6 +115,7 @@ const router = implementer.router({
           .insert(businesses)
           .values({ name: input.businessName, timezone: input.timezone })
           .returning();
+        if (!business) throw new Error("Business insert returned no row");
         const [created] = await tx
           .insert(users)
           .values({
@@ -125,6 +126,7 @@ const router = implementer.router({
             role: "admin",
           })
           .returning();
+        if (!created) throw new Error("User insert returned no row");
         return created;
       });
       return login(context, user);
@@ -165,6 +167,7 @@ const router = implementer.router({
           role: "member",
         })
         .returning();
+      if (!user) throw new Error("User insert returned no row");
       return member(user);
     }),
   },

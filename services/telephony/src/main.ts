@@ -19,7 +19,7 @@ import { parseFreeSwitchCdr } from "./cdr.ts";
 
 const { sql, db } = await database(
   "telephony",
-  fileURLToPath(new URL("../drizzle", import.meta.url)),
+  fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {

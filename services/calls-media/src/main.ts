@@ -10,7 +10,7 @@ import { callLegs } from "./schema.ts";
 
 const { sql, db } = await database(
   "calls_media",
-  fileURLToPath(new URL("../drizzle", import.meta.url)),
+  fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { connection } = await broker();
 await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {

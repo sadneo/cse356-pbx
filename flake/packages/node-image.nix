@@ -23,7 +23,7 @@ dockerTools.buildLayeredImage {
   config = {
     Cmd = [
       "${lib.getExe nodejs_24}"
-      "/app/src/main.mjs"
+      "/app/main.mjs"
     ];
     WorkingDir = "/app";
     User = "1000:1000";

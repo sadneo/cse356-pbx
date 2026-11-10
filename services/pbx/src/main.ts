@@ -17,7 +17,7 @@ import {
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
 import { extensions, outbox } from "./schema.ts";
 
-const { sql, db } = await database("pbx", fileURLToPath(new URL("../drizzle", import.meta.url)));
+const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
 startOutbox(sql, "pbx", channel);
 const realm = requiredEnv("SIP_REALM");
@@ -91,6 +91,7 @@ const router = implementer.router({
             sipHa1: sipHa1(sipUsername, realm, sipPassword),
           })
           .returning();
+        if (!row) throw new Error("Extension insert returned no row");
         await tx.insert(outbox).values(event("extension.upserted", row.id, row.revision, row));
         return row;
       });

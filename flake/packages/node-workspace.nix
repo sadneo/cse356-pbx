@@ -34,6 +34,8 @@ let
         "drizzle"
         "drizzle.config.ts"
         "vite.config.ts"
+        "tsdown.config.ts"
+        "tsconfig.client.json"
         "index.html"
         "public"
       ]
@@ -47,6 +49,7 @@ let
         ++ [
           ../../.oxlintrc.json
           ../../tsconfig.json
+          ../../tsconfig.base.json
           ../../vitest.config.ts
         ]
         ++ map memberFiles (shared ++ directories)
@@ -62,6 +65,7 @@ in
       ++ [
         ../../.oxlintrc.json
         ../../tsconfig.json
+        ../../tsconfig.base.json
         ../../vitest.config.ts
         ../../scripts
         ../../test
@@ -78,6 +82,6 @@ in
     };
     inherit pnpm;
     fetcherVersion = 5;
-    hash = "sha256-AyP+O5LhdiFMIrf3+zT9AA6YPZwuLxxEwPsO/VVlxqs=";
+    hash = "sha256-YDj/XM26tJT2+xZt4mETehRcVxKpMYIPtNvtgiUoAPU=";
   };
 }

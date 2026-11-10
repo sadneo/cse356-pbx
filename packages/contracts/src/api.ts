@@ -1,4 +1,4 @@
-import { oc } from "@orpc/contract";
+import { oc, type InferContractRouterOutputs } from "@orpc/contract";
 import { z } from "zod";
 
 export const id = z.uuid().describe("Globally unique resource identifier.");
@@ -335,6 +335,7 @@ export const callsApi = {
 };
 
 export const publicApi = { ...identityApi, ...pbxApi, ...telephonyApi, ...callsApi };
+export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),

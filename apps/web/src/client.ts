@@ -3,7 +3,7 @@ import {
   Registerer,
   SessionState,
   UserAgent,
-  Web,
+  type Web,
   type Invitation,
   type Session,
 } from "sip.js";
@@ -29,13 +29,16 @@ const api: JsonifiedClient<ContractRouterClient<typeof publicApi>> = createORPCC
   }),
 );
 
-function form(id: string, submit: (input: Record<string, string>) => Promise<void>) {
+function form(id: string, submit: (field: (name: string) => string) => Promise<void>) {
   element<HTMLFormElement>(id).addEventListener("submit", (event) => {
     event.preventDefault();
-    const input = Object.fromEntries(
-      new FormData(event.currentTarget as HTMLFormElement),
-    ) as Record<string, string>;
-    void submit(input).catch(report);
+    const data = new FormData(event.currentTarget as HTMLFormElement);
+    const field = (name: string): string => {
+      const value = data.get(name);
+      if (typeof value !== "string") throw new Error(`Missing form field: ${name}`);
+      return value;
+    };
+    void submit(field).catch(report);
   });
 }
 
@@ -204,32 +207,36 @@ async function loadDashboard(refreshPhone = true) {
     );
 }
 
-form("login", async (input) => {
-  await api.auth.login({ email: input.email, password: input.password });
+form("login", async (field) => {
+  await api.auth.login({ email: field("email"), password: field("password") });
   message("");
   await loadDashboard();
 });
-form("signup", async (input) => {
+form("signup", async (field) => {
   await api.auth.signup({
-    businessName: input.businessName,
-    name: input.name,
-    timezone: input.timezone,
-    email: input.email,
-    password: input.password,
+    businessName: field("businessName"),
+    name: field("name"),
+    timezone: field("timezone"),
+    email: field("email"),
+    password: field("password"),
   });
   message("");
   await loadDashboard();
 });
-form("create-member", async (input) => {
-  await api.users.create({ name: input.name, email: input.email, password: input.password });
+form("create-member", async (field) => {
+  await api.users.create({
+    name: field("name"),
+    email: field("email"),
+    password: field("password"),
+  });
   message("Member created.");
   await loadDashboard(false);
 });
-form("create-extension", async (input) => {
+form("create-extension", async (field) => {
   const result = await api.extensions.create({
-    number: input.number,
-    displayName: input.displayName,
-    assignedUserId: input.assignedUserId || null,
+    number: field("number"),
+    displayName: field("displayName"),
+    assignedUserId: field("assignedUserId") || null,
   });
   element("credentials").hidden = false;
   element("credentials").textContent =
@@ -237,7 +244,7 @@ form("create-extension", async (input) => {
   message("Extension created. Runtime provisioning is asynchronous.");
   await loadDashboard();
 });
-form("search-calls", async (input) => loadCalls(input.q));
+form("search-calls", async (field) => loadCalls(field("q")));
 element("logout").onclick = () =>
   void (async () => {
     await disconnect();

@@ -4,7 +4,7 @@ import { createORPCClient, ORPCError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
-import { identityRpc } from "@pbx/contracts/api";
+import type { identityRpc } from "@pbx/contracts/api";
 import { parse as parseCookie } from "hono/utils/cookie";
 import { equalSecrets, requiredEnv } from "./http.ts";
 
@@ -19,13 +19,22 @@ export async function hashPassword(password: string): Promise<string> {
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   const parts = hash.split("$");
-  if (parts.length !== 6 || parts[1] !== "argon2id" || parts[3] !== "m=65536,t=3,p=1") return false;
+  const [, algorithm, version, settings, nonce, expectedTag] = parts;
+  if (
+    parts.length !== 6 ||
+    algorithm !== "argon2id" ||
+    version !== "v=19" ||
+    settings !== "m=65536,t=3,p=1" ||
+    !nonce ||
+    !expectedTag
+  )
+    return false;
   const tag = await derive("argon2id", {
     ...parameters,
     message: password,
-    nonce: Buffer.from(parts[4], "base64"),
+    nonce: Buffer.from(nonce, "base64"),
   });
-  return equalSecrets(tag.toString("base64"), parts[5]);
+  return equalSecrets(tag.toString("base64"), expectedTag);
 }
 
 export const tokenHash = (value: string): string =>

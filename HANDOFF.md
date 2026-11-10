@@ -70,7 +70,8 @@ The user wants the simplest implementation that satisfies the course specificati
 - Members are assigned an extension by an administrator. Current implementation permits at most one extension per user and permits unassigned extensions. An administrator can assign themselves an extension too.
 - The frontend should call the public REST interface for approximately all operations. Do not import database schemas, backend service implementations, or server actions into the website.
 - Browser Stripe.js and SIP/WebRTC signaling/media are expected exceptions to ordinary REST operations.
-- Use Hono for HTTP routing, oRPC for typed contracts/internal RPC, Vite for packaging, Vitest for tests, and Oxlint for diagnostics.
+- Use Hono for HTTP routing, oRPC for typed contracts/internal RPC, tsdown for Node bundles, Vite for browser builds/development, Vitest for tests, and Oxlint for diagnostics.
+- Keep TypeScript strictness and the separate browser/Node type environments described in section 10.1. Fix diagnostics with validation/narrowing rather than blanket assertions or disabling checks.
 - Prefer meaningful integration/domain tests. The user explicitly rejected brittle tests that just reassert a generated configuration's constant field values or resource counts.
 
 ### 3.2 Authentication and credentials
@@ -127,6 +128,8 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | Path                                                    | Purpose                                                                                       |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `package.json`, `pnpm-workspace.yaml`, `pnpm-lock.yaml` | Root tooling and workspace membership: `apps/*`, `services/*`, `packages/*`                   |
+| `tsconfig.base.json`, `tsconfig.json`                   | Shared strict compiler settings and the Node/tooling/test project                             |
+| `apps/web/tsconfig.client.json`                         | Separate browser-only type-checking project                                                   |
 | `apps/web/`                                             | Vanilla TypeScript/Hono/SIP.js website, static HTML/CSS, public API-spec hosting              |
 | `services/identity/src/main.ts`                         | Identity HTTP/oRPC handlers and startup                                                       |
 | `services/pbx/src/main.ts`                              | Extension commands, assignment validation, softphone bootstrap                                |
@@ -142,8 +145,9 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | `packages/runtime/src/auth.ts`                          | Session extraction, Argon2id helpers, SIP HA1, typed Identity RPC client                      |
 | `packages/runtime/src/database.ts`                      | Postgres/Drizzle connection and locked migration execution                                    |
 | `packages/runtime/src/messaging.ts`                     | Per-owner messaging-table factory and RabbitMQ/outbox/inbox behavior                          |
-| `packages/build/src/index.ts`                           | Shared declarative Vite server configuration, including migration copying                     |
-| Each deployable's `vite.config.ts`, `package.nix`       | Its build configuration and independent Nix application derivation                            |
+| `packages/build/src/index.ts`                           | Shared declarative tsdown server configuration, including migration copying                   |
+| Each deployable's `tsdown.config.ts`, `package.nix`     | Its Node build configuration and independent Nix application derivation                       |
+| `apps/web/vite.config.ts`                               | Browser-only build and local API-development proxy configuration                              |
 | `flake/packages/node-*.nix`, `workspace-check.nix`      | Shared dependency cache, selected-source builds, image construction, workspace checks         |
 | `flake/platform.nix`                                    | Exposes separate applications/images as flake packages                                        |
 | `flake/nixos/roles/platform/default.nix`                | Native NixOS/k3s integration and PBX options                                                  |
@@ -175,7 +179,7 @@ Behavior:
 - Password derivation uses Node's native Argon2id with 64 MiB memory, three passes, one lane, a 16-byte random salt, and a 32-byte tag. Two concurrent password operations per process are permitted; excess work gets 429. This is a memory-concurrency guard, not a distributed brute-force limiter.
 - User/session disabling exists in schema/lookup behavior, but administrative user-disable/delete endpoints are not implemented.
 
-Cookie handling was changed in the latest continuation:
+Cookie handling was changed in an earlier continuation:
 
 - Serialization uses Hono's `generateCookie` from `hono/cookie`.
 - Header parsing uses Hono's `parse` from `hono/utils/cookie`, because the oRPC context carries standard `Headers`, not a Hono `Context`.
@@ -367,7 +371,7 @@ Migration entry point is the normal compiled service entry plus `--migrate`. It 
 
 ### 10.1 Tools
 
-Pinned versions are in the root/member manifests and lockfile; use them rather than old frontend/demo instructions. The new workspace requires Node >=24.7 for native Argon2; the Nix package/dev environment currently provides Node 24.21. pnpm is pinned to 12.9.0.
+Pinned versions are in the root/member manifests and lockfile; use them rather than old frontend/demo instructions. The workspace's Node engine range is `^24.11.0 || >=26.0.0`, accommodating native Argon2 and tsdown's runtime requirements. The Nix package/dev environment currently provides Node 24.21. Root `@types/node` is pinned to 24.19.2 to match the deployed Node major rather than permitting Node-26-only APIs. pnpm is pinned to 12.9.0; tsdown is pinned to 0.23.7.
 
 Common commands from the repository root:
 
@@ -382,13 +386,21 @@ nix fmt
 nix flake check
 ```
 
-`pnpm test` selects Vitest's unit project. `pnpm test:integration` selects the integration project and requires access to Docker. The integration fixture builds the workspace itself, starts real temporary PostgreSQL/RabbitMQ containers and application processes, and cleans them up. It does not need course credentials or contact the course services.
+`pnpm test` selects Vitest's unit project. `pnpm test:integration` selects the integration project and requires access to Docker. The integration fixture builds the workspace itself, copies each deployable's `dist` into a temporary directory outside the checkout, starts real temporary PostgreSQL/RabbitMQ containers and those isolated application processes, and cleans them up. This checks that deployment artifacts work without workspace `node_modules`, including migration assets and browser files. It does not need course credentials or contact the course services.
 
-Oxlint is a workspace dependency. `pnpm lint` denies warnings and covers the new workspace, not the unported legacy trees. `.oxlintrc.json` explicitly ignores dependencies/generated `dist` files; include this config in Nix sources, because a filtered Nix source need not contain `.gitignore`. Otherwise the lint invocation can accidentally descend through pnpm's dependency symlinks and report third-party code.
+Compiler configuration is split deliberately:
 
-### 10.2 There is no custom root build runner anymore
+- `tsconfig.base.json` enables `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `noImplicitReturns`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, `verbatimModuleSyntax`, `isolatedModules`, and `noUncheckedSideEffectImports`. It also sets ES2024, `noEmit`, and `allowImportingTsExtensions`.
+- Root `tsconfig.json` uses NodeNext modules/resolution, ES2024 libraries, and Node types. It covers active workspace Node code, build/database configs, scripts, and tests, excluding generated outputs and `apps/web/src/client.ts`.
+- `apps/web/tsconfig.client.json` uses ESNext/Bundler, DOM/DOM.Iterable/ES2024 libraries, and `types: []`; browser code must not depend on ambient Node globals. It includes the client entrypoint and its imports. `pnpm typecheck` checks both projects.
+- Keep `skipLibCheck: true` for now. A trial without it exposed upstream declaration errors and optional-dependency references, particularly in Drizzle and oRPC; application code is still checked strictly. Do not add unused database drivers merely to silence those declarations.
+- The stricter checks prompted explicit guards for database insert results and password-hash fields, validated string access to browser form fields, explicit test-fixture lookups, and typed JSON responses derived from the contracts' `PublicApiOutputs`. These changes did not relax checks in tests. The legacy `frontend/` and `demo/` configurations were not changed.
 
-The earlier `scripts/build.mjs` was removed at the user's request. Each deployable has a normal Vite build script/config; root `pnpm build` uses pnpm recursive scripts.
+Oxlint is a workspace dependency. `pnpm lint` denies warnings and covers the new workspace, not the unported legacy trees. In addition to its default rules, `.oxlintrc.json` explicitly enables strict equality, no `var`, `prefer-const`, consistent type-only imports, and no explicit `any`. This is not a type-aware lint setup; TypeScript checks remain a separate command. The config explicitly ignores dependencies/generated `dist` files; include it in Nix sources, because a filtered Nix source need not contain `.gitignore`. Otherwise the lint invocation can accidentally descend through pnpm's dependency symlinks and report third-party code.
+
+### 10.2 Builds
+
+Each deployable has a normal tsdown build script/config; web runs `tsdown && vite build` to produce its Node server and browser assets respectively. Root `pnpm build` uses pnpm recursive scripts. The shared runtime/contracts packages remain source-exported workspace dependencies bundled into their consumers; they do not need separate deployable artifacts.
 
 Examples:
 
@@ -400,10 +412,14 @@ pnpm --filter @pbx/web-client build
 
 Build outputs are package-local:
 
-- Backend: `services/<name>/dist/src/main.mjs` plus `dist/drizzle/`.
-- Web: `apps/web/dist/src/main.mjs` plus `dist/public/` with Vite-hashed browser assets.
+- Backend: `services/<name>/dist/main.mjs`, its source map, and `dist/drizzle/`.
+- Web: `apps/web/dist/main.mjs`, its source map, and `dist/public/` with Vite-hashed browser assets.
 
-`packages/build/` contains shared Vite configuration, not an orchestrator. Backends bundle server dependencies with `ssr.noExternal`; `vite-plugin-static-copy` carries their own migrations into the artifact. **The copy plugin must target environment `ssr`**; its default client environment would silently omit migrations from a server-only build. Web builds its server mode first and client assets second.
+`packages/build/` contains shared tsdown configuration, not an orchestrator. It targets Node 24.11 with ESM output, fixed `.mjs` extensions, source maps, Node shims, clean output, no minification/declaration generation, and warnings treated as build failures. Services use tsdown's built-in `copy` option to carry their own `drizzle/` directory into the artifact; `vite-plugin-static-copy` and the services' Vite configs were removed.
+
+**tsdown externalizes package dependencies by default, which is unsuitable for these dist-only deployments.** The shared config uses `deps.alwaysBundle: [/./]` and `deps.onlyImport: []` to bundle packages and reject emitted package imports while allowing Node built-ins. `onlyBundle: false` explicitly permits bundling transitive dependencies. Preserve self-contained artifacts; neither Nix installation nor the images provide runtime `node_modules`. Bundling does not replace `pnpm typecheck`.
+
+The emitted entrypoint is now at the output root. Service migration URLs resolve `./drizzle` relative to the bundle; web resolves `./public`. Container commands, Kubernetes migration commands, and integration fixtures were updated together. Web's Vite build cleans only `dist/public`, not the tsdown server output. If changing output layout again, update every consumer and rerun the isolated-artifact integration suite.
 
 ### 10.3 Separate Nix packages/images
 
@@ -419,9 +435,11 @@ Each of the four services and web has its own adjacent `package.nix`. Shared hel
 
 `.#pbx` still refers to the **old Rust prototype**; it is not an aggregate of these new services.
 
-The former all-services `services/image.nix`/`pbx-image` was removed. An image contains one deployable's built application and, for a backend, its own migrations. All images run `/app/src/main.mjs`, use UID/GID 1000, and share a Node/CA runtime. Their tags derive from the individual application's Nix output path rather than a mutable `latest` tag.
+The former all-services `services/image.nix`/`pbx-image` was removed. An image contains one deployable's built application and, for a backend, its own migrations. All images run `/app/main.mjs`, use UID/GID 1000, and share a Node/CA runtime. Kubernetes migration init containers use the same entrypoint with `--migrate`. Their tags derive from the individual application's Nix output path rather than a mutable `latest` tag.
 
 `node-workspace.nix` shares the pnpm dependency fetch/cache. It includes all workspace manifests to validate the frozen lockfile, but an individual application build includes only its own implementation plus shared packages. Another service's implementation is not bundled into it. A whole-workspace check separately runs lint/typecheck/unit tests across all sources.
+
+The source filter explicitly includes `tsdown.config.ts`, the shared `tsconfig.base.json`, and `tsconfig.client.json` when present. An individual application's check phase always checks the root Node project and checks that application's browser config only if present; a service-only source intentionally lacks the web implementation, so it must not invoke the root two-project `pnpm typecheck` script. The whole-workspace check does invoke that script.
 
 When adding a deployable, update the explicit member list in `node-workspace.nix`, application/image exports in `flake/platform.nix`, overlay exports, NixOS image options, k3s deployment/route list, bootstrap roles/secrets if needed, and integration fixtures. Root pnpm glob membership alone is not sufficient to update deployment packaging.
 
@@ -441,7 +459,13 @@ Unit tests cover password-hash behavior, CDR domain validation/B-leg retention, 
 
 Verification performed during the implementation included lint/typecheck, all five integration scenarios, pure `nix flake check`, individual application/image builds, the complete `platform` NixOS toplevel build, and a Docker smoke run of the separate web image serving OpenAPI/static assets without database credentials.
 
-After the latest Hono cookie-helper refactor, lint, typecheck, all four unit tests, all five integration scenarios, formatting, `nix flake check`, and the full `platform` NixOS build passed again. The Docker web-image smoke run preceded that cookie-only follow-up; it was not a live VM deployment.
+After the latest TypeScript-hardening/tsdown migration, the following passed on x86_64 Linux: lint, both type-checking projects, all 12 unit tests, all five isolated-artifact integration scenarios, formatting of affected files with `nix fmt`, `git diff --check`, offline frozen-lockfile installation, pure `nix flake check`, and all five individual application builds:
+
+```sh
+nix build .#identity .#configuration .#telephony .#calls-media .#web --no-link
+```
+
+The separate filtered builds exposed and verified the per-application type-checking adjustment described above. Image archives and the full `platform` system were not rebuilt or smoke-run after this bundler change.
 
 Limits of that verification:
 
@@ -574,7 +598,7 @@ Vite proxy targets in `apps/web/vite.config.ts` expect:
 - Calls/media on localhost:3004.
 - Web specification/static server on localhost:3000 for `/openapi.json`.
 
-The browser development origin is normally Vite's localhost:5173; match `PUBLIC_ORIGIN` accordingly. Start Vite with `pnpm --filter @pbx/web-client dev`. Build via each member's script, and run its `dist/src/main.mjs` with the corresponding port/environment. Running a backend without `--migrate` requires its migrations to have been applied already.
+The browser development origin is normally Vite's localhost:5173; match `PUBLIC_ORIGIN` accordingly. Start Vite with `pnpm --filter @pbx/web-client dev`. Build via each member's script, and run its `dist/main.mjs` with the corresponding port/environment. Running a backend without `--migrate` requires its migrations to have been applied already.
 
 These steps provide UI/API development, **not SIP functionality**: a real WSS edge and negotiated media path still need implementation.
 
@@ -708,7 +732,7 @@ For a new feature, a practical sequence is:
 3. Add described Zod/oRPC public inputs/outputs; expose it as REST and call that from web. Use typed internal RPC for needed control-plane calls.
 4. Commit an outbox event with the authoritative change if another owner needs a projection; define the consumer schema/migration and idempotent handling.
 5. Test a meaningful end-to-end/domain behavior and failure/retry case, with actual database/broker/protocol components where those are the risk.
-6. Update each affected `package.nix`/Vite/member declaration, NixOS/k3s config, secret/bootstrap/environment references and OpenAPI descriptions as needed.
+6. Update each affected `package.nix`/tsdown/member declaration (and Vite config for browser changes), TypeScript project coverage, NixOS/k3s config, secret/bootstrap/environment references and OpenAPI descriptions as needed.
 7. Run lint, typecheck, unit/integration tests, formatting and flake checks; build affected packages/images/system configurations. Distinguish a build from a boot/deployment/call test in the result.
 8. Delete the now-replaced legacy path and update operating documentation when authorized. Preserve unrelated user edits and never commit real provider credentials.
 

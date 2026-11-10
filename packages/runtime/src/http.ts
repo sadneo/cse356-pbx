@@ -64,7 +64,7 @@ export function createApp(sql?: Sql) {
     ) {
       return c.json({ message: "Use application/json" }, 415);
     }
-    await next();
+    return next();
   });
   app.get("/healthz", (c) => c.json({ ok: true }));
   app.get("/readyz", async (c) => {

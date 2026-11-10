@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actorSchema, callLegSchema, extensionSnapshotSchema } from "./api.ts";
+import { type actorSchema, callLegSchema, extensionSnapshotSchema } from "./api.ts";
 
 export type Actor = z.infer<typeof actorSchema>;
 export type Role = Actor["role"];

@@ -36,7 +36,7 @@ let
             (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
           ]
       );
-  entry = "/app/src/main.mjs";
+  entry = "/app/main.mjs";
   deployment = name: {
     apiVersion = "apps/v1";
     kind = "Deployment";

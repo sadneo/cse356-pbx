@@ -31,7 +31,10 @@ stdenvNoCC.mkDerivation {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    pnpm typecheck
+    pnpm exec tsc -p tsconfig.json
+    if [ -f ${relative}/tsconfig.client.json ]; then
+      pnpm exec tsc -p ${relative}/tsconfig.client.json
+    fi
     pnpm test
     runHook postCheck
   '';
