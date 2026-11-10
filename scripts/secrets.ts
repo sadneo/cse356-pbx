@@ -6,6 +6,7 @@ const roles = {
   pbx: "pbx_configuration",
   telephony: "pbx_telephony",
   "calls-media": "pbx_calls_media",
+  billing: "pbx_billing",
 };
 const secret = () => randomBytes(32).toString("hex");
 const items = [

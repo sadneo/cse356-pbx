@@ -9,6 +9,7 @@ let
     "pbx"
     "telephony"
     "calls-media"
+    "billing"
     "web"
   ];
   secretEnv = name: secret: key: {
@@ -189,6 +190,7 @@ builtins.concatMap (name: [
             (route "/api/v1/me/softphone" "pbx")
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
+            (route "/api/v1/billing" "billing")
             (route "/" "web")
           ];
         }
