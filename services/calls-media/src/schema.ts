@@ -10,7 +10,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
-export const callsMedia = pgSchema("calls_media");
+const callsMedia = pgSchema("calls_media");
 export const { outbox, inbox } = messagingTables(callsMedia);
 
 export const callSessions = callsMedia.table("call_sessions", {

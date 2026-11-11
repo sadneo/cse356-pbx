@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -134,9 +134,12 @@ beforeAll(async () => {
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
-  await sql.unsafe(await readFile("scripts/bootstrap.sql", "utf8"));
+  await sql`CREATE EXTENSION pg_trgm`;
   for (const name of services) {
-    await sql.unsafe(`ALTER ROLE ${roles[name]} PASSWORD 'integration-only-password'`);
+    await sql.unsafe(
+      `CREATE ROLE ${roles[name]} LOGIN NOINHERIT PASSWORD 'integration-only-password'`,
+    );
+    await sql.unsafe(`CREATE SCHEMA ${name.replaceAll("-", "_")} AUTHORIZATION ${roles[name]}`);
     const url = new URL(pg.getConnectionUri());
     url.username = roles[name];
     url.password = "integration-only-password";
@@ -631,12 +634,21 @@ describe("deployed workspace slice", () => {
     ).toBe(404);
   });
 
-  test("database roles cannot read other modules' tables", async () => {
-    const identity = postgres(required(databases, "identity"));
-    try {
-      await expect(identity`SELECT * FROM pbx.extensions`).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await identity.end();
+  test("database roles are restricted to their own schemas", async () => {
+    for (const name of services) {
+      const client = postgres(required(databases, name));
+      try {
+        await expect(client`CREATE SCHEMA forbidden`).rejects.toMatchObject({ code: "42501" });
+        await expect(client`CREATE TABLE public.forbidden (id int)`).rejects.toMatchObject({
+          code: "42501",
+        });
+        const other = name === "identity" ? "pbx.extensions" : "identity.users";
+        await expect(client.unsafe(`SELECT * FROM ${other}`)).rejects.toMatchObject({
+          code: "42501",
+        });
+      } finally {
+        await client.end();
+      }
     }
   });
 

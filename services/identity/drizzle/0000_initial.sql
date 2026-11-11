@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "identity";
---> statement-breakpoint
 CREATE TYPE "identity"."role" AS ENUM('admin', 'member');--> statement-breakpoint
 CREATE TABLE "identity"."businesses" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,

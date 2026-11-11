@@ -24,6 +24,7 @@ let
     ../../package.json
     ../../pnpm-lock.yaml
     ../../pnpm-workspace.yaml
+    ../../patches
   ]
   ++ map (directory: directory + "/package.json") (shared ++ applications);
   memberFiles =

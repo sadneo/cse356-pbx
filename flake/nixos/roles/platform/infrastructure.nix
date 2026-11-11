@@ -42,12 +42,6 @@ let
 in
 [
   {
-    apiVersion = "v1";
-    kind = "ConfigMap";
-    metadata = metadata "pbx-postgres-bootstrap";
-    data."bootstrap.sql" = builtins.readFile ../../../../scripts/bootstrap.sql;
-  }
-  {
     apiVersion = "postgresql.cnpg.io/v1";
     kind = "Cluster";
     metadata = metadata "postgres";
@@ -71,12 +65,6 @@ in
       bootstrap.initdb = {
         database = "pbx";
         owner = "pbx_admin";
-        postInitApplicationSQLRefs.configMapRefs = [
-          {
-            name = "pbx-postgres-bootstrap";
-            key = "bootstrap.sql";
-          }
-        ];
       };
       managed.roles = lib.mapAttrsToList (service: name: {
         inherit name;
@@ -92,6 +80,21 @@ in
     // lib.optionalAttrs (postgresInstances > 1) {
       minSyncReplicas = 1;
       maxSyncReplicas = 1;
+    };
+  }
+  {
+    apiVersion = "postgresql.cnpg.io/v1";
+    kind = "Database";
+    metadata = metadata "pbx";
+    spec = {
+      name = "pbx";
+      owner = "pbx_admin";
+      cluster.name = "postgres";
+      schemas = lib.mapAttrsToList (service: owner: {
+        name = builtins.replaceStrings [ "-" ] [ "_" ] service;
+        inherit owner;
+      }) roles;
+      extensions = [ { name = "pg_trgm"; } ];
     };
   }
   {

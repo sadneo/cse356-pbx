@@ -95,11 +95,25 @@ pkgs.testers.runNixOSTest {
                 timeout=startup_timeout,
             )
             server.succeed("k3s kubectl wait --for=condition=Ready cluster.postgresql.cnpg.io/postgres -n pbx --timeout=600s")
+            server.succeed("k3s kubectl wait --for=jsonpath='{.status.applied}'=true database.postgresql.cnpg.io/pbx -n pbx --timeout=120s")
             server.succeed("k3s kubectl wait --for=condition=AllReplicasReady rabbitmqcluster/rabbitmq -n pbx --timeout=600s")
             server.succeed("k3s kubectl exec -n pbx rabbitmq-server-0 -- rabbitmq-diagnostics -q ping")
             for name in ["identity", "pbx", "telephony", "calls-media", "billing", "web"]:
                 server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
             server.wait_for_open_port(443, timeout=startup_timeout)
+
+        with subtest("declarative schemas have isolated owners"):
+            for service, role in ${builtins.toJSON roles}.items():
+                schema = service.replace("-", "_")
+                query = (
+                    f"SELECT pg_get_userbyid(nspowner) = '{role}' "
+                    f"AND NOT has_database_privilege('{role}', 'pbx', 'CREATE') "
+                    f"AND NOT has_schema_privilege('{role}', 'public', 'CREATE') "
+                    f"FROM pg_namespace WHERE nspname = '{schema}'"
+                )
+                assert server.succeed(
+                    f'k3s kubectl exec -n pbx postgres-1 -- psql -U postgres -d pbx -Atc "{query}"'
+                ).strip() == "t", f"Unexpected schema ownership or privileges for {service}"
 
         with subtest("HTTPS ingress, migrations, authentication, and broker delivery work"):
             server.succeed("python3 ${./platform-smoke.py}")
@@ -108,7 +122,7 @@ pkgs.testers.runNixOSTest {
         for command in [
             "k3s kubectl get pods -A -o wide",
             "k3s kubectl get events -A --sort-by=.metadata.creationTimestamp",
-            "k3s kubectl describe cluster.postgresql.cnpg.io/postgres rabbitmqcluster.rabbitmq.com/rabbitmq -n pbx",
+            "k3s kubectl describe cluster.postgresql.cnpg.io/postgres database.postgresql.cnpg.io/pbx rabbitmqcluster.rabbitmq.com/rabbitmq -n pbx",
             "journalctl -u k3s --no-pager -n 100",
         ]:
             print(server.execute(command))

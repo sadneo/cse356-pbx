@@ -1,7 +1,7 @@
 import { boolean, index, integer, jsonb, pgSchema, text, unique, uuid } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
-export const telephony = pgSchema("telephony");
+const telephony = pgSchema("telephony");
 export const { outbox, inbox } = messagingTables(telephony);
 
 // Consumer-owned projection: never import the PBX module's tables.

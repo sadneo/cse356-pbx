@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "billing";
---> statement-breakpoint
 CREATE TYPE "billing"."account_status" AS ENUM('active', 'past_due');--> statement-breakpoint
 CREATE TABLE "billing"."accounts" (
 	"business_id" uuid PRIMARY KEY NOT NULL,

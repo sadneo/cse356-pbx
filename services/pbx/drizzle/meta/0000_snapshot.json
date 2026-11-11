@@ -1,5 +1,5 @@
 {
-  "id": "4ec86c49-360c-4ea0-83d5-513de703b0d7",
+  "id": "d675cd6d-343f-46bb-8eae-a8dc5e272381",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -181,7 +181,30 @@
           "default": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "outbox_pending_idx": {
+          "name": "outbox_pending_idx",
+          "columns": [
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "not \"pbx\".\"outbox\".\"published\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -191,9 +214,7 @@
     }
   },
   "enums": {},
-  "schemas": {
-    "pbx": "pbx"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},
