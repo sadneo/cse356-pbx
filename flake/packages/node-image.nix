@@ -7,7 +7,7 @@
 }:
 let
   name = "docker.io/library/${application.pname}";
-  tag = builtins.substring 0 16 (builtins.baseNameOf application);
+  tag = builtins.substring 0 16 (baseNameOf application);
 in
 dockerTools.buildLayeredImage {
   inherit name tag;
@@ -33,6 +33,8 @@ dockerTools.buildLayeredImage {
       "SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt"
     ];
     ExposedPorts."3000/tcp" = { };
+    Labels."org.opencontainers.image.source" =
+      "https://github.com/${(lib.importJSON ../release.json).repository}";
   };
   passthru = {
     inherit application;

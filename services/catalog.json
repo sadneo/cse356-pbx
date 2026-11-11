@@ -1,0 +1,32 @@
+{
+  "identity": {
+    "path": "services/identity",
+    "package": "identity",
+    "databaseRole": "pbx_identity"
+  },
+  "pbx": {
+    "path": "services/pbx",
+    "package": "configuration",
+    "databaseRole": "pbx_configuration"
+  },
+  "telephony": {
+    "path": "services/telephony",
+    "package": "telephony",
+    "databaseRole": "pbx_telephony"
+  },
+  "calls-media": {
+    "path": "services/calls-media",
+    "package": "calls-media",
+    "databaseRole": "pbx_calls_media"
+  },
+  "billing": {
+    "path": "services/billing",
+    "package": "billing",
+    "databaseRole": "pbx_billing"
+  },
+  "web": {
+    "path": "apps/web",
+    "package": "web",
+    "databaseRole": null
+  }
+}

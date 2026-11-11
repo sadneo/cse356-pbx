@@ -1,5 +1,5 @@
 {
-  "id": "cec34fdc-cb15-4e4b-a817-73dba58944b9",
+  "id": "c965c7fe-0acb-4d6c-a023-a535e5f09752",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -165,9 +165,7 @@
       "values": ["active", "past_due"]
     }
   },
-  "schemas": {
-    "billing": "billing"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},

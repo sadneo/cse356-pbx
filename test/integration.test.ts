@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -14,19 +14,17 @@ import postgres from "postgres";
 import { chromium } from "playwright";
 import { sipHa1 } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
+import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
-const services = ["identity", "pbx", "telephony", "calls-media", "billing"] as const;
-type Service = (typeof services)[number];
-type Application = Service | "web";
-const roles: Record<Service, string> = {
-  identity: "pbx_identity",
-  pbx: "pbx_configuration",
-  telephony: "pbx_telephony",
-  "calls-media": "pbx_calls_media",
-  billing: "pbx_billing",
-};
+type Application = keyof typeof catalog;
+type Service = {
+  [Name in Application]: (typeof catalog)[Name]["databaseRole"] extends string ? Name : never;
+}[Application];
+const applications = Object.keys(catalog) as Application[];
+const hasDatabase = (name: Application): name is Service => catalog[name].databaseRole !== null;
+const services = applications.filter(hasDatabase);
 const processes: ChildProcess[] = [];
 const running = new Map<string, ChildProcess>();
 const commands = new Map<string, { entry: string; env: NodeJS.ProcessEnv }>();
@@ -134,26 +132,31 @@ beforeAll(async () => {
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
-  await sql.unsafe(await readFile("scripts/bootstrap.sql", "utf8"));
+  await sql`CREATE EXTENSION pg_trgm`;
   for (const name of services) {
-    await sql.unsafe(`ALTER ROLE ${roles[name]} PASSWORD 'integration-only-password'`);
+    await sql.unsafe(
+      `CREATE ROLE ${catalog[name].databaseRole} LOGIN NOINHERIT PASSWORD 'integration-only-password'`,
+    );
+    await sql.unsafe(
+      `CREATE SCHEMA ${name.replaceAll("-", "_")} AUTHORIZATION ${catalog[name].databaseRole}`,
+    );
     const url = new URL(pg.getConnectionUri());
-    url.username = roles[name];
+    url.username = catalog[name].databaseRole;
     url.password = "integration-only-password";
     databases.set(name, url.toString());
     const port = await freePort();
     urls.set(name, `http://127.0.0.1:${port}`);
   }
-  for (const name of [...services, "web"] as const) {
-    if (name === "web") urls.set("web", `http://127.0.0.1:${await freePort()}`);
+  for (const name of applications) {
+    if (!hasDatabase(name)) urls.set(name, `http://127.0.0.1:${await freePort()}`);
     const directory = join(deployed, name);
-    await cp(name === "web" ? "apps/web/dist" : `services/${name}/dist`, directory, {
+    await cp(`${catalog[name].path}/dist`, directory, {
       recursive: true,
     });
     const entry = join(directory, "main.mjs");
     const env = {
       ...process.env,
-      ...(name !== "web" ? { DATABASE_URL: required(databases, name) } : {}),
+      ...(hasDatabase(name) ? { DATABASE_URL: required(databases, name) } : {}),
       AMQP_URL: rabbit.getAmqpUrl(),
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
@@ -162,7 +165,7 @@ beforeAll(async () => {
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
     };
-    if (name !== "web") {
+    if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
       // Re-running migrations is a supported deployment operation.
       await run(process.execPath, [entry, "--migrate"], { env });
@@ -631,12 +634,21 @@ describe("deployed workspace slice", () => {
     ).toBe(404);
   });
 
-  test("database roles cannot read other modules' tables", async () => {
-    const identity = postgres(required(databases, "identity"));
-    try {
-      await expect(identity`SELECT * FROM pbx.extensions`).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await identity.end();
+  test("database roles are restricted to their own schemas", async () => {
+    for (const name of services) {
+      const client = postgres(required(databases, name));
+      try {
+        await expect(client`CREATE SCHEMA forbidden`).rejects.toMatchObject({ code: "42501" });
+        await expect(client`CREATE TABLE public.forbidden (id int)`).rejects.toMatchObject({
+          code: "42501",
+        });
+        const other = name === "identity" ? "pbx.extensions" : "identity.users";
+        await expect(client.unsafe(`SELECT * FROM ${other}`)).rejects.toMatchObject({
+          code: "42501",
+        });
+      } finally {
+        await client.end();
+      }
     }
   });
 

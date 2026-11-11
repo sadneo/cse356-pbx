@@ -1,17 +1,22 @@
 .direnv/
 
+.env*
+!/.env
+!.env.example
+
 # nix
 result
 /result-*
 
-# frontend
-frontend/node_modules/
-frontend/.next/
-*.tar
+# openstack
+*openrc.sh
 
-# Service workspace
+# service workspace
 node_modules/
 .tanstack/
 /dist/
 **/dist/
 /test/.state/
+
+*.tar
+
