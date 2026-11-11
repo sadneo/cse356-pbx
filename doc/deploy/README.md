@@ -30,6 +30,11 @@ ssh cluster-3 hostname
 authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. All three
 nodes are k3s servers; only `cluster-1` bootstraps etcd and installs the shared manifests.
 
+`flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
+`nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
+their own settings. To build an OpenStack image, use `just build-image cluster-1`. Deployments
+use Colmena through `deploy-services` and `test-services`.
+
 ## Publish, promote, and deploy
 
 After main-branch checks pass, [CI](../../.github/workflows/ci.yaml) streams the catalog's
@@ -39,8 +44,8 @@ buffers each image on temporary disk; publishing uses DockerTools streams rather
 full archives in Nix. New GHCR packages must be public; set their visibility and rerun CI if
 anonymous verification fails.
 
-Source checks and the standalone platform image use locally built images. Production nodes live
-under `colmenaHive.nodes` and use registry digests. Promotion validates the candidate against the
+Source checks use locally built images. Production nodes live
+under `colmenaHive.nodes` and `nixosConfigurations` and use registry digests. Promotion validates the candidate against the
 current catalog and evaluates every production node before updating `flake/release.json`.
 
 With `gh` authenticated, select a successful main-branch release:
@@ -59,7 +64,7 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. Local image archives are preloaded in standalone platform images and offline VM tests.
+GHCR digests. Local image archives are preloaded in offline VM tests.
 
 For changes that restart k3s, deploy one node at a time and verify recovery before continuing.
 `--parallel 1` serializes activation but does not wait for Kubernetes readiness:
@@ -124,7 +129,7 @@ KVM and does not test multi-node failover, public Let's Encrypt issuance, or rea
 manual runs from GitHub Actions. PR and main-branch CI run `nix flake check` and the application
 integration suite; the full platform VM test runs separately. External image pins for both supported
 architectures are in `flake/tests/platform-images.json`; update them when production image versions
-change. ARM64 has been evaluated but not runtime-tested.
+change.
 
 ## First-time secrets only
 

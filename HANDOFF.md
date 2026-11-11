@@ -481,7 +481,7 @@ Avoid adding tests that simply assert a literal generated deployment count or ec
 
 Use [doc/deploy/README.md](doc/deploy/README.md) for commands, SSH setup, health checks, troubleshooting, and first-time secrets installation. Do not use the standalone `platform` configuration to replace a configured cluster node; Colmena selects its per-host configuration.
 
-`flake/nixos/default.nix` owns node topology, Colmena, SSH keys, and public certificate resources. The exported `nixosModules.k3s-cluster` owns reusable cluster settings; `nixosModules.platform` owns the PBX options and native k3s manifests/charts/images. Keep this native integration rather than reintroducing a custom deployment/reconciliation framework.
+`flake/nixos/default.nix` owns node topology, Colmena, SSH keys, and public certificate resources. `nixosConfigurations` contains the named cluster nodes. The exported `nixosModules.default` points to `flake/nixos/platform/`, which owns cluster settings, PBX options, and native k3s manifests/charts/images. Tests instantiate that module directly.
 
 Application containers remain non-root/read-only and do not mount service-account tokens. Each backend receives only its own SQL secret; migration init containers receive only their database URL. Traefik exposes the public routes, not `/internal` adapters. NetworkPolicies are ingress restrictions, not full per-service zero-trust or egress controls. Local-path storage is not a backup system.
 

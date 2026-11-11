@@ -7,13 +7,13 @@
 
 let
   cfg = config.services.pbx.platform;
-  release = lib.importJSON ../../../release.json;
-  catalog = lib.importJSON ../../../../services/catalog.json;
+  release = lib.importJSON ../../release.json;
+  catalog = lib.importJSON ../../../services/catalog.json;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
-  imports = [ ../../modules/k3s-cluster.nix ];
+  imports = [ ./k3s.nix ];
 
   options.services.pbx.platform = {
     deploy = lib.mkOption {

@@ -18,10 +18,11 @@
         // lib.mapAttrs' (
           name: _:
           lib.nameValuePair "${name}-image" (
-            pkgs.callPackage ./packages/node-image.nix { application = config.packages.${name}; }
+            pkgs.callPackage ./images/node.nix { application = config.packages.${name}; }
           )
         ) applications
         // {
+          freeswitch-image = pkgs.callPackage ./images/freeswitch { };
           release-images = pkgs.linkFarm "pbx-release-images" (
             lib.mapAttrsToList (name: service: {
               inherit name;

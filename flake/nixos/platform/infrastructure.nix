@@ -7,7 +7,7 @@
 let
   namespace = "pbx";
 
-  catalog = lib.importJSON ../../../../services/catalog.json;
+  catalog = lib.importJSON ../../../services/catalog.json;
   roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
     lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
   );

@@ -1,0 +1,11 @@
+<include>
+  <X-PRE-PROCESS cmd="env-set" data="domain=$SIP_REALM"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_sip_ip=$FS_SIP_IP"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_rtp_ip=$FS_RTP_IP"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_external_sip_ip=$FS_EXTERNAL_SIP_IP"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_external_rtp_ip=$FS_EXTERNAL_RTP_IP"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_xml_curl_url=$FS_XML_CURL_URL"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_event_socket_password=$FS_EVENT_SOCKET_PASSWORD"/>
+  <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA,G729,OPUS"/>
+  <X-PRE-PROCESS cmd="set" data="internal_sip_port=5060"/>
+</include>

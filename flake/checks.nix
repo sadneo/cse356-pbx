@@ -1,4 +1,6 @@
-{ self, ... }: {
+{ self, inputs, ... }:
+
+{
   perSystem = { pkgs, lib, ... }: {
     checks.freeswitch = pkgs.runCommand "freeswitch-module-check" { } ''
       test -x ${pkgs.freeswitch-custom}/bin/freeswitch
@@ -19,6 +21,7 @@
     '';
 
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
+    checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch-entrypoint.nix { };
     packages.platform-vm = pkgs.callPackage ./tests/platform.nix { };
     checks.registry-release =
       let
@@ -27,9 +30,12 @@
           name: "ghcr.io/sadneo/cse356-pbx-${name}@sha256:${lib.concatStrings (lib.replicate 64 "0")}"
         );
         cfg =
-          (self.nixosConfigurations.platform.extendModules {
+          (inputs.nixpkgs.lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
             modules = [
+              self.nixosModules.default
               {
+                nixpkgs.pkgs = pkgs;
                 services.pbx.platform = {
                   preloadImages = false;
                   imageRefs = refs;

@@ -1,0 +1,47 @@
+{ pkgs, lib }:
+
+let
+  image = pkgs.callPackage ../images/freeswitch { };
+  entrypoint = lib.getExe image.entrypoint;
+in
+pkgs.runCommand "freeswitch-entrypoint-check" { } ''
+  export SIP_REALM=sip.example.test
+  export FS_SIP_IP=192.0.2.1
+  export FS_XML_CURL_URL='http://backend/xml?one=1&two=2'
+  export FS_EVENT_SOCKET_PASSWORD='test<&"password'
+
+  ${entrypoint} env > values
+  grep -qx 'SIP_REALM=sip.example.test' values
+  for name in FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP; do
+    grep -qx "$name=192.0.2.1" values
+  done
+  grep -qx 'FS_XML_CURL_URL=http://backend/xml?one=1&amp;two=2' values
+  grep -qx 'FS_EVENT_SOCKET_PASSWORD=test&lt;&amp;&quot;password' values
+
+  FS_RTP_IP=192.0.2.2 FS_EXTERNAL_SIP_IP=198.51.100.1 ${entrypoint} env > values
+  grep -qx 'FS_EXTERNAL_SIP_IP=198.51.100.1' values
+  grep -qx 'FS_EXTERNAL_RTP_IP=192.0.2.2' values
+
+  printf 'file-password\n' > password
+  env -u FS_EVENT_SOCKET_PASSWORD FS_EVENT_SOCKET_PASSWORD_FILE="$PWD/password" ${entrypoint} env > values
+  grep -qx 'FS_EVENT_SOCKET_PASSWORD=file-password' values
+
+  for name in SIP_REALM FS_SIP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD; do
+    if env -u "$name" ${entrypoint} true > error 2>&1; then
+      echo "Missing $name was accepted" >&2
+      exit 1
+    fi
+  done
+  if FS_EVENT_SOCKET_PASSWORD_FILE="$PWD/password" ${entrypoint} true > error 2>&1; then
+    echo 'Conflicting password sources were accepted' >&2
+    exit 1
+  fi
+  for value in '$' $'secret\nvalue'; do
+    if FS_EVENT_SOCKET_PASSWORD="$value" ${entrypoint} true > error 2>&1; then
+      echo 'Unsafe preprocessor value was accepted' >&2
+      exit 1
+    fi
+    grep -q 'must contain printable ASCII' error
+  done
+  touch "$out"
+''

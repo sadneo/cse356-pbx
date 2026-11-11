@@ -1,8 +1,6 @@
-{ pkgs }:
+{ pkgs, lib }:
 
 let
-  inherit (pkgs) lib;
-
   catalog = lib.importJSON ../../services/catalog.json;
   names = builtins.attrNames catalog;
   roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
@@ -72,7 +70,7 @@ pkgs.testers.runNixOSTest {
   globalTimeout = 1200;
 
   nodes.server = { config, ... }: {
-    imports = [ ../nixos/roles/platform ];
+    imports = [ ../nixos/platform ];
 
     virtualisation = {
       cores = 4;

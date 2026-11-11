@@ -1,7 +1,7 @@
 <configuration name="xml_curl.conf" description="PBX backend">
   <bindings>
     <binding name="pbx">
-      <param name="gateway-url" value="http://127.0.0.1:8080/fs/xml" bindings="directory|dialplan" />
+      <param name="gateway-url" value="$${fs_xml_curl_url}" bindings="directory|dialplan" />
       <param name="timeout" value="2" />
       <param name="response-max-bytes" value="65536" />
     </binding>

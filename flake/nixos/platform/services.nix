@@ -7,7 +7,7 @@
 let
   namespace = "pbx";
 
-  catalog = lib.importJSON ../../../../services/catalog.json;
+  catalog = lib.importJSON ../../../services/catalog.json;
   names = builtins.attrNames catalog;
   hasDatabase = name: catalog.${name}.databaseRole != null;
 
