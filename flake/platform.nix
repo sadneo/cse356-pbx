@@ -13,6 +13,7 @@
         telephony = ../services/telephony/package.nix;
         calls-media = ../services/calls-media/package.nix;
         billing = ../services/billing/package.nix;
+        provisioning = ../services/provisioning/package.nix;
         web = ../apps/web/package.nix;
       };
     in

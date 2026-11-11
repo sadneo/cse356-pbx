@@ -12,6 +12,7 @@ let
     telephony = "pbx_telephony";
     calls-media = "pbx_calls_media";
     billing = "pbx_billing";
+    provisioning = "pbx_provisioning";
   };
 in
 [

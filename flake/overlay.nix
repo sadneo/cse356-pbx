@@ -16,6 +16,7 @@
           telephony-image
           calls-media-image
           billing-image
+          provisioning-image
           web-image
           ;
       }

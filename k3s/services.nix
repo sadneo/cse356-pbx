@@ -10,6 +10,7 @@ let
     "telephony"
     "calls-media"
     "billing"
+    "provisioning"
     "web"
   ];
   secretEnv = name: secret: key: {
@@ -36,7 +37,8 @@ let
             (secretEnv "AMQP_USERNAME" "rabbitmq-default-user" "username")
             (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
           ]
-      );
+      )
+      ++ (if name == "provisioning" then [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ] else [ ]);
   entry = "/app/main.mjs";
   deployment = name: {
     apiVersion = "apps/v1";
@@ -191,6 +193,7 @@ builtins.concatMap (name: [
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
             (route "/api/v1/billing" "billing")
+            (route "/api/v1/numbers" "provisioning")
             (route "/" "web")
           ];
         }

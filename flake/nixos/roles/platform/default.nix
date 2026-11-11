@@ -21,6 +21,7 @@ in
       telephony = lib.mkPackageOption pkgs "telephony-image" { };
       calls-media = lib.mkPackageOption pkgs "calls-media-image" { };
       billing = lib.mkPackageOption pkgs "billing-image" { };
+      provisioning = lib.mkPackageOption pkgs "provisioning-image" { };
       web = lib.mkPackageOption pkgs "web-image" { };
     };
     postgresInstances = lib.mkOption {
@@ -63,6 +64,11 @@ in
       type = lib.types.str;
       default = "wss://pbx.local:8443";
       description = "Browser-facing Kamailio WSS URL.";
+    };
+    didwwUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://didww.cse356.compas.cs.stonybrook.edu/v3";
+      description = "DIDWW API v3 base URL of the course DID provider; the api-key is in the pbx-didww Secret.";
     };
     tlsSecretName = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -128,6 +134,7 @@ in
             PUBLIC_ORIGIN = cfg.publicOrigin;
             SIP_REALM = cfg.sipRealm;
             SIP_WS_URL = cfg.sipWebSocketUrl;
+            DIDWW_URL = cfg.didwwUrl;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
