@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "calls_media";
---> statement-breakpoint
 CREATE TABLE "calls_media"."call_legs" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"session_id" uuid NOT NULL,
@@ -49,4 +47,5 @@ ALTER TABLE "calls_media"."call_legs" ADD CONSTRAINT "call_legs_session_id_call_
 CREATE INDEX "legs_business_ended_idx" ON "calls_media"."call_legs" USING btree ("business_id","ended_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "legs_session_idx" ON "calls_media"."call_legs" USING btree ("session_id");--> statement-breakpoint
 CREATE INDEX "legs_caller_search_idx" ON "calls_media"."call_legs" USING gin ("caller" gin_trgm_ops);--> statement-breakpoint
-CREATE INDEX "legs_callee_search_idx" ON "calls_media"."call_legs" USING gin ("callee" gin_trgm_ops);
+CREATE INDEX "legs_callee_search_idx" ON "calls_media"."call_legs" USING gin ("callee" gin_trgm_ops);--> statement-breakpoint
+CREATE INDEX "outbox_pending_idx" ON "calls_media"."outbox" USING btree ("occurred_at","id") WHERE not "calls_media"."outbox"."published";

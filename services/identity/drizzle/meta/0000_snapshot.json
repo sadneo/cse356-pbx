@@ -1,5 +1,5 @@
 {
-  "id": "20244820-2627-490c-b5e9-19eb89a8cd9c",
+  "id": "c36d9920-d9f6-48f2-bd85-28c3581b8846",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -199,9 +199,7 @@
       "values": ["admin", "member"]
     }
   },
-  "schemas": {
-    "identity": "identity"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},

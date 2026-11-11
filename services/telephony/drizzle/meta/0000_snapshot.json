@@ -1,5 +1,5 @@
 {
-  "id": "b452c1ca-cb65-4c8e-8c11-971c28606ffb",
+  "id": "07ac3b73-b9be-454c-97d8-b1bba5386ebe",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -123,7 +123,30 @@
           "default": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "outbox_pending_idx": {
+          "name": "outbox_pending_idx",
+          "columns": [
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "not \"telephony\".\"outbox\".\"published\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -227,9 +250,7 @@
     }
   },
   "enums": {},
-  "schemas": {
-    "telephony": "telephony"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},

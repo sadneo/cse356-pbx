@@ -1,4 +1,4 @@
-{
+{ self, ... }: {
   perSystem = { pkgs, lib, ... }: {
     checks.freeswitch = pkgs.runCommand "freeswitch-module-check" { } ''
       test -x ${pkgs.freeswitch-custom}/bin/freeswitch
@@ -19,5 +19,39 @@
     '';
 
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
+    packages.platform-vm = pkgs.callPackage ./tests/platform.nix { };
+    checks.release-tools = pkgs.callPackage ./tests/release-tools.nix { };
+    checks.registry-release =
+      let
+        names = builtins.attrNames (lib.importJSON ../services/catalog.json);
+        refs = lib.genAttrs names (
+          name: "ghcr.io/sadneo/cse356-pbx-${name}@sha256:${lib.concatStrings (lib.replicate 64 "0")}"
+        );
+        cfg =
+          (self.nixosConfigurations.platform.extendModules {
+            modules = [
+              {
+                services.pbx.platform = {
+                  preloadImages = false;
+                  imageRefs = refs;
+                };
+              }
+            ];
+          }).config;
+        deployments = builtins.filter (
+          resource: resource.kind == "Deployment"
+        ) cfg.services.k3s.manifests."40-pbx-services".content;
+      in
+      assert cfg.services.k3s.images == [ ];
+      assert builtins.length deployments == builtins.length names;
+      assert lib.all (
+        deployment:
+        let
+          spec = deployment.spec.template.spec;
+        in
+        (builtins.head spec.containers).image == refs.${deployment.metadata.name}
+        && lib.all (container: container.image == refs.${deployment.metadata.name}) spec.initContainers
+      ) deployments;
+      pkgs.runCommand "pbx-registry-release-check" { } "touch $out";
   };
 }

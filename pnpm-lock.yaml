@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  drizzle-orm@0.45.4: 79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b
+
 importers:
 
   .:
@@ -328,7 +331,7 @@ importers:
         version: 2.3.1
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
       hono:
         specifier: 4.13.17
         version: 4.13.17
@@ -358,7 +361,7 @@ importers:
         version: 7.0.3
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
       hono:
         specifier: 4.13.17
         version: 4.13.17
@@ -383,7 +386,7 @@ importers:
         version: link:../../packages/runtime
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
     devDependencies:
       '@pbx/build':
         specifier: workspace:*
@@ -402,7 +405,7 @@ importers:
         version: link:../../packages/runtime
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
       hono:
         specifier: 4.13.17
         version: 4.13.17
@@ -424,7 +427,7 @@ importers:
         version: link:../../packages/runtime
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
     devDependencies:
       '@pbx/build':
         specifier: workspace:*
@@ -443,7 +446,7 @@ importers:
         version: link:../../packages/runtime
       drizzle-orm:
         specifier: 0.45.4
-        version: 0.45.4(postgres@4.1.0)
+        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
       hono:
         specifier: 4.13.17
         version: 4.13.17
@@ -4355,7 +4358,7 @@ snapshots:
       esbuild: 0.25.12
       tsx: 4.23.15
 
-  drizzle-orm@0.45.4(postgres@4.1.0):
+  drizzle-orm@0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0):
     optionalDependencies:
       postgres: 4.1.0
 

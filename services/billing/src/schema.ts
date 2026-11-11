@@ -10,7 +10,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
-export const billing = pgSchema("billing");
+const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
 
 export const accountStatus = billing.enum("account_status", ["active", "past_due"]);

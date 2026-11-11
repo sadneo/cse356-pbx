@@ -12,3 +12,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - amqplib@2.3.1
   - "@vitejs/plugin-react@6.3.0"
+
+patchedDependencies:
+  # Pre-provisioned schemas: https://github.com/drizzle-team/drizzle-orm/issues/3584
+  drizzle-orm@0.45.4: patches/drizzle-orm@0.45.4.patch

@@ -1,4 +1,4 @@
-# PBX implementation and deployment handoff
+# PBX implementation handoff
 
 Last updated: 2026-11-10.
 
@@ -26,9 +26,9 @@ The following do **not** exist in that new deployment:
 - Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
 - Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
 - Voicemail, recordings, audio uploads/downloads, or deployed object storage.
-- A completed three-node cluster, tested failover, backups, load-test evidence, or a verified VM rollout.
+- Tested multi-node failover, backups, or load-test evidence.
 
-**Nothing was deployed to the user's VMs during this work.** No SSH target or actual public hostname was supplied. NixOS system/image builds and local Docker-backed tests are not evidence that the Kubernetes operators, ingress, or SIP/media networking have run on the actual infrastructure.
+The HTTP/event slice has been deployed on three OpenStack NixOS k3s servers. Trusted public HTTPS and application Deployment readiness were verified. A single-node NixOS/k3s VM test also passes; real calls and multi-node failover remain unverified. Deployment commands and operational details live in [doc/deploy/README.md](doc/deploy/README.md).
 
 The immediate objective is to get a genuinely usable end-to-end system on the VM infrastructure soon, by extending this slice rather than building more infrastructure frameworks.
 
@@ -54,11 +54,9 @@ Repository/process constraints:
 - Do not introduce emojis in code.
 - Use existing libraries and idiomatic framework/Nix features instead of hand-built infrastructure glue.
 - Do not create additional documentation files unless the user asks. This handoff was explicitly requested. The main README still needs updating when the new path is usable.
-- Preserve unrelated user work. There was already a staged/modified `doc/requirements/AGENTS.md` before implementation started; it was not authored as part of this implementation.
-- No implementation commits were made. Much of the new code is still working-tree work. New paths were marked **intent-to-add** so normal Git-backed Nix flake evaluation can see them; their contents were not staged as a commit. Inspect `git status` and the staged diff rather than assuming a clean repository.
+- Preserve unrelated user work.
+- Inspect `git status` and the staged diff rather than assuming a clean repository.
 - The user authorized deleting replaced/obsolete code because an older branch preserves it. Delete code as a replacement becomes usable; do not retain duplicate active deployment paths merely for sentimentality. Do not delete remaining legacy functionality before porting or deliberately replacing it.
-
-No `CONTEXT.md` or ADR directory was present during the initial exploration. This document records the conversation's decisions, not an existing ADR system.
 
 ## 3. User decisions to preserve
 
@@ -92,12 +90,12 @@ The user wants the simplest implementation that satisfies the course specificati
 
 ### 3.3 Deployment
 
-- Initial deployment should work on one VM without a dedicated operations machine.
-- Planned infrastructure is at least three 2-vCPU/4-GB machines running k3s in HA server mode.
+- The platform supports a single-node deployment/test without a dedicated operations machine.
+- The deployed infrastructure is three 2-vCPU/4-GB machines running k3s in HA server mode. No resizing has been performed.
 - One replicated PostgreSQL cluster is acceptable, using schema/role ownership to isolate modules.
 - RabbitMQ was selected for durable events. k3s itself is discovery/networking/scheduling, **not** durable messaging.
-- Existing application data may be discarded/reseeded. No live-data migration or preservation of old SIP passwords is required.
-- There is no authorization here to reset arbitrary VM disks, delete unrelated data, reveal secrets, or deploy to an inferred host. Obtain actual rollout details from the user first.
+- The earlier permission to discard legacy prototype data is not permission to reset the deployed database or regenerate its credentials. It may still be fine to discard deployed data; confirm with the user first.
+- There is no authorization here to reset arbitrary VM disks, delete unrelated data, reveal secrets, or deploy to an inferred host.
 
 ## 4. Intended service split versus what has been implemented
 
@@ -164,8 +162,11 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | `flake/packages/node-*.nix`, `workspace-check.nix`      | Shared dependency cache, selected-source builds, image construction, workspace checks         |
 | `flake/platform.nix`                                    | Exposes separate applications/images as flake packages                                        |
 | `flake/nixos/roles/platform/default.nix`                | Native NixOS/k3s integration and PBX options                                                  |
-| `k3s/infrastructure.nix`                                | Declarative PostgreSQL/RabbitMQ resources and ingress NetworkPolicy                           |
-| `k3s/services.nix`                                      | Declarative per-image deployments, migration init containers, Services, public ingress        |
+| `flake/nixos/roles/platform/infrastructure.nix`         | Declarative PostgreSQL/RabbitMQ resources and ingress NetworkPolicies                         |
+| `flake/nixos/roles/platform/services.nix`               | Declarative per-image deployments, migration init containers, Services, public ingress        |
+| `flake/nixos/modules/k3s-cluster.nix`                   | Reusable k3s networking, firewall, image-cache, and runtime settings                          |
+| `doc/deploy/README.md`                                  | Deployment, verification, troubleshooting, and first-time secrets commands                    |
+| `flake/tests/platform.nix`                              | Single-node offline NixOS/k3s platform deployment and HTTP/event smoke test                   |
 | `scripts/bootstrap.sql`                                 | Privileged first-database initialization for service roles/schemas and `pg_trgm`              |
 | `scripts/secrets.ts`                                    | Explicit first-time generation of a Kubernetes Secret manifest; never automatic rotation      |
 | `test/integration.test.ts`                              | Real PostgreSQL/RabbitMQ integration suite and application-process lifecycle                  |
@@ -474,8 +475,6 @@ Each of the five backend services and web has its own adjacent `package.nix`. Sh
 | Billing           | `.#billing`         | `.#billing-image`       |
 | Web               | `.#web`             | `.#web-image`           |
 
-`.#pbx` still refers to the **old Rust prototype**; it is not an aggregate of these new services.
-
 The former all-services `services/image.nix`/`pbx-image` was removed. An image contains one deployable's built application and, for a backend, its own migrations. All images run `/app/main.mjs`, use UID/GID 1000, and share a Node/CA runtime. Kubernetes migration init containers use the same entrypoint with `--migrate`. Their tags derive from the individual application's Nix output path rather than a mutable `latest` tag.
 
 `node-workspace.nix` shares the pnpm dependency fetch/cache. It includes all workspace manifests to validate the frozen lockfile, but an individual application build includes only its own implementation plus shared packages. Another service's implementation is not bundled into it. A whole-workspace check separately runs lint/typecheck/unit tests across all sources.
@@ -514,47 +513,21 @@ Limits of that verification:
 - Integration services run as Node processes from built artifacts against real Docker dependencies, not as a complete Kubernetes deployment.
 - The image smoke test covers the real web image; building other images alone is not a SIP/media test.
 - The existing flake FreeSWITCH VM check exercises the **legacy Rust-backed directory**, not the new Telephony service.
-- New-workspace browser HTTP flows and simulated SIP-registration lifecycle tests pass. No SIPp call test, real-phone test, codec matrix, operator bootstrap/failover test, or millions-of-rows performance measurement has passed yet.
+- The `platform-vm` flake check boots the real platform module offline and verifies PostgreSQL/RabbitMQ, all six application deployments, HTTPS ingress, signup/login, members/extensions, and broker-driven telephony projection. It passed on x86_64 in about four minutes. It does not prove trusted public TLS issuance or multi-node failover; ARM64 evaluation passes but runtime is untested.
+- New-workspace browser HTTP flows and simulated SIP-registration lifecycle tests pass. No SIPp call test, real-phone test, codec matrix, multi-node failover test, or millions-of-rows performance measurement has passed yet.
 - Checks were performed on x86_64 Linux. `nix flake check` reports that aarch64 checks were omitted unless explicitly run on a suitable system.
 
 Avoid adding tests that simply assert a literal generated deployment count or echo the configuration just written. Test observable authorization, durability/recovery, protocol behavior, money correctness, or actual deployment behavior instead.
 
-## 11. NixOS/k3s deployment: declaration versus actual rollout
+## 11. Deployment references and runtime configuration
 
-### 11.1 Native integration
+Use [doc/deploy/README.md](doc/deploy/README.md) for commands, SSH setup, health checks, troubleshooting, and first-time secrets installation. Do not use the standalone `platform` configuration to replace a configured cluster node; Colmena selects its per-host configuration.
 
-`flake/nixos/default.nix` exposes `nixosConfigurations.platform` and the old `telephony` configuration. The new role is `flake/nixos/roles/platform/default.nix`.
+`flake/nixos/default.nix` owns node topology, Colmena, SSH keys, and public certificate resources. The exported `nixosModules.k3s-cluster` owns reusable cluster settings; `nixosModules.platform` owns the PBX options and native k3s manifests/charts/images. Keep this native integration rather than reintroducing a custom deployment/reconciliation framework.
 
-It uses native NixOS features:
+Application containers remain non-root/read-only and do not mount service-account tokens. Each backend receives only its own SQL secret; migration init containers receive only their database URL. Traefik exposes the public routes, not `/internal` adapters. NetworkPolicies are ingress restrictions, not full per-service zero-trust or egress controls. Local-path storage is not a backup system.
 
-- `services.k3s.manifests.<name>.content` directly imports Nix attribute sets/lists from `k3s/`.
-- `.source` includes the pinned RabbitMQ operator YAML and a **runtime** secret-manifest path.
-- `services.k3s.autoDeployCharts` installs the pinned CloudNativePG chart archive with a Nix hash.
-- `services.k3s.images` imports all five individual image archives through k3s's standard image management.
-
-There is no custom JSON rendering/reconciliation systemd service, Python secret bootstrap in Nix activation, imperative kubectl deployment loop, or image-import SSH script. These were removed after the user requested idiomatic Nix. Do not reintroduce them just to work around startup ordering without investigating native behavior.
-
-Current pinned infrastructure is declared in the files themselves: CloudNativePG chart 0.29.1, RabbitMQ cluster operator 2.23.2, and PostgreSQL image 18.3. The chart is fetched as a pinned archive rather than relying on a separate Helm network download during the build.
-
-### 11.2 Current defaults and public routing
-
-- k3s starts an embedded-etcd server cluster on the initial server (`clusterInit` defaults appropriately). Joining machines use standard `services.k3s.role`, `serverAddr`, and `tokenFile` options, not a parallel custom options API.
-- Shared resource deployment defaults to the initial server; joining nodes still receive the images.
-- Namespace is `pbx`.
-- PostgreSQL and RabbitMQ instance counts default to **one** so the first VM can run the slice. Set each to three on the intended three-node deployment. Those defaults are not HA.
-- PostgreSQL uses CloudNativePG, per-service managed roles/secrets, preferred pod anti-affinity, persistent storage, and synchronous-replica settings when configured with three instances.
-- RabbitMQ uses the cluster operator, persistent storage, quorum queues, and continuous membership reconciliation targeting three members.
-- Storage class defaults to k3s `local-path`. Replicas on distinct nodes can preserve service through some node failures, but local-path storage alone is not a replicated-volume/backup system. No backup/restore plan is configured.
-- Public TCP ports are 80/443 (plus the common host's SSH configuration). CNI interfaces are trusted. Private node/control-plane firewall rules must be configured on actual hosts; they are not opened globally by a custom iptables string generator.
-- App containers are non-root, read-only-rootfs, drop capabilities, and do not mount service-account tokens. SQL migrations run in init containers with the corresponding service's database secret.
-- Traefik routes each implemented public API prefix to its owner and `/` to web. No `/internal` route is deliberately exposed; such a public request goes to web's not-found/static handling, not to an internal backend adapter.
-- The namespace ingress NetworkPolicy permits same-namespace traffic and the required operator/Traefik sources. It is not a full egress policy or per-service zero-trust network design.
-
-Relevant PBX options are `services.pbx.platform.images.<service>`, `deploy`, `postgresInstances`, `rabbitmqReplicas`, `storageClass`, `secretsFile`, `publicOrigin`, `sipRealm`, `sipWebSocketUrl`, and `tlsSecretName`.
-
-Defaults are placeholder `https://pbx.local`, shared realm `pbx.local`, and WSS `wss://pbx.local:8443`. No Kamailio currently serves that WSS URL. A null TLS secret uses Traefik's default certificate; that is not automatic trusted public-certificate issuance. Browser microphone/WebRTC use requires an appropriate secure context.
-
-**Operator/CRD readiness and AddOn convergence have not been exercised on a running cluster.** The manifest declarations can exist before operators/CRDs are ready; inspect actual k3s AddOn/operator/resource status during first boot rather than claiming success from Nix evaluation. NetworkPolicy, webhook access, actual image pulls, DNS and storage behavior need that first live validation too.
+Real secrets stay outside Git and the Nix store. The initial server's runtime secrets already exist; do not regenerate them during deployment. sops-nix is not configured. RabbitMQ credentials come from its operator's `rabbitmq-default-user` Secret.
 
 ### 11.3 Credentials and environment
 
@@ -594,37 +567,6 @@ Runtime configuration:
 | `PORT`                                        | Listener port, default 3000                                                            |
 
 The k3s ConfigMap uses internal Service DNS for Identity/RabbitMQ. Each backend gets only its own database secret; web gets no database/internal-token/broker secret. The migration init container only gets the database URL.
-
-### 11.4 Before any real rollout
-
-Obtain/confirm with the user:
-
-1. SSH destination(s), actual VM resources/disks/architecture, and whether an existing stack may be interrupted.
-2. Public hostname, private node addresses/interfaces, DNS/SRV ownership, TLS certificates, and SIP/media advertised addresses.
-3. A protected first-time secrets installation and future backup/rotation approach.
-4. Whether this is the one-node bootstrap or the three-server HA configuration.
-
-For three nodes, add real per-host configurations with unique hostnames/node identities and appropriate private firewall rules, a securely installed join token, and a usable API endpoint/TLS SAN strategy. Embedded etcd does not automatically provide an external highly available API VIP. Restrict control-plane/etcd/kubelet/Flannel ports to intended peers; do not expose VXLAN indiscriminately to the internet.
-
-Build-only checks:
-
-```sh
-nix build .#nixosConfigurations.platform.config.system.build.toplevel --no-link
-just build-image platform
-```
-
-The first command was built successfully during this work. The second requests an OpenStack image; do not claim that image was booted just because the system closure builds.
-
-Deployment helpers in `Justfile` use normal `nixos-rebuild-ng`:
-
-```sh
-just test-image root@CONFIRMED_HOST platform
-just deploy-services root@CONFIRMED_HOST
-```
-
-`test-image` activates without making the generation the boot default; `deploy-services` switches the default `platform` configuration. Both are real remote operations, not dry runs. **Switching an existing legacy telephony VM to `platform` can stop its old Rust/FreeSWITCH services**, because the new role does not yet import a replacement SIP stack. Get confirmation and plan the transition first.
-
-Do not turn on course customer traffic against the current development signup/API: financial onboarding, number routing, billing restrictions and required features are absent.
 
 ## 12. Local development without a VM
 
@@ -676,10 +618,10 @@ Replaced deployment code was deleted: `flake/frontend.nix`, `frontend/image.nix`
 
 This is a recommendation, not permission to silently change the agreed architecture or deploy to an unknown VM. Keep each step runnable and synchronize NixOS/k3s configuration with application changes.
 
-### Milestone A: boot the actual platform and prove one real call
+### Milestone A: extend the deployed platform to prove one real call
 
-1. Confirm the rollout inputs in section 11, create proper host configuration/secrets/TLS, and boot the one-node platform first unless the user supplies all HA hosts.
-2. Observe operator/CRD/storage convergence, secret/role setup, image imports, migrations, readiness, ingress and login/member/extension creation on the actual VM. Exercise restart persistence. Fix real bootstrap problems using native NixOS/k3s facilities where possible.
+1. Use the existing cluster and [deployment runbook](doc/deploy/README.md); do not restart first-time setup or regenerate secrets.
+2. Keep HTTP/event readiness and the platform VM test passing while adding the call path. Exercise restart persistence and fix real bootstrap problems using native NixOS/k3s facilities where possible.
 3. Add Kamailio, RTPEngine, and FreeSWITCH deployment/wiring. Choose deliberately whether SIP/media workloads are host services or Kubernetes workloads; k3s HTTP Services alone do not solve public UDP, NAT/advertised addresses, RTP port ranges, registration/dialog affinity, or media-server selection.
 4. Supply a runtime-owned SIP auth/directory interface suitable for Kamailio, including authenticated user-to-business attribution. Preserve independent registration/contact operational state as needed; vendor-managed tables may need vendor SQL rather than pretending they are ordinary application Drizzle entities.
 5. Implement same-business short-number resolution and direct Kamailio registered-contact routing, with no FreeSWITCH feature dialplan on those calls. Bind tenant context to the authenticated identity and sanitize any externally supplied internal-routing headers.
@@ -738,7 +680,7 @@ Complete REST-backed UI management for every required operation, not just backen
 ### Milestone E: support, HA, recovery, and course readiness
 
 - Support needs business-scoped tickets with opener/subject/description/status/timestamps, public create/list/close operations, and a securely authorized provider view of all open tickets. A business admin is not automatically a platform operator. Keep this minimal; there is no requirement for a full helpdesk platform.
-- Scale PostgreSQL/RabbitMQ to the agreed three-node layout and actually test node loss, primary promotion, quorum availability, image scheduling and persistent recovery. Provide backup/restore, credential rotation, and projection rebuild/replay procedures.
+- Validate the configured three-node PostgreSQL/RabbitMQ layout under node loss, primary promotion, quorum availability, image scheduling and persistent recovery. Provide backup/restore, credential rotation, and projection rebuild/replay procedures.
 - Add metrics/logging useful for decisions: XML latency, SIP/media failures, event backlog/freshness, CDR-to-history delay, invoice/payment outcomes, database/search timings and resource use. Avoid logging tokens/HA1/CDR secrets or making unmeasured scaling claims.
 - Load-test history at millions of rows and telephony under realistic codec/media constraints; choose optimizations from evidence. Separate reporting read replicas may be useful later, but latency-sensitive authorization/routing should not accidentally read stale replicas.
 - Finish provider keys/base URLs, public SRV/TLS/SRTP requirements, international routing, recording entitlements and public WAV serving.
@@ -782,4 +724,4 @@ Useful skills for a subsequent agent, when applicable: `tdd` for test-driven fea
 
 ## 17. Suggested next interaction
 
-Ask the user for the actual VM SSH destination(s), public hostname/TLS/DNS details, private networking information, and permission/timing for replacing any old running stack. Then pursue Milestone A: prove native platform bootstrap on the VM and a real isolated same-tenant call with accounting. Keep the remaining course-feature backlog visible, but do not restart architecture design or build another deployment wrapper instead of advancing that vertical slice.
+Deployment targets and commands are recorded in [doc/deploy/README.md](doc/deploy/README.md). Continue the user's active task; the durable next product milestone is a real isolated same-tenant call with accounting on the deployed platform. Keep the remaining course-feature backlog visible, but do not restart completed cluster setup or build another deployment wrapper instead of advancing that vertical slice.

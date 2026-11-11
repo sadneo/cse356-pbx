@@ -1,0 +1,17 @@
+Host cluster-1
+	HostName 130.245.136.47
+
+Host cluster-2
+	HostName 10.0.2.229
+
+Host cluster-3
+	HostName 10.0.3.224
+
+Host cluster-2 cluster-3
+	ProxyJump cluster-1
+
+Host cluster-1 cluster-2 cluster-3
+	User root
+	ServerAliveInterval 15
+	ServerAliveCountMax 3
+	VisualHostKey no

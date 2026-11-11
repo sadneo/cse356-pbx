@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "pbx";
---> statement-breakpoint
 CREATE TABLE "pbx"."extensions" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"business_id" uuid NOT NULL,
@@ -30,4 +28,5 @@ CREATE TABLE "pbx"."outbox" (
 	"published" boolean DEFAULT false NOT NULL
 );
 --> statement-breakpoint
-CREATE INDEX "extensions_business_idx" ON "pbx"."extensions" USING btree ("business_id");
+CREATE INDEX "extensions_business_idx" ON "pbx"."extensions" USING btree ("business_id");--> statement-breakpoint
+CREATE INDEX "outbox_pending_idx" ON "pbx"."outbox" USING btree ("occurred_at","id") WHERE not "pbx"."outbox"."published";
