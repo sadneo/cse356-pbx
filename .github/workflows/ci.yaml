@@ -48,9 +48,25 @@ jobs:
       - name: Run flake checks
         run: nix flake check --accept-flake-config --print-build-logs --show-trace
 
+  integration:
+    name: Application integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: NixOS/nix-installer-action@62c1943b776c509394b550f3f983adc14e9212d6 # v1.0.0
+
+      - name: Run application integration tests
+        run: |
+          nix shell --accept-flake-config --inputs-from . nixpkgs#nodejs_24 nixpkgs#pnpm \
+            --command bash ci/integration.sh
+
   publish:
     name: Publish application images
-    needs: [check]
+    needs: [check, integration]
     if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -100,7 +116,7 @@ jobs:
     name: Build gate
 
     if: ${{ always() }}
-    needs: [check, publish]
+    needs: [check, integration, publish]
 
     runs-on: ubuntu-24.04
 

@@ -95,15 +95,17 @@ dependencies start.
 ## Local deployment test
 
 ```sh
-nix build .#checks.x86_64-linux.platform-vm --no-link -L
+nix build .#platform-vm --no-link -L
 ```
 
 This boots one 4-vCPU/4-GB NixOS VM using preloaded images, then tests PostgreSQL, RabbitMQ,
 application readiness, HTTPS ingress, authentication, extensions, and event delivery. It requires
-KVM and does not test multi-node failover, public Let's Encrypt issuance, or real calls. It also
-runs through `nix flake check`. External image pins for both supported architectures are in
-`flake/tests/platform-images.json`; update them when production image versions change. ARM64 has
-been evaluated but not runtime-tested.
+KVM and does not test multi-node failover, public Let's Encrypt issuance, or real calls. The
+[Platform VM workflow](../../.github/workflows/platform-vm.yaml) runs it nightly and supports
+manual runs from GitHub Actions. PR and main-branch CI run `nix flake check` and the application
+integration suite; the full platform VM test runs separately. External image pins for both supported
+architectures are in `flake/tests/platform-images.json`; update them when production image versions
+change. ARM64 has been evaluated but not runtime-tested.
 
 ## First-time secrets only
 
