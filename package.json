@@ -20,6 +20,7 @@
     "@testcontainers/postgresql": "12.2.1",
     "@testcontainers/rabbitmq": "12.2.1",
     "@types/amqplib": "0.10.8",
+    "@types/big.js": "7.0.0",
     "@types/node": "24.19.2",
     "drizzle-kit": "0.31.11",
     "oxlint": "1.92.0",
