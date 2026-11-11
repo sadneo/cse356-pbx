@@ -15,6 +15,7 @@ The following exist in the new root pnpm workspace:
 - A PBX configuration service implementing extensions and administrator assignments.
 - A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
 - A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
+- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (section 6.5). Accounts, payments, invoices and delinquency are **not implemented yet**.
 - RabbitMQ outbox/inbox delivery between those services.
 - Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
 - A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
@@ -23,7 +24,7 @@ The following do **not** exist in that new deployment:
 
 - A deployed Kamailio/RTPEngine/FreeSWITCH call path, SIP registrations, or verified real browser/desk-phone calls.
 - Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
-- Number purchasing/releasing, billing, payments, invoices, allowance allocation, financial restrictions, or support tickets.
+- Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
 - Voicemail, recordings, audio uploads/downloads, or deployed object storage.
 - A completed three-node cluster, tested failover, backups, load-test evidence, or a verified VM rollout.
 
@@ -100,17 +101,17 @@ The user wants the simplest implementation that satisfies the course specificati
 
 ## 4. Intended service split versus what has been implemented
 
-The proposed target split was accepted as a reasonable direction. Only the first four backend services have been implemented; do not confuse the target table below with existing directories or migrations.
+The proposed target split was accepted as a reasonable direction. The first four backend services and an initial Billing slice have been implemented; do not confuse the target table below with existing directories or migrations.
 
-| Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                 |
-| PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                    |
-| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Not implemented                                                   |
-| Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Not implemented                                                   |
-| Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/` |
-| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                      |
-| Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                   |
+| Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                                 |
+| PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                                    |
+| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Not implemented                                                                   |
+| Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Price list, usage-leg intake, pure rating/period functions in `services/billing/` |
+| Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/`                 |
+| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                                      |
+| Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                                   |
 
 Number provisioning could be folded into PBX configuration if that materially simplifies the MVP. The reason to separate it is its carrier-operation/retry lifecycle, not a desire to maximize process count. Discuss a significant ownership change with the user rather than mechanically creating seven empty services.
 
@@ -139,6 +140,9 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | `services/telephony/src/xml.ts`                         | Pure directory XML rendering and not-found response                                           |
 | `services/telephony/src/cdr.ts`                         | FreeSWITCH CDR normalization/validation                                                       |
 | `services/calls-media/src/main.ts`                      | Accounting-event consumer and history search                                                  |
+| `services/billing/src/main.ts`                          | Usage-leg consumer, public price list, account status                                         |
+| `services/billing/src/rating.ts`, `period.ts`           | Pure call rating, billing periods and proration (big.js, temporal-polyfill)                   |
+| `services/billing/rates/`                               | Course PSTN vendor rate decks, shipped with the billing bundle                                |
 | Each `services/*/src/schema.ts`                         | That service's own Drizzle schema, including local projections/messaging tables               |
 | Each `services/*/drizzle/`                              | Generated, checked-in SQL migrations and Drizzle metadata                                     |
 | `packages/contracts/src/api.ts`                         | Zod schemas and public/internal oRPC contracts, REST routes/descriptions                      |
@@ -241,6 +245,7 @@ CDR behavior:
 - B-leg records are **not discarded**. External legs from forwarding, simultaneous ringing, and transfer will need distinct billable accounting.
 - Required attribution includes a valid call UUID, business UUID, business-relative direction, valid start/end times, and a coherent answer-time ordering. `billsec` must be a nonnegative safe integer.
 - Correlation uses `pbx_session_id` when supplied, otherwise the channel UUID. Caller/callee, extension, DID, external-leg marker, and vendor come from the documented `pbx_*` variables/fallbacks in `src/cdr.ts`.
+- `pbx_vendor` must be `us` or `intl`, and is required when `pbx_external` is true; otherwise the CDR is rejected with a 400 naming the problem. Billing picks the vendor rate deck from it, so a typo must fail loudly at intake. FreeSWITCH must therefore retry rejected CDR deliveries once its configuration is fixed.
 - `pbx_external` is true only for the literal string `"true"`; outgoing SIP B-leg status alone does not identify an external PSTN leg.
 - The schema permits `kamailio` accounting events, but **there is no Kamailio accounting intake/producer yet**.
 
@@ -254,13 +259,29 @@ Schema: `services/calls-media/src/schema.ts`.
 - `call_legs`: local ID, local session FK, external business/extension references, unique producer/source-leg identity, direction/parties/DID/vendor, timestamps, answered seconds, outcome, and nullable cost/charge cents.
 - Inbox transaction deduplicates events. Session span updates and insertion of a unique leg occur in that same transaction; duplicate legs are ignored.
 - API history currently returns **legs**, not an aggregate call-session detail view. Do not silently sum A/B legs when implementing invoices or a future session-oriented UI.
-- Cost/charge are null because no rating service exists. Null means pending/unknown, not free.
+- Cost/charge are null because rating is not wired yet (section 6.5). Null means pending/unknown, not free.
+- `cost_cents`/`charge_cents` are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`), agreed with the calls-media owner. Per-leg amounts are often fractional cents; only invoice totals are rounded. The driver returns numeric as a string; never convert it with `Number()` for arithmetic.
 - Search supports literal partial caller/callee matches (escaping SQL wildcard characters), direction, outcome, extension ID, and start-time bounds.
 - Pagination is keyset-based using descending `(ended_at, id)`, default 50/max 100, with an opaque continuation cursor.
 - B-tree indexes support business/newest-first access; caller/callee GIN trigram indexes support substring search. `pg_trgm` must be installed by bootstrap.
 - There are no voicemail, recording, audio-asset, object-storage, or media-download tables/endpoints yet despite the service's intended name.
 
 Review additional accounting consistency as real producers arrive: duplicated business IDs on sessions/legs are not enforced by a composite FK, and answered-second/timestamp consistency is only partially validated. Stable correlation/source-leg identities and tenant attribution must come from trusted producers, not arbitrary public SIP headers.
+
+### 6.5 Billing
+
+Schema: `services/billing/src/schema.ts`. Pure logic: `src/rating.ts`, `src/catalog.ts`, `src/period.ts`, `src/decimal.ts`.
+
+- `accounts`: business ID primary key, `active`/`past_due` status, copied timezone, revision. **Nothing creates rows yet**: Identity does not publish a `business.created` event, so `GET /billing/account` returns 404 for every business. That event (business ID, timezone, signup time) has been requested from the Identity owner and blocks accounts, card onboarding, plans, included minutes, invoices and delinquency.
+- `usage_legs`: consumer-owned copy of potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed external legs and incoming legs to a DID. Internal legs are skipped because they are always free. Unique on `(source, source_leg_id)`, so redelivered accounting is stored once.
+- Money: big.js in strict mode (throws on JavaScript number inputs), chosen over decimal.js for that reason. Amounts travel as decimal strings and are stored as SQL `numeric`. Oxlint forbids `Number`, `parseFloat`, `parseInt` and implicit number coercion under `services/billing`. Overcharging a course customer is disputed and costs the excess plus a $15 fee, so rounding always favors the customer.
+- Rating (`rateLeg`, not yet wired to `usage_legs`): 30/6 on answered time; vendor cost per answered second without 30/6; the longest prefix across both course rate decks picks the vendor and rate; shared included US minutes first, then per-minute; international and incoming toll-free always per-minute; prices above course ceilings are refused; legs without a vendor, without a route, or whose vendor disagrees with the route are returned as `unrateable` instead of guessed. Per-leg charges need no rounding because billable time is a multiple of 0.1 minute.
+- Routing rules from the instructor on Piazza: the US vendor serves only the 50 states and DC; Puerto Rico, USVI, Guam and other non-US NANP codes are international (no included minutes, need the international add-on); destinations missing from the international deck have no route (the vendor returns 404) and must be blocked.
+- Rate decks: `services/billing/rates/*.csv`, copied from the Course Services tab, read with csv-parse with casting disabled, and shipped next to the bundle through the shared build config's `assets` option and the Nix source filter.
+- Prices (`pricing` in `src/catalog.ts`, per seven-day period): plan $9.99 with 2 extensions and 500 shared US minutes, extension $4.99, local number $2.29, toll-free number $3.29, international calling $1.99, call recording $1.99, US overage $0.02/min, incoming toll-free $0.04/min, international 3x the vendor rate with a $0.03/min minimum. Chosen below the ceilings to compete while covering each item's cost. The service refuses to start if any price exceeds its ceiling.
+- Periods (`periodContaining`): seven days from local midnight on the signup weekday in the account's timezone, computed with temporal-polyfill (Node 24 has no built-in Temporal), so DST weeks are 167 or 169 hours.
+- Proration (`proratedCents`): linear over real elapsed time, rounded down to whole cents. The course gateway rejects charges below $0.50 with `amount_too_small` (verified), so `chargeableNow` defers smaller prorated amounts to the next invoice; the customer must be told when this happens.
+- Not implemented: account provisioning, Stripe customers/SetupIntents/PaymentIntents, subscription items and purchases, included-minute balance with row locking, `call.leg.rated` events to calls-media, period closing, invoices, payment retries (including 3-D Secure `requires_action`), past-due blocking and entitlement events to Telephony/PBX.
 
 ## 7. Interfaces, request handling, and browser behavior
 
@@ -282,6 +303,8 @@ Implemented public REST paths (prefix `/api/v1`):
 | GET       | `/me/softphone`            | Secret bootstrap for assigned enabled extension |
 | GET       | `/runtime/extensions/{id}` | Applied runtime revision                        |
 | GET       | `/calls`                   | Search/paginate completed call legs             |
+| GET       | `/billing/catalog`         | Public price list; no authentication            |
+| GET       | `/billing/account`         | Billing status; 404 until accounts are created  |
 
 Internal interfaces:
 
@@ -366,6 +389,7 @@ New database name: `pbx`. Intended deployment is a single PostgreSQL cluster wit
 | PBX configuration | `pbx`         | `pbx_configuration` |
 | Telephony         | `telephony`   | `pbx_telephony`     |
 | Calls/media       | `calls_media` | `pbx_calls_media`   |
+| Billing           | `billing`     | `pbx_billing`       |
 
 `scripts/bootstrap.sql` is privileged **initialization**, not an idempotent everyday migration script. It revokes public schema creation, installs `pg_trgm`, creates roles/schemas, and assigns ownership. In k3s it is supplied through a ConfigMap referenced by CloudNativePG's native post-init SQL-reference feature. Passwords are supplied separately through operator-managed role secrets.
 
@@ -439,7 +463,7 @@ The emitted entrypoint is now at the output root. Service migration URLs resolve
 
 ### 10.3 Separate Nix packages/images
 
-Each of the four services and web has its own adjacent `package.nix`. Shared helpers under `flake/packages/` implement the mechanics once.
+Each of the five backend services and web has its own adjacent `package.nix`. Shared helpers under `flake/packages/` implement the mechanics once.
 
 | Deployable        | Application package | Image package           |
 | ----------------- | ------------------- | ----------------------- |
@@ -447,6 +471,7 @@ Each of the four services and web has its own adjacent `package.nix`. Shared hel
 | PBX configuration | `.#configuration`   | `.#configuration-image` |
 | Telephony         | `.#telephony`       | `.#telephony-image`     |
 | Calls/media       | `.#calls-media`     | `.#calls-media-image`   |
+| Billing           | `.#billing`         | `.#billing-image`       |
 | Web               | `.#web`             | `.#web-image`           |
 
 `.#pbx` still refers to the **old Rust prototype**; it is not an aggregate of these new services.
@@ -540,7 +565,7 @@ The initial server expects a Kubernetes Secret manifest at `/var/lib/pbx-platfor
 `pnpm --silent secrets:generate` prints a new YAML List containing:
 
 - `pbx-internal`: the shared internal token.
-- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
+- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`, `pbx-billing-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
 
 Generate this **once**, into a protected destination or encrypted workflow. Do not rerun it as an ordinary deployment step: it would replace credentials, not harmlessly regenerate configuration. Do not overwrite an existing secret file without a deliberate rotation plan. The RabbitMQ operator separately creates `rabbitmq-default-user`; those credentials are not generated by the script.
 
