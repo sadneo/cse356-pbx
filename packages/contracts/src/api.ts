@@ -243,9 +243,8 @@ export const telephonyApi = {
   },
 };
 
-// Billing picks the vendor's rate deck from this value to compute cost, so it is a closed set
-// agreed with Telephony rather than free text: a typo such as "US" would otherwise leave legs
-// unrateable without any visible error.
+const decimalAmount = z.string().regex(/^\d+(\.\d+)?$/);
+
 export const callVendor = z.enum(["us", "intl"]);
 
 export const callLegSchema = z
@@ -282,11 +281,7 @@ export const callLegSchema = z
   })
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
 
-/** Nonnegative exact decimal amount of USD cents, kept as a string so it never passes through floats. */
-export const centsAmount = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/)
-  .describe("Exact decimal amount of USD cents.");
+export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
 
 export const callsApi = {
   calls: {
@@ -359,11 +354,7 @@ export const billingAccountSchema = z
   })
   .describe("Billing account status; invoices and payments are not implemented yet.");
 
-/** Exact nonnegative decimal amount of US dollars, kept as a string so it never passes through floats. */
-export const usdAmount = z
-  .string()
-  .regex(/^\d+(\.\d+)?$/)
-  .describe("Exact decimal amount of US dollars.");
+export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
 
 export const catalogSchema = z
   .object({

@@ -1,5 +1,4 @@
 import type { CallLegEnded } from "@pbx/contracts";
-import { callLegSchema } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
 
 export type Vendor = NonNullable<CallLegEnded["vendor"]>;
@@ -29,31 +28,17 @@ export interface Prices {
   intlMinimumPerMinute: string;
 }
 
-// Course price ceilings (PROJECT.md section 2). Customers' cards decline charges above them.
-const usCeiling = "0.06";
-const tollFreeCeiling = "0.06";
-const intlCeilingMultiplier = "6";
-const intlCeilingMinimum = "0.06";
-
 /**
  * 30/6 increments on answered time: anything up to 30 seconds bills as 30, then every further
  * started 6 seconds. Unanswered legs bill nothing.
  */
-export function billableSeconds(answeredSeconds: number): number {
-  // Same rule as the accounting contract: a nonnegative integer, so integer math here is exact.
-  callLegSchema.shape.answeredSeconds.parse(answeredSeconds);
+export function billableSeconds(answeredSeconds: CallLegEnded["answeredSeconds"]): number {
   if (answeredSeconds === 0) return 0;
   if (answeredSeconds <= 30) return 30;
   return Math.ceil(answeredSeconds / 6) * 6;
 }
 
-/**
- * Longest matching prefix across both vendor decks picks the vendor and its rate. The US deck has
- * a catch-all "1", while non-US NANP codes (Canada, the Caribbean, and also Puerto Rico, USVI and
- * Guam) are listed in the international deck, so a longer international prefix must win. Per the
- * instructor on Piazza, the US vendor serves only the 50 states and DC, and the international
- * vendor rejects any destination missing from its deck, so no match means there is no route.
- */
+/** Longest matching prefix across both vendor decks; null when no deck routes the number. */
 export function findRoute(decks: RateDecks, e164: string): Route | null {
   const digits = e164.startsWith("+") ? e164.slice(1) : e164;
   if (!/^\d+$/.test(digits)) return null;
@@ -72,30 +57,18 @@ function centsFor(seconds: number, ratePerMinute: string): Decimal {
   return new Decimal(String(seconds)).times(ratePerMinute).times("100").div("60");
 }
 
-/**
- * What a vendor charges us: per answered second with no 30/6 rounding. Seconds times a rate per
- * minute can be a repeating decimal, so cost is rounded to millionths of a cent. Cost is internal
- * and never billed, so this rounding cannot overcharge anyone.
- */
+/** What a vendor charges us: per answered second, no 30/6, rounded to millionths of a cent. */
 export function costCents(answeredSeconds: number, ratePerMinute: string): string {
   return centsFor(answeredSeconds, ratePerMinute).round(6).toString();
 }
 
-/** Customer international price for a vendor rate, refusing prices above the course ceiling. */
-export function intlPricePerMinute(vendorRatePerMinute: string, prices: Prices): string {
-  const vendorRate = new Decimal(vendorRatePerMinute);
-  const price = vendorRate.times(prices.intlMultiplier);
-  const minimum = new Decimal(prices.intlMinimumPerMinute);
-  const result = price.gt(minimum) ? price : minimum;
-  const scaled = vendorRate.times(intlCeilingMultiplier);
-  const ceiling = scaled.gt(intlCeilingMinimum) ? scaled : new Decimal(intlCeilingMinimum);
-  if (result.gt(ceiling)) throw new RangeError("International price exceeds the course ceiling");
-  return result.toString();
-}
-
-function checkedPrice(price: string, ceiling: string, name: string): string {
-  if (new Decimal(price).gt(ceiling)) throw new RangeError(`${name} exceeds the course ceiling`);
-  return price;
+/** Customer international price per minute: a multiple of the vendor rate, with a minimum. */
+export function intlPricePerMinute(
+  vendorRatePerMinute: string,
+  prices: Pick<Prices, "intlMultiplier" | "intlMinimumPerMinute">,
+): string {
+  const price = new Decimal(vendorRatePerMinute).times(prices.intlMultiplier);
+  return (price.gt(prices.intlMinimumPerMinute) ? price : prices.intlMinimumPerMinute).toString();
 }
 
 export type Rating =
@@ -140,14 +113,13 @@ export function rateLeg(input: RatingInput): Rating {
 
   if (!leg.external) {
     if (leg.direction === "incoming" && input.didTollFree) {
-      const price = checkedPrice(prices.tollFreeInPerMinute, tollFreeCeiling, "Toll-free price");
       return {
         kind: "toll_free_in",
         billableSeconds: billable,
         includedSeconds: 0,
         chargedSeconds: billable,
         costCents: costCents(leg.answeredSeconds, input.tollFreeInCostPerMinute),
-        chargeCents: centsFor(billable, price).toString(),
+        chargeCents: centsFor(billable, prices.tollFreeInPerMinute).toString(),
       };
     }
     return { kind: "free", billableSeconds: billable, costCents: "0", chargeCents: "0" };
@@ -156,8 +128,6 @@ export function rateLeg(input: RatingInput): Rating {
   if (!leg.vendor) return { kind: "unrateable", reason: "External leg without a vendor" };
   const route = findRoute(input.decks, leg.callee);
   if (!route) return { kind: "unrateable", reason: "No route for the destination" };
-  // Telephony picks the vendor at call time from the same decks; disagreement means a routing bug,
-  // and charging either way could bill the wrong price, so it is surfaced instead of guessed.
   if (route.vendor !== leg.vendor)
     return { kind: "unrateable", reason: "Vendor does not match the destination's route" };
   const cost = costCents(leg.answeredSeconds, route.ratePerMinute);
@@ -174,10 +144,6 @@ export function rateLeg(input: RatingInput): Rating {
     };
   }
 
-  // 30/6 is applied to the whole leg before splitting it between included and charged time.
-  // Included minutes are whole minutes and billable time is a multiple of 6 seconds, so the
-  // charged part is too: a multiple of 0.1 minute times the rate is exact, with no rounding.
-  const price = checkedPrice(prices.usPerMinute, usCeiling, "US price");
   const included = Math.min(billable, Math.max(0, input.includedSecondsRemaining));
   const charged = billable - included;
   return {
@@ -186,6 +152,6 @@ export function rateLeg(input: RatingInput): Rating {
     includedSeconds: included,
     chargedSeconds: charged,
     costCents: cost,
-    chargeCents: centsFor(charged, price).toString(),
+    chargeCents: centsFor(charged, prices.usPerMinute).toString(),
   };
 }

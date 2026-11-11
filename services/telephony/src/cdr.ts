@@ -28,14 +28,10 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const answeredSeconds = Number(v.billsec ?? 0);
   if (!Number.isSafeInteger(answeredSeconds) || answeredSeconds < 0)
     throw new ORPCError("BAD_REQUEST", { message: "Invalid billsec" });
-  // Reject an unknown vendor at intake instead of storing it: a misconfigured FreeSWITCH then
-  // fails loudly while it is being set up, rather than producing legs Billing cannot rate.
-  // FreeSWITCH must retry rejected CDRs once the configuration is fixed.
-  const vendor = v.pbx_vendor === undefined || v.pbx_vendor === "" ? null : v.pbx_vendor;
-  if (vendor !== null && !callVendor.safeParse(vendor).success)
+  const parsedVendor = callVendor.nullable().safeParse(v.pbx_vendor || null);
+  if (!parsedVendor.success)
     throw new ORPCError("BAD_REQUEST", { message: "Invalid pbx_vendor; expected us or intl" });
-  // Every placed external leg leaves through a PSTN vendor, and Billing needs that vendor's rate
-  // deck to compute its cost, so an external leg without one is rejected for the same reason.
+  const vendor = parsedVendor.data;
   const external = v.pbx_external === "true";
   if (external && vendor === null)
     throw new ORPCError("BAD_REQUEST", { message: "External legs require pbx_vendor" });

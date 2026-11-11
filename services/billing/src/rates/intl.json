@@ -1,0 +1,617 @@
+[
+  {
+    "prefix": "1204",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1226",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1236",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1242",
+    "destination": "Bahamas",
+    "ratePerMinute": "0.0450"
+  },
+  {
+    "prefix": "1246",
+    "destination": "Barbados",
+    "ratePerMinute": "0.0850"
+  },
+  {
+    "prefix": "1249",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1250",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1257",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1263",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1264",
+    "destination": "Anguilla",
+    "ratePerMinute": "0.1200"
+  },
+  {
+    "prefix": "1268",
+    "destination": "Antigua and Barbuda",
+    "ratePerMinute": "0.1100"
+  },
+  {
+    "prefix": "1284",
+    "destination": "British Virgin Islands",
+    "ratePerMinute": "0.0950"
+  },
+  {
+    "prefix": "1289",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1306",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1340",
+    "destination": "US Virgin Islands",
+    "ratePerMinute": "0.0150"
+  },
+  {
+    "prefix": "1343",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1345",
+    "destination": "Cayman Islands",
+    "ratePerMinute": "0.0700"
+  },
+  {
+    "prefix": "1354",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1365",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1367",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1368",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1382",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1387",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1403",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1416",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1418",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1428",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1431",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1437",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1438",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1441",
+    "destination": "Bermuda",
+    "ratePerMinute": "0.0400"
+  },
+  {
+    "prefix": "1450",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1460",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1468",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1473",
+    "destination": "Grenada",
+    "ratePerMinute": "0.1100"
+  },
+  {
+    "prefix": "1474",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1506",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1514",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1519",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1548",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1579",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1581",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1584",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1587",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1600",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1604",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1613",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1639",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1647",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1649",
+    "destination": "Turks and Caicos Islands",
+    "ratePerMinute": "0.1000"
+  },
+  {
+    "prefix": "1658",
+    "destination": "Jamaica",
+    "ratePerMinute": "0.0900"
+  },
+  {
+    "prefix": "1664",
+    "destination": "Montserrat",
+    "ratePerMinute": "0.1300"
+  },
+  {
+    "prefix": "1670",
+    "destination": "Northern Mariana Islands",
+    "ratePerMinute": "0.0300"
+  },
+  {
+    "prefix": "1671",
+    "destination": "Guam",
+    "ratePerMinute": "0.0250"
+  },
+  {
+    "prefix": "1672",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1683",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1684",
+    "destination": "American Samoa",
+    "ratePerMinute": "0.0600"
+  },
+  {
+    "prefix": "1705",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1709",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1721",
+    "destination": "Sint Maarten",
+    "ratePerMinute": "0.0800"
+  },
+  {
+    "prefix": "1742",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1753",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1758",
+    "destination": "Saint Lucia",
+    "ratePerMinute": "0.1100"
+  },
+  {
+    "prefix": "1767",
+    "destination": "Dominica",
+    "ratePerMinute": "0.1200"
+  },
+  {
+    "prefix": "1778",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1780",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1782",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1784",
+    "destination": "Saint Vincent and the Grenadines",
+    "ratePerMinute": "0.1100"
+  },
+  {
+    "prefix": "1787",
+    "destination": "Puerto Rico",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "1807",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1809",
+    "destination": "Dominican Republic",
+    "ratePerMinute": "0.0450"
+  },
+  {
+    "prefix": "1819",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1825",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1829",
+    "destination": "Dominican Republic",
+    "ratePerMinute": "0.0450"
+  },
+  {
+    "prefix": "1849",
+    "destination": "Dominican Republic",
+    "ratePerMinute": "0.0450"
+  },
+  {
+    "prefix": "1867",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1868",
+    "destination": "Trinidad and Tobago",
+    "ratePerMinute": "0.0650"
+  },
+  {
+    "prefix": "1869",
+    "destination": "Saint Kitts and Nevis",
+    "ratePerMinute": "0.1200"
+  },
+  {
+    "prefix": "1873",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1876",
+    "destination": "Jamaica",
+    "ratePerMinute": "0.0900"
+  },
+  {
+    "prefix": "1879",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1902",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1905",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "1939",
+    "destination": "Puerto Rico",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "1942",
+    "destination": "Canada",
+    "ratePerMinute": "0.0090"
+  },
+  {
+    "prefix": "20",
+    "destination": "Egypt",
+    "ratePerMinute": "0.0800"
+  },
+  {
+    "prefix": "234",
+    "destination": "Nigeria",
+    "ratePerMinute": "0.1200"
+  },
+  {
+    "prefix": "27",
+    "destination": "South Africa",
+    "ratePerMinute": "0.0400"
+  },
+  {
+    "prefix": "31",
+    "destination": "Netherlands",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "33",
+    "destination": "France",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "336",
+    "destination": "France - Mobile",
+    "ratePerMinute": "0.0300"
+  },
+  {
+    "prefix": "34",
+    "destination": "Spain",
+    "ratePerMinute": "0.0110"
+  },
+  {
+    "prefix": "353",
+    "destination": "Ireland",
+    "ratePerMinute": "0.0140"
+  },
+  {
+    "prefix": "39",
+    "destination": "Italy",
+    "ratePerMinute": "0.0130"
+  },
+  {
+    "prefix": "41",
+    "destination": "Switzerland",
+    "ratePerMinute": "0.0180"
+  },
+  {
+    "prefix": "44",
+    "destination": "United Kingdom",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "447",
+    "destination": "United Kingdom - Mobile",
+    "ratePerMinute": "0.0280"
+  },
+  {
+    "prefix": "46",
+    "destination": "Sweden",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "47",
+    "destination": "Norway",
+    "ratePerMinute": "0.0130"
+  },
+  {
+    "prefix": "48",
+    "destination": "Poland",
+    "ratePerMinute": "0.0150"
+  },
+  {
+    "prefix": "49",
+    "destination": "Germany",
+    "ratePerMinute": "0.0110"
+  },
+  {
+    "prefix": "4915",
+    "destination": "Germany - Mobile",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "4916",
+    "destination": "Germany - Mobile",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "4917",
+    "destination": "Germany - Mobile",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "51",
+    "destination": "Peru",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "52",
+    "destination": "Mexico",
+    "ratePerMinute": "0.0180"
+  },
+  {
+    "prefix": "5255",
+    "destination": "Mexico - Mexico City",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "54",
+    "destination": "Argentina",
+    "ratePerMinute": "0.0300"
+  },
+  {
+    "prefix": "55",
+    "destination": "Brazil",
+    "ratePerMinute": "0.0250"
+  },
+  {
+    "prefix": "56",
+    "destination": "Chile",
+    "ratePerMinute": "0.0300"
+  },
+  {
+    "prefix": "57",
+    "destination": "Colombia",
+    "ratePerMinute": "0.0280"
+  },
+  {
+    "prefix": "61",
+    "destination": "Australia",
+    "ratePerMinute": "0.0300"
+  },
+  {
+    "prefix": "63",
+    "destination": "Philippines",
+    "ratePerMinute": "0.0700"
+  },
+  {
+    "prefix": "64",
+    "destination": "New Zealand",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "65",
+    "destination": "Singapore",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "7",
+    "destination": "Russia",
+    "ratePerMinute": "0.0400"
+  },
+  {
+    "prefix": "81",
+    "destination": "Japan",
+    "ratePerMinute": "0.0250"
+  },
+  {
+    "prefix": "82",
+    "destination": "South Korea",
+    "ratePerMinute": "0.0200"
+  },
+  {
+    "prefix": "852",
+    "destination": "Hong Kong",
+    "ratePerMinute": "0.0150"
+  },
+  {
+    "prefix": "86",
+    "destination": "China",
+    "ratePerMinute": "0.0110"
+  },
+  {
+    "prefix": "90",
+    "destination": "Turkey",
+    "ratePerMinute": "0.0350"
+  },
+  {
+    "prefix": "91",
+    "destination": "India",
+    "ratePerMinute": "0.0160"
+  },
+  {
+    "prefix": "972",
+    "destination": "Israel",
+    "ratePerMinute": "0.0200"
+  }
+]

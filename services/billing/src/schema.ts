@@ -24,11 +24,7 @@ export const accounts = billing.table("accounts", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/**
- * Potentially billable call legs received from Telephony accounting: placed external legs and
- * incoming legs to a DID (which may be toll-free). Rating fills in amounts later; one row per
- * producer leg so redelivered accounting is never charged twice.
- */
+/** Potentially billable call legs: placed external legs and incoming legs to a DID. */
 export const usageLegs = billing.table(
   "usage_legs",
   {

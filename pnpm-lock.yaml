@@ -356,15 +356,9 @@ importers:
       big.js:
         specifier: 7.0.1
         version: 7.0.1
-      csv-parse:
-        specifier: 7.0.3
-        version: 7.0.3
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
-      hono:
-        specifier: 4.13.17
-        version: 4.13.17
       temporal-polyfill:
         specifier: 1.0.8
         version: 1.0.8
@@ -2023,9 +2017,6 @@ packages:
 
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
-
-  csv-parse@7.0.3:
-    resolution: {integrity: sha512-YFd3QM/yo17vH91L1IOZuvl09zM0zEEtdfTcOCKWcMdM++MNaQSyp09slXyFCLaPXvHstQFx/xC8myiFHSMUvw==}
 
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
@@ -4314,8 +4305,6 @@ snapshots:
       which: 2.0.2
 
   csstype@3.2.3: {}
-
-  csv-parse@7.0.3: {}
 
   debug@4.4.3:
     dependencies:

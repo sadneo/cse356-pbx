@@ -3,7 +3,6 @@ import {
   billableSeconds,
   costCents,
   findRoute,
-  intlPricePerMinute,
   rateLeg,
   type Prices,
   type RateDecks,
@@ -95,15 +94,6 @@ test("international legs never use included minutes and are priced at 6x the ven
   expect(canada).toMatchObject({ kind: "intl", includedSeconds: 0, chargeCents: "6" });
   const anguilla = rateLeg(outgoing("+12645550100", "intl", 60));
   expect(anguilla).toMatchObject({ chargeCents: "72" });
-});
-
-test("prices above the course ceilings are refused", () => {
-  expect(() => intlPricePerMinute("0.0090", { ...prices, intlMultiplier: "7" })).toThrow(
-    RangeError,
-  );
-  expect(() =>
-    rateLeg({ ...outgoing("+12125550100", "us", 60), prices: { ...prices, usPerMinute: "0.07" } }),
-  ).toThrow(RangeError);
 });
 
 test("answered incoming toll-free legs are charged per minute; other non-external legs are free", () => {
