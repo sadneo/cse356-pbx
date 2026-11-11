@@ -1,6 +1,6 @@
 {
-  "id": "10969915-1ecc-41b5-bd40-f2c9649b1239",
-  "prevId": "e58f6677-b4db-4b3d-8503-b403ba8cb88a",
+  "id": "4aa78d20-2965-47bc-91ad-dbd1b2fb3bb6",
+  "prevId": "642338f1-02e4-4c4b-a383-493616cd7219",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -369,9 +369,7 @@
     }
   },
   "enums": {},
-  "schemas": {
-    "calls_media": "calls_media"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},

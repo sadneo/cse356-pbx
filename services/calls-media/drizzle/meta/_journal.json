@@ -10,10 +10,10 @@
       "breakpoints": true
     },
     {
-      "idx": 2,
+      "idx": 1,
       "version": "7",
-      "when": 1794339436201,
-      "tag": "0002_tough_risque",
+      "when": 1794385633344,
+      "tag": "0001_numeric_amounts",
       "breakpoints": true
     }
   ]
