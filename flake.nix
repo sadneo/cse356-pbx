@@ -51,6 +51,8 @@
             packages = with pkgs; [
               colmena
               docker-compose
+              gh
+              jq
               just
               nodejs_24
               openstackclient-full
@@ -65,7 +67,7 @@
           treefmt.settings.global.excludes = [ "apps/web/src/client/routeTree.gen.ts" ];
 
           treefmt.programs = {
-            # actionlint.enable = true;
+            actionlint.enable = true;
             deadnix.enable = true;
             nixfmt = {
               enable = true;
@@ -76,6 +78,8 @@
               enable = true;
               package = rustToolchain;
             };
+            shellcheck.enable = true;
+            shfmt.enable = true;
             # zizmor.enable = true;
           };
         };

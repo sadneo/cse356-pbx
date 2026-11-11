@@ -4,8 +4,11 @@
   pkgs,
   ...
 }:
+
 let
   cfg = config.services.pbx.platform;
+  release = lib.importJSON ../../../release.json;
+  catalog = lib.importJSON ../../../../services/catalog.json;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
@@ -16,16 +19,27 @@ in
     deploy = lib.mkOption {
       type = lib.types.bool;
       default = coordinator;
-      description = "Install shared PBX manifests on this node. Joining nodes only need the images.";
+      description = "Install shared PBX manifests on this node.";
     };
 
-    images = {
-      identity = lib.mkPackageOption pkgs "identity-image" { };
-      pbx = lib.mkPackageOption pkgs "configuration-image" { };
-      telephony = lib.mkPackageOption pkgs "telephony-image" { };
-      calls-media = lib.mkPackageOption pkgs "calls-media-image" { };
-      billing = lib.mkPackageOption pkgs "billing-image" { };
-      web = lib.mkPackageOption pkgs "web-image" { };
+    images = lib.mapAttrs (lib.const (
+      service: lib.mkPackageOption pkgs "${service.package}-image" { }
+    )) catalog;
+
+    preloadImages = lib.mkOption {
+      type = lib.types.bool;
+      default = release.revision == null;
+      description = "Preload locally built application images; used by offline tests and before the first registry release.";
+    };
+
+    imageRefs = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default =
+        if cfg.preloadImages then
+          lib.mapAttrs (lib.const (image: image.imageRef)) cfg.images
+        else
+          release.images;
+      description = "Application image references, pinned to registry digests for promoted releases.";
     };
 
     postgresInstances = lib.mkOption {
@@ -84,6 +98,25 @@ in
   };
 
   config = {
+    assertions = [
+      {
+        assertion = builtins.attrNames cfg.imageRefs == builtins.attrNames cfg.images;
+        message = "PBX image references must match the service catalog.";
+      }
+      {
+        assertion =
+          cfg.preloadImages
+          || lib.all (ref: builtins.match "ghcr[.]io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}" ref != null) (
+            lib.attrValues cfg.imageRefs
+          );
+        message = "Registry-backed PBX images must use GHCR SHA-256 digest references.";
+      }
+      {
+        assertion = cfg.preloadImages || release.system == pkgs.stdenv.hostPlatform.system;
+        message = "The promoted PBX release must support this node's architecture.";
+      }
+    ];
+
     networking.firewall = {
       allowedTCPPorts = [
         80
@@ -93,7 +126,7 @@ in
 
     services.k3s = {
       clusterInit = lib.mkDefault coordinator;
-      images = lib.attrValues cfg.images;
+      images = lib.optionals cfg.preloadImages (lib.attrValues cfg.images);
       autoDeployCharts = lib.mkIf cfg.deploy {
         cloudnative-pg = {
           package = pkgs.fetchurl {
@@ -140,7 +173,7 @@ in
         };
         "40-pbx-services".content = import ./services.nix {
           inherit lib publicHost;
-          inherit (cfg) images tlsSecretName;
+          inherit (cfg) imageRefs tlsSecretName;
         };
       };
     };

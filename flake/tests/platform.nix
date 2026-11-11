@@ -3,13 +3,11 @@
 let
   inherit (pkgs) lib;
 
-  roles = {
-    identity = "pbx_identity";
-    pbx = "pbx_configuration";
-    telephony = "pbx_telephony";
-    calls-media = "pbx_calls_media";
-    billing = "pbx_billing";
-  };
+  catalog = lib.importJSON ../../services/catalog.json;
+  names = builtins.attrNames catalog;
+  roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
+    lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
+  );
 
   images = lib.mapAttrsToList (lib.const (
     image:
@@ -17,7 +15,7 @@ let
       inherit (image) imageName imageDigest finalImageTag;
       hash = image.hashes.${pkgs.stdenv.hostPlatform.go.GOARCH};
     }
-  )) (builtins.fromJSON (builtins.readFile ./platform-images.json));
+  )) (lib.importJSON ./platform-images.json);
 
   # Public, disposable test fixtures. Never use these credentials on a deployed cluster.
   secrets = {
@@ -67,6 +65,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.python3 ];
     environment.etc."pbx-test-secrets.json".text = builtins.toJSON secrets;
     services.pbx.platform = {
+      preloadImages = true;
       secretsFile = "/etc/pbx-test-secrets.json";
       publicOrigin = "https://pbx.test";
     };
@@ -98,7 +97,7 @@ pkgs.testers.runNixOSTest {
             server.succeed("k3s kubectl wait --for=jsonpath='{.status.applied}'=true database.postgresql.cnpg.io/pbx -n pbx --timeout=120s")
             server.succeed("k3s kubectl wait --for=condition=AllReplicasReady rabbitmqcluster/rabbitmq -n pbx --timeout=600s")
             server.succeed("k3s kubectl exec -n pbx rabbitmq-server-0 -- rabbitmq-diagnostics -q ping")
-            for name in ["identity", "pbx", "telephony", "calls-media", "billing", "web"]:
+            for name in ${builtins.toJSON names}:
                 server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
             server.wait_for_open_port(443, timeout=startup_timeout)
 
@@ -126,7 +125,7 @@ pkgs.testers.runNixOSTest {
             "journalctl -u k3s --no-pager -n 100",
         ]:
             print(server.execute(command))
-        for name in ["statefulset/rabbitmq-server", "deployment/identity", "deployment/pbx", "deployment/telephony", "deployment/calls-media", "deployment/billing"]:
+        for name in ["statefulset/rabbitmq-server"] + [f"deployment/{name}" for name in ${builtins.toJSON names}]:
             print(server.execute(f"k3s kubectl logs -n pbx {name} --all-containers --tail=60"))
         raise
   '';

@@ -1,20 +1,15 @@
 {
   lib,
-  images,
+  imageRefs,
   publicHost,
   tlsSecretName ? null,
 }:
 let
   namespace = "pbx";
 
-  names = [
-    "identity"
-    "pbx"
-    "telephony"
-    "calls-media"
-    "billing"
-    "web"
-  ];
+  catalog = lib.importJSON ../../../../services/catalog.json;
+  names = builtins.attrNames catalog;
+  hasDatabase = name: catalog.${name}.databaseRole != null;
 
   command = [
     "node"
@@ -36,7 +31,7 @@ let
   };
   env =
     name:
-    lib.optionals (name != "web") (
+    lib.optionals (hasDatabase name) (
       [
         (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL")
         (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token")
@@ -78,9 +73,9 @@ let
             }
           ];
 
-          initContainers = lib.optional (name != "web") {
+          initContainers = lib.optional (hasDatabase name) {
             name = "migrate";
-            image = images.${name}.imageRef;
+            image = imageRefs.${name};
             command = command ++ [ "--migrate" ];
             env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
             securityContext = containerSecurity;
@@ -89,7 +84,7 @@ let
           containers = [
             {
               inherit name command;
-              image = images.${name}.imageRef;
+              image = imageRefs.${name};
               env = env name;
               envFrom = [ { configMapRef.name = "pbx-config"; } ];
               ports = [

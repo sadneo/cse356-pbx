@@ -7,13 +7,10 @@
 let
   namespace = "pbx";
 
-  roles = {
-    identity = "pbx_identity";
-    pbx = "pbx_configuration";
-    telephony = "pbx_telephony";
-    calls-media = "pbx_calls_media";
-    billing = "pbx_billing";
-  };
+  catalog = lib.importJSON ../../../../services/catalog.json;
+  roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
+    lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
+  );
 
   resources = {
     requests = {

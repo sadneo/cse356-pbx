@@ -3,6 +3,10 @@ nix := "nix"
 build-image role:
     {{ nix }} build .#nixosConfigurations.{{ role }}.config.system.build.images.openstack
 
+# Update the release file for review; deployment remains a separate command.
+promote revision:
+    bash scripts/promote.sh {{ quote(revision) }}
+
 # Select nodes explicitly; activate one at a time to preserve etcd quorum.
 deploy-services nodes:
     colmena apply --on '{{ nodes }}' --parallel 1
