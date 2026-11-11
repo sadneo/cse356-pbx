@@ -634,6 +634,15 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
+    const response = await request("billing", "/api/v1/billing/catalog");
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as PublicApiOutputs["catalog"];
+    expect(catalog.destinations).toContainEqual(
+      expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.03" }),
+    );
+  });
+
   test("billing account route is mounted and unprovisioned accounts return 404", async () => {
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
     const admin = await signup("billing@example.test");

@@ -1,19 +1,6 @@
-import Big from "big.js";
 import type { CallLegEnded } from "@pbx/contracts";
 import { callLegSchema } from "@pbx/contracts/api";
-
-// big.js rather than decimal.js (same author) because:
-// - Strict mode makes big.js throw on JavaScript number inputs, so a float can never slip into
-//   money arithmetic: rates and amounts enter as decimal strings, durations as integer strings.
-//   decimal.js has no equivalent and silently accepts numbers such as 0.1.
-// - Division precision is set in decimal places (DP), which matches how money is rounded;
-//   decimal.js uses significant digits.
-// - Rating only needs arithmetic, comparison and rounding, not decimal.js's extra math.
-// Overcharging a course customer is disputed and costs the excess plus a $15 fee.
-const Decimal = Big();
-Decimal.strict = true;
-Decimal.DP = 20;
-Decimal.RM = Decimal.roundHalfUp;
+import { Decimal } from "./decimal.ts";
 
 export type Vendor = NonNullable<CallLegEnded["vendor"]>;
 
@@ -81,7 +68,7 @@ export function findRoute(decks: RateDecks, e164: string): Route | null {
 }
 
 /** USD per minute times seconds, as exact cents. */
-function centsFor(seconds: number, ratePerMinute: string): Big.Big {
+function centsFor(seconds: number, ratePerMinute: string): Decimal {
   return new Decimal(String(seconds)).times(ratePerMinute).times("100").div("60");
 }
 

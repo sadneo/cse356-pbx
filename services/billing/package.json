@@ -11,8 +11,10 @@
     "@pbx/contracts": "workspace:*",
     "@pbx/runtime": "workspace:*",
     "big.js": "7.0.1",
+    "csv-parse": "7.0.3",
     "drizzle-orm": "0.45.4",
-    "hono": "4.13.17"
+    "hono": "4.13.17",
+    "temporal-polyfill": "1.0.8"
   },
   "devDependencies": {
     "@pbx/build": "workspace:*"

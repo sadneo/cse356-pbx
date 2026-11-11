@@ -1,0 +1,11 @@
+prefix,destination,rate_per_minute
+1,United States,0.0060
+1800,United States - Toll-free,0.0100
+1808,United States - Hawaii,0.0120
+1833,United States - Toll-free,0.0100
+1844,United States - Toll-free,0.0100
+1855,United States - Toll-free,0.0100
+1866,United States - Toll-free,0.0100
+1877,United States - Toll-free,0.0100
+1888,United States - Toll-free,0.0100
+1907,United States - Alaska,0.0150

@@ -34,6 +34,7 @@ let
         "test"
         "drizzle"
         "drizzle.config.ts"
+        "rates"
         "vite.config.ts"
         "tsdown.config.ts"
         "tsconfig.client.json"
@@ -83,6 +84,6 @@ in
     };
     inherit pnpm;
     fetcherVersion = 5;
-    hash = "sha256-z+RHuZDuB9ucndNgGpFxKpU7RyfXTD0JcGJ0mATutZA=";
+    hash = "sha256-IIOPGcZmi+TbVhhb08sUh7vJUjy6Q7WYZE5b80ra87E=";
   };
 }

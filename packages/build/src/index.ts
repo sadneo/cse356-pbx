@@ -1,7 +1,10 @@
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "tsdown";
 
-export function serverConfig(root: URL, { migrations = false } = {}): UserConfig {
+export function serverConfig(
+  root: URL,
+  { migrations = false, assets = [] as string[] } = {},
+): UserConfig {
   return {
     cwd: fileURLToPath(root),
     entry: { main: "src/main.ts" },
@@ -18,6 +21,7 @@ export function serverConfig(root: URL, { migrations = false } = {}): UserConfig
     failOnWarn: true,
     // Deployments contain only dist, without a node_modules directory.
     deps: { alwaysBundle: [/./], onlyBundle: false, onlyImport: [] },
-    copy: migrations ? ["drizzle"] : [],
+    // Runtime data directories travel with the bundle, next to main.mjs.
+    copy: [...(migrations ? ["drizzle"] : []), ...assets],
   };
 }
