@@ -451,16 +451,18 @@ export const countryCode = z
 
 export const numberKind = z.enum(["local", "toll_free"]).describe("Local or toll-free number.");
 
+export const numberStatus = z
+  .enum(["active", "release_scheduled", "released"])
+  .describe(
+    "active: receiving calls; release_scheduled: released by the customer but still working until the paid billing period ends; released: returned to the provider (not listed).",
+  );
+
 export const phoneNumberSchema = z
   .object({
     id: id.describe("Phone number identifier."),
     number: e164,
     kind: numberKind,
-    status: z
-      .enum(["active", "release_scheduled", "released"])
-      .describe(
-        "active: receiving calls; release_scheduled: released by the customer but still working until the paid billing period ends; released: returned to the provider (not listed).",
-      ),
+    status: numberStatus,
     createdAt: z.iso.datetime().describe("When the number was bought, in UTC."),
   })
   .describe("A phone number owned by the business.");

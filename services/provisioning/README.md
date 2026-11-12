@@ -51,8 +51,6 @@ Schema `provisioning`, role `pbx_provisioning`.
 - Group types offered to customers: `Local` (`local`) and `Toll-free` (`toll_free`). `National`
   numbers are the course's real phones and are not sold.
 - Country and group type ids are cached per process. Failed lookups are not cached.
-- The course inventory has 3 countries (US, CA, GB) and 15 DID groups. There are no reservations,
-  and orders complete synchronously.
 
 ## Configuration
 
@@ -71,9 +69,8 @@ generating cluster secrets.
 DIDWW_API_KEY=<course api-key> docker compose up
 ```
 
-Without the key, only provisioning restarts in a loop; the rest of the stack works. After pulling
-this service for the first time, run `docker compose down -v` once so postgres creates the
-`pbx_provisioning` role.
+Without the key, only provisioning restarts in a loop; the rest of the stack works. If the
+`pbx_provisioning` role is missing, run `docker compose down -v` so postgres initializes again.
 
 Never place orders or release numbers against the course provider from tests or scripts: every
 number is charged to the team's provider balance every 7 days.

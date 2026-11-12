@@ -16,7 +16,7 @@ const resource = <T extends z.ZodType>(type: string, attributes: T) =>
 
 const list = <T extends z.ZodType>(item: T) => z.object({ data: z.array(item) });
 
-const countries = list(resource("countries", z.object({ iso: z.string() })));
+const countries = list(resource("countries", z.object({})));
 const groupTypes = list(resource("did_group_types", z.object({ name: z.string() })));
 const groups = list(
   resource("did_groups", z.object({ prefix: z.string().regex(/^\d+$/), area_name: z.string() })),
@@ -57,8 +57,13 @@ export function didwwClient({
   apiKey: string;
   fetch?: typeof globalThis.fetch;
 }) {
-  async function get<T extends z.ZodType>(path: string, schema: T): Promise<z.infer<T>> {
-    const response = await fetch(`${baseUrl}/${path}`, {
+  async function get<T extends z.ZodType>(
+    path: string,
+    query: Record<string, string>,
+    schema: T,
+  ): Promise<z.infer<T>> {
+    const search = new URLSearchParams(query).toString();
+    const response = await fetch(`${baseUrl}/${path}${search ? `?${search}` : ""}`, {
       headers: { "api-key": apiKey, accept: "application/vnd.api+json" },
       signal: AbortSignal.timeout(10_000),
     }).catch(() => {
@@ -75,12 +80,11 @@ export function didwwClient({
   }
 
   const countryId = cached(
-    async (iso: string) =>
-      (await get(`countries?filter[iso]=${encodeURIComponent(iso)}`, countries)).data[0]?.id,
+    async (iso: string) => (await get("countries", { "filter[iso]": iso }, countries)).data[0]?.id,
   );
   const typeId = cached(
     async (kind: NumberKind) =>
-      (await get("did_group_types", groupTypes)).data.find(
+      (await get("did_group_types", {}, groupTypes)).data.find(
         (row) => row.attributes.name === typeNames[kind],
       )?.id,
   );
@@ -88,13 +92,16 @@ export function didwwClient({
   async function searchAvailable(input: SearchInput): Promise<AvailableNumber[]> {
     const [country, type] = await Promise.all([countryId(input.country), typeId(input.kind)]);
     if (!country || !type) return [];
-    const filters = new URLSearchParams({
-      "filter[country.id]": country,
-      "filter[did_group_type.id]": type,
-      "page[size]": "100",
-    });
-    if (input.areaCode) filters.set("filter[prefix]", input.areaCode);
-    const matching = await get(`did_groups?${filters}`, groups);
+    const matching = await get(
+      "did_groups",
+      {
+        "filter[country.id]": country,
+        "filter[did_group_type.id]": type,
+        "page[size]": "100",
+        ...(input.areaCode && { "filter[prefix]": input.areaCode }),
+      },
+      groups,
+    );
     const results: AvailableNumber[] = [];
     const city = input.city?.toLowerCase();
     const inCity = matching.data.filter(
@@ -103,7 +110,8 @@ export function didwwClient({
     for (const group of inCity) {
       if (results.length >= input.limit) break;
       const offers = await get(
-        `available_dids?filter[did_group.id]=${encodeURIComponent(group.id)}`,
+        "available_dids",
+        { "filter[did_group.id]": group.id },
         availableDids,
       );
       for (const offer of offers.data.slice(0, input.limit - results.length))
