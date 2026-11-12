@@ -7,8 +7,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 
-# Only the disposable ingress certificate is self-signed; cert-manager still runs.
-context = ssl._create_unverified_context()
+context = ssl.create_default_context(cafile="/run/test-tls.crt")
 origin = "https://pbx.test"
 
 

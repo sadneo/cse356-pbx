@@ -14,6 +14,7 @@ kamailio.overrideAttrs (old: {
   modules = [
     "sl"
     "tm"
+    "tmx"
     "pv"
     "sanity"
     "maxfwd"

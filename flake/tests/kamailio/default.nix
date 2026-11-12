@@ -90,6 +90,12 @@ pkgs.testers.runNixOSTest (
       with subtest("missing runtime configuration fails closed"):
           output = server.fail("podman run --rm --network none ${image.imageRef} 2>&1")
           assert "KAM_DATABASE_URL" in output, output
+          output = server.fail(
+              "podman run --rm --network none " + database +
+              "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=http://untrusted.test "
+              "-e KAM_SIP_IP=127.0.0.1 -e KAM_PUBLIC_IP=127.0.0.1 ${image.imageRef} 2>&1"
+          )
+          assert "HTTPS origin" in output, output
 
       try:
           with subtest("unprivileged read-only edge starts on its fixed address"):
@@ -162,7 +168,7 @@ pkgs.testers.runNixOSTest (
                   "caller_a phone_a 6000 404 --target phone_b",
                   "caller_a phone_a 6000 480 --target 102",
                   "caller_a phone_a 6000 403 --from-user phone_b",
-                  "caller_a phone_a 6000 488 --transport t1",
+                  "caller_a phone_a 6000 200 --transport t1",
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")

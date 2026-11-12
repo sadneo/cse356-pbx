@@ -26,6 +26,15 @@ def connection(origin):
 
 async def main():
     try:
+        async with connect(
+            f"ws://{address}:5060", origin="https://pbx.test",
+            subprotocols=["sip"], open_timeout=5,
+        ):
+            raise AssertionError("Plain WebSocket accepted for the HTTPS website")
+    except InvalidStatus as error:
+        assert error.response.status_code == 404, error
+
+    try:
         async with connection("https://untrusted.test"):
             raise AssertionError("Untrusted browser origin accepted")
     except InvalidStatus as error:
