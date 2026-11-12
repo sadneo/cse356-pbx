@@ -30,6 +30,7 @@ Schema `billing`, role `pbx_billing`.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.
+  New events retain caller and start time; historical rows keep NULL for those fields.
 
 ## Money
 

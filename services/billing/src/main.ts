@@ -24,10 +24,10 @@ await consume(sql, "billing", connection, "billing.legs", async (tx, message) =>
   const c = message.payload;
   if (!c.external && !(c.direction === "incoming" && c.did !== null)) return;
   await tx`INSERT INTO billing.usage_legs
-    (business_id, session_id, source, source_leg_id, direction, callee, did, external, vendor,
-     answered_at, ended_at, answered_seconds, outcome)
-    VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.callee},
-      ${c.did}, ${c.external}, ${c.vendor}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
+    (business_id, session_id, source, source_leg_id, direction, caller, callee, did, external, vendor,
+     started_at, answered_at, ended_at, answered_seconds, outcome)
+    VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
+      ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
     ON CONFLICT (source, source_leg_id) DO NOTHING`;
 });
 

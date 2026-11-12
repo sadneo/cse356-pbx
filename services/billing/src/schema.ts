@@ -122,10 +122,13 @@ export const usageLegs = billing.table(
     source: text("source").notNull(),
     sourceLegId: text("source_leg_id").notNull(),
     direction: text("direction").notNull(),
+    // Historical events cannot be replayed to recover these fields.
+    caller: text("caller"),
     callee: text("callee").notNull(),
     did: text("did"),
     external: boolean("external").notNull(),
     vendor: text("vendor"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
     answeredAt: timestamp("answered_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
     answeredSeconds: integer("answered_seconds").notNull(),

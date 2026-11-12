@@ -669,12 +669,18 @@ describe("deployed workspace slice", () => {
     ]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
-      const usage = await sql`SELECT source_leg_id, answered_seconds FROM billing.usage_legs
+      const usage = await sql`SELECT source_leg_id, answered_seconds, caller,
+        started_at = '2023-11-14T22:13:20Z'::timestamptz AS correct_start FROM billing.usage_legs
         WHERE business_id = ${admin.actor.businessId}`;
       expect(usage).toHaveLength(2);
       expect(usage).toEqual(
         expect.arrayContaining(
-          legs.map((legId, i) => ({ source_leg_id: legId, answered_seconds: 10 + i })),
+          legs.map((legId, i) => ({
+            source_leg_id: legId,
+            answered_seconds: 10 + i,
+            caller: "101",
+            correct_start: true,
+          })),
         ),
       );
     });
