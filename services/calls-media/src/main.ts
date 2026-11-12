@@ -3,7 +3,7 @@ import { and, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-o
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { actor } from "@pbx/runtime/auth";
+import { paidActor } from "@pbx/runtime/auth";
 import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
 import type { CallLegEnded } from "@pbx/contracts";
@@ -45,7 +45,7 @@ const base = implement(callsApi).$context<RequestContext>();
 const router = base.router({
   calls: {
     list: base.calls.list.handler(async ({ input, context }) => {
-      const who = await actor(context.headers);
+      const who = await paidActor(context.headers);
       const filters = [eq(callLegs.businessId, who.businessId)];
       if (input.q) {
         const literal = input.q.replace(/[\\%_]/g, "\\$&");

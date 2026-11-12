@@ -1,6 +1,9 @@
 import { oc, type InferContractRouterOutputs } from "@orpc/contract";
 import { z } from "zod";
 
+// Configure before schema construction, including when Vite hoists shared contract chunks.
+if ("document" in globalThis) z.config({ jitless: true });
+
 export const id = z.uuid().describe("Globally unique resource identifier.");
 export const e164 = z
   .string()
@@ -71,7 +74,7 @@ export const identityApi = {
     signup: operation(
       "POST",
       "/auth/signup",
-      "Create a business and its administrator. Development slice: plan/card onboarding is not implemented yet.",
+      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Identity remains login-capable throughout onboarding; other authenticated operations outside /auth and /billing return HTTP 402 until the first payment is confirmed.",
       201,
     )
       .input(
@@ -352,11 +355,14 @@ export const billingAccountSchema = z
   .object({
     businessId: id.describe("Business whose financial account this is."),
     status: z
-      .enum(["active", "past_due"])
-      .describe("Whether the account may place new outbound external legs."),
+      .enum(["pending", "active", "past_due"])
+      .describe(
+        "Financial status: pending until verified payment, active through the paid period and 24-hour grace, then past_due.",
+      ),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })
-  .describe("Financial account status. Past-due accounts cannot place new external outbound legs.");
+  .describe("Billing account financial status. Calling enforcement is managed separately.");
+
 export const callAuthorizationSchema = z
   .object({
     businessId: id.describe("Business from trusted routing context."),
@@ -435,29 +441,14 @@ export const catalogSchema = z
     "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
   );
 
-const setupIntentId = z
-  .string()
-  .regex(/^seti_[A-Za-z0-9_]+$/)
-  .describe("Gateway SetupIntent identifier.");
-export const savedCardSchema = z
-  .object({
-    paymentMethodId: z.string().describe("Gateway ID of the saved default card."),
-    brand: z.string().describe("Card brand reported by the payment gateway."),
-    last4: z
-      .string()
-      .regex(/^\d{4}$/)
-      .describe("Last four digits of the card."),
-    expMonth: z.int().min(1).max(12).describe("Card expiry month."),
-    expYear: z.int().positive().describe("Card expiry year."),
-  })
-  .describe("Display details of a saved card; full card numbers and CVC are never returned.");
-const cardResult = z
-  .object({
-    card: savedCardSchema.nullable().describe("Default card, or null before registration."),
-  })
-  .describe("The account's current default payment card.");
-
-export const invoiceStatuses = ["open", "deferred", "paid", "carried_forward", "credited"] as const;
+export const invoiceStatuses = [
+  "open",
+  "deferred",
+  "paid",
+  "carried_forward",
+  "credited",
+  "void",
+] as const;
 export const paymentStatuses = ["pending", "requires_action", "succeeded", "failed"] as const;
 export const invoiceSchema = z
   .object({
@@ -509,6 +500,9 @@ export const invoiceDetailSchema = z
   })
   .describe("Invoice details and payment progress.");
 export const createInvoiceSchema = z.object({
+  kind: z.enum(["purchase", "renewal"]).optional(),
+  periodStart: z.iso.datetime().optional(),
+  periodEnd: z.iso.datetime().optional(),
   businessId: id.describe("Business to invoice."),
   requestId: id.describe("Stable invoice ID; retries must use identical input."),
   items: z
@@ -612,6 +606,9 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  status: oc
+    .input(z.object({ businessId: id }))
+    .output(billingAccountSchema.pick({ status: true })),
   activateNumberSubscription: oc
     .input(z.object({ businessId: id, subscriptionId: id, number: e164 }))
     .output(subscriptionSchema),
@@ -797,44 +794,7 @@ export const billingApi = {
       .input(z.object({ id }))
       .output(invoiceDetailSchema),
   },
-  card: {
-    setup: operation(
-      "POST",
-      "/billing/card/setup",
-      "Create a card-only off-session SetupIntent. Returns client_secret for confirmation with the course Stripe.js in the browser. Reuse requestId to retry the same setup. Administrator only.",
-    )
-      .input(
-        z.object({
-          requestId: id.describe(
-            "Unique client-generated ID for this card setup; reuse on retries.",
-          ),
-        }),
-      )
-      .output(
-        z
-          .object({
-            setupIntentId,
-            clientSecret: z
-              .string()
-              .describe("SetupIntent client_secret for the course Stripe.js. Treat as a secret."),
-          })
-          .describe("Card setup credentials for browser-side confirmation."),
-      ),
-    get: operation(
-      "GET",
-      "/billing/card",
-      "Read the saved default card's display details. Returns null when no card is saved. Administrator only.",
-    )
-      .input(empty)
-      .output(cardResult),
-    save: operation(
-      "POST",
-      "/billing/card",
-      "Save or replace the default card after Stripe.js confirms a SetupIntent created for this business. The server verifies successful setup and customer ownership. Saving a new card schedules immediate collection of outstanding cycle invoices. Past-due status clears after payment is reconciled; the response confirms card registration only. Replaying a completed setup preserves the current card. Administrator only.",
-    )
-      .input(z.object({ setupIntentId }))
-      .output(cardResult),
-  },
+
   catalog: operation(
     "GET",
     "/billing/catalog",
@@ -845,10 +805,87 @@ export const billingApi = {
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. An unpaid cycle invoice becomes past due 24 hours after its period boundary. Payment restores external outbound permission asynchronously.",
+    "Return the caller's financial status without provisioning. Missing accounts are pending; paid accounts become past_due 24 elapsed hours after paid-through.",
   )
     .input(empty)
     .output(billingAccountSchema),
+  setupIntents: {
+    create: operation(
+      "POST",
+      "/billing/setup-intents",
+      "Start or resume card onboarding. Administrator only. Confirm the returned clientSecret with Stripe.js confirmCardSetup, then call complete. Card details go directly to the gateway iframe. Replacement preserves the saved card until verified.",
+    )
+      .errors({
+        SERVICE_UNAVAILABLE: { message: "Gateway state is uncertain; retry reconciliation later." },
+      })
+      .input(
+        z
+          .object({
+            replace: z
+              .boolean()
+              .optional()
+              .describe(
+                "Request a new setup instead of resuming the current one; defaults to false.",
+              ),
+          })
+          .strict(),
+      )
+      .output(
+        z.object({
+          setupIntentId: z.string().describe("Current SetupIntent identifier; pass to complete."),
+          clientSecret: z
+            .string()
+            .describe("SetupIntent client_secret for Stripe.js. Sensitive: never log or persist."),
+          publishableKey: z.string().describe("Public gateway key for constructing Stripe.js."),
+        }),
+      ),
+    complete: operation(
+      "POST",
+      "/billing/setup-intents/{id}/complete",
+      "Reconcile verified card setup and the prorated first payment. Administrator only. Stale or foreign setup IDs return current status only. Declines return new_card. Retry HTTP 503 later without assuming the charge failed; only server-verified settlement activates Billing.",
+    )
+      .errors({
+        SERVICE_UNAVAILABLE: {
+          message: "Payment state could not be established; retry reconciliation later.",
+        },
+      })
+      .input(
+        z.object({
+          id: z
+            .string()
+            .min(1)
+            .max(200)
+            .describe("SetupIntent ID scoped to the authenticated business."),
+        }),
+      )
+      .output(
+        z.object({
+          status: billingAccountSchema.shape.status,
+          nextAction: z
+            .discriminatedUnion("type", [
+              z.object({
+                type: z.literal("authenticate"),
+                clientSecret: z
+                  .string()
+                  .describe(
+                    "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
+                  ),
+                paymentMethodId: z
+                  .string()
+                  .describe(
+                    "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
+                  ),
+              }),
+              z.object({
+                type: z
+                  .literal("new_card")
+                  .describe("Prior payment was confirmed canceled; request a replacement setup."),
+              }),
+            ])
+            .optional(),
+        }),
+      ),
+  },
 };
 
 export const countryCode = z
@@ -1032,4 +1069,9 @@ export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 export const identityRpc = {
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
   user: oc.input(z.object({ id })).output(actorSchema),
+  business: oc.input(z.object({ id })).output(
+    z.object({
+      timezone: text.describe("Immutable IANA business timezone; internal provisioning data only."),
+    }),
+  ),
 };

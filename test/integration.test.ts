@@ -14,16 +14,16 @@ import postgres from "postgres";
 import { chromium } from "playwright";
 import { sipHa1 } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
-import type { CallLegEnded } from "../packages/contracts/src/index.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 
-const run = promisify(execFile);
+import type { CallLegEnded } from "../packages/contracts/src/index.ts";
 import { stripeFixture } from "./stripe.ts";
 import { didwwFixture } from "./didww.ts";
-
 const stripe = stripeFixture();
 const didww = didwwFixture();
+const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
+const gatewayE2e = process.env.BILLING_GATEWAY_E2E === "1";
 type Application = keyof typeof catalog;
 type Service = {
   [Name in Application]: (typeof catalog)[Name]["databaseRole"] extends string ? Name : never;
@@ -112,7 +112,13 @@ async function request(
   });
 }
 
-async function signup(email: string) {
+// Stands in for a confirmed first payment; the gateway E2E tests cover the real path.
+async function activate(businessId: string, paidThrough = new Date(Date.now() + 7 * 86_400_000)) {
+  await sql`INSERT INTO billing.accounts (business_id, status, timezone, paid_through, signed_up_at)
+    VALUES (${businessId}, 'active', 'America/New_York', ${paidThrough}, now())`;
+}
+
+async function signup(email: string, paid = true) {
   const response = await request("identity", "/api/v1/auth/signup", {
     data: {
       businessName: "Test business",
@@ -124,22 +130,33 @@ async function signup(email: string) {
   });
   expect(response.status).toBe(201);
   expect(response.headers.get("set-cookie")).toContain("HttpOnly");
-  return response.json() as Promise<PublicApiOutputs["auth"]["signup"]>;
+  const session = (await response.json()) as PublicApiOutputs["auth"]["signup"];
+  if (paid) await activate(session.actor.businessId);
+  return session;
 }
 
 async function registerTestCard(token: string) {
-  const response = await request("billing", "/api/v1/billing/card/setup", {
+  const response = await request("billing", "/api/v1/billing/setup-intents", {
     token,
-    data: { requestId: randomUUID() },
+    data: { replace: true },
   });
   expect(response.status).toBe(200);
-  const setup = (await response.json()) as PublicApiOutputs["card"]["setup"];
+  const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
   const method = stripe.confirm(setup.setupIntentId);
+  // Later-purchase fixtures start after signup; its payment path has separate coverage.
+  await sql`INSERT INTO billing.invoices
+    (id, business_id, kind, period_start, period_end, created_at, total_cents, status,
+     gateway_customer_id, setup_intent_id, payment_method_id, paid_at)
+    SELECT gen_random_uuid(), business_id, 'signup', signed_up_at, paid_through, now(), 0, 'paid',
+      gateway_customer_id, setup_intent_id, ${method.id}, now()
+    FROM billing.accounts a WHERE setup_intent_id = ${setup.setupIntentId}
+      AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.business_id = a.business_id AND i.kind = 'signup' AND i.status = 'paid')
+    ON CONFLICT DO NOTHING`;
   expect(
     (
-      await request("billing", "/api/v1/billing/card", {
+      await request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
         token,
-        data: { setupIntentId: setup.setupIntentId },
+        data: {},
       })
     ).status,
   ).toBe(200);
@@ -195,12 +212,14 @@ beforeAll(async () => {
       AMQP_URL: rabbit.getAmqpUrl(),
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
+      BILLING_URL: required(urls, "billing"),
       PUBLIC_ORIGIN: origin,
-      STRIPE_URL: stripeUrl,
-      STRIPE_SECRET_KEY: "integration-only-stripe-key",
+      STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
+      STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
+      STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "integration-only-stripe-key",
+      STRIPE_PUBLIC_KEY: gatewayE2e ? process.env.STRIPE_PUBLIC_KEY : "pk_integration_only",
       DIDWW_URL: didwwUrl,
       DIDWW_TRUNK_ID: "trunk-test",
-      BILLING_URL: required(urls, "billing"),
       DIDWW_API_KEY: "integration-only-didww-key",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
@@ -249,10 +268,6 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  didww.server.closeAllConnections();
-  await new Promise<void>((resolve) => didww.server.close(() => resolve()));
-  stripe.server.closeAllConnections();
-  await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
   if (ingress) {
     ingress.closeAllConnections();
     await new Promise<void>((resolve, reject) =>
@@ -269,6 +284,12 @@ afterAll(async () => {
         }),
     ),
   );
+  stripe.server.closeAllConnections();
+  didww.server.closeAllConnections();
+  await Promise.all([
+    new Promise<void>((r) => stripe.server.close(() => r())),
+    new Promise<void>((r) => didww.server.close(() => r())),
+  ]);
   await sql?.end();
   await Promise.all([pg?.stop(), rabbit?.stop()]);
   if (deployed) await rm(deployed, { recursive: true, force: true });
@@ -352,7 +373,18 @@ describe("deployed workspace slice", () => {
       await page.getByLabel("Email", { exact: true }).fill("react-admin@example.test");
       await page.getByLabel("Password", { exact: true }).fill("react-admin-password");
       await page.getByRole("button", { name: "Create business", exact: true }).click();
-      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
+      await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
+      expect(await page.getByRole("navigation", { name: "Main navigation" }).count()).toBe(0);
+      expect(await page.getByTestId("softphone-call").count()).toBe(0);
+      await page.goto(`${origin}/members`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
+      const [owner] =
+        await sql`SELECT business_id FROM identity.users WHERE email = 'react-admin@example.test'`;
+      await activate(owner?.business_id);
+      await page.reload();
+      await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
+      await page.getByTestId("softphone-call").waitFor();
       await page.getByRole("link", { name: "Members", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).fill("React Member");
       await page.getByLabel("Email", { exact: true }).fill("react-member@example.test");
@@ -386,6 +418,10 @@ describe("deployed workspace slice", () => {
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
       await page.goto(`${origin}/members`);
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.goto(`${origin}/billing`);
+      await page.getByText("Only a business administrator can manage the payment card.").waitFor();
+      expect(await page.getByRole("form", { name: "Payment card" }).count()).toBe(0);
+      await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
     } finally {
       await browser.close();
     }
@@ -481,6 +517,7 @@ describe("deployed workspace slice", () => {
         ["Extensions", "/extensions"],
         ["Members", "/members"],
         ["Call history", "/calls"],
+        ["Billing", "/billing"],
         ["Dashboard", "/"],
       ] as const) {
         const entry = menu.getByRole("menuitem", { name: item, exact: true });
@@ -716,12 +753,18 @@ describe("deployed workspace slice", () => {
     ]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
-      const usage = await sql`SELECT source_leg_id, answered_seconds FROM billing.usage_legs
+      const usage = await sql`SELECT source_leg_id, answered_seconds, caller,
+        started_at = '2023-11-14T22:13:20Z'::timestamptz AS correct_start FROM billing.usage_legs
         WHERE business_id = ${admin.actor.businessId}`;
       expect(usage).toHaveLength(2);
       expect(usage).toEqual(
         expect.arrayContaining(
-          legs.map((legId, i) => ({ source_leg_id: legId, answered_seconds: 10 + i })),
+          legs.map((legId, i) => ({
+            source_leg_id: legId,
+            answered_seconds: 10 + i,
+            caller: "101",
+            correct_start: true,
+          })),
         ),
       );
     });
@@ -744,134 +787,268 @@ describe("deployed workspace slice", () => {
     expect((await response.json()) as PublicApiOutputs["numbers"]["list"]).toEqual({ items: [] });
   });
 
-  test("signup provisions a billing account with the business timezone and signup time", async () => {
+  test("missing billing accounts report pending without provisioning on GET", async () => {
+    const config = await request("web", "/config.json");
+    expect(config.headers.get("cache-control")).toBe("no-store");
+    expect(Object.keys((await config.json()) as Record<string, unknown>)).toEqual(["stripeJsUrl"]);
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
-    const admin = await signup("billing@example.test");
-    await eventually(async () => {
-      const response = await fetch(`${origin}/api/v1/billing/account`, {
-        headers: { authorization: `Bearer ${admin.token}` },
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        businessId: admin.actor.businessId,
-        status: "active",
-        timezone: "America/New_York",
-      });
-    });
-    const [row] =
-      await sql`SELECT a.signed_up_at = date_trunc('milliseconds', b.created_at) AS same_signup
-      FROM billing.accounts a JOIN identity.businesses b ON b.id = a.business_id
-      WHERE a.business_id = ${admin.actor.businessId}`;
-    expect(row?.same_signup).toBe(true);
-
-    await sql`UPDATE billing.accounts SET status = 'past_due' WHERE business_id = ${admin.actor.businessId}`;
-    const replayId = randomUUID();
-    await sql`INSERT INTO identity.outbox (id, type, aggregate_id, aggregate_version, payload)
-      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
-      FROM identity.outbox WHERE aggregate_id = ${admin.actor.businessId} AND type = 'business.created'
-      LIMIT 1`;
-    await eventually(async () => {
-      expect(await sql`SELECT id FROM billing.inbox WHERE id = ${replayId}`).toHaveLength(1);
-    });
+    const admin = await signup("billing@example.test", false);
     const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ status: "past_due" });
+    expect(await response.json()).toEqual({
+      businessId: admin.actor.businessId,
+      status: "pending",
+      timezone: "America/New_York",
+    });
     expect(
-      await sql`SELECT business_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`,
-    ).toHaveLength(1);
-  });
-
-  test("card setup verifies ownership, supports replacement, and preserves newer cards on replay", async () => {
-    expect((await request("billing", "/api/v1/billing/card")).status).toBe(401);
-    const admin = await signup("cards@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
-    const read = () => request("billing", "/api/v1/billing/card", { token: admin.token });
-    expect(await (await read()).json()).toEqual({ card: null });
-    const requestId = randomUUID();
-    const setupCard = async (id = requestId) => {
-      const response = await request("billing", "/api/v1/billing/card/setup", {
-        token: admin.token,
-        data: { requestId: id },
-      });
-      expect(response.status).toBe(200);
-      return response.json() as Promise<PublicApiOutputs["card"]["setup"]>;
-    };
-    const [first, concurrent] = await Promise.all([setupCard(), setupCard()]);
-    expect(concurrent).toEqual(first);
-    expect(await setupCard()).toEqual(first);
-    const save = (setupIntentId: string, token = admin.token) =>
-      request("billing", "/api/v1/billing/card", {
-        token,
-        data: { setupIntentId },
-      });
-    expect((await save(first.setupIntentId)).status).toBe(400);
-    const firstMethod = stripe.confirm(first.setupIntentId);
-    expect((await save(first.setupIntentId)).status).toBe(200);
-    expect(await (await read()).json()).toMatchObject({
-      card: { paymentMethodId: firstMethod.id, last4: "4242" },
-    });
-
-    const other = await signup("other-cards@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: other.token })).status,
-      ).toBe(200);
-    });
-    expect((await save(first.setupIntentId, other.token)).status).toBe(404);
+      await sql`SELECT business_id FROM billing.accounts
+      WHERE business_id = ${admin.actor.businessId}`,
+    ).toEqual([]);
     expect(
       (
-        await request("billing", "/api/v1/billing/card/setup", {
-          token: other.token,
-          data: { requestId },
+        await request("web", "/api/v1/billing/account", {
+          token: admin.token,
         })
       ).status,
-    ).toBe(409);
-    const memberResponse = await request("identity", "/api/v1/users", {
+    ).toBe(404);
+  });
+
+  test("billing setup mutations require administrator authentication", async () => {
+    const admin = await signup("billing-auth@example.test");
+    await request("identity", "/api/v1/users", {
       token: admin.token,
       data: {
-        name: "Card member",
-        email: "card-member@example.test",
+        name: "Member",
+        email: "billing-member@example.test",
         password: "a-secure-test-password",
       },
     });
-    expect(memberResponse.status).toBe(201);
     const login = await request("identity", "/api/v1/auth/login", {
-      data: { email: "card-member@example.test", password: "a-secure-test-password" },
+      data: { email: "billing-member@example.test", password: "a-secure-test-password" },
     });
-    expect(login.status).toBe(200);
-    const member = (await login.json()) as PublicApiOutputs["auth"]["login"];
-    expect((await request("billing", "/api/v1/billing/card", { token: member.token })).status).toBe(
-      403,
-    );
+    const member = (await login.json()) as { token: string };
+    for (const path of [
+      "/api/v1/billing/setup-intents",
+      "/api/v1/billing/setup-intents/seti_unknown/complete",
+    ]) {
+      expect((await request("billing", path, { data: {} })).status).toBe(401);
+      expect((await request("billing", path, { token: member.token, data: {} })).status).toBe(403);
+    }
+  });
+
+  test("businesses without a confirmed first payment can only authenticate and pay", async () => {
+    const { token, actor } = await signup("unpaid@example.test", false);
+    const member = { name: "Member", email: "unpaid-member@example.test", password: "a-password" };
+    for (const [service, path, data] of [
+      ["identity", "/api/v1/users", undefined],
+      ["identity", "/api/v1/users", member],
+      ["pbx", "/api/v1/extensions", undefined],
+      ["pbx", "/api/v1/extensions", { number: "101", displayName: "Blocked" }],
+      ["pbx", "/api/v1/me/softphone", undefined],
+      ["telephony", `/api/v1/runtime/extensions/${randomUUID()}`, undefined],
+      ["calls-media", "/api/v1/calls", undefined],
+    ] as const)
+      expect((await request(service, path, { token, data })).status, path).toBe(402);
+    expect((await request("identity", "/api/v1/auth/me", { token })).status).toBe(200);
+    expect((await request("billing", "/api/v1/billing/account", { token })).status).toBe(200);
+    // Past-due businesses keep access; only their outgoing calls are restricted.
+    await activate(actor.businessId, new Date(Date.now() - 2 * 86_400_000));
+    expect(
+      await (await request("billing", "/api/v1/billing/account", { token })).json(),
+    ).toMatchObject({ status: "past_due" });
+    expect((await request("pbx", "/api/v1/extensions", { token })).status).toBe(200);
+  });
+
+  test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
+    const admin = await signup("billing-pending@example.test", false);
+    await sql`INSERT INTO billing.accounts
+      (business_id, status, timezone, gateway_customer_id, setup_intent_id, payment_method_id)
+      VALUES (${admin.actor.businessId}, 'pending', 'America/New_York',
+        'cus_pending_test', 'seti_pending_test', 'pm_pending_test')`;
+    const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      businessId: admin.actor.businessId,
+      status: "pending",
+      timezone: "America/New_York",
+    });
+  });
+
+  test("database roles are restricted to their own schemas", async () => {
+    for (const name of services) {
+      const client = postgres(required(databases, name));
+      try {
+        await expect(client`CREATE SCHEMA forbidden`).rejects.toMatchObject({ code: "42501" });
+        await expect(client`CREATE TABLE public.forbidden (id int)`).rejects.toMatchObject({
+          code: "42501",
+        });
+        const other = name === "identity" ? "pbx.extensions" : "identity.users";
+        await expect(client.unsafe(`SELECT * FROM ${other}`)).rejects.toMatchObject({
+          code: "42501",
+        });
+      } finally {
+        await client.end();
+      }
+    }
+  });
+
+  test
+    .skipIf(!gatewayE2e)
+    .each(["4242424242424242", "4000002500003155", "4000002760003184", "4000000000000341"])(
+    "gateway iframe signup with %s reaches active without leaking card data",
+    async (cardNumber) => {
+      const email = `gateway-${crypto.randomUUID()}@example.test`;
+      const admin = await signup(email, false);
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(10_000);
+        const leaks: string[] = [];
+        const violations: string[] = [];
+        page.on("request", (request) => {
+          if (new URL(request.url()).origin === origin && request.postData()?.includes(cardNumber))
+            leaks.push(request.url());
+        });
+        await page.exposeFunction("cspFailure", (directive: string) => violations.push(directive));
+        await page.addInitScript(`document.addEventListener("securitypolicyviolation", event => {
+        void window.cspFailure(event.effectiveDirective + ": " + event.blockedURI);
+      });`);
+        await page.goto(`${origin}/login`);
+        await page.getByTestId("login-email").fill(email);
+        await page.getByTestId("login-password").fill("a-secure-test-password");
+        await page.getByTestId("login-submit").click();
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
+        const card = page.frameLocator('iframe[title="Secure card payment input frame"]');
+        await card.getByLabel("Card number").waitFor();
+        const [before] =
+          await sql`SELECT setup_intent_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
+        await page.reload();
+        await card.getByLabel("Card number").waitFor();
+        expect(
+          await sql`SELECT setup_intent_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`,
+        ).toEqual([before]);
+        async function submit(number: string, expected: "active" | "declined") {
+          await card.getByLabel("Card number").fill(number);
+          await card.getByLabel("MM / YY").fill("12 / 30");
+          await card.getByLabel("CVC", { exact: true }).fill("123");
+          await card.getByLabel("ZIP", { exact: true }).fill("11790");
+          await page.getByRole("button", { name: "Save payment card", exact: true }).click();
+          const target =
+            expected === "active"
+              ? page.getByRole("status").filter({ hasText: "Billing status: active" })
+              : page.getByRole("status").filter({ hasText: "The payment was declined" });
+          const deadline = Date.now() + 30_000;
+          while (Date.now() < deadline && !(await target.isVisible())) {
+            const challenge = page.locator('iframe[title="3D Secure authentication"]');
+            if (await challenge.count()) {
+              await page
+                .frameLocator('iframe[title="3D Secure authentication"]')
+                .getByRole("button", { name: /complete|success|authenticate|authorize/i })
+                .first()
+                .click();
+              await challenge.waitFor({ state: "detached" });
+            } else await page.waitForTimeout(100);
+          }
+          await target.waitFor();
+        }
+        await submit(cardNumber, cardNumber.endsWith("0341") ? "declined" : "active");
+        if (cardNumber.endsWith("0341")) {
+          expect(
+            await sql`SELECT status FROM billing.invoices WHERE business_id = ${admin.actor.businessId}`,
+          ).toEqual([{ status: "void" }]);
+          await page.getByRole("button", { name: "Use a different card", exact: true }).click();
+          await card.getByLabel("Card number").waitFor();
+          await submit("4242424242424242", "active");
+        }
+        expect(
+          await sql`SELECT count(*)::int AS paid FROM billing.invoices WHERE business_id = ${admin.actor.businessId} AND status = 'paid'`,
+        ).toEqual([{ paid: 1 }]);
+        const [account] =
+          await sql`SELECT gateway_customer_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
+        const chargesResponse = await fetch(
+          `${process.env.STRIPE_API_URL}/v1/charges?customer=${encodeURIComponent(account?.gateway_customer_id)}&limit=100`,
+          {
+            headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
+          },
+        );
+        expect(chargesResponse.status).toBe(200);
+        const charges = (await chargesResponse.json()) as {
+          data: { status: string; paid: boolean; customer: string }[];
+        };
+        expect(
+          charges.data.filter(
+            (charge) =>
+              charge.customer === account?.gateway_customer_id &&
+              charge.paid &&
+              charge.status === "succeeded",
+          ),
+        ).toHaveLength(1);
+        expect(leaks).toEqual([]);
+        expect(violations).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
+
+  test("verified signup creates one base plan and schedules its first renewal", async () => {
+    const admin = await signup("verified-onboarding@example.test", false);
+    const response = await request("billing", "/api/v1/billing/setup-intents", {
+      token: admin.token,
+      data: {},
+    });
+    expect(response.status).toBe(200);
+    const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
+    stripe.confirm(setup.setupIntentId);
+    const charges = stripe.charged.size;
+    const complete = () =>
+      request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
+        token: admin.token,
+        data: {},
+      });
+    expect(await (await complete()).json()).toEqual({ status: "active" });
+    expect(await (await complete()).json()).toEqual({ status: "active" });
+    expect(stripe.charged.size).toBe(charges + 1);
+    const subscriptions = await request("billing", "/api/v1/billing/subscriptions", {
+      token: admin.token,
+    });
+    expect(await subscriptions.json()).toMatchObject({
+      items: [{ product: "plan", status: "active" }],
+    });
     expect(
       (
-        await request("billing", "/api/v1/billing/card/setup", {
-          token: member.token,
-          data: { requestId: randomUUID() },
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      await sql`SELECT next_billing_at = paid_through AS scheduled FROM billing.accounts
+      WHERE business_id = ${admin.actor.businessId}`,
+    ).toEqual([{ scheduled: true }]);
+  });
+
+  test("cross-site and form-based authenticated mutations are rejected", async () => {
+    expect(
+      (
+        await request("identity", "/api/v1/auth/login", {
+          data: { email: "a@example.test", password: "password" },
+          headers: { origin: "https://attacker.test" },
         })
       ).status,
     ).toBe(403);
-    expect((await save(first.setupIntentId, member.token)).status).toBe(403);
-    const second = await setupCard(randomUUID());
-    const secondMethod = stripe.confirm(second.setupIntentId, "4444");
-    secondMethod.customer = "cus_foreign";
-    expect((await save(second.setupIntentId)).status).toBe(400);
-    secondMethod.customer = firstMethod.customer;
-    await sql`UPDATE billing.accounts SET status = 'past_due' WHERE business_id = ${admin.actor.businessId}`;
-    expect((await save(second.setupIntentId)).status).toBe(200);
-    expect((await save(first.setupIntentId)).status).toBe(200);
-    expect(await (await read()).json()).toMatchObject({
-      card: { paymentMethodId: secondMethod.id, last4: "4444" },
+    const response = await fetch(`${required(urls, "identity")}/api/v1/auth/logout`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "",
     });
-    const [row] =
-      await sql`SELECT status FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
-    expect(row?.status).toBe("past_due");
+    expect(response.status).toBe(415);
   });
+});
 
+describe("billing and number lifecycle regression", () => {
   test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
     expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
     const admin = await signup("invoices@example.test");
@@ -2086,7 +2263,7 @@ describe("deployed workspace slice", () => {
       });
       await eventually(async () => {
         const rows =
-          await sql`SELECT i.status, i.amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+          await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
         expect(rows).toEqual([{ status: "open", amount_cents: "999" }]);
         const [attempt] =
           await sql`SELECT p.status FROM billing.payment_attempts p JOIN billing.billing_cycles c ON c.invoice_id = p.invoice_id WHERE c.business_id = ${businessId}`;
@@ -2309,7 +2486,7 @@ describe("deployed workspace slice", () => {
     });
     await eventually(async () => {
       const [cycle] =
-        await sql`SELECT i.status, i.amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+        await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
       expect(cycle).toMatchObject({ status: "paid", amount_cents: "1228" });
       const [number] =
         await sql`SELECT n.coverage_end = s.period_end AS synced FROM provisioning.numbers n JOIN billing.subscription_items s ON s.id = n.order_id WHERE n.order_id = ${purchaseId}`;
@@ -2334,7 +2511,9 @@ describe("deployed workspace slice", () => {
       expect(row?.status).toBe("release_scheduled");
     });
   });
+});
 
+describe("billing policy recovery regression", () => {
   test("overdue billing blocks only external legs and card replacement restores permission after all debt is paid", async () => {
     const admin = await signup("billing-policy@example.test");
     const businessId = admin.actor.businessId;
@@ -2451,20 +2630,24 @@ describe("deployed workspace slice", () => {
       ).status,
     ).toBe(200);
     expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
-    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
+    const setupResponse = await request("billing", "/api/v1/billing/setup-intents", {
       token: admin.token,
-      data: { requestId: randomUUID() },
+      data: { replace: true },
     });
-    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
+    const setup = (await setupResponse.json()) as PublicApiOutputs["setupIntents"]["create"];
     const declined = stripe.confirm(setup.setupIntentId);
     stripe.declinedMethods.add(declined.id);
     try {
       expect(
         (
-          await request("billing", "/api/v1/billing/card", {
-            token: admin.token,
-            data: { setupIntentId: setup.setupIntentId },
-          })
+          await request(
+            "billing",
+            `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
+            {
+              token: admin.token,
+              data: {},
+            },
+          )
         ).status,
       ).toBe(200);
       await eventually(async () => {
@@ -2612,40 +2795,5 @@ describe("deployed workspace slice", () => {
       { status: "succeeded", payment_method_id: replacement.id },
     ]);
     expect(stripe.charged.size).toBe(charged + 1);
-  });
-
-  test("database roles are restricted to their own schemas", async () => {
-    for (const name of services) {
-      const client = postgres(required(databases, name));
-      try {
-        await expect(client`CREATE SCHEMA forbidden`).rejects.toMatchObject({ code: "42501" });
-        await expect(client`CREATE TABLE public.forbidden (id int)`).rejects.toMatchObject({
-          code: "42501",
-        });
-        const other = name === "identity" ? "pbx.extensions" : "identity.users";
-        await expect(client.unsafe(`SELECT * FROM ${other}`)).rejects.toMatchObject({
-          code: "42501",
-        });
-      } finally {
-        await client.end();
-      }
-    }
-  });
-
-  test("cross-site and form-based authenticated mutations are rejected", async () => {
-    expect(
-      (
-        await request("identity", "/api/v1/auth/login", {
-          data: { email: "a@example.test", password: "password" },
-          headers: { origin: "https://attacker.test" },
-        })
-      ).status,
-    ).toBe(403);
-    const response = await fetch(`${required(urls, "identity")}/api/v1/auth/logout`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
-    expect(response.status).toBe(415);
   });
 });

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { Decimal } from "../src/decimal.ts";
 import {
   billableSeconds,
   costCents,
@@ -84,6 +85,22 @@ test("US legs use shared included minutes first, then fractional cents with no p
   // Included time is free to the customer but still costs us the vendor's per-second rate.
   expect(all).toMatchObject({ costCents: "0.61" });
 });
+
+test("rounding a rated fractional-cent charge defaults to rounding down", () => {
+  const rating = rateLeg(outgoing("+12125550100", "us", 61));
+  expect(rating).toMatchObject({ kind: "us", chargeCents: "6.6" });
+  if (rating.kind === "unrateable") throw new Error(rating.reason);
+  expect(new Decimal(rating.chargeCents).round(0).toString()).toBe("6");
+});
+
+test.each([1, 5, 7, 29, 30.5, -6, NaN, Infinity])(
+  "invalid shared included-second balances are rejected: %s",
+  (includedSecondsRemaining) => {
+    expect(() =>
+      rateLeg({ ...outgoing("+12125550100", "us", 61), includedSecondsRemaining }),
+    ).toThrow(RangeError);
+  },
+);
 
 test("international legs never use included minutes and are priced at 6x the vendor rate, at least 6c", () => {
   const canada = rateLeg({

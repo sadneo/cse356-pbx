@@ -30,6 +30,7 @@ export default defineConfig({
       "/api/v1/billing": process.env.BILLING_URL ?? "http://localhost:3005",
       "/api/v1/numbers": process.env.PROVISIONING_URL ?? "http://localhost:3006",
       "/openapi.json": process.env.WEB_URL ?? "http://localhost:3000",
+      "/config.json": process.env.WEB_URL ?? "http://localhost:3000",
     },
   },
 });

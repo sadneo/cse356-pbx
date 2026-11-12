@@ -7,7 +7,7 @@ import { chargeableNow } from "./period.ts";
 import {
   accounts,
   compensations,
-  invoiceItems,
+  invoiceLines,
   invoices,
   paymentAttempts,
   subscriptionItems,
@@ -73,11 +73,11 @@ export function compensationService(db: Database) {
       }
       const [line] = await tx
         .select()
-        .from(invoiceItems)
+        .from(invoiceLines)
         .where(
           and(
-            eq(invoiceItems.invoiceId, purchase.initialInvoiceId),
-            eq(invoiceItems.sourceRef, purchaseId),
+            eq(invoiceLines.invoiceId, purchase.initialInvoiceId),
+            eq(invoiceLines.sourceRef, purchaseId),
           ),
         );
       if (!line || !new Decimal(line.amountCents).round(0, Decimal.roundDown).eq(line.amountCents))

@@ -26,10 +26,10 @@ let
         apiVersion = "v1";
         kind = "Secret";
         metadata = {
-          name = "pbx-stripe";
+          name = "pbx-billing-gateway";
           namespace = "pbx";
         };
-        stringData.secretKey = "vm-test-stripe-key";
+        stringData.STRIPE_SECRET_KEY = "sk_vm_fixture_only";
       }
       {
         apiVersion = "v1";
@@ -86,6 +86,9 @@ pkgs.testers.runNixOSTest {
       preloadImages = true;
       secretsFile = "/etc/pbx-test-secrets.json";
       publicOrigin = "https://pbx.test";
+      stripeApiUrl = "http://127.0.0.1:9";
+      stripeJsUrl = "";
+      stripePublicKey = "pk_vm_fixture_only";
     };
     services.k3s = {
       images = [ config.services.k3s.package.airgap-images ] ++ images;

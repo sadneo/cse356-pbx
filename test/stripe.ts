@@ -2,7 +2,10 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 
 export function stripeFixture() {
-  const customers = new Map<string, { id: string; object: string }>();
+  const customers = new Map<
+    string,
+    { id: string; object: string; metadata: Record<string, string> }
+  >();
   const setups = new Map<
     string,
     {
@@ -12,6 +15,7 @@ export function stripeFixture() {
       status: string;
       payment_method: string | null;
       client_secret: string;
+      usage: string;
     }
   >();
   const methods = new Map<
@@ -34,6 +38,8 @@ export function stripeFixture() {
       amount: number;
       currency: string;
       amount_received: number;
+      metadata: Record<string, string>;
+      client_secret: string;
       status: string;
     }
   >();
@@ -64,15 +70,19 @@ export function stripeFixture() {
     const chunks = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const params = new URLSearchParams(Buffer.concat(chunks).toString());
-    const key = String(request.headers["idempotency-key"]);
+    const key = request.headers["idempotency-key"]?.toString();
     let result: unknown;
     let status = 200;
-    if (request.method === "POST" && idempotency.has(key)) {
+    if (request.method === "POST" && key && idempotency.has(key)) {
       const cached = idempotency.get(key)!;
       result = cached.body;
       status = cached.status;
     } else if (request.method === "POST" && request.url === "/v1/customers") {
-      const customer = { id: `cus_${randomUUID()}`, object: "customer" };
+      const customer = {
+        id: `cus_${randomUUID()}`,
+        object: "customer",
+        metadata: { business_id: params.get("metadata[business_id]") ?? "" },
+      };
       customers.set(customer.id, customer);
       result = customer;
     } else if (request.method === "POST" && request.url === "/v1/setup_intents") {
@@ -87,6 +97,7 @@ export function stripeFixture() {
         const setup = {
           id,
           object: "setup_intent",
+          usage: "off_session",
           customer,
           status: "requires_payment_method",
           payment_method: null,
@@ -107,6 +118,11 @@ export function stripeFixture() {
         const payment = {
           id: `pi_${randomUUID()}`,
           object: "payment_intent",
+          client_secret: "pi_secret_test",
+          metadata: {
+            invoice_id: params.get("metadata[invoice_id]") ?? "",
+            attempt_id: params.get("metadata[attempt_id]") ?? "",
+          },
           customer,
           payment_method: method,
           amount: Number(params.get("amount")),
@@ -153,7 +169,7 @@ export function stripeFixture() {
       }
     } else if (request.method === "POST" && request.url?.endsWith("/confirm")) {
       const payment = payments.get(request.url.split("/").at(-2) ?? "");
-      if (payment && params.get("off_session") === "true") {
+      if (payment) {
         if (declinedMethods.has(payment.payment_method)) {
           payment.status = "requires_payment_method";
           result = {
@@ -180,6 +196,15 @@ export function stripeFixture() {
       }
     } else if (request.method === "GET") {
       const url = new URL(request.url ?? "/", "http://stripe.test");
+      if (url.pathname === "/v1/customers")
+        result = { data: [...customers.values()], has_more: false };
+      if (url.pathname === "/v1/payment_intents")
+        result = {
+          data: [...payments.values()].filter(
+            (p) => p.customer === url.searchParams.get("customer"),
+          ),
+          has_more: false,
+        };
       if (url.pathname === "/v1/refunds")
         result = {
           object: "list",
@@ -199,7 +224,8 @@ export function stripeFixture() {
         .end(JSON.stringify({ error: { message: "Invalid fixture request" } }));
       return;
     }
-    if (request.method === "POST") idempotency.set(key, { body: structuredClone(result), status });
+    if (request.method === "POST" && key)
+      idempotency.set(key, { body: structuredClone(result), status });
     if (faults.dropConfirmationResponses && request.url?.endsWith("/confirm")) {
       response.destroy();
       return;

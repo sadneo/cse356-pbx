@@ -1,1 +1,0 @@
-ALTER TABLE "billing"."subscription_items" ADD COLUMN "number_fulfilled_at" timestamp with time zone;

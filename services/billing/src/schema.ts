@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -13,78 +15,119 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
-import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
-import { sql } from "drizzle-orm";
+
 import type { CallLegEnded } from "@pbx/contracts";
+import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
 
-export const accountStatus = billing.enum("account_status", ["active", "past_due"]);
+export const accountStatus = billing.enum("account_status", ["pending", "active", "past_due"]);
+export const invoiceKind = billing.enum("invoice_kind", ["signup", "renewal", "purchase"]);
+export const invoiceStatus = billing.enum("invoice_status", invoiceStatuses);
 
 /** Financial account keyed by the external business id from Identity. */
-export const accounts = billing.table("accounts", {
-  businessId: uuid("business_id").primaryKey(),
-  status: accountStatus("status").notNull().default("active"),
-  timezone: text("timezone").notNull(),
-  signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
-  nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
-  pastDueAt: timestamp("past_due_at", { withTimezone: true }),
-  policyPublished: boolean("policy_published").notNull().default(false),
-  stripeCustomerId: text("stripe_customer_id").unique(),
-  defaultPaymentMethodId: text("default_payment_method_id"),
-  revision: integer("revision").notNull().default(1),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const accounts = billing.table(
+  "accounts",
+  {
+    businessId: uuid("business_id").primaryKey(),
+    status: accountStatus("status").notNull(),
+    timezone: text("timezone").notNull(),
+    gatewayCustomerId: text("gateway_customer_id").unique(),
+    customerCreateStartedAt: timestamp("customer_create_started_at", { withTimezone: true }),
+    setupIntentId: text("setup_intent_id").unique(),
+    setupIntentAt: timestamp("setup_intent_at", { withTimezone: true }),
+    paymentMethodId: text("payment_method_id"),
+    paidThrough: timestamp("paid_through", { withTimezone: true }),
+    nextCheckAt: timestamp("next_check_at", { withTimezone: true }),
+    signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
+    nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
+    pastDueAt: timestamp("past_due_at", { withTimezone: true }),
+    policyPublished: boolean("policy_published").notNull().default(false),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("accounts_next_check_idx")
+      .on(table.nextCheckAt)
+      .where(sql`${table.nextCheckAt} IS NOT NULL`),
+  ],
+);
 
-export const cardSetups = billing.table("card_setups", {
-  requestId: uuid("request_id").primaryKey(),
-  businessId: uuid("business_id")
-    .notNull()
-    .references(() => accounts.businessId),
-  setupIntentId: text("setup_intent_id").unique(),
-  completedAt: timestamp("completed_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
-
-export const invoiceStatus = billing.enum("invoice_status", invoiceStatuses);
-export const paymentStatus = billing.enum("payment_status", paymentStatuses);
 export const invoices = billing.table(
   "invoices",
   {
-    id: uuid("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     businessId: uuid("business_id")
       .notNull()
       .references(() => accounts.businessId),
-    requestHash: text("request_hash").notNull(),
-    status: invoiceStatus("status").notNull(),
-    exactAmountCents: numeric("exact_amount_cents").notNull(),
-    amountCents: numeric("amount_cents", { precision: 8, scale: 0 }).notNull(),
+    kind: invoiceKind("kind").notNull(),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    totalCents: integer("total_cents").notNull(),
+    requestHash: text("request_hash"),
+    exactAmountCents: numeric("exact_amount_cents").notNull().default("0"),
     creditedAmountCents: numeric("credited_amount_cents").notNull().default("0"),
     collectionBlocked: boolean("collection_blocked").notNull().default(false),
-    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
-    paidAt: timestamp("paid_at", { withTimezone: true }),
     carriedToInvoiceId: uuid("carried_to_invoice_id"),
+    status: invoiceStatus("status").notNull(),
+    gatewayCustomerId: text("gateway_customer_id").notNull(),
+    setupIntentId: text("setup_intent_id").notNull(),
+    paymentMethodId: text("payment_method_id").notNull(),
+    paymentIntentId: text("payment_intent_id").unique(),
+    paymentCreateStartedAt: timestamp("payment_create_started_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
   },
-  (table) => [index("invoices_business_issued_idx").on(table.businessId, table.issuedAt, table.id)],
+  (table) => [
+    uniqueIndex("invoices_signup_unique")
+      .on(table.businessId)
+      .where(sql`${table.kind} = 'signup' AND ${table.status} <> 'void'`),
+    uniqueIndex("invoices_renewal_period_unique")
+      .on(table.businessId, table.periodStart)
+      .where(sql`${table.kind} = 'renewal' AND ${table.status} <> 'void'`),
+    index("invoices_open_idx")
+      .on(table.createdAt)
+      .where(sql`${table.status} = 'open'`),
+    check("invoices_period_check", sql`${table.periodEnd} > ${table.periodStart}`),
+    check("invoices_total_check", sql`${table.totalCents} >= 0`),
+  ],
 );
 
-export const invoiceItems = billing.table(
-  "invoice_items",
+// The invoice writer freezes total_cents = floor(sum(amount_cents)) in the same transaction.
+export const invoiceLines = billing.table(
+  "invoice_lines",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
     invoiceId: uuid("invoice_id")
       .notNull()
       .references(() => invoices.id),
     position: integer("position").notNull(),
-    description: text("description").notNull(),
-    amountCents: numeric("amount_cents").notNull(),
     sourceRef: text("source_ref"),
     sourceInvoiceId: uuid("source_invoice_id").references(() => invoices.id),
+    description: text("description").notNull(),
+    quantity: numeric("quantity").notNull(),
+    unitPrice: numeric("unit_price").notNull(),
+    amountCents: numeric("amount_cents").notNull(),
   },
-  (table) => [unique("invoice_items_position_unique").on(table.invoiceId, table.position)],
+  (table) => [
+    primaryKey({ columns: [table.invoiceId, table.position] }),
+    check("invoice_lines_position_check", sql`${table.position} >= 0`),
+    check(
+      "invoice_lines_quantity_check",
+      sql`${table.quantity} >= 0 AND ${table.quantity} < 'Infinity'::numeric`,
+    ),
+    check(
+      "invoice_lines_unit_price_check",
+      sql`${table.unitPrice} >= 0 AND ${table.unitPrice} < 'Infinity'::numeric`,
+    ),
+    check(
+      "invoice_lines_amount_check",
+      sql`${table.amountCents} >= 0 AND ${table.amountCents} < 'Infinity'::numeric`,
+    ),
+  ],
 );
 
+export const paymentStatus = billing.enum("payment_status", paymentStatuses);
 export const paymentAttempts = billing.table(
   "payment_attempts",
   {
@@ -202,10 +245,12 @@ export const usageLegs = billing.table(
     source: text("source").notNull(),
     sourceLegId: text("source_leg_id").notNull(),
     direction: text("direction").notNull(),
+    caller: text("caller"),
     callee: text("callee").notNull(),
     did: text("did"),
     external: boolean("external").notNull(),
     vendor: text("vendor"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
     answeredAt: timestamp("answered_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
     answeredSeconds: integer("answered_seconds").notNull(),

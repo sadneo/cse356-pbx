@@ -110,6 +110,9 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         })),
       ];
       await billing.finalize(tx, {
+        kind: "renewal",
+        periodStart: boundary.toISOString(),
+        periodEnd: end.toISOString(),
         businessId,
         requestId: invoiceId,
         items: lines.length
@@ -193,7 +196,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         .select({
           method: paymentAttempts.paymentMethodId,
           status: paymentAttempts.status,
-          current: accounts.defaultPaymentMethodId,
+          current: accounts.paymentMethodId,
         })
         .from(paymentAttempts)
         .innerJoin(accounts, eq(accounts.businessId, row.businessId))

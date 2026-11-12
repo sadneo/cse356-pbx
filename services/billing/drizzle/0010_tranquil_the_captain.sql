@@ -1,2 +1,0 @@
-ALTER TABLE "billing"."accounts" ADD COLUMN "past_due_at" timestamp with time zone;--> statement-breakpoint
-ALTER TABLE "billing"."accounts" ADD COLUMN "policy_published" boolean DEFAULT false NOT NULL;

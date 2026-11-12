@@ -5,9 +5,10 @@ import type Stripe from "stripe";
 import type { database } from "@pbx/runtime/database";
 import type { CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { chargeableNow } from "./period.ts";
+import { chargeableNow, periodContaining } from "./period.ts";
+import { Temporal } from "temporal-polyfill";
 import { paymentGateway, referenceId } from "./gateway.ts";
-import { accounts, invoices, invoiceItems, paymentAttempts, subscriptionItems } from "./schema.ts";
+import { accounts, invoices, invoiceLines, paymentAttempts, subscriptionItems } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -28,16 +29,19 @@ function view(row: typeof invoices.$inferSelect) {
     status: row.status,
     currency: "USD" as const,
     exactAmountCents: row.exactAmountCents,
-    amountCents: row.amountCents,
+    amountCents: String(row.totalCents),
     creditedAmountCents: row.creditedAmountCents,
     collectionBlocked: row.collectionBlocked,
-    issuedAt: row.issuedAt.toISOString(),
+    issuedAt: row.createdAt.toISOString(),
     paidAt: row.paidAt?.toISOString() ?? null,
     carriedToInvoiceId: row.carriedToInvoiceId,
   };
 }
 
-export function invoiceService(db: Database) {
+export function invoiceService(
+  db: Database,
+  completeSignup?: (businessId: string, setupId: string) => Promise<unknown>,
+) {
   let gateway: ReturnType<typeof paymentGateway> | undefined;
   const provider = () => (gateway ??= paymentGateway());
 
@@ -50,14 +54,14 @@ export function invoiceService(db: Database) {
     const [items, attempts] = await Promise.all([
       db
         .select({
-          description: invoiceItems.description,
-          amountCents: invoiceItems.amountCents,
-          sourceRef: invoiceItems.sourceRef,
-          sourceInvoiceId: invoiceItems.sourceInvoiceId,
+          description: invoiceLines.description,
+          amountCents: invoiceLines.amountCents,
+          sourceRef: invoiceLines.sourceRef,
+          sourceInvoiceId: invoiceLines.sourceInvoiceId,
         })
-        .from(invoiceItems)
-        .where(eq(invoiceItems.invoiceId, invoiceId))
-        .orderBy(asc(invoiceItems.position)),
+        .from(invoiceLines)
+        .where(eq(invoiceLines.invoiceId, invoiceId))
+        .orderBy(asc(invoiceLines.position)),
       db
         .select({
           id: paymentAttempts.id,
@@ -105,7 +109,7 @@ export function invoiceService(db: Database) {
           eq(invoices.collectionBlocked, false),
         ),
       )
-      .orderBy(asc(invoices.issuedAt), asc(invoices.id));
+      .orderBy(asc(invoices.createdAt), asc(invoices.id));
     const items = [
       ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
       ...deferred.map((invoice) => ({
@@ -119,11 +123,31 @@ export function invoiceService(db: Database) {
     ];
     const totals = invoiceTotal(items.map((item) => item.amountCents));
     const zero = new Decimal(totals.exactAmountCents).eq("0");
+    if (!account.gatewayCustomerId || !account.setupIntentId || !account.paymentMethodId)
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Complete card onboarding before creating charges",
+      });
+    const now = new Date();
+    const period = periodContaining(
+      Temporal.Instant.from((account.signedUpAt ?? account.createdAt).toISOString()),
+      account.timezone,
+      Temporal.Instant.from(now.toISOString()),
+    );
     await tx.insert(invoices).values({
       id: input.requestId,
       businessId: input.businessId,
       requestHash: hash,
-      ...totals,
+      exactAmountCents: totals.exactAmountCents,
+      totalCents: new Decimal(totals.amountCents).toNumber(),
+      kind: input.kind ?? "purchase",
+      periodStart: input.periodStart
+        ? new Date(input.periodStart)
+        : new Date(period.start.toString()),
+      periodEnd: input.periodEnd ? new Date(input.periodEnd) : new Date(period.end.toString()),
+      createdAt: now,
+      gatewayCustomerId: account.gatewayCustomerId,
+      setupIntentId: account.setupIntentId,
+      paymentMethodId: account.paymentMethodId,
       status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
       paidAt: zero ? new Date() : null,
     });
@@ -131,9 +155,11 @@ export function invoiceService(db: Database) {
       ...item,
       invoiceId: input.requestId,
       position,
+      quantity: "1",
+      unitPrice: new Decimal(item.amountCents).div("100").toString(),
     }));
     for (let offset = 0; offset < rows.length; offset += 500)
-      await tx.insert(invoiceItems).values(rows.slice(offset, offset + 500));
+      await tx.insert(invoiceLines).values(rows.slice(offset, offset + 500));
     if (deferred.length)
       await tx
         .update(invoices)
@@ -152,6 +178,20 @@ export function invoiceService(db: Database) {
   }
 
   async function collect(businessId: string, invoiceId: string, retryFailed = true) {
+    const [original] = await db
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
+    if (original?.kind === "signup") {
+      if (original.status === "open") {
+        if (!completeSignup)
+          throw new ORPCError("CONFLICT", {
+            message: "Complete the signup SetupIntent to collect this invoice",
+          });
+        await completeSignup(businessId, original.setupIntentId);
+      }
+      return get(businessId, invoiceId);
+    }
     const claim = await db.transaction(async (tx) => {
       const [invoice] = await tx
         .select()
@@ -176,18 +216,18 @@ export function invoiceService(db: Database) {
       if (expiresAt && expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
       const [account] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
-      if (!account?.stripeCustomerId || !account.defaultPaymentMethodId)
+      if (!account?.gatewayCustomerId || !account.paymentMethodId)
         throw new ORPCError("BAD_REQUEST", { message: "Register a card before paying" });
       const [attempt] = await tx
         .insert(paymentAttempts)
         .values({
           invoiceId,
           sequence: (latest?.sequence ?? 0) + 1,
-          amountCents: new Decimal(invoice.amountCents)
+          amountCents: new Decimal(String(invoice.totalCents))
             .minus(invoice.creditedAmountCents)
             .toString(),
-          customerId: account.stripeCustomerId,
-          paymentMethodId: account.defaultPaymentMethodId,
+          customerId: account.gatewayCustomerId,
+          paymentMethodId: account.paymentMethodId,
         })
         .returning();
       if (!attempt) throw new ORPCError("INTERNAL_SERVER_ERROR");
@@ -228,7 +268,7 @@ export function invoiceService(db: Database) {
     verify();
     if (intent.status === "requires_action") {
       const [account] = await db
-        .select({ method: accounts.defaultPaymentMethodId })
+        .select({ method: accounts.paymentMethodId })
         .from(accounts)
         .where(eq(accounts.businessId, businessId));
       if (account?.method && account.method !== attempt.paymentMethodId) {
@@ -304,7 +344,7 @@ export function invoiceService(db: Database) {
         .select()
         .from(invoices)
         .where(eq(invoices.businessId, businessId))
-        .orderBy(desc(invoices.issuedAt), desc(invoices.id))
+        .orderBy(desc(invoices.createdAt), desc(invoices.id))
         .limit(limit + 1)
         .offset(offset);
       return {

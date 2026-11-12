@@ -12,20 +12,14 @@ export const callLegRatedSchema = z.object({
   chargeCents: z.string().regex(/^\d+(\.\d+)?$/),
 });
 
-export const businessCreatedSchema = z.object({
-  businessId: z.uuid(),
-  timezone: z.string().min(1),
-  signedUpAt: z.iso.datetime(),
-});
 export const billingAccountUpdatedSchema = z.object({
   businessId: z.uuid(),
-  status: z.enum(["active", "past_due"]),
+  status: z.enum(["pending", "active", "past_due"]),
   pastDueAt: z.iso.datetime().nullable(),
   revision: z.int().positive(),
 });
 
 export interface EventPayloads {
-  "business.created": z.infer<typeof businessCreatedSchema>;
   "extension.upserted": ExtensionSnapshot;
   "call.leg.ended": CallLegEnded;
   "call.leg.rated": z.infer<typeof callLegRatedSchema>;
@@ -43,7 +37,6 @@ const envelope = {
 
 export const eventSchema = z
   .discriminatedUnion("type", [
-    z.object({ ...envelope, type: z.literal("business.created"), payload: businessCreatedSchema }),
     z.object({
       ...envelope,
       type: z.literal("extension.upserted"),
@@ -64,12 +57,6 @@ export const eventSchema = z
         event.aggregateVersion !== event.payload.revision)
     )
       context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
-    if (
-      event.type === "business.created" &&
-      (event.aggregateId !== event.payload.businessId || event.aggregateVersion !== 1)
-    ) {
-      context.addIssue({ code: "custom", message: "Business does not match its envelope" });
-    }
     if (
       event.type === "extension.upserted" &&
       (event.aggregateId !== event.payload.id || event.aggregateVersion !== event.payload.revision)
@@ -93,7 +80,6 @@ export type Event = z.infer<typeof eventSchema>;
 
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
-  "billing.businesses": "business.created",
   "telephony.extensions": "extension.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",

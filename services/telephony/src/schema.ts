@@ -15,7 +15,7 @@ const telephony = pgSchema("telephony");
 export const { outbox, inbox } = messagingTables(telephony);
 export const billingAccounts = telephony.table("billing_accounts", {
   businessId: uuid("business_id").primaryKey(),
-  status: text("status").$type<"active" | "past_due">().notNull(),
+  status: text("status").$type<"pending" | "active" | "past_due">().notNull(),
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
   revision: integer("revision").notNull(),
 });

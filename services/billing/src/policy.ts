@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, or } from "drizzle-orm";
+import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import { accounts, billingCycles, invoices, outbox } from "./schema.ts";
@@ -27,24 +27,34 @@ export function billingPolicyService(db: Database) {
         )
         .orderBy(asc(billingCycles.periodStart))
         .limit(1);
-      const pastDueAt = debt ? new Date(debt.boundary.getTime() + 24 * 60 * 60_000) : null;
-      const status = pastDueAt
-        ? pastDueAt.getTime() <= Date.now()
-          ? "past_due"
-          : "active"
-        : account.pastDueAt
-          ? "active"
-          : account.status;
+      const [coverage] = await tx
+        .select({ end: sql<Date | null>`max(${billingCycles.periodEnd})` })
+        .from(billingCycles)
+        .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
+        .where(and(eq(billingCycles.businessId, businessId), eq(invoices.status, "paid")));
+      const paidThrough =
+        coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
+          ? new Date(coverage.end)
+          : account.paidThrough;
+      const boundary = debt?.boundary ?? paidThrough;
+      const pastDueAt = boundary ? new Date(boundary.getTime() + 24 * 60 * 60_000) : null;
+      const status =
+        !paidThrough && !debt
+          ? account.status
+          : pastDueAt && pastDueAt.getTime() <= Date.now()
+            ? "past_due"
+            : "active";
       if (
         account.policyPublished &&
         status === account.status &&
+        paidThrough?.getTime() === account.paidThrough?.getTime() &&
         pastDueAt?.getTime() === account.pastDueAt?.getTime()
       )
         return;
       const revision = account.revision + 1;
       await tx
         .update(accounts)
-        .set({ status, pastDueAt, policyPublished: true, revision })
+        .set({ status, pastDueAt, paidThrough, policyPublished: true, revision })
         .where(eq(accounts.businessId, businessId));
       await tx.insert(outbox).values(
         event("billing.account.updated", businessId, revision, {

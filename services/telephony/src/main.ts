@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { actor } from "@pbx/runtime/auth";
+import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
   listen,
@@ -49,7 +49,7 @@ const base = implement(telephonyApi).$context<RequestContext>();
 const router = base.router({
   runtime: {
     extension: base.runtime.extension.handler(async ({ input, context }) => {
-      const who = await actor(context.headers);
+      const who = await paidActor(context.headers);
       const [extension] = await db
         .select({
           id: sipDirectory.id,

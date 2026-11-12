@@ -8,6 +8,7 @@ import { identityApi, identityRpc } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import {
   hashPassword,
+  requirePaid,
   verifyPassword,
   sessionToken,
   tokenHash,
@@ -22,15 +23,12 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, event, startOutbox } from "@pbx/runtime/messaging";
-import { businesses, outbox, sessions, users } from "./schema.ts";
+import { businesses, sessions, users } from "./schema.ts";
 
 const { sql, db } = await database(
   "identity",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
-const { channel } = await broker();
-startOutbox(sql, "identity", channel);
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 let hashing = 0;
 
@@ -106,6 +104,7 @@ const authenticated = implementer.middleware(async ({ context, next }) =>
 const adminOnly = implementer.middleware(async ({ context, next }) => {
   const actor = await authenticate(sessionToken(context.headers));
   if (actor.role !== "admin") throw new ORPCError("FORBIDDEN", { message: "Admin required" });
+  await requirePaid(actor.businessId);
   return next({ context: { actor } });
 });
 
@@ -130,13 +129,6 @@ const router = implementer.router({
           })
           .returning();
         if (!created) throw new Error("User insert returned no row");
-        await tx.insert(outbox).values(
-          event("business.created", business.id, 1, {
-            businessId: business.id,
-            timezone: business.timezone,
-            signedUpAt: business.createdAt.toISOString(),
-          }),
-        );
         return created;
       });
       return login(context, user);
@@ -189,6 +181,14 @@ const trusted = internal.middleware(({ context, next }) => {
   return next();
 });
 const internalRouter = internal.use(trusted).router({
+  business: internal.business.handler(async ({ input }) => {
+    const [business] = await db
+      .select({ timezone: businesses.timezone })
+      .from(businesses)
+      .where(eq(businesses.id, input.id));
+    if (!business) throw new ORPCError("NOT_FOUND", { message: "Business not found" });
+    return business;
+  }),
   introspect: internal.introspect.handler(({ input }) => authenticate(input.token)),
   user: internal.user.handler(async ({ input }) => {
     const [user] = await db

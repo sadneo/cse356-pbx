@@ -1,1 +1,0 @@
-ALTER TABLE "billing"."accounts" ADD COLUMN "signed_up_at" timestamp with time zone;

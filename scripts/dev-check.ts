@@ -47,6 +47,12 @@ const members = (await (
   await request("/api/v1/users", 200, { headers })
 ).json()) as PublicApiOutputs["users"]["list"];
 assert.ok(members.some((member) => member.id === actor.userId));
+const account = (await (
+  await request("/api/v1/billing/account", 200, { headers })
+).json()) as PublicApiOutputs["account"];
+assert.equal(account.status, "pending");
+const config = (await (await request("/config.json", 200)).json()) as Record<string, unknown>;
+assert.deepEqual(Object.keys(config), ["stripeJsUrl"]);
 
 const extension = (await (
   await request("/api/v1/extensions", 201, {

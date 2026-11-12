@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { implement } from "@orpc/server";
 import { provisioningApi } from "@pbx/contracts/api";
-import { actor } from "@pbx/runtime/auth";
+import { paidActor } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
@@ -35,10 +35,10 @@ setInterval(() => {
 const implementer = implement(provisioningApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);
 const authenticated = implementer.middleware(async ({ context, next }) =>
-  next({ context: { actor: await actor(context.headers) } }),
+  next({ context: { actor: await paidActor(context.headers) } }),
 );
 const adminOnly = implementer.middleware(async ({ context, next }) =>
-  next({ context: { actor: await actor(context.headers, true) } }),
+  next({ context: { actor: await paidActor(context.headers, true) } }),
 );
 
 const router = implementer.router({

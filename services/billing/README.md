@@ -1,51 +1,78 @@
 # Billing
 
-Owns prices, usage rating, billing periods, accounts, payments, and invoices. Served at
+Owns prices, usage rating, billing periods, accounts, signup payments, and invoices. Served at
 `/api/v1/billing`.
 
 ## Status
 
-| Feature                                         | State                            |
-| ----------------------------------------------- | -------------------------------- |
-| Public price list (`GET /billing/catalog`)      | Implemented                      |
-| Intake and rating of call legs (`billing.legs`) | Implemented                      |
-| Billing periods and proration                   | Implemented as pure functions    |
-| Accounts (`GET /billing/account`)               | Provisioned from business signup |
-| Card setup, retrieval, replacement              | Implemented                      |
-| Invoice finalization, reads, manual collection  | Implemented                      |
-| Subscription purchases and renewal settings     | Implemented                      |
-| Failed number purchase credits and refunds      | Implemented                      |
-| Shared included-minute accounting, usage API    | Implemented                      |
-| Scheduled renewal and cycle payment retries     | Implemented                      |
-| Past-due policy and card replacement recovery   | Implemented                      |
+| Feature                                           | State                         |
+| ------------------------------------------------- | ----------------------------- |
+| Public price list (`GET /billing/catalog`)        | Implemented                   |
+| Intake of billable call legs (`billing.legs`)     | Implemented                   |
+| Call rating, billing periods, proration           | Implemented as pure functions |
+| Accounts (`GET /billing/account`)                 | Read-only financial status    |
+| Card setup, signup invoices and payment recovery  | Implemented                   |
+| Paid-access check for pending businesses (402)    | Implemented                   |
+| Purchases, recurring collection, included minutes | Implemented                   |
+| Calling restrictions for past-due accounts        | Implemented                   |
 
-Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
-account asynchronously. Account reads return 404 until the event is applied. Identity's outbox
-migration also publishes existing businesses. Replayed events preserve existing account state.
+Identity remains login-capable throughout onboarding. Billing provisions a pending account when
+an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
+account reads as pending without insertion. Only gateway-verified settlement activates Billing.
+Other services call Billing's internal `status` RPC and return 402 to pending businesses.
+
+The full design, including decisions, completion rules, and observed gateway behavior, is in
+[ONBOARDING.md](ONBOARDING.md).
+
+## Onboarding and recovery
+
+- `POST /billing/setup-intents` creates or resumes a gateway customer and SetupIntent. Explicit
+  replacement preserves the saved card until verification. Mutations require an administrator.
+- `POST /billing/setup-intents/{id}/complete` verifies ownership, freezes a prorated base-plan
+  invoice, and reconciles its PaymentIntent. It returns financial status and optional browser
+  authentication or replacement-card work. Stale setup IDs disclose status only.
+- `src/onboarding.ts` owns settlement and background reconciliation. Gateway I/O stays outside
+  database transactions. Creation claims and gateway lookup recover lost responses without
+  blindly issuing another payment. An inconclusive lookup returns 503 and can require operations
+  review if a claimed create never reached the gateway.
+- Paid-through plus 24 elapsed hours determines grace expiry. Saving a replacement card preserves
+  that deadline and never charges signup again.
+
+The first invoice currently anchors its period to the pricing instant after the account lock is
+acquired. An authoritative business-signup anchor still needs resolution. The signup payment creates
+the base-plan subscription. Recurring collection uses its price and allowance snapshots.
+
+## Configuration
+
+Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` at startup. The
+secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
+the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options. Existing deployments
+should add the gateway Secret without regenerating their database or internal credentials.
+
+Compose needs the gateway variables in a protected environment or ignored `.env`. The database
+bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
+schema provisioned deliberately, without deleting their data.
+
+Until the first payment is confirmed, the web app shows only the Billing page, without the menu
+or softphone. Administrators collect cards in the gateway's Card Element and complete any payment
+authentication before server reconciliation; members can read status. The web service needs
+`STRIPE_JS_URL` and `STRIPE_API_URL` for the public script configuration and CSP origins. Its
+`/config.json` response exposes only the script URL and uses `no-store`. Gateway permissions are
+combined with Ant Design's per-response style nonce; `unsafe-eval` remains disabled.
 
 ## Data
 
 Schema `billing`, role `pbx_billing`.
 
-- `accounts`: business ID, `active`/`past_due` status, copied timezone and signup time, revision.
-  Signup time is nullable for legacy rows until their business event is applied. Account creation
-  does not indicate that a card or subscription has been paid. Gateway customer and default
-  payment-method IDs link the account to its saved card.
-- `card_setups`: client request ID, business, gateway SetupIntent ID, and completion time.
-  Retried completed setups preserve the current default card.
-- `subscription_items`: product, resource, quantity, catalog-price and plan-allowance snapshots,
-  initial invoice, coverage period, and renewal preference. Coverage state is derived from the
-  invoice and period rather than stored as a second payment status.
-- `invoices` / `invoice_items`: immutable exact charges, rounded payable totals, and collection state.
-- `payment_attempts`: ordered attempts with fixed customer/card references and a gateway PaymentIntent ID.
-- `compensations`: durable number-purchase cancellations, credited cents, and gateway refund references.
-- `usage_legs`: completed legs from `call.leg.ended` (queue `billing.legs`), including free calls.
-  The original payload supports rating and history projection after restarts. Unique on
-  `(source, source_leg_id)`, so redelivered accounting is stored once. Rating state distinguishes
-  pending work from accounting that needs review; legacy rows without a payload need review.
-- `usage_periods`: account-period allowance snapshots and shared US seconds consumed.
-- `usage_charges`: immutable per-leg charges, included and charged seconds, effective customer
-  and vendor rates, and an invoice reference assigned when invoiced.
+- `accounts`: business ID, explicit `pending`/`active`/`past_due` status, copied timezone,
+  gateway references, creation claims, paid-through and reconciliation timestamps, and revision.
+- `invoices`/`invoice_lines`: frozen periods, whole-cent totals and exact line amounts. Partial
+  uniqueness permits one non-void signup invoice and one non-void renewal per business/period.
+  The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
+- `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
+- `payment_attempts` and `compensations`: durable subsequent collection attempts and failed-number purchase credits/refunds.
+- `usage_legs`, `usage_periods`, and `usage_charges`: all completed legs, shared included seconds, and immutable rated charges.
+- `billing_cycles`: closed periods and durable collection schedules.
 
 ## Money
 
@@ -91,7 +118,7 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
 
 ## Rating
 
-`src/usage.ts` rates durable accounting through `rateLeg` in `src/rating.ts`:
+`rateLeg` in `src/rating.ts` (not yet wired to `usage_legs`):
 
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
@@ -99,29 +126,6 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
   International and incoming toll-free time is always per minute.
 - Legs without a vendor, without a route, or whose vendor disagrees with the route are returned as
   `unrateable` rather than guessed.
-
-Each leg belongs to the account-local period containing its end time. Its entire answered duration
-is rated in that period, including calls spanning a boundary. The accepted plan's included-minute
-snapshot supplies one shared allowance for all extensions; included minutes are granted in full
-for an accepted plan in the period. Account and period locks serialize consumption across workers.
-The charge, consumed seconds, rating state, and `call.leg.rated` outbox event commit together.
-Completed ratings remain fixed when duplicate accounting arrives. Late accounting uses its end-time
-period and that period's remaining allowance.
-
-Pending account provisioning leaves rating pending; US calls also wait for unresolved plan payments.
-Calls without accepted plan
-coverage use no included seconds. Incoming DID type comes from the business's accepted number
-subscription. Unknown DIDs and unrateable answered calls require review. Unanswered and internal
-calls are free. A periodic worker resumes pending accounting after restarts.
-
-`GET /billing/usage` reports the current period's allowance, usage charge, and unresolved leg counts.
-`GET /billing/usage/legs` lists rated legs with pagination, exact charges, and included seconds used.
-Both require a business administrator. Usage collection through an invoice is handled by scheduled
-billing separately.
-
-Calls Media consumes `call.leg.rated` to fill exact call-history amounts. The event includes the
-original leg so history can be created when rating arrives first; later accounting preserves its
-amounts. Inbox deduplication and the producer leg identity make replay safe.
 
 Routing rules from the instructor on Piazza:
 
@@ -141,36 +145,6 @@ Routing rules from the instructor on Piazza:
 - The course payment gateway rejects charges below $0.50 with `amount_too_small` (verified
   2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next invoice; the
   customer must be told when this happens.
-
-## Gateway configuration
-
-The payment gateway uses the official Stripe SDK through `src/gateway.ts`. Set `STRIPE_URL`
-to the course gateway HTTPS origin and `STRIPE_SECRET_KEY` to its secret key. Compose passes the
-key only to Billing; Kubernetes uses the `pbx-stripe` Secret. The SDK initializes when the
-factory is called, so account and catalog routes can run without payment credentials.
-
-Customer creation uses a stable business-specific idempotency key. Callers must persist the
-returned customer ID before reusing it; provider idempotency retention is finite. SDK requests
-have a ten-second timeout per attempt and one network retry. Provider errors become sanitized
-502 responses. Card setup uses the APIs below. Charging is implemented separately.
-
-For local test fixtures, HTTP is allowed only for the loopback addresses `127.0.0.1` and `[::1]`.
-All other gateway origins require HTTPS.
-
-## Card APIs
-
-All card operations require a business administrator.
-
-- `POST /billing/card/setup` with a client-generated UUID `requestId` returns a SetupIntent ID
-  and its `clientSecret`. Retry with the same request ID. Confirm the setup with the course
-  Stripe.js in the browser; card numbers and CVC must go directly to the gateway.
-- `POST /billing/card` with `setupIntentId` verifies successful setup, the account's customer,
-  and the payment method's customer before saving or replacing the default card. Saving a card
-  durably schedules immediate collection of outstanding cycle invoices. The response confirms card
-  registration; invoice payment and restoration of outbound permission follow asynchronously.
-- `GET /billing/card` returns the default card's brand, last four digits, expiry, and payment
-  method ID, or `card: null`. Display details are read from the gateway rather than duplicated
-  in the database.
 
 ## Subscriptions
 
@@ -258,8 +232,8 @@ must come from authenticated routing context. The FreeSWITCH XML handler also re
 dialplan for blocked authenticated business contexts, using the SIP authentication identity rather
 than a phone-supplied business ID. Public/incoming contexts retain their existing lookup behavior.
 
-Saving a new card queues cycle retries in the same transaction as the card change and starts a
-targeted collector. Saving the card alone does not restore permission. Successful collection updates
+Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change and starts a
+targeted collector. Registering the card alone does not restore permission. Successful collection updates
 the invoice; policy reconciliation and outbox delivery restore permission afterward. Pending gateway
 results reuse their PaymentIntent, including after a restart. Telephony performs no per-leg Billing RPC.
 If the old card's intent requires additional authentication, replacement first cancels that intent
@@ -293,9 +267,32 @@ From the instructor's Piazza post on the payment gateway:
 Verified against the course gateway: refunds do not return gateway fees, and there is no separate
 authorize/capture step.
 
+`src/gateway.ts` uses the Stripe SDK with a four-second timeout. Signup gateway operations share two concurrent slots.
+Payment creation is unconfirmed; confirmation follows persistence of its identifier. Uncertain
+creates are recovered through paginated metadata lookup. Only explicit idempotency-in-use
+conflicts retry automatically; ambiguous outcomes require reconciliation. Gateway responses
+are validated before use, and errors exclude credentials and response internals.
+
 ## Tests
 
 - Unit: `test/rating.test.ts`, `test/period.test.ts`, `test/catalog.test.ts` (including the
   ceiling check over real prices).
 - Integration: `test/integration.test.ts` covers leg intake (each external leg stored once despite
   duplicate CDRs) and the price list served from the built bundle.
+- `test/schema.integration.test.ts` checks fresh, populated-upgrade and repeated migrations,
+  same-batch pending status, foreign keys, uniqueness, and amount constraints. The account-status
+  migration takes an accounts-table lock; schedule upgrades accordingly.
+- `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
+  completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.
+- `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
+  Ordinary integration tests use local fixtures and never contact the course gateway.
+
+Real gateway browser tests require all four `STRIPE_*` variables and explicit opt-in:
+
+```sh
+BILLING_GATEWAY_E2E=1 pnpm exec vitest run --project integration test/integration.test.ts -t 'gateway iframe signup'
+```
+
+These tests create remote customers and payments. They cover normal payment, authentication,
+decline/replacement, reload reuse, one successful signup charge, card-data isolation and CSP.
+Keep credentials in protected environment variables and enable this suite deliberately.

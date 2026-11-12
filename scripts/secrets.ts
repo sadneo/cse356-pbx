@@ -1,22 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { stringify } from "yaml";
+
+const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
+if (!stripeSecretKey) throw new Error("Set STRIPE_SECRET_KEY before generating deployment secrets");
 import catalog from "../services/catalog.json" with { type: "json" };
 
 const secret = () => randomBytes(32).toString("hex");
 const didwwApiKey = process.env.DIDWW_API_KEY;
 if (!didwwApiKey)
   throw new Error("Set DIDWW_API_KEY to the DID provider api-key from the Course Services tab");
-const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
-if (!stripeSecretKey)
-  throw new Error(
-    "Set STRIPE_SECRET_KEY to the payment gateway secret key from the Course Services tab",
-  );
 const items = [
   {
     apiVersion: "v1",
     kind: "Secret",
-    metadata: { name: "pbx-stripe", namespace: "pbx" },
-    stringData: { secretKey: stripeSecretKey },
+    metadata: { name: "pbx-billing-gateway", namespace: "pbx" },
+    stringData: { STRIPE_SECRET_KEY: stripeSecretKey },
   },
   {
     apiVersion: "v1",

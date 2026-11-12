@@ -111,8 +111,15 @@ export function subscriptionService(
         .from(accounts)
         .where(eq(accounts.businessId, input.businessId))
         .for("update");
-      if (!account?.signedUpAt)
+      if (!account)
         throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      if (account.status === "pending")
+        throw new ORPCError("PAYMENT_REQUIRED", {
+          status: 402,
+          message: "Complete the first payment before purchasing",
+        });
+      if (!account.signedUpAt)
+        throw new ORPCError("CONFLICT", { message: "Billing period anchor unavailable" });
       const [compensated] = await tx
         .select()
         .from(compensations)
@@ -133,7 +140,7 @@ export function subscriptionService(
           throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
         return;
       }
-      if (!account.defaultPaymentMethodId)
+      if (!account.paymentMethodId)
         throw new ORPCError("BAD_REQUEST", { message: "Register a card before purchasing" });
       if (account.status === "past_due")
         throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
@@ -200,6 +207,9 @@ export function subscriptionService(
         at.toISOString(),
       );
       await billingInvoices.finalize(tx, {
+        kind: "purchase",
+        periodStart: quote.periodStart.toISOString(),
+        periodEnd: quote.periodEnd.toISOString(),
         businessId: input.businessId,
         requestId: input.requestId,
         items: [

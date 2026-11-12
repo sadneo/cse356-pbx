@@ -90,12 +90,6 @@ in
       description = "Browser-facing Kamailio WSS URL.";
     };
 
-    stripeUrl = lib.mkOption {
-      type = lib.types.str;
-      default = "https://stripe.cse356.compas.cs.stonybrook.edu";
-      description = "Payment gateway HTTPS origin; the secret key is in the pbx-stripe Secret.";
-    };
-
     didwwTrunkId = lib.mkOption {
       type = lib.types.str;
       default = "";
@@ -112,6 +106,22 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "TLS Secret in the pbx namespace; null uses Traefik's default certificate.";
+    };
+
+    stripeApiUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://stripe.cse356.compas.cs.stonybrook.edu";
+      description = "Course gateway API origin; credentials are supplied in a runtime Secret.";
+    };
+    stripeJsUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://stripe.cse356.compas.cs.stonybrook.edu/v3/";
+      description = "Browser Stripe.js URL served by the course gateway.";
+    };
+    stripePublicKey = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Publishable course gateway key; configure before enabling billing.";
     };
   };
 
@@ -185,10 +195,12 @@ in
             PUBLIC_ORIGIN = cfg.publicOrigin;
             SIP_REALM = cfg.sipRealm;
             SIP_WS_URL = cfg.sipWebSocketUrl;
+            STRIPE_API_URL = cfg.stripeApiUrl;
+            STRIPE_JS_URL = cfg.stripeJsUrl;
+            STRIPE_PUBLIC_KEY = cfg.stripePublicKey;
             DIDWW_URL = cfg.didwwUrl;
             DIDWW_TRUNK_ID = cfg.didwwTrunkId;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
-            STRIPE_URL = cfg.stripeUrl;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };

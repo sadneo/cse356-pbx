@@ -1,10 +1,10 @@
 import { argon2, randomBytes, createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { createORPCClient, ORPCError } from "@orpc/client";
+import { createORPCClient, ORPCError, type NestedClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
-import type { identityRpc, billingRpc } from "@pbx/contracts/api";
+import type { billingRpc, identityRpc } from "@pbx/contracts/api";
 import { parse as parseCookie } from "hono/utils/cookie";
 import { equalSecrets, requiredEnv } from "./http.ts";
 
@@ -50,24 +50,26 @@ export function sessionToken(headers: Headers): string {
   return parseCookie(headers.get("cookie") ?? "", SESSION_COOKIE)[SESSION_COOKIE] ?? "";
 }
 
-function internalLink(url: string, timeout: number) {
-  return new RPCLink({
-    url: `${url}/internal/rpc`,
-    headers: () => ({ authorization: `Bearer ${requiredEnv("INTERNAL_TOKEN")}` }),
-    fetch: (request, init) =>
-      fetch(request, {
-        ...init,
-        signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]),
-      }),
-  });
-}
+export const identityClient = (): ContractRouterClient<typeof identityRpc> =>
+  internalClient("IDENTITY_URL");
+export const billingClient = (): ContractRouterClient<typeof billingRpc> =>
+  internalClient("BILLING_URL", 30_000);
 
-export function identityClient(): ContractRouterClient<typeof identityRpc> {
-  return createORPCClient(internalLink(requiredEnv("IDENTITY_URL"), 3000));
-}
-
-export function billingClient(): ContractRouterClient<typeof billingRpc> {
-  return createORPCClient(internalLink(requiredEnv("BILLING_URL"), 30_000));
+function internalClient<T extends NestedClient<Record<never, never>>>(
+  urlVariable: string,
+  timeout = 3000,
+): T {
+  return createORPCClient<T>(
+    new RPCLink({
+      url: `${requiredEnv(urlVariable)}/internal/rpc`,
+      headers: () => ({ authorization: `Bearer ${requiredEnv("INTERNAL_TOKEN")}` }),
+      fetch: (request, init) =>
+        fetch(request, {
+          ...init,
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]),
+        }),
+    }),
+  );
 }
 
 export async function actor(headers: Headers, admin = false): Promise<Actor> {
@@ -76,5 +78,23 @@ export async function actor(headers: Headers, admin = false): Promise<Actor> {
   const result = await identityClient().introspect({ token });
   if (admin && result.role !== "admin")
     throw new ORPCError("FORBIDDEN", { message: "Admin required" });
+  return result;
+}
+
+/** Rejects businesses that have not completed their first payment; past-due businesses pass. */
+export async function requirePaid(
+  businessId: string,
+  status = async (id: string) => (await billingClient().status({ businessId: id })).status,
+): Promise<void> {
+  if ((await status(businessId)) === "pending")
+    throw new ORPCError("PAYMENT_REQUIRED", {
+      status: 402,
+      message: "Payment setup required. An administrator must add a card under Billing.",
+    });
+}
+
+export async function paidActor(headers: Headers, admin = false): Promise<Actor> {
+  const result = await actor(headers, admin);
+  await requirePaid(result.businessId);
   return result;
 }

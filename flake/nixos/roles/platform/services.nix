@@ -35,12 +35,16 @@ let
       [
         (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL")
         (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token")
+      ]
+      ++ lib.optionals (name != "identity") [
         (secretEnv "AMQP_USERNAME" "rabbitmq-default-user" "username")
         (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
       ]
-      ++ lib.optionals (name == "billing") [ (secretEnv "STRIPE_SECRET_KEY" "pbx-stripe" "secretKey") ]
-      ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ]
-    );
+    )
+    ++ lib.optionals (name == "billing") [
+      (secretEnv "STRIPE_SECRET_KEY" "pbx-billing-gateway" "STRIPE_SECRET_KEY")
+    ]
+    ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ];
 
   httpGet = path: {
     inherit path;

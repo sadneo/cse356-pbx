@@ -15,6 +15,8 @@ export function periodContaining(
   timeZone: string,
   at: Temporal.Instant,
 ): Period {
+  if (at.epochNanoseconds < signedUpAt.epochNanoseconds)
+    throw new RangeError("Billing instant precedes the signup anchor");
   const signupDay = signedUpAt.toZonedDateTimeISO(timeZone).toPlainDate();
   const day = at.toZonedDateTimeISO(timeZone).toPlainDate();
   const days = signupDay.until(day, { largestUnit: "days" }).days;
@@ -31,13 +33,13 @@ export function proratedCents(
   from: Temporal.Instant,
   period: Period,
 ): string {
-  const total = period.start.until(period.end).total("milliseconds");
-  const remaining = from.until(period.end).total("milliseconds");
-  if (remaining <= 0) return "0";
-  const share = remaining >= total ? "1" : new Decimal(String(remaining)).div(String(total));
+  const total = period.end.epochNanoseconds - period.start.epochNanoseconds;
+  const remaining = period.end.epochNanoseconds - from.epochNanoseconds;
+  if (remaining <= 0n) return "0";
   return new Decimal(pricePerPeriod)
     .times("100")
-    .times(share)
+    .times((remaining >= total ? total : remaining).toString())
+    .div(total.toString())
     .round(0, Decimal.roundDown)
     .toString();
 }
