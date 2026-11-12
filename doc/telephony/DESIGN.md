@@ -35,15 +35,17 @@ into an unprivileged read-only image. [The platform module](../../flake/nixos/pl
 sets placement, runtime addresses, resource requests/limits, Secret mounts, and host firewall ports.
 UDP/TCP SIP, SIPS, and browser WSS listeners have real-protocol VM coverage. Authentication uses
 Telephony's enabled-only directory view; contacts live in a separate Kamailio-owned schema.
-Call routing and media remain unavailable until the next slice is integrated.
+Direct same-business calls use one registered UDP contact and the colocated RTPEngine relay.
+Clients must negotiate a matching codec; PCMU has real-protocol coverage.
 
 [Telephony](../../services/telephony/src/main.ts) consumes extension snapshots and exposes private
 FreeSWITCH XML and CDR endpoints. Its [schema](../../services/telephony/src/schema.ts) separates
 the SIP directory projection from deduplicated accounting receipts. Extend these interfaces.
 
 Reuse the [FreeSWITCH image](../../flake/images/freeswitch/README.md) and its runtime-secret,
-unprivileged execution, and writable-state conventions. XML directory generation exists;
-feature orchestration and real SIP/media integration require implementation and protocol tests.
+unprivileged execution, and writable-state conventions. Its VM suite verifies native directory
+callbacks against Telephony, digest registration, and plain PCMU RTP using an authenticated test-only
+echo call. Feature orchestration and integration through Kamailio/RTPEngine remain separate work.
 
 ## Configuration and deployment
 
@@ -63,6 +65,12 @@ Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP`, `KAM_PUBLIC_IP`, a
 mounted at `/secrets/tls/tls.crt` and `/secrets/tls/tls.key`; `/run/kamailio` is writable ephemeral
 state. The image entrypoint validates configuration and uses native Kamailio environment definitions.
 Keep debug/config dumps disabled because the directory contains password-equivalent HA1 values.
+
+RTPEngine shares Kamailio's host network namespace. Its control and diagnostic listeners bind to
+loopback; media binds to the selected private address and advertises the public address. The image
+and [platform module](../../flake/nixos/platform/sip-edge.nix) define the UDP media range, which must
+also be allowed by the cloud firewall. Pod readiness checks the SIP and media-control listeners.
+Media forwarding runs in userspace with transcoding disabled.
 
 The image's `--migrate` command initializes vendor-owned registration tables with upstream SQL under
 an advisory transaction lock. Kamailio validates their table versions at startup; upgrades require
@@ -119,7 +127,7 @@ per-call execution stays inside FreeSWITCH.
 
 ## Media ownership, capacity, and transport policy
 
-Proposed starting topology: pair each feature-processing FreeSWITCH instance with an RTPEngine on
+For feature calls, pair each FreeSWITCH instance with an RTPEngine on
 the same node/network namespace. External endpoints exchange media with RTPEngine; FreeSWITCH uses
 plain RTP on loopback. Direct internal calls use Kamailio and a selected RTPEngine while retaining
 the required feature-free path. Keep FreeSWITCH SIP private and restrict it to authorized Kamailio
@@ -186,7 +194,7 @@ remain restricted. DNS discovery, endpoint health, and public failover each have
 - REGISTER and initial INVITE use digest authentication bound to the shared realm and authenticated
   identity. REGISTER binds both From and To usernames. Disabled extensions disappear from the auth
   view. Strip caller-supplied `X-PBX-*` context; derive business/extension attribution from the view.
-  Authenticated calls still return unavailable until direct routing and media are integrated.
+  New calls resolve destinations through the same enabled-only view.
 - Randomize registration refresh times to spread bursts and configure transport-appropriate NAT
   keepalives. Measure registration and lookup latency under load and database promotion. Distinguish
   registration persistence across a restart from peer synchronization and live connection ownership.
@@ -212,8 +220,9 @@ nix build .#platform-vm --no-link -L
 The first test uses remote SIPp clients against the unprivileged image and PostgreSQL. The platform
 test creates an extension through public HTTP, waits for its event-driven runtime projection, and
 registers with the returned SIP credentials. It then disables the extension and checks rejection.
-Both suites check SIP listeners and WSS handshakes. Browser registration using SIP.js HA1, actual
-media, public NAT traversal, codec interoperability, and failover remain separate acceptance work.
+Both suites check SIP listeners and WSS handshakes. The Kamailio suite also exercises direct UDP
+calls and RTP. Browser registration using SIP.js HA1, public NAT traversal, codec interoperability,
+and failover remain separate acceptance work.
 
 ## 3. Prove direct internal calls
 
@@ -227,9 +236,21 @@ media, public NAT traversal, codec interoperability, and failover remain separat
 Acceptance: two businesses can both have extension `101`; calls reach only the caller's business.
 Protocol tests cover answer, reject, cancel, and hangup. A browser and a desk client exchange audio.
 
+The first call path admits UDP clients and selects one contact. SDP offers and answers anchor plain
+RTP through the local relay, using the signaling peer's address for NAT traversal. Dialog requests
+are bound to the admitted peers' source addresses and ports; re-INVITE, hold, transfer, browser
+media, and parallel ringing remain follow-up work. Process replacement interrupts active calls.
+
+The [Kamailio VM suite](../../flake/tests/kamailio/default.nix) checks tenant-local calls, busy
+rejection, cancellation, hangup, unknown/offline/disabled destinations, identity spoofing, forged
+hangups, and relay failure. A PCMU pattern and echo endpoint verify media in both directions.
+Blocking the relay's media ports must produce SIPp's RTP-specific failure; completed and failed
+calls leave no relay sessions. Real-call history and duration accounting still need producer wiring.
+
 ## 4. Connect FreeSWITCH and durable accounting
 
 - Wire FreeSWITCH XML callbacks to Telephony with authentication compatible with the adapter.
+  Directory callbacks use native HTTP Basic authentication and the shared internal secret.
   Define the callback bindings needed for directory, dialplan, and IVR menu configuration. Render
   feature execution from versioned snapshots and fail closed on unknown feature routes. The image's
   `mod_cdr_csv` output needs a durable delivery path to the CDR adapter; an alternative HTTP CDR

@@ -14,6 +14,7 @@ parser.add_argument("--from-user")
 parser.add_argument("--transport", default="u1")
 parser.add_argument("--certificate")
 parser.add_argument("--key")
+parser.add_argument("--local-port")
 args = parser.parse_args()
 
 scenario = minidom.parse(args.scenario)
@@ -31,4 +32,6 @@ with tempfile.NamedTemporaryFile(suffix=".xml") as file:
     ]
     if args.certificate:
         command += ["-tls_cert", args.certificate, "-tls_key", args.key]
+    if args.local_port:
+        command += ["-p", args.local_port]
     subprocess.run(command, check=True, timeout=15)

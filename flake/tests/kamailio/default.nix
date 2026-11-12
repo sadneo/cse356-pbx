@@ -2,6 +2,7 @@
 
 let
   image = pkgs.callPackage ../../images/kamailio { };
+  media = pkgs.callPackage ../../images/rtpengine { };
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
 in
 pkgs.testers.runNixOSTest (
@@ -20,13 +21,22 @@ pkgs.testers.runNixOSTest (
       virtualisation.podman.enable = true;
       networking.firewall = {
         allowedUDPPorts = [ 5060 ];
+        allowedUDPPortRanges = [
+          {
+            from = 30000;
+            to = 30199;
+          }
+        ];
         allowedTCPPorts = [
           5060
           5061
           8443
         ];
       };
-      environment.systemPackages = [ pkgs.openssl ];
+      environment.systemPackages = [
+        pkgs.openssl
+        pkgs.netcat
+      ];
       services.postgresql = {
         enable = true;
         package = pkgs.postgresql_18;
@@ -45,6 +55,7 @@ pkgs.testers.runNixOSTest (
       pkgs.sipp
       python
     ];
+    nodes.client.networking.firewall.allowedUDPPorts = [ 8100 ];
 
     testScript = ''
       from datetime import timedelta
@@ -55,6 +66,9 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("postgresql.service")
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("podman load < ${image}")
+      server.succeed("podman load < ${media}")
+      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP}")
+      server.wait_for_open_port(9900, addr="127.0.0.1")
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
       for _ in range(2):
           server.succeed(f"podman run --rm --network host {database}${image.imageRef} --migrate")
@@ -136,11 +150,47 @@ pkgs.testers.runNixOSTest (
                   assert attempts == "1|t", attempts
               client.succeed(register + "phone_b vm-phone-password")
 
+          with subtest("tenant-local calls answer, reject, cancel, and release media"):
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.sip_directory SET enabled=true; DELETE FROM kamailio.location'")
+              calls = "python3 ${./calls/run.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
+              for arguments in [
+                  "caller_a phone_a 6000 200",
+                  "caller_b phone_b 6002 200",
+                  "caller_a phone_a 6000 486",
+                  "caller_a phone_a 6000 487",
+                  "caller_a phone_a 6000 404 --target 103",
+                  "caller_a phone_a 6000 404 --target phone_b",
+                  "caller_a phone_a 6000 480 --target 102",
+                  "caller_a phone_a 6000 403 --from-user phone_b",
+                  "caller_a phone_a 6000 488 --transport t1",
+              ]:
+                  client.succeed(calls + arguments)
+                  server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("RTP traverses the relay and recovers after media packet loss"):
+              server.succeed("iptables -I INPUT -p udp --dport 30000:30199 -j DROP")
+              try:
+                  client.succeed(calls + "caller_a phone_a 6000 200 --rtp-failure")
+              finally:
+                  server.succeed("iptables -D INPUT -p udp --dport 30000:30199 -j DROP")
+              client.succeed(calls + "caller_a phone_a 6000 200")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("disabled destinations and failed media service reject new calls"):
+              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
+              client.succeed(calls + "caller_a phone_a 6000 404")
+              server.succeed("podman stop rtpengine")
+              client.succeed(calls + "caller_b phone_b 6002 503")
+
+          with subtest("untracked requests cannot turn the edge into an open relay"):
+              client.succeed("sipp ${serverIP}:5060 -sf ${./calls/untracked.xml} -m 1 -l 1 -timeout 10s -nostdin")
+
           with subtest("edge stops cleanly"):
               server.succeed("podman stop --time 30 kamailio")
               assert server.succeed("podman inspect --format '{{.State.ExitCode}}' kamailio").strip() == "0"
       except Exception:
           print(server.execute("podman logs kamailio"))
+          print(server.execute("podman logs rtpengine"))
           print(server.execute("ss -lntup"))
           raise
     '';

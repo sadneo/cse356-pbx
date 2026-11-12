@@ -28,9 +28,10 @@ functions. Provisioning searches available provider numbers and lists business n
 release, and trunk activation remain unfinished. Their service guides define the remaining work.
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
-and DB-only contact storage. Calls remain unavailable while RTPEngine and direct internal routing
-are being integrated. FreeSWITCH has an image and directory/CDR adapters; its feature call path is
-unfinished. Voicemail, recordings, object storage, PSTN integration, number activation,
+and DB-only contact storage. Direct same-business UDP calls select one registered contact and use
+the colocated RTPEngine for plain RTP with matching codecs. FreeSWITCH's VM test verifies dynamic
+directory authentication and plain PCMU RTP against the real Telephony service. Its feature call path
+is unfinished. Voicemail, recordings, object storage, PSTN integration, number activation,
 recurring invoicing, and support remain product work.
 
 The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
@@ -74,9 +75,9 @@ repeating first-time setup.
 - `extension.upserted` contains full snapshots and HA1. Superseded snapshots may be skipped safely;
   delta streams would need explicit ordering/gap handling. Broker access is security-sensitive.
 - CDR attribution comes from trusted producers. Preserve B-legs and stable session/source-leg IDs.
-  External legs require vendor attribution. Native FreeSWITCH callback authentication, durable
-  producer spooling/retry, and Kamailio accounting must be completed before claiming durable real-call
-  history. Existing intake tests use submitted CDR documents.
+  External legs require vendor attribution. Durable producer spooling/retry and Kamailio accounting
+  must be completed before claiming durable real-call history. Existing intake tests use submitted
+  CDR documents.
 - Call-history responses contain legs. Pending cost/charge values are null; monetary values are
   exact decimal strings. Keep decimal arithmetic and finalized minor-unit rounding consistent with
   the billing guide and specification.
@@ -119,10 +120,10 @@ for Git-backed flakes. Dependency changes also require the pnpm fetch hash to be
 
 ## Next telephony milestone
 
-Add RTPEngine and tenant-scoped direct calls. Prove two
-businesses can each use `101` without cross-tenant routing, verify browser/desk-phone two-way audio,
-and connect durable Kamailio accounting to public call history. Keep deployment and HTTP/event tests
-passing. Test instance failure and client reconnect separately from active-call survival.
+Deploy and verify the direct UDP call path with real clients behind NAT, then add browser/desk-phone
+WebRTC interworking and connect durable Kamailio accounting to public call history. Keep deployment
+and HTTP/event tests passing. Test instance failure and client reconnect separately from active-call
+survival.
 
 The remaining implementation sequence and transport/codec requirements live in the telephony design.
 Preserve the course backlog in the requirements rather than expanding this handoff into a duplicate

@@ -25,4 +25,13 @@ container. See the [service guide](../../doc/add-service.md) for workspace and c
 
 [freeswitch/](freeswitch/README.md) contains the image definition, bundled XML, startup environment,
 storage requirements, and container checks. It is built separately from the application release
-catalog. SIP/media workloads and discovery have yet to be defined in the k3s platform.
+catalog. Feature-call placement and discovery remain separate work.
+
+## SIP edge and media relay
+
+[kamailio/](kamailio/default.nix) supplies digest registration and tenant-local UDP calling.
+[rtpengine/](rtpengine/default.nix) supplies the userspace plain-RTP relay with matching codecs.
+Both images run as unprivileged containers in one fixed-host network namespace; the
+[platform module](../nixos/platform/sip-edge.nix) defines placement, addresses, secrets, probes,
+and firewall ports. See the [telephony design](../../doc/telephony/DESIGN.md) for configuration,
+protocol verification, deployment prerequisites, and transport limits.

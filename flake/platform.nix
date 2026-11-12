@@ -24,6 +24,8 @@
         // {
           freeswitch-image = pkgs.callPackage ./images/freeswitch { };
           kamailio-image = pkgs.callPackage ./images/kamailio { };
+          rtpengine = pkgs.callPackage ./packages/rtpengine/package.nix { };
+          rtpengine-image = pkgs.callPackage ./images/rtpengine { };
           release-images = pkgs.linkFarm "pbx-release-images" (
             lib.mapAttrsToList (name: service: {
               inherit name;

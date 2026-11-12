@@ -22,6 +22,11 @@ kamailio.overrideAttrs (old: {
     "tls"
     "websocket"
     "db_postgres"
+    "rr"
+    "dialog"
+    "sqlops"
+    "rtpengine"
+    "siputils"
   ];
   buildInputs = old.buildInputs ++ [
     libunistring

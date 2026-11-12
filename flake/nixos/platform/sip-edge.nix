@@ -7,6 +7,7 @@
 let
   platform = config.services.pbx.platform;
   cfg = platform.sipEdge;
+  media = pkgs.callPackage ../../images/rtpengine { };
   local =
     (
       if config.services.k3s.nodeName == null then
@@ -101,6 +102,12 @@ in
 
     networking.firewall = lib.mkIf local {
       allowedUDPPorts = [ 5060 ];
+      allowedUDPPortRanges = [
+        {
+          from = 30000;
+          to = 30199;
+        }
+      ];
       allowedTCPPorts = [
         5060
         5061
@@ -109,7 +116,10 @@ in
     };
 
     services.k3s = {
-      images = lib.optional local cfg.image;
+      images = lib.optionals local [
+        cfg.image
+        media
+      ];
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
       };
@@ -154,6 +164,25 @@ in
                     }
                   ];
                   containers = [
+                    {
+                      name = "rtpengine";
+                      image = media.imageRef;
+                      imagePullPolicy = "Never";
+                      args = media.defaultArgs ++ [ "--interface=${cfg.privateAddress}!${cfg.publicAddress}" ];
+                      readinessProbe.exec.command = media.readinessCommand;
+                      securityContext = {
+                        allowPrivilegeEscalation = false;
+                        readOnlyRootFilesystem = true;
+                        capabilities.drop = [ "ALL" ];
+                      };
+                      resources = {
+                        requests = {
+                          cpu = "100m";
+                          memory = "64Mi";
+                        };
+                        limits.memory = "256Mi";
+                      };
+                    }
                     {
                       name = "kamailio";
                       image = cfg.image.imageRef;
