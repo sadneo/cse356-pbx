@@ -1,0 +1,11 @@
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE ROLE pbx_identity LOGIN NOINHERIT;
+CREATE ROLE pbx_configuration LOGIN NOINHERIT;
+CREATE ROLE pbx_telephony LOGIN NOINHERIT;
+CREATE ROLE pbx_calls_media LOGIN NOINHERIT;
+
+CREATE SCHEMA identity AUTHORIZATION pbx_identity;
+CREATE SCHEMA pbx AUTHORIZATION pbx_configuration;
+CREATE SCHEMA telephony AUTHORIZATION pbx_telephony;
+CREATE SCHEMA calls_media AUTHORIZATION pbx_calls_media;

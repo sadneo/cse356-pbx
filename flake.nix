@@ -2,6 +2,10 @@
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
 
+    colmena = {
+      url = "github:nix-community/colmena/v0.5.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     flake-parts.url = "github:hercules-ci/flake-parts";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -45,12 +49,16 @@
 
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
+              colmena
+              docker-compose
+              gh
+              jq
               just
               nodejs_24
+              openstackclient-full
               pnpm
-              skopeo
               rustToolchain
-              docker-compose
+              skopeo
             ];
 
             RUSTFLAGS = "";
@@ -59,7 +67,7 @@
           treefmt.settings.global.excludes = [ "apps/web/src/client/routeTree.gen.ts" ];
 
           treefmt.programs = {
-            # actionlint.enable = true;
+            actionlint.enable = true;
             deadnix.enable = true;
             nixfmt = {
               enable = true;
@@ -70,6 +78,8 @@
               enable = true;
               package = rustToolchain;
             };
+            shellcheck.enable = true;
+            shfmt.enable = true;
             # zizmor.enable = true;
           };
         };
