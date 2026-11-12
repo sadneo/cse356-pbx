@@ -21,15 +21,20 @@ import { subscriptionService } from "./subscriptions.ts";
 import { compensationService } from "./compensations.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
+import { billingPolicyService } from "./policy.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
-const cards = cardService(db);
 const billingInvoices = invoiceService(db);
 const subscriptions = subscriptionService(db, billingInvoices);
 const compensate = compensationService(db);
 const usage = usageService(db);
 const cycles = cycleService(db, billingInvoices);
+const cards = cardService(db, (businessId) => cycles.wake(businessId));
+const policy = billingPolicyService(db);
+setInterval(() => {
+  void policy.recover().catch(() => console.error("Billing policy scan failed"));
+}, 5_000).unref();
 setInterval(() => {
   void cycles.recover().catch(() => console.error("Billing cycle scan failed"));
 }, 5_000).unref();

@@ -5,19 +5,19 @@ Owns prices, usage rating, billing periods, accounts, payments, and invoices. Se
 
 ## Status
 
-| Feature                                          | State                            |
-| ------------------------------------------------ | -------------------------------- |
-| Public price list (`GET /billing/catalog`)       | Implemented                      |
-| Intake and rating of call legs (`billing.legs`)  | Implemented                      |
-| Billing periods and proration                    | Implemented as pure functions    |
-| Accounts (`GET /billing/account`)                | Provisioned from business signup |
-| Card setup, retrieval, replacement               | Implemented                      |
-| Invoice finalization, reads, manual collection   | Implemented                      |
-| Subscription purchases and renewal settings      | Implemented                      |
-| Failed number purchase credits and refunds       | Implemented                      |
-| Shared included-minute accounting, usage API     | Implemented                      |
-| Scheduled renewal and cycle payment retries      | Implemented                      |
-| Payment retries, past-due blocking, entitlements | Not implemented                  |
+| Feature                                         | State                            |
+| ----------------------------------------------- | -------------------------------- |
+| Public price list (`GET /billing/catalog`)      | Implemented                      |
+| Intake and rating of call legs (`billing.legs`) | Implemented                      |
+| Billing periods and proration                   | Implemented as pure functions    |
+| Accounts (`GET /billing/account`)               | Provisioned from business signup |
+| Card setup, retrieval, replacement              | Implemented                      |
+| Invoice finalization, reads, manual collection  | Implemented                      |
+| Subscription purchases and renewal settings     | Implemented                      |
+| Failed number purchase credits and refunds      | Implemented                      |
+| Shared included-minute accounting, usage API    | Implemented                      |
+| Scheduled renewal and cycle payment retries     | Implemented                      |
+| Past-due policy and card replacement recovery   | Implemented                      |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
 account asynchronously. Account reads return 404 until the event is applied. Identity's outbox
@@ -166,7 +166,8 @@ All card operations require a business administrator.
   Stripe.js in the browser; card numbers and CVC must go directly to the gateway.
 - `POST /billing/card` with `setupIntentId` verifies successful setup, the account's customer,
   and the payment method's customer before saving or replacing the default card. Saving a card
-  does not charge it or clear past-due status.
+  durably schedules immediate collection of outstanding cycle invoices. The response confirms card
+  registration; invoice payment and restoration of outbound permission follow asynchronously.
 - `GET /billing/card` returns the default card's brand, last four digits, expiry, and payment
   method ID, or `card: null`. Display details are read from the gateway rather than duplicated
   in the database.
@@ -223,7 +224,7 @@ requiring review stays unbilled. Subscription period history preserves earlier c
 The account cursor, coverage changes, invoice, and usage references commit together under an account
 lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
-is defined in `src/cycles.ts`. Provider renewal and past-due enforcement are separate responsibilities.
+is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
 An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
@@ -232,7 +233,42 @@ Retries retrieve that intent first, including after a process restart. Concurren
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
-available for reconciliation. Cycle invoices are retried by the scheduler; past-due enforcement is separate.
+available for reconciliation. Unknown payment results are reconciled promptly; definitive declines
+use the regular retry delay. Collection claims expire quickly so a restart after a successful
+gateway charge can recover without waiting for the full decline retry delay.
+
+## Past-due policy and recovery
+
+`src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary plus
+24 elapsed hours. Explicitly deferred balances and invoices blocked for compensation do not create
+a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
+a cycle deadline is preserved until an associated debt transition establishes the financial state.
+The policy, account revision, and `billing.account.updated` outbox event commit together. The
+periodic worker also initializes policy snapshots for existing accounts.
+
+Telephony stores the latest snapshot per business and ignores older revisions. Its local policy
+checks the deadline directly, so the 24-hour cutoff also applies before the next status event.
+Internal and incoming legs remain permitted; every newly placed external leg requires authorization,
+including forwarding, transfers, and simultaneous external ringing. Unknown billing state denies
+external legs. Registration, directory lookup, and established calls are unaffected.
+
+Trusted routing code calls `POST /internal/calls/authorize` on Telephony with `businessId` and
+`external`, using the internal token. The response contains `allowed` and `reason`. The business
+must come from authenticated routing context. The FreeSWITCH XML handler also returns a rejecting
+dialplan for blocked authenticated business contexts, using the SIP authentication identity rather
+than a phone-supplied business ID. Public/incoming contexts retain their existing lookup behavior.
+
+Saving a new card queues cycle retries in the same transaction as the card change and starts a
+targeted collector. Saving the card alone does not restore permission. Successful collection updates
+the invoice; policy reconciliation and outbox delivery restore permission afterward. Pending gateway
+results reuse their PaymentIntent, including after a restart. Telephony performs no per-leg Billing RPC.
+If the old card's intent requires additional authentication, replacement first cancels that intent
+and verifies cancellation before retrying with the saved card. Processing payments remain under
+reconciliation so an uncertain charge cannot be duplicated on the replacement card.
+
+The external PSTN routing/bridge path is a separate integration point in this repository. Every such
+path must honor the authorization decision before creating an external leg. Tests cover the HTTP
+policy and FreeSWITCH XML response; live SIP/PSTN call enforcement requires that routing integration.
 
 `billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
 of its invoice's remaining balance. A credit removes only that purchase's charge, following carried

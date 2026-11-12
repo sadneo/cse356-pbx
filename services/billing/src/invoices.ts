@@ -226,6 +226,20 @@ export function invoiceService(db: Database) {
         throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
     };
     verify();
+    if (intent.status === "requires_action") {
+      const [account] = await db
+        .select({ method: accounts.defaultPaymentMethodId })
+        .from(accounts)
+        .where(eq(accounts.businessId, businessId));
+      if (account?.method && account.method !== attempt.paymentMethodId) {
+        intent = await provider().cancelPaymentIntent(paymentIntentId, attempt.id);
+        verify();
+        if (intent.status !== "canceled")
+          throw new ORPCError("BAD_GATEWAY", {
+            message: "Previous card payment has not been canceled",
+          });
+      }
+    }
     if (intent.status === "requires_confirmation") {
       if (claim.expiresAt && claim.expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });

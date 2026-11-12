@@ -29,6 +29,8 @@ export const accounts = billing.table("accounts", {
   timezone: text("timezone").notNull(),
   signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
   nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
+  pastDueAt: timestamp("past_due_at", { withTimezone: true }),
+  policyPublished: boolean("policy_published").notNull().default(false),
   stripeCustomerId: text("stripe_customer_id").unique(),
   defaultPaymentMethodId: text("default_payment_method_id"),
   revision: integer("revision").notNull().default(1),

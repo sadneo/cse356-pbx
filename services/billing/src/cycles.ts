@@ -10,6 +10,7 @@ import {
   accounts,
   billingCycles,
   invoices,
+  paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
   usageCharges,
@@ -157,8 +158,72 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
     });
   }
 
+  async function collectDue(businessId?: string) {
+    const payable = await db
+      .select({
+        id: billingCycles.id,
+        businessId: billingCycles.businessId,
+        invoiceId: billingCycles.invoiceId,
+      })
+      .from(billingCycles)
+      .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
+      .where(
+        and(
+          eq(invoices.status, "open"),
+          eq(invoices.collectionBlocked, false),
+          lte(billingCycles.nextAttemptAt, new Date()),
+          businessId ? eq(billingCycles.businessId, businessId) : undefined,
+        ),
+      )
+      .orderBy(asc(billingCycles.nextAttemptAt))
+      .limit(100);
+    for (const row of payable) {
+      const [claim] = await db
+        .update(billingCycles)
+        .set({ nextAttemptAt: new Date(Date.now() + 30_000) })
+        .where(and(eq(billingCycles.id, row.id), lte(billingCycles.nextAttemptAt, new Date())))
+        .returning();
+      if (!claim) continue;
+      try {
+        await billing.collect(row.businessId, row.invoiceId);
+      } catch {
+        console.error("Scheduled collection failed", row.invoiceId);
+      }
+      const [latest] = await db
+        .select({
+          method: paymentAttempts.paymentMethodId,
+          status: paymentAttempts.status,
+          current: accounts.defaultPaymentMethodId,
+        })
+        .from(paymentAttempts)
+        .innerJoin(accounts, eq(accounts.businessId, row.businessId))
+        .where(eq(paymentAttempts.invoiceId, row.invoiceId))
+        .orderBy(sql`${paymentAttempts.sequence} desc`)
+        .limit(1);
+      if (
+        latest?.status === "pending" ||
+        latest?.status === "requires_action" ||
+        (latest?.status === "failed" && latest.method !== latest.current)
+      )
+        await db
+          .update(billingCycles)
+          .set({ nextAttemptAt: new Date(Date.now() + 5_000) })
+          .where(eq(billingCycles.id, row.id));
+      else if (latest?.status !== "succeeded")
+        await db
+          .update(billingCycles)
+          .set({ nextAttemptAt: new Date(Date.now() + 15 * 60_000) })
+          .where(eq(billingCycles.id, row.id));
+    }
+  }
+
   let running = false;
   return {
+    async wake(businessId: string) {
+      void collectDue(businessId).catch(() =>
+        console.error("Card replacement collection failed", businessId),
+      );
+    },
     async recover() {
       if (running) return;
       running = true;
@@ -176,35 +241,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
             console.error("Billing period close failed", row.businessId);
           }
         }
-        const payable = await db
-          .select({
-            id: billingCycles.id,
-            businessId: billingCycles.businessId,
-            invoiceId: billingCycles.invoiceId,
-          })
-          .from(billingCycles)
-          .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-          .where(
-            and(
-              eq(invoices.status, "open"),
-              eq(invoices.collectionBlocked, false),
-              lte(billingCycles.nextAttemptAt, new Date()),
-            ),
-          )
-          .limit(100);
-        for (const row of payable) {
-          const [claim] = await db
-            .update(billingCycles)
-            .set({ nextAttemptAt: new Date(Date.now() + 15 * 60_000) })
-            .where(and(eq(billingCycles.id, row.id), lte(billingCycles.nextAttemptAt, new Date())))
-            .returning();
-          if (!claim) continue;
-          try {
-            await billing.collect(row.businessId, row.invoiceId);
-          } catch {
-            console.error("Scheduled collection failed", row.invoiceId);
-          }
-        }
+        await collectDue();
       } finally {
         running = false;
       }

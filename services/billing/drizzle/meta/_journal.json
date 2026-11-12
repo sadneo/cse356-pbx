@@ -71,6 +71,13 @@
       "when": 1794495358923,
       "tag": "0009_groovy_madame_masque",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794497814089,
+      "tag": "0010_tranquil_the_captain",
+      "breakpoints": true
     }
   ]
 }

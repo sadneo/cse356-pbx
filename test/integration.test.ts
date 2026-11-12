@@ -2335,6 +2335,285 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("overdue billing blocks only external legs and card replacement restores permission after all debt is paid", async () => {
+    const admin = await signup("billing-policy@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const created = await request("pbx", "/api/v1/extensions", {
+      token: admin.token,
+      data: { number: "101", displayName: "Billing policy phone" },
+    });
+    expect(created.status).toBe(201);
+    const extension = (await created.json()) as PublicApiOutputs["extensions"]["create"];
+    const authorize = (external: boolean, token = internalToken, account = businessId) =>
+      request("telephony", "/internal/calls/authorize", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { businessId: account, external },
+      });
+    const createCycle = async (amountCents: string, hoursAgo: number) => {
+      const invoiceId = randomUUID();
+      expect(
+        (
+          await request("billing", "/internal/rpc/createInvoice", {
+            headers: { authorization: `Bearer ${internalToken}` },
+            data: {
+              json: {
+                businessId,
+                requestId: invoiceId,
+                items: [{ description: "Cycle fixture", amountCents }],
+              },
+            },
+          })
+        ).status,
+      ).toBe(200);
+      await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at)
+        VALUES (${invoiceId}, ${businessId}, now() - ${hoursAgo} * interval '1 hour', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+      return invoiceId;
+    };
+    const first = await createCycle("100", 23);
+    await eventually(async () => {
+      const [projected] =
+        await sql`SELECT past_due_at > now() AS grace FROM telephony.billing_accounts WHERE business_id = ${businessId}`;
+      expect(projected?.grace).toBe(true);
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+    });
+    expect((await authorize(true, "wrong-token")).status).toBe(401);
+    expect(await (await authorize(true, internalToken, randomUUID())).json()).toMatchObject({
+      allowed: false,
+      reason: "billing_unavailable",
+    });
+    const [activeSnapshot] =
+      await sql`SELECT id FROM billing.outbox WHERE aggregate_id = ${businessId} AND type = 'billing.account.updated' ORDER BY aggregate_version DESC LIMIT 1`;
+    const telephony = required(running, "telephony");
+    const exited = once(telephony, "exit");
+    telephony.kill("SIGTERM");
+    await exited;
+    await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE id = ${first}`;
+    const second = await createCycle("200", 26);
+    await eventually(async () => {
+      const [account] =
+        await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`;
+      expect(account?.status).toBe("past_due");
+    });
+    await startService("telephony");
+    await eventually(async () => {
+      expect(await (await authorize(true)).json()).toMatchObject({
+        allowed: false,
+        reason: "past_due",
+      });
+    });
+    expect(await (await authorize(false)).json()).toMatchObject({ allowed: true });
+    const xml = (section: string, fields: Record<string, string>) =>
+      fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${internalToken}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ section, ...fields }),
+      });
+    await eventually(async () => {
+      expect(
+        await (
+          await xml("directory", { domain: extension.realm, user: extension.sipUsername })
+        ).text(),
+      ).toContain(extension.sipUsername);
+    });
+    const dialplan = () =>
+      xml("dialplan", {
+        "Caller-Context": `business_${businessId}`,
+        variable_sip_auth_username: extension.sipUsername,
+        variable_pbx_business_id: randomUUID(),
+      });
+    expect(await (await dialplan()).text()).toContain("CALL_REJECTED");
+    expect(await (await xml("dialplan", { "Caller-Context": "public" })).text()).toContain(
+      "not found",
+    );
+    const staleActive = randomUUID();
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload) SELECT ${staleActive}, type, aggregate_id, aggregate_version, payload FROM billing.outbox WHERE id = ${activeSnapshot!.id}`;
+    await eventually(async () => {
+      expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleActive}`).toHaveLength(1);
+    });
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    const [pastDueSnapshot] =
+      await sql`SELECT id FROM billing.outbox WHERE aggregate_id = ${businessId} AND type = 'billing.account.updated' ORDER BY aggregate_version DESC LIMIT 1`;
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${first}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
+      token: admin.token,
+      data: { requestId: randomUUID() },
+    });
+    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
+    const declined = stripe.confirm(setup.setupIntentId);
+    stripe.declinedMethods.add(declined.id);
+    try {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/card", {
+            token: admin.token,
+            data: { setupIntentId: setup.setupIntentId },
+          })
+        ).status,
+      ).toBe(200);
+      await eventually(async () => {
+        const [attempt] =
+          await sql`SELECT status FROM billing.payment_attempts WHERE invoice_id = ${second} ORDER BY sequence DESC LIMIT 1`;
+        expect(attempt?.status).toBe("failed");
+      });
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    } finally {
+      stripe.declinedMethods.delete(declined.id);
+    }
+    await registerTestCard(admin.token);
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${second}`;
+      expect(invoice?.status).toBe("paid");
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+      expect(
+        await (await request("billing", "/api/v1/billing/account", { token: admin.token })).json(),
+      ).toMatchObject({ status: "active" });
+    });
+    expect(await (await dialplan()).text()).toContain("not found");
+    const staleBlocked = randomUUID();
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload) SELECT ${staleBlocked}, type, aggregate_id, aggregate_version, payload FROM billing.outbox WHERE id = ${pastDueSnapshot!.id}`;
+    await eventually(async () => {
+      expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleBlocked}`).toHaveLength(1);
+    });
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+  }, 60_000);
+
+  test("card recovery reconciles a charged payment after response loss and a Billing restart", async () => {
+    const admin = await signup("billing-policy-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const invoiceId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: invoiceId,
+              items: [{ description: "Overdue recovery fixture", amountCents: "150" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    const authorize = () =>
+      request("telephony", "/internal/calls/authorize", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: { businessId, external: true },
+      });
+    await eventually(async () => {
+      expect(await (await authorize()).json()).toMatchObject({
+        allowed: false,
+        reason: "past_due",
+      });
+    });
+    const charges = stripe.charged.size;
+    stripe.faults.dropConfirmationResponses = true;
+    try {
+      await registerTestCard(admin.token);
+      await eventually(async () => {
+        expect(stripe.charged.size).toBe(charges + 1);
+      });
+      const billing = required(running, "billing");
+      const exited = once(billing, "exit");
+      billing.kill("SIGTERM");
+      await exited;
+    } finally {
+      stripe.faults.dropConfirmationResponses = false;
+    }
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE id = ${invoiceId}`;
+    await startService("billing");
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
+      expect(invoice?.status).toBe("paid");
+      expect(await (await authorize()).json()).toMatchObject({ allowed: true });
+    });
+    expect(stripe.charged.size).toBe(charges + 1);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${invoiceId}`,
+    ).toHaveLength(1);
+  });
+
+  test("card replacement cancels an authentication-required intent before retrying the new card", async () => {
+    const admin = await signup("billing-action-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const old = await registerTestCard(admin.token);
+    const invoiceId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: invoiceId,
+              items: [{ description: "Authentication recovery fixture", amountCents: "150" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    stripe.actionMethods.add(old.id);
+    try {
+      expect(
+        (
+          await request("billing", `/api/v1/billing/invoices/${invoiceId}/pay`, {
+            token: admin.token,
+            data: {},
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      stripe.actionMethods.delete(old.id);
+    }
+    const [original] =
+      await sql`SELECT payment_intent_id, status FROM billing.payment_attempts WHERE invoice_id = ${invoiceId}`;
+    expect(original?.status).toBe("requires_action");
+    const charged = stripe.charged.size;
+    const replacement = await registerTestCard(admin.token);
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
+      expect(invoice?.status).toBe("paid");
+    });
+    expect(stripe.payments.get(original!.payment_intent_id)?.status).toBe("canceled");
+    expect(
+      await sql`SELECT status, payment_method_id FROM billing.payment_attempts WHERE invoice_id = ${invoiceId} ORDER BY sequence`,
+    ).toEqual([
+      { status: "failed", payment_method_id: old.id },
+      { status: "succeeded", payment_method_id: replacement.id },
+    ]);
+    expect(stripe.charged.size).toBe(charged + 1);
+  });
+
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
       const client = postgres(required(databases, name));

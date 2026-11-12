@@ -1,7 +1,5 @@
 # PBX implementation handoff
 
-Last updated: 2026-11-10.
-
 This document is for a developer or agent with no access to the design conversation. Paths are relative to the repository root unless stated otherwise. Read this document together with the referenced source files; schemas, contracts, and the course specification remain their respective sources of truth.
 
 ## 1. Start here: what state is this project actually in?
@@ -15,8 +13,8 @@ The following exist in the new root pnpm workspace:
 - A PBX configuration service implementing extensions and administrator assignments.
 - A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
 - A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
-- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (`services/billing/README.md`). Accounts, payments, invoices and delinquency are **not implemented yet**.
-- A Number provisioning service that searches the course DID provider for available numbers and lists a business's numbers (`services/provisioning/README.md`). Purchase, release, and trunk routing are **not implemented yet**.
+- A Billing service with accounts, card onboarding, invoices, exact usage rating, shared included minutes, recurring billing, payment retries, and overdue policy (`services/billing/README.md`).
+- A Number provisioning service with provider-verified purchases, trunk assignment, order recovery, compensation, scheduled release, and renewal reconciliation (`services/provisioning/README.md`).
 - RabbitMQ outbox/inbox delivery between those services.
 - Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
 - A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
@@ -25,13 +23,19 @@ The following do **not** exist in that new deployment:
 
 - A deployed Kamailio/RTPEngine/FreeSWITCH call path, SIP registrations, or verified real browser/desk-phone calls.
 - Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
-- Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
+- Support tickets and complete live-call integration of the financial authorization policy.
 - Voicemail, recordings, audio uploads/downloads, or deployed object storage.
 - Tested multi-node failover, backups, or load-test evidence.
 
 The HTTP/event slice has been deployed on three OpenStack NixOS k3s servers. Trusted public HTTPS and application Deployment readiness were verified. A single-node NixOS/k3s VM test also passes; real calls and multi-node failover remain unverified. Deployment commands and operational details live in [doc/deploy/README.md](doc/deploy/README.md).
 
 The immediate objective is to get a genuinely usable end-to-end system on the VM infrastructure soon, by extending this slice rather than building more infrastructure frameworks.
+
+Telephony exposes `POST /internal/calls/authorize` for trusted routing code, with `businessId` and
+`external` and the internal service token. It reads a local, revisioned Billing policy projection.
+Every new external B-leg must honor its `allowed` result. The FreeSWITCH XML handler rejects
+blocked authenticated business contexts. Live PSTN enforcement still requires implementing the
+external routing/bridge path; HTTP policy tests do not establish live-call completion.
 
 ## 2. Requirements and working instructions
 

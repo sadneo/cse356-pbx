@@ -2,11 +2,11 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
 import { paymentGateway, referenceId } from "./gateway.ts";
-import { accounts, cardSetups } from "./schema.ts";
+import { accounts, billingCycles, cardSetups } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 
-export function cardService(db: Database) {
+export function cardService(db: Database, saved?: (businessId: string) => Promise<void>) {
   let gateway: ReturnType<typeof paymentGateway> | undefined;
   const provider = () => (gateway ??= paymentGateway());
 
@@ -105,7 +105,12 @@ export function cardService(db: Database) {
           .update(accounts)
           .set({ defaultPaymentMethodId: methodId, revision: sql`${accounts.revision} + 1` })
           .where(eq(accounts.businessId, businessId));
+        await tx
+          .update(billingCycles)
+          .set({ nextAttemptAt: new Date() })
+          .where(eq(billingCycles.businessId, businessId));
       });
+      await saved?.(businessId);
       return get(businessId);
     },
   };

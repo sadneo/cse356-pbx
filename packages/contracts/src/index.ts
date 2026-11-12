@@ -17,12 +17,19 @@ export const businessCreatedSchema = z.object({
   timezone: z.string().min(1),
   signedUpAt: z.iso.datetime(),
 });
+export const billingAccountUpdatedSchema = z.object({
+  businessId: z.uuid(),
+  status: z.enum(["active", "past_due"]),
+  pastDueAt: z.iso.datetime().nullable(),
+  revision: z.int().positive(),
+});
 
 export interface EventPayloads {
   "business.created": z.infer<typeof businessCreatedSchema>;
   "extension.upserted": ExtensionSnapshot;
   "call.leg.ended": CallLegEnded;
   "call.leg.rated": z.infer<typeof callLegRatedSchema>;
+  "billing.account.updated": z.infer<typeof billingAccountUpdatedSchema>;
 }
 
 export type EventType = keyof EventPayloads;
@@ -44,8 +51,19 @@ export const eventSchema = z
     }),
     z.object({ ...envelope, type: z.literal("call.leg.ended"), payload: callLegSchema }),
     z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
+    z.object({
+      ...envelope,
+      type: z.literal("billing.account.updated"),
+      payload: billingAccountUpdatedSchema,
+    }),
   ])
   .superRefine((event, context) => {
+    if (
+      event.type === "billing.account.updated" &&
+      (event.aggregateId !== event.payload.businessId ||
+        event.aggregateVersion !== event.payload.revision)
+    )
+      context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
     if (
       event.type === "business.created" &&
       (event.aggregateId !== event.payload.businessId || event.aggregateVersion !== 1)
@@ -77,6 +95,7 @@ export type Event = z.infer<typeof eventSchema>;
 export const subscriptions = {
   "billing.businesses": "business.created",
   "telephony.extensions": "extension.upserted",
+  "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
   "calls_media.ratings": "call.leg.rated",
   "billing.legs": "call.leg.ended",

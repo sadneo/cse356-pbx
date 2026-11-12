@@ -39,6 +39,7 @@ export function stripeFixture() {
   >();
   const declinedMethods = new Set<string>();
   const processingMethods = new Set<string>();
+  const actionMethods = new Set<string>();
   const faults = { dropConfirmationResponses: false, dropRefundResponses: false };
   const refunds = new Map<
     string,
@@ -167,7 +168,9 @@ export function stripeFixture() {
         } else {
           payment.status = processingMethods.has(payment.payment_method)
             ? "processing"
-            : "succeeded";
+            : actionMethods.has(payment.payment_method)
+              ? "requires_action"
+              : "succeeded";
           if (payment.status === "succeeded") {
             payment.amount_received = payment.amount;
             charged.add(payment.id);
@@ -215,6 +218,7 @@ export function stripeFixture() {
     payments,
     declinedMethods,
     processingMethods,
+    actionMethods,
     faults,
     charged,
     refunds,

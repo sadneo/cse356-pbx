@@ -356,7 +356,16 @@ export const billingAccountSchema = z
       .describe("Whether the account may place new outbound external legs."),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })
-  .describe("Billing account status; invoices and payments are not implemented yet.");
+  .describe("Financial account status. Past-due accounts cannot place new external outbound legs.");
+export const callAuthorizationSchema = z
+  .object({
+    businessId: id.describe("Business from trusted routing context."),
+    external: z
+      .boolean()
+      .describe("True for every new placed external leg, including forwarded or transferred legs."),
+  })
+  .strict()
+  .describe("Internal call authorization input; requires the internal service token.");
 
 export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
 
@@ -821,7 +830,7 @@ export const billingApi = {
     save: operation(
       "POST",
       "/billing/card",
-      "Save or replace the default card after Stripe.js confirms a SetupIntent created for this business. The server verifies successful setup and customer ownership. Replaying a completed setup preserves the current card. This endpoint does not charge the card or clear past-due status. Administrator only.",
+      "Save or replace the default card after Stripe.js confirms a SetupIntent created for this business. The server verifies successful setup and customer ownership. Saving a new card schedules immediate collection of outstanding cycle invoices. Past-due status clears after payment is reconciled; the response confirms card registration only. Replaying a completed setup preserves the current card. Administrator only.",
     )
       .input(z.object({ setupIntentId }))
       .output(cardResult),
@@ -836,7 +845,7 @@ export const billingApi = {
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. Recurring collection and past-due enforcement are implemented separately.",
+    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. An unpaid cycle invoice becomes past due 24 hours after its period boundary. Payment restores external outbound permission asynchronously.",
   )
     .input(empty)
     .output(billingAccountSchema),
