@@ -5,7 +5,7 @@ import { implement, ORPCError } from "@orpc/server";
 import type { Actor } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { actor, identityClient, sipHa1 } from "@pbx/runtime/auth";
+import { identityClient, paidActor, sipHa1 } from "@pbx/runtime/auth";
 import {
   createApp,
   databaseErrors,
@@ -34,10 +34,10 @@ async function assignment(id: string | null | undefined, who: Actor): Promise<st
 const implementer = implement(pbxApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);
 const authenticated = implementer.middleware(async ({ context, next }) =>
-  next({ context: { actor: await actor(context.headers) } }),
+  next({ context: { actor: await paidActor(context.headers) } }),
 );
 const adminOnly = implementer.middleware(async ({ context, next }) =>
-  next({ context: { actor: await actor(context.headers, true) } }),
+  next({ context: { actor: await paidActor(context.headers, true) } }),
 );
 
 const router = implementer.router({

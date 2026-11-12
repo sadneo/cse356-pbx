@@ -80,6 +80,7 @@ x-api: &api
   environment: &api-env
     PUBLIC_ORIGIN: http://localhost:${PBX_DEV_PORT:-5173}
     IDENTITY_URL: http://identity:3000
+    BILLING_URL: http://billing:3000
     INTERNAL_TOKEN: pbx-local-dev-internal-token
     AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq:5672
     SIP_REALM: sip.example.test

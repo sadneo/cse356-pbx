@@ -41,7 +41,7 @@ function Billing() {
             <Alert
               type="info"
               showIcon
-              title="Billing setup is pending. Payment must be confirmed before financial activation."
+              title="Add a payment card and pay the first invoice to start using PBX."
             />
           )}
           {account.data.status === "past_due" && (
@@ -59,7 +59,9 @@ function Billing() {
             )
           ) : (
             <Typography.Paragraph>
-              Only a business administrator can manage the payment card.
+              {account.data.status === "pending"
+                ? "Ask your administrator to finish payment setup."
+                : "Only a business administrator can manage the payment card."}
             </Typography.Paragraph>
           )}
         </>

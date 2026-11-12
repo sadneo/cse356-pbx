@@ -8,6 +8,7 @@ import { identityApi, identityRpc } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import {
   hashPassword,
+  requirePaid,
   verifyPassword,
   sessionToken,
   tokenHash,
@@ -103,6 +104,7 @@ const authenticated = implementer.middleware(async ({ context, next }) =>
 const adminOnly = implementer.middleware(async ({ context, next }) => {
   const actor = await authenticate(sessionToken(context.headers));
   if (actor.role !== "admin") throw new ORPCError("FORBIDDEN", { message: "Admin required" });
+  await requirePaid(actor.businessId);
   return next({ context: { actor } });
 });
 

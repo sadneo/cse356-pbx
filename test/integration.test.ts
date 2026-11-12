@@ -107,7 +107,13 @@ async function request(
   });
 }
 
-async function signup(email: string) {
+// Stands in for a confirmed first payment; the gateway E2E tests cover the real path.
+async function activate(businessId: string, paidThrough = new Date(Date.now() + 7 * 86_400_000)) {
+  await sql`INSERT INTO billing.accounts (business_id, status, timezone, paid_through)
+    VALUES (${businessId}, 'active', 'America/New_York', ${paidThrough})`;
+}
+
+async function signup(email: string, paid = true) {
   const response = await request("identity", "/api/v1/auth/signup", {
     data: {
       businessName: "Test business",
@@ -119,7 +125,9 @@ async function signup(email: string) {
   });
   expect(response.status).toBe(201);
   expect(response.headers.get("set-cookie")).toContain("HttpOnly");
-  return response.json() as Promise<PublicApiOutputs["auth"]["signup"]>;
+  const session = (await response.json()) as PublicApiOutputs["auth"]["signup"];
+  if (paid) await activate(session.actor.businessId);
+  return session;
 }
 
 beforeAll(async () => {
@@ -161,6 +169,7 @@ beforeAll(async () => {
       AMQP_URL: rabbit.getAmqpUrl(),
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
+      BILLING_URL: required(urls, "billing"),
       PUBLIC_ORIGIN: origin,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : "http://127.0.0.1:9",
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
@@ -311,8 +320,17 @@ describe("deployed workspace slice", () => {
       await page.getByLabel("Password", { exact: true }).fill("react-admin-password");
       await page.getByRole("button", { name: "Create business", exact: true }).click();
       await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
-      await page.getByTestId("softphone-call").waitFor();
       await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
+      expect(await page.getByRole("navigation", { name: "Main navigation" }).count()).toBe(0);
+      expect(await page.getByTestId("softphone-call").count()).toBe(0);
+      await page.goto(`${origin}/members`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
+      const [owner] =
+        await sql`SELECT business_id FROM identity.users WHERE email = 'react-admin@example.test'`;
+      await activate(owner?.business_id);
+      await page.reload();
+      await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
+      await page.getByTestId("softphone-call").waitFor();
       await page.getByRole("link", { name: "Members", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).fill("React Member");
       await page.getByLabel("Email", { exact: true }).fill("react-member@example.test");
@@ -349,7 +367,7 @@ describe("deployed workspace slice", () => {
       await page.goto(`${origin}/billing`);
       await page.getByText("Only a business administrator can manage the payment card.").waitFor();
       expect(await page.getByRole("form", { name: "Payment card" }).count()).toBe(0);
-      await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
+      await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
     } finally {
       await browser.close();
     }
@@ -712,7 +730,7 @@ describe("deployed workspace slice", () => {
     expect(config.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys((await config.json()) as Record<string, unknown>)).toEqual(["stripeJsUrl"]);
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
-    const admin = await signup("billing@example.test");
+    const admin = await signup("billing@example.test", false);
     const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
@@ -756,8 +774,31 @@ describe("deployed workspace slice", () => {
     }
   });
 
+  test("businesses without a confirmed first payment can only authenticate and pay", async () => {
+    const { token, actor } = await signup("unpaid@example.test", false);
+    const member = { name: "Member", email: "unpaid-member@example.test", password: "a-password" };
+    for (const [service, path, data] of [
+      ["identity", "/api/v1/users", undefined],
+      ["identity", "/api/v1/users", member],
+      ["pbx", "/api/v1/extensions", undefined],
+      ["pbx", "/api/v1/extensions", { number: "101", displayName: "Blocked" }],
+      ["pbx", "/api/v1/me/softphone", undefined],
+      ["telephony", `/api/v1/runtime/extensions/${randomUUID()}`, undefined],
+      ["calls-media", "/api/v1/calls", undefined],
+    ] as const)
+      expect((await request(service, path, { token, data })).status, path).toBe(402);
+    expect((await request("identity", "/api/v1/auth/me", { token })).status).toBe(200);
+    expect((await request("billing", "/api/v1/billing/account", { token })).status).toBe(200);
+    // Past-due businesses keep access; only their outgoing calls are restricted.
+    await activate(actor.businessId, new Date(Date.now() - 2 * 86_400_000));
+    expect(
+      await (await request("billing", "/api/v1/billing/account", { token })).json(),
+    ).toMatchObject({ status: "past_due" });
+    expect((await request("pbx", "/api/v1/extensions", { token })).status).toBe(200);
+  });
+
   test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
-    const admin = await signup("billing-pending@example.test");
+    const admin = await signup("billing-pending@example.test", false);
     await sql`INSERT INTO billing.accounts
       (business_id, status, timezone, gateway_customer_id, setup_intent_id, payment_method_id)
       VALUES (${admin.actor.businessId}, 'pending', 'America/New_York',
@@ -795,7 +836,7 @@ describe("deployed workspace slice", () => {
     "gateway iframe signup with %s reaches active without leaking card data",
     async (cardNumber) => {
       const email = `gateway-${crypto.randomUUID()}@example.test`;
-      const admin = await signup(email);
+      const admin = await signup(email, false);
       const browser = await chromium.launch({ headless: true });
       try {
         const page = await browser.newPage();
@@ -814,7 +855,7 @@ describe("deployed workspace slice", () => {
         await page.getByTestId("login-email").fill(email);
         await page.getByTestId("login-password").fill("a-secure-test-password");
         await page.getByTestId("login-submit").click();
-        await page.getByRole("link", { name: "Billing", exact: true }).click();
+        await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
         const card = page.frameLocator('iframe[title="Secure card payment input frame"]');
         await card.getByLabel("Card number").waitFor();
         const [before] =

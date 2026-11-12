@@ -187,6 +187,7 @@ in
             STRIPE_JS_URL = cfg.stripeJsUrl;
             STRIPE_PUBLIC_KEY = cfg.stripePublicKey;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
+            BILLING_URL = "http://billing.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
         };

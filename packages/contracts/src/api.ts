@@ -70,7 +70,7 @@ export const identityApi = {
     signup: operation(
       "POST",
       "/auth/signup",
-      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Identity remains login-capable throughout onboarding.",
+      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Identity remains login-capable throughout onboarding; other authenticated operations outside /auth and /billing return HTTP 402 until the first payment is confirmed.",
       201,
     )
       .input(
