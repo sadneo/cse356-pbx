@@ -4,7 +4,7 @@ import { createORPCClient, ORPCError } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
-import type { identityRpc } from "@pbx/contracts/api";
+import type { identityRpc, billingRpc } from "@pbx/contracts/api";
 import { parse as parseCookie } from "hono/utils/cookie";
 import { equalSecrets, requiredEnv } from "./http.ts";
 
@@ -50,18 +50,24 @@ export function sessionToken(headers: Headers): string {
   return parseCookie(headers.get("cookie") ?? "", SESSION_COOKIE)[SESSION_COOKIE] ?? "";
 }
 
+function internalLink(url: string, timeout: number) {
+  return new RPCLink({
+    url: `${url}/internal/rpc`,
+    headers: () => ({ authorization: `Bearer ${requiredEnv("INTERNAL_TOKEN")}` }),
+    fetch: (request, init) =>
+      fetch(request, {
+        ...init,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]),
+      }),
+  });
+}
+
 export function identityClient(): ContractRouterClient<typeof identityRpc> {
-  return createORPCClient(
-    new RPCLink({
-      url: `${requiredEnv("IDENTITY_URL")}/internal/rpc`,
-      headers: () => ({ authorization: `Bearer ${requiredEnv("INTERNAL_TOKEN")}` }),
-      fetch: (request, init) =>
-        fetch(request, {
-          ...init,
-          signal: AbortSignal.any([request.signal, AbortSignal.timeout(3000)]),
-        }),
-    }),
-  );
+  return createORPCClient(internalLink(requiredEnv("IDENTITY_URL"), 3000));
+}
+
+export function billingClient(): ContractRouterClient<typeof billingRpc> {
+  return createORPCClient(internalLink(requiredEnv("BILLING_URL"), 30_000));
 }
 
 export async function actor(headers: Headers, admin = false): Promise<Actor> {

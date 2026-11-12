@@ -165,8 +165,8 @@ feature. Prices and included plan allowances are snapshotted on each purchased i
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
 Billing owns the financial subscription. Number renewal changes use
-`billingRpc.updateSubscriptionRenewal`. Operational fulfillment and scheduled renewal are separate
-features.
+`billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering and trunk assignment. Automatic compensation and
+scheduled renewal are separate features.
 
 ## Invoices and collection
 

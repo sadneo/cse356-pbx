@@ -176,6 +176,8 @@ services:
       DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres:5432/pbx
       DIDWW_URL: https://didww.cse356.compas.cs.stonybrook.edu/v3
       DIDWW_API_KEY: ${DIDWW_API_KEY:-}
+      DIDWW_TRUNK_ID: ${DIDWW_TRUNK_ID:-}
+      BILLING_URL: http://billing:3000
 
   web:
     <<: *node

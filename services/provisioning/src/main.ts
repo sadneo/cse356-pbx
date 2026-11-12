@@ -14,6 +14,7 @@ import {
 } from "@pbx/runtime/http";
 import { didwwClient } from "./didww.ts";
 import { numbers } from "./schema.ts";
+import { numberOrderService } from "./orders.ts";
 
 const { sql, db } = await database(
   "provisioning",
@@ -23,15 +24,29 @@ const didww = didwwClient({
   baseUrl: requiredEnv("DIDWW_URL"),
   apiKey: requiredEnv("DIDWW_API_KEY"),
 });
+const orders = numberOrderService(db, didww);
 
 const implementer = implement(provisioningApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);
 const authenticated = implementer.middleware(async ({ context, next }) =>
   next({ context: { actor: await actor(context.headers) } }),
 );
+const adminOnly = implementer.middleware(async ({ context, next }) =>
+  next({ context: { actor: await actor(context.headers, true) } }),
+);
 
 const router = implementer.router({
   numbers: {
+    purchase: base.numbers.purchase
+      .use(adminOnly)
+      .handler(({ input, context }) =>
+        orders.purchase(context.actor.businessId, input.requestId, input.availableDidId),
+      ),
+    orders: {
+      get: base.numbers.orders.get
+        .use(adminOnly)
+        .handler(({ input, context }) => orders.get(context.actor.businessId, input.id)),
+    },
     available: base.numbers.available
       .use(authenticated)
       .handler(async ({ input }) => ({ items: await didww.searchAvailable(input) })),

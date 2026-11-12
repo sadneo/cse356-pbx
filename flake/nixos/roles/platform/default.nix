@@ -96,6 +96,12 @@ in
       description = "Payment gateway HTTPS origin; the secret key is in the pbx-stripe Secret.";
     };
 
+    didwwTrunkId = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Existing DIDWW inbound trunk ID; number purchases remain disabled until configured.";
+    };
+
     didwwUrl = lib.mkOption {
       type = lib.types.str;
       default = "https://didww.cse356.compas.cs.stonybrook.edu/v3";
@@ -180,6 +186,8 @@ in
             SIP_REALM = cfg.sipRealm;
             SIP_WS_URL = cfg.sipWebSocketUrl;
             DIDWW_URL = cfg.didwwUrl;
+            DIDWW_TRUNK_ID = cfg.didwwTrunkId;
+            BILLING_URL = "http://billing.pbx.svc.cluster.local";
             STRIPE_URL = cfg.stripeUrl;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";

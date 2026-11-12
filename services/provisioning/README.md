@@ -5,25 +5,30 @@ Served at `/api/v1/numbers`.
 
 ## Status
 
-| Feature                          | State           |
-| -------------------------------- | --------------- |
-| Search available numbers         | Implemented     |
-| List the business's numbers      | Implemented     |
-| Purchase                         | Not implemented |
-| Release and scheduled release    | Not implemented |
-| Trunk setup and inbound routing  | Not implemented |
-| Events (e.g. `number.activated`) | Not implemented |
+| Feature                           | State           |
+| --------------------------------- | --------------- |
+| Search available numbers          | Implemented     |
+| List the business's numbers       | Implemented     |
+| Purchase and durable order status | Implemented     |
+| Release and scheduled release     | Not implemented |
+| Assign an existing inbound trunk  | Implemented     |
+| Events (e.g. `number.activated`)  | Not implemented |
 
 ## API
 
-Both routes require a session.
+Search and number lists require a session. Purchases and order status require an administrator.
 
 - `GET /numbers/available?country=US&kind=local&areaCode=631&city=york&limit=20`: numbers that can
   be bought now. `country` defaults to `US`, `kind` to `local` (`local` or `toll_free`), `limit` to
   20 (1-50). `areaCode` and `city` are optional; `city` matches part of the area name,
   case-insensitively. Numbers are not reserved; another buyer may take one first. Prices are in
-  `GET /billing/catalog`.
+  `GET /billing/catalog`. Each result includes `availableDidId` for purchase.
 - `GET /numbers`: the business's numbers that are `active` or `release_scheduled`, oldest first.
+
+- `POST /numbers` with `requestId` (UUID) and `availableDidId` buys the provider-verified
+  number through Billing. Reuse both values to retry the same purchase. The response contains the
+  durable order state, invoice reference, coverage end, and owned number after routing completes.
+- `GET /numbers/orders/{id}` reads local order status without charging or contacting the provider.
 
 Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 
@@ -31,7 +36,12 @@ Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 
 Schema `provisioning`, role `pbx_provisioning`.
 
-`numbers`: one row per DID bought for a business.
+`number_orders` persists the provider inventory ID, number, kind, SKU, trunk, Billing invoice,
+provider order/DID IDs, coverage end, and progress. A live-number unique index prevents competing
+local purchases from collecting for the same number. `closed_at` releases the claim after a
+definitive provider failure; number release must also close the originating claim.
+
+`numbers`: one row per DID bought for a business, linked to its originating order when available.
 
 - `status`: `active` -> `release_scheduled` -> `released`. A number the customer releases keeps
   working until its paid billing period ends, and only then is it released at the provider.
@@ -52,13 +62,30 @@ Schema `provisioning`, role `pbx_provisioning`.
   numbers are the course's real phones and are not sold.
 - Country and group type ids are cached per process. Failed lookups are not cached.
 
+## Purchase processing
+
+Provider inventory details determine number kind and SKU; customers cannot select a price or sell
+National numbers through this API. The configured existing inbound trunk is verified before
+Billing is called. Billing owns proration, card collection, and the number subscription. Paid or
+explicitly deferred coverage permits fulfillment; a pending payment never starts a provider order.
+
+A compare-and-set transition reserves submission before `POST /orders`. The purchase UUID is sent
+as `external_reference_id`. An uncertain response stays `submitting` without blindly repeating
+the provider POST. A stored provider order ID permits status polling on repeated purchase requests.
+Completed orders become owned numbers only after the exact DID is verified and assigned to the
+configured trunk. Routing retries reuse the existing provider order. Automatic recovery and
+refund/credit compensation for provider failures are separate features; this slice records those
+states for recovery. PBX destination configuration is owned by PBX.
+
 ## Configuration
 
-| Variable        | Source                                                           |
-| --------------- | ---------------------------------------------------------------- |
-| `DIDWW_URL`     | Platform option `didwwUrl` (ConfigMap). No trailing slash.       |
-| `DIDWW_API_KEY` | Secret `pbx-didww`, key `apiKey`. Only provisioning receives it. |
-| `DATABASE_URL`  | Secret `pbx-provisioning-database`.                              |
+| Variable         | Source                                                                       |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `DIDWW_URL`      | Platform option `didwwUrl` (ConfigMap). No trailing slash.                   |
+| `DIDWW_API_KEY`  | Secret `pbx-didww`, key `apiKey`. Only provisioning receives it.             |
+| `DIDWW_TRUNK_ID` | Existing owned inbound trunk ID; empty disables purchases before collection. |
+| `BILLING_URL`    | Internal Billing HTTP origin for authenticated RPC.                          |
+| `DATABASE_URL`   | Secret `pbx-provisioning-database`.                                          |
 
 `scripts/secrets.ts` requires `DIDWW_API_KEY` (the api-key from the Course Services tab) when
 generating cluster secrets.
@@ -78,5 +105,6 @@ number is charged to the team's provider balance every 7 days.
 ## Tests
 
 - Unit: `services/provisioning/test/didww.test.ts`, against a fake DIDWW.
-- Integration: `test/integration.test.ts` checks that the list route requires a session and starts
-  empty. It points `DIDWW_URL` at a closed port and never calls the course provider.
+- Integration: `test/integration.test.ts` runs a fake DIDWW and payment gateway. It covers payment
+  gating, duplicate requests, unsupported inventory, trunk validation, routing retries, and unknown
+  submission outcomes. It never calls the course provider.

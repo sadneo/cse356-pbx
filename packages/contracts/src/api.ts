@@ -766,6 +766,9 @@ export const phoneNumberSchema = z
 
 export const availableNumberSchema = z
   .object({
+    availableDidId: text.describe(
+      "Provider inventory identifier to submit when purchasing this number.",
+    ),
     number: e164,
     kind: numberKind,
     country: countryCode,
@@ -800,12 +803,69 @@ export const numberSearchSchema = z.object({
     .describe("Maximum number of results, 1 to 50. Defaults to 20."),
 });
 
+export const numberOrderStatuses = [
+  "pending_payment",
+  "submitting",
+  "processing",
+  "routing",
+  "active",
+  "provider_failed",
+] as const;
+export const numberOrderSchema = z
+  .object({
+    id: id.describe("Purchase request and order identifier."),
+    number: e164,
+    kind: numberKind,
+    status: z
+      .enum(numberOrderStatuses)
+      .describe(
+        "Purchase progress. Submitting without a provider ID has an unknown outcome and must not be resubmitted blindly. Provider failures require compensation.",
+      ),
+    billingInvoiceId: id
+      .nullable()
+      .describe("Billing invoice once its result has been received, or null."),
+    coverageEnd: z.iso
+      .datetime()
+      .nullable()
+      .describe("Current coverage end confirmed by Billing, or null."),
+    lastError: z.string().nullable().describe("Sanitized fulfillment error, or null."),
+    phoneNumber: phoneNumberSchema
+      .nullable()
+      .describe("Owned number after provider routing completes, or null."),
+  })
+  .describe(
+    "Durable number purchase status. This slice records provider failures; automatic compensation is implemented separately.",
+  );
+
 export const provisioningApi = {
   numbers: {
+    purchase: operation(
+      "POST",
+      "/numbers",
+      "Buy an available number. The server verifies its provider kind and configured inbound trunk, collects the catalog-priced prorated subscription through Billing, then orders and routes the DID. Retry using the same requestId and availableDidId to advance the same purchase. Unknown provider outcomes are preserved for reconciliation. Administrator only.",
+    )
+      .input(
+        z
+          .object({
+            requestId: id.describe("Stable client-generated purchase ID; reuse for retries."),
+            availableDidId: text.describe("Inventory identifier returned by number search."),
+          })
+          .strict(),
+      )
+      .output(numberOrderSchema),
+    orders: {
+      get: operation(
+        "GET",
+        "/numbers/orders/{id}",
+        "Read the business's durable number purchase status without placing orders or charging cards. Administrator only.",
+      )
+        .input(z.object({ id }))
+        .output(numberOrderSchema),
+    },
     available: operation(
       "GET",
       "/numbers/available",
-      "Search phone numbers that can be bought now from the DID provider, by country, local or toll-free, area code, and city or region. Numbers are not reserved: another buyer may take one before it is purchased. Development slice: purchase is not implemented yet.",
+      "Search phone numbers that can be bought now from the DID provider, by country, local or toll-free, area code, and city or region. Numbers are not reserved: another buyer may take one before it is purchased. Use availableDidId when buying.",
     )
       .input(numberSearchSchema)
       .output(
@@ -816,7 +876,7 @@ export const provisioningApi = {
     list: operation(
       "GET",
       "/numbers",
-      "List the business's phone numbers that are active or scheduled for release, oldest first. Development slice: purchase, release, and routing are not implemented yet.",
+      "List the business's phone numbers that are active or scheduled for release, oldest first. Release scheduling and PBX destination routing are implemented separately.",
     )
       .input(empty)
       .output(

@@ -18,8 +18,10 @@ import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
 import { stripeFixture } from "./stripe.ts";
+import { didwwFixture } from "./didww.ts";
 
 const stripe = stripeFixture();
+const didww = didwwFixture();
 const internalToken = "integration-only-internal-token";
 type Application = keyof typeof catalog;
 type Service = {
@@ -124,6 +126,25 @@ async function signup(email: string) {
   return response.json() as Promise<PublicApiOutputs["auth"]["signup"]>;
 }
 
+async function registerTestCard(token: string) {
+  const response = await request("billing", "/api/v1/billing/card/setup", {
+    token,
+    data: { requestId: randomUUID() },
+  });
+  expect(response.status).toBe(200);
+  const setup = (await response.json()) as PublicApiOutputs["card"]["setup"];
+  const method = stripe.confirm(setup.setupIntentId);
+  expect(
+    (
+      await request("billing", "/api/v1/billing/card", {
+        token,
+        data: { setupIntentId: setup.setupIntentId },
+      })
+    ).status,
+  ).toBe(200);
+  return method;
+}
+
 beforeAll(async () => {
   await run("pnpm", ["build"]);
   // Run only deployment artifacts, without access to workspace node_modules.
@@ -138,6 +159,11 @@ beforeAll(async () => {
   if (!stripeAddress || typeof stripeAddress === "string")
     throw new Error("Invalid Stripe fixture address");
   const stripeUrl = `http://127.0.0.1:${stripeAddress.port}`;
+  await new Promise<void>((resolve) => didww.server.listen(0, "127.0.0.1", resolve));
+  const didwwAddress = didww.server.address();
+  if (!didwwAddress || typeof didwwAddress === "string")
+    throw new Error("Invalid DIDWW fixture address");
+  const didwwUrl = `http://127.0.0.1:${didwwAddress.port}/v3`;
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
   await sql`CREATE EXTENSION pg_trgm`;
@@ -171,7 +197,9 @@ beforeAll(async () => {
       PUBLIC_ORIGIN: origin,
       STRIPE_URL: stripeUrl,
       STRIPE_SECRET_KEY: "integration-only-stripe-key",
-      DIDWW_URL: "http://127.0.0.1:9/v3",
+      DIDWW_URL: didwwUrl,
+      DIDWW_TRUNK_ID: "trunk-test",
+      BILLING_URL: required(urls, "billing"),
       DIDWW_API_KEY: "integration-only-didww-key",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
@@ -220,6 +248,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  didww.server.closeAllConnections();
+  await new Promise<void>((resolve) => didww.server.close(() => resolve()));
   stripe.server.closeAllConnections();
   await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
   if (ingress) {
@@ -849,21 +879,7 @@ describe("deployed workspace slice", () => {
         (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
       ).toBe(200);
     });
-    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
-      token: admin.token,
-      data: { requestId: randomUUID() },
-    });
-    expect(setupResponse.status).toBe(200);
-    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
-    const method = stripe.confirm(setup.setupIntentId);
-    expect(
-      (
-        await request("billing", "/api/v1/billing/card", {
-          token: admin.token,
-          data: { setupIntentId: setup.setupIntentId },
-        })
-      ).status,
-    ).toBe(200);
+    const method = await registerTestCard(admin.token);
     const rpc = (input: unknown, token = internalToken) =>
       request("billing", "/internal/rpc/createInvoice", {
         headers: { authorization: `Bearer ${token}` },
@@ -1041,21 +1057,7 @@ describe("deployed workspace slice", () => {
         data: { product, requestId, quantity },
       });
     expect((await purchase("plan")).status).toBe(400);
-    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
-      token: admin.token,
-      data: { requestId: randomUUID() },
-    });
-    expect(setupResponse.status).toBe(200);
-    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
-    const method = stripe.confirm(setup.setupIntentId);
-    expect(
-      (
-        await request("billing", "/api/v1/billing/card", {
-          token: admin.token,
-          data: { setupIntentId: setup.setupIntentId },
-        })
-      ).status,
-    ).toBe(200);
+    const method = await registerTestCard(admin.token);
     expect((await purchase("extension")).status).toBe(409);
     const planId = randomUUID();
     stripe.declinedMethods.add(method.id);
@@ -1155,6 +1157,150 @@ describe("deployed workspace slice", () => {
     expect(list.status).toBe(200);
     const items = (await list.json()) as PublicApiOutputs["subscriptions"]["list"];
     expect(items.items.find((item) => item.id === expiredId)?.status).toBe("ended");
+  });
+
+  test("number purchases collect through Billing and activate only after provider routing", async () => {
+    const admin = await signup("number-purchases@example.test");
+    const purchase = (
+      availableDidId: string,
+      requestId: string = randomUUID(),
+      token = admin.token,
+    ) => request("provisioning", "/api/v1/numbers", { token, data: { requestId, availableDidId } });
+    expect(
+      (
+        await request("provisioning", "/api/v1/numbers", {
+          data: { requestId: randomUUID(), availableDidId: "offer-local" },
+        })
+      ).status,
+    ).toBe(401);
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const before = stripe.charged.size;
+    expect((await purchase("offer-national")).status).toBe(400);
+    didww.flags.trunkAvailable = false;
+    try {
+      expect((await purchase("offer-local")).status).toBe(502);
+    } finally {
+      didww.flags.trunkAvailable = true;
+    }
+    expect(stripe.charged.size).toBe(before);
+    expect(didww.orderPosts).toBe(0);
+    const id = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      const response = await purchase("offer-local", id);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: "pending_payment",
+        billingInvoiceId: id,
+        phoneNumber: null,
+      });
+      expect(didww.orderPosts).toBe(0);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const responses = await Promise.all([purchase("offer-local", id), purchase("offer-local", id)]);
+    for (const response of responses) expect(response.status).toBe(200);
+    const read = (orderId: string, token = admin.token) =>
+      request("provisioning", `/api/v1/numbers/orders/${orderId}`, { token });
+    const active = await read(id);
+    expect(active.status).toBe(200);
+    expect(await active.json()).toMatchObject({
+      status: "active",
+      kind: "local",
+      number: "+16315550123",
+      phoneNumber: { number: "+16315550123", status: "active" },
+    });
+    expect(didww.orderPosts).toBe(1);
+    expect(stripe.charged.size).toBe(before + 1);
+    expect((await purchase("offer-local", id)).status).toBe(200);
+    expect(didww.orderPosts).toBe(1);
+    expect((await purchase("offer-second", id)).status).toBe(409);
+    const owned = await request("provisioning", "/api/v1/numbers", { token: admin.token });
+    expect(await owned.json()).toMatchObject({ items: [{ number: "+16315550123" }] });
+    const other = await signup("other-number-purchases@example.test");
+    expect((await read(id, other.token)).status).toBe(404);
+    expect((await purchase("offer-local", id, other.token)).status).toBe(404);
+    const routedId = randomUUID();
+    didww.flags.failRouting = true;
+    try {
+      expect((await purchase("offer-second", routedId)).status).toBe(502);
+    } finally {
+      didww.flags.failRouting = false;
+    }
+    expect(await (await read(routedId)).json()).toMatchObject({
+      status: "routing",
+      phoneNumber: null,
+    });
+    const postsAfterRouting = didww.orderPosts;
+    expect(await (await purchase("offer-second", routedId)).json()).toMatchObject({
+      status: "active",
+    });
+    expect(didww.orderPosts).toBe(postsAfterRouting);
+    const unknownId = randomUUID();
+    didww.flags.dropOrderResponse = true;
+    try {
+      expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+        status: "submitting",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.dropOrderResponse = false;
+    }
+    const unknownPosts = didww.orderPosts;
+    const charges = stripe.charged.size;
+    expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+      status: "submitting",
+    });
+    expect(didww.orderPosts).toBe(unknownPosts);
+    expect(stripe.charged.size).toBe(charges);
+    didww.offers.set("offer-pending", { number: "16315550126", group: "local" });
+    const pendingId = randomUUID();
+    didww.flags.pending = true;
+    try {
+      expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+        status: "processing",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.pending = false;
+    }
+    const pendingOrder = [...didww.orders.values()].find((order) => order.reference === pendingId);
+    if (!pendingOrder) throw new Error("Expected pending provider order");
+    didww.complete(pendingOrder.id);
+    const pendingPosts = didww.orderPosts;
+    expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+      status: "active",
+    });
+    expect(didww.orderPosts).toBe(pendingPosts);
+    didww.offers.set("offer-rejected", { number: "16315550127", group: "local" });
+    const rejectedId = randomUUID();
+    didww.flags.rejectOrders = true;
+    try {
+      expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+        status: "provider_failed",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.rejectOrders = false;
+    }
+    const rejectedPosts = didww.orderPosts;
+    expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+      status: "provider_failed",
+    });
+    expect(didww.orderPosts).toBe(rejectedPosts);
   });
 
   test("database roles are restricted to their own schemas", async () => {
