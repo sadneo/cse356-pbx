@@ -508,12 +508,137 @@ export const createInvoiceSchema = z.object({
     .describe("Trusted, server-calculated charges; public clients cannot specify these."),
 });
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
+export const publicSubscriptionProducts = [
+  "plan",
+  "extension",
+  "international_calling",
+  "call_recording",
+] as const;
+export const subscriptionProducts = [
+  ...publicSubscriptionProducts,
+  "local_number",
+  "toll_free_number",
+] as const;
+export type SubscriptionProduct = (typeof subscriptionProducts)[number];
+const purchaseFields = {
+  requestId: id.describe("Stable purchase ID. Reuse the same ID and input to retry a purchase."),
+  quantity: z
+    .int()
+    .min(1)
+    .max(1000)
+    .default(1)
+    .describe("Units to buy; only additional extensions allow more than one."),
+};
+const singleUnit = (input: { product: string; quantity: number }) =>
+  input.product === "extension" || input.quantity === 1;
+export const purchaseSubscriptionSchema = z
+  .object({
+    ...purchaseFields,
+    businessId: id.describe("Business making the purchase."),
+    product: z.enum(subscriptionProducts).describe("Recurring product to buy."),
+    resourceRef: text
+      .nullable()
+      .default(null)
+      .describe("Provider-owned number reference, required for number purchases."),
+  })
+  .refine(singleUnit, "Only extensions allow multiple units")
+  .refine(
+    (input) =>
+      !["local_number", "toll_free_number"].includes(input.product) || input.resourceRef !== null,
+    "Number purchases require a resource reference",
+  );
+export type PurchaseSubscriptionInput = z.infer<typeof purchaseSubscriptionSchema>;
+const publicPurchaseSubscriptionSchema = z
+  .object({
+    ...purchaseFields,
+    product: z
+      .enum(publicSubscriptionProducts)
+      .describe(
+        "Plan, extension capacity, or calling/recording add-on; numbers are purchased through provisioning.",
+      ),
+  })
+  .refine(singleUnit, "Only extensions allow multiple units");
+export const subscriptionSchema = z
+  .object({
+    id: id.describe("Subscription item and original purchase identifier."),
+    product: z.enum(subscriptionProducts).describe("Purchased recurring product."),
+    quantity: z.int().positive().describe("Purchased units."),
+    unitPrice: usdAmount.describe("Price per unit per seven-day period, fixed at purchase."),
+    resourceRef: text.describe("Referenced number, purchase ID, or singleton product."),
+    status: z
+      .enum(["pending_payment", "active", "cancel_scheduled", "ended"])
+      .describe("Derived from invoice collection and the coverage period."),
+    invoiceId: id.describe("Original purchase invoice."),
+    invoiceStatus: z
+      .enum(invoiceStatuses)
+      .describe(
+        "Deferred or carried balances represent explicitly granted credit, not card payment.",
+      ),
+    effectiveAt: z.iso.datetime().describe("Server-recorded purchase time used for proration."),
+    periodStart: z.iso
+      .datetime()
+      .describe("Account-local midnight beginning the seven-day period."),
+    periodEnd: z.iso.datetime().describe("Coverage ends here unless successfully renewed."),
+    renew: z.boolean().describe("Whether to renew at the next period boundary."),
+    includedExtensions: z
+      .int()
+      .nullable()
+      .describe("Base plan's included extensions, or null for other products."),
+    includedUsMinutes: z
+      .int()
+      .nullable()
+      .describe("Base plan's included US minutes, or null for other products."),
+  })
+  .describe("A recurring item. Operational number activation is owned by provisioning.");
+export type SubscriptionView = z.infer<typeof subscriptionSchema>;
+const subscriptionPurchaseResult = z
+  .object({ subscription: subscriptionSchema, billing: invoiceDetailSchema })
+  .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
+
 export const billingRpc = {
+  updateSubscriptionRenewal: oc
+    .input(z.object({ businessId: id, subscriptionId: id, renew: z.boolean() }))
+    .output(subscriptionSchema),
+  purchaseSubscription: oc.input(purchaseSubscriptionSchema).output(subscriptionPurchaseResult),
   createInvoice: oc.input(createInvoiceSchema).output(invoiceDetailSchema),
   collectInvoice: oc.input(z.object({ businessId: id, invoiceId: id })).output(invoiceDetailSchema),
 };
 
 export const billingApi = {
+  subscriptions: {
+    list: operation(
+      "GET",
+      "/billing/subscriptions",
+      "List the business's subscription items and coverage. Administrator only.",
+    )
+      .input(empty)
+      .output(
+        z
+          .object({
+            items: z.array(subscriptionSchema).describe("Subscription items, oldest first."),
+          })
+          .describe("The business's purchased subscription items."),
+      ),
+    purchase: operation(
+      "POST",
+      "/billing/subscriptions",
+      "Buy the base plan, additional extension capacity, or an add-on at catalog prices. Requires a registered card. Prorate immediately to the current account-local period end. An accepted base plan is required for other products. Retry with the original requestId. Number purchases use provisioning. Administrator only.",
+    )
+      .input(publicPurchaseSubscriptionSchema)
+      .output(subscriptionPurchaseResult),
+    update: operation(
+      "PATCH",
+      "/billing/subscriptions/{id}",
+      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan stops renewal of all items; resuming it resumes only the plan. Administrator only.",
+    )
+      .input(
+        z.object({
+          id,
+          renew: z.boolean().describe("Whether this item should renew at period end."),
+        }),
+      )
+      .output(subscriptionSchema),
+  },
   invoices: {
     list: operation(
       "GET",

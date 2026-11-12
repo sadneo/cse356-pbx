@@ -7,9 +7,10 @@ import type { CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow } from "./period.ts";
 import { paymentGateway, referenceId } from "./gateway.ts";
-import { accounts, invoices, invoiceItems, paymentAttempts } from "./schema.ts";
+import { accounts, invoices, invoiceItems, paymentAttempts, subscriptionItems } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
@@ -77,64 +78,65 @@ export function invoiceService(db: Database) {
     };
   }
 
-  async function create(input: CreateInvoiceInput) {
+  async function finalize(tx: Transaction, input: CreateInvoiceInput) {
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    await db.transaction(async (tx) => {
-      const [account] = await tx
-        .select()
-        .from(accounts)
-        .where(eq(accounts.businessId, input.businessId))
-        .for("update");
-      if (!account)
-        throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-      const [existing] = await tx.select().from(invoices).where(eq(invoices.id, input.requestId));
-      if (existing) {
-        if (existing.businessId !== input.businessId || existing.requestHash !== hash)
-          throw new ORPCError("CONFLICT", { message: "Invoice request ID has different input" });
-        return;
-      }
-      const deferred = await tx
-        .select()
-        .from(invoices)
-        .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "deferred")))
-        .orderBy(asc(invoices.issuedAt), asc(invoices.id));
-      const items = [
-        ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
-        ...deferred.map((invoice) => ({
-          description: `Balance from invoice ${invoice.id}`,
-          amountCents: invoice.exactAmountCents,
-          sourceRef: null,
-          sourceInvoiceId: invoice.id,
-        })),
-      ];
-      const totals = invoiceTotal(items.map((item) => item.amountCents));
-      const zero = new Decimal(totals.exactAmountCents).eq("0");
-      await tx.insert(invoices).values({
-        id: input.requestId,
-        businessId: input.businessId,
-        requestHash: hash,
-        ...totals,
-        status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
-        paidAt: zero ? new Date() : null,
-      });
-      await tx.insert(invoiceItems).values(
-        items.map((item, position) => ({
-          ...item,
-          invoiceId: input.requestId,
-          position,
-        })),
-      );
-      if (deferred.length)
-        await tx
-          .update(invoices)
-          .set({ status: "carried_forward", carriedToInvoiceId: input.requestId })
-          .where(
-            inArray(
-              invoices.id,
-              deferred.map((row) => row.id),
-            ),
-          );
+    const [account] = await tx
+      .select()
+      .from(accounts)
+      .where(eq(accounts.businessId, input.businessId))
+      .for("update");
+    if (!account) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+    const [existing] = await tx.select().from(invoices).where(eq(invoices.id, input.requestId));
+    if (existing) {
+      if (existing.businessId !== input.businessId || existing.requestHash !== hash)
+        throw new ORPCError("CONFLICT", { message: "Invoice request ID has different input" });
+      return;
+    }
+    const deferred = await tx
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "deferred")))
+      .orderBy(asc(invoices.issuedAt), asc(invoices.id));
+    const items = [
+      ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
+      ...deferred.map((invoice) => ({
+        description: `Balance from invoice ${invoice.id}`,
+        amountCents: invoice.exactAmountCents,
+        sourceRef: null,
+        sourceInvoiceId: invoice.id,
+      })),
+    ];
+    const totals = invoiceTotal(items.map((item) => item.amountCents));
+    const zero = new Decimal(totals.exactAmountCents).eq("0");
+    await tx.insert(invoices).values({
+      id: input.requestId,
+      businessId: input.businessId,
+      requestHash: hash,
+      ...totals,
+      status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
+      paidAt: zero ? new Date() : null,
     });
+    await tx.insert(invoiceItems).values(
+      items.map((item, position) => ({
+        ...item,
+        invoiceId: input.requestId,
+        position,
+      })),
+    );
+    if (deferred.length)
+      await tx
+        .update(invoices)
+        .set({ status: "carried_forward", carriedToInvoiceId: input.requestId })
+        .where(
+          inArray(
+            invoices.id,
+            deferred.map((row) => row.id),
+          ),
+        );
+  }
+
+  async function create(input: CreateInvoiceInput) {
+    await db.transaction((tx) => finalize(tx, input));
     return get(input.businessId, input.requestId);
   }
 
@@ -147,13 +149,20 @@ export function invoiceService(db: Database) {
         .for("update");
       if (!invoice) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
       if (invoice.status !== "open") return null;
+      const [purchase] = await tx
+        .select({ periodEnd: subscriptionItems.periodEnd })
+        .from(subscriptionItems)
+        .where(eq(subscriptionItems.initialInvoiceId, invoiceId));
+      const expiresAt = purchase?.periodEnd ?? null;
       const [latest] = await tx
         .select()
         .from(paymentAttempts)
         .where(eq(paymentAttempts.invoiceId, invoiceId))
         .orderBy(desc(paymentAttempts.sequence))
         .limit(1);
-      if (latest && latest.status !== "failed") return { invoice, attempt: latest };
+      if (latest && latest.status !== "failed") return { invoice, attempt: latest, expiresAt };
+      if (expiresAt && expiresAt.getTime() <= Date.now())
+        throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
       const [account] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
       if (!account?.stripeCustomerId || !account.defaultPaymentMethodId)
         throw new ORPCError("BAD_REQUEST", { message: "Register a card before paying" });
@@ -167,7 +176,7 @@ export function invoiceService(db: Database) {
         })
         .returning();
       if (!attempt) throw new ORPCError("INTERNAL_SERVER_ERROR");
-      return { invoice, attempt };
+      return { invoice, attempt, expiresAt };
     });
     if (!claim) return get(businessId, invoiceId);
     const { invoice, attempt } = claim;
@@ -203,6 +212,8 @@ export function invoiceService(db: Database) {
     };
     verify();
     if (intent.status === "requires_confirmation") {
+      if (claim.expiresAt && claim.expiresAt.getTime() <= Date.now())
+        throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
       intent = await provider().confirmPaymentIntent(paymentIntentId, attempt.id);
       verify();
     }
@@ -245,6 +256,7 @@ export function invoiceService(db: Database) {
 
   return {
     get,
+    finalize,
     create,
     collect,
     list: async (businessId: string, limit: number, offset: number) => {

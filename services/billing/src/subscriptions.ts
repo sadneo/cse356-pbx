@@ -1,0 +1,258 @@
+import { and, asc, eq, isNull, lte } from "drizzle-orm";
+import { ORPCError } from "@orpc/server";
+import { Temporal } from "temporal-polyfill";
+import type { database } from "@pbx/runtime/database";
+import {
+  publicSubscriptionProducts,
+  type PurchaseSubscriptionInput,
+  type SubscriptionProduct,
+  type SubscriptionView,
+} from "@pbx/contracts/api";
+import { Decimal } from "./decimal.ts";
+import { pricing, subscriptionCatalog } from "./catalog.ts";
+import { periodContaining, proratedCents } from "./period.ts";
+import type { invoiceService } from "./invoices.ts";
+import { accounts, invoices, subscriptionItems } from "./schema.ts";
+
+type Database = Awaited<ReturnType<typeof database>>["db"];
+type Item = typeof subscriptionItems.$inferSelect;
+type Invoice = typeof invoices.$inferSelect;
+const numberProduct = (product: SubscriptionProduct) =>
+  !publicSubscriptionProducts.some((value) => value === product);
+
+export function subscriptionQuote(
+  product: SubscriptionProduct,
+  quantity: number,
+  signedUpAt: string,
+  timezone: string,
+  at: string,
+) {
+  const from = Temporal.Instant.from(at);
+  const period = periodContaining(Temporal.Instant.from(signedUpAt), timezone, from);
+  const unitPrice = subscriptionCatalog[product].price;
+  return {
+    unitPrice,
+    amountCents: proratedCents(
+      new Decimal(unitPrice).times(String(quantity)).toString(),
+      from,
+      period,
+    ),
+    periodStart: new Date(period.start.toString()),
+    periodEnd: new Date(period.end.toString()),
+  };
+}
+
+function view(item: Item, invoice: Invoice): SubscriptionView {
+  const ended = item.retiredAt !== null || item.periodEnd.getTime() <= Date.now();
+  const status = ended
+    ? "ended"
+    : invoice.status === "open"
+      ? "pending_payment"
+      : item.renew
+        ? "active"
+        : "cancel_scheduled";
+  return {
+    id: item.id,
+    product: item.product,
+    quantity: item.quantity,
+    unitPrice: item.unitPrice,
+    resourceRef: item.resourceRef,
+    status,
+    invoiceId: item.initialInvoiceId,
+    invoiceStatus: invoice.status,
+    effectiveAt: item.effectiveAt.toISOString(),
+    periodStart: item.periodStart.toISOString(),
+    periodEnd: item.periodEnd.toISOString(),
+    renew: item.renew,
+    includedExtensions: item.includedExtensions,
+    includedUsMinutes: item.includedUsMinutes,
+  };
+}
+
+export function subscriptionService(
+  db: Database,
+  billingInvoices: ReturnType<typeof invoiceService>,
+) {
+  async function get(businessId: string, id: string) {
+    const [row] = await db
+      .select()
+      .from(subscriptionItems)
+      .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+      .where(and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)));
+    if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
+    return view(row.subscription_items, row.invoices);
+  }
+
+  async function purchase(input: PurchaseSubscriptionInput) {
+    const resourceRef = numberProduct(input.product)
+      ? input.resourceRef!
+      : input.product === "extension"
+        ? input.requestId
+        : input.product;
+    await db.transaction(async (tx) => {
+      const [account] = await tx
+        .select()
+        .from(accounts)
+        .where(eq(accounts.businessId, input.businessId))
+        .for("update");
+      if (!account?.signedUpAt)
+        throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      const [existing] = await tx
+        .select()
+        .from(subscriptionItems)
+        .where(eq(subscriptionItems.id, input.requestId));
+      if (existing) {
+        if (
+          existing.businessId !== input.businessId ||
+          existing.product !== input.product ||
+          existing.quantity !== input.quantity ||
+          existing.resourceRef !== resourceRef
+        )
+          throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
+        return;
+      }
+      if (!account.defaultPaymentMethodId)
+        throw new ORPCError("BAD_REQUEST", { message: "Register a card before purchasing" });
+      if (account.status === "past_due")
+        throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      const at = new Date();
+      await tx
+        .update(subscriptionItems)
+        .set({ retiredAt: at })
+        .where(
+          and(
+            eq(subscriptionItems.businessId, input.businessId),
+            isNull(subscriptionItems.retiredAt),
+            lte(subscriptionItems.periodEnd, at),
+          ),
+        );
+      const live = await tx
+        .select()
+        .from(subscriptionItems)
+        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .where(
+          and(
+            eq(subscriptionItems.businessId, input.businessId),
+            isNull(subscriptionItems.retiredAt),
+          ),
+        );
+      if (
+        live.some(
+          (row) =>
+            row.subscription_items.product === input.product &&
+            row.subscription_items.resourceRef === resourceRef,
+        )
+      )
+        throw new ORPCError("CONFLICT", {
+          message: "This product or resource already has a subscription",
+        });
+      if (
+        input.product !== "plan" &&
+        !live.some(
+          (row) =>
+            row.subscription_items.product === "plan" &&
+            row.subscription_items.renew &&
+            row.invoices.status !== "open",
+        )
+      )
+        throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+      const quote = subscriptionQuote(
+        input.product,
+        input.quantity,
+        account.signedUpAt.toISOString(),
+        account.timezone,
+        at.toISOString(),
+      );
+      await billingInvoices.finalize(tx, {
+        businessId: input.businessId,
+        requestId: input.requestId,
+        items: [
+          {
+            description: `${subscriptionCatalog[input.product].description} (${input.quantity}) through ${quote.periodEnd.toISOString()}`,
+            amountCents: quote.amountCents,
+            sourceRef: input.requestId,
+          },
+        ],
+      });
+      await tx.insert(subscriptionItems).values({
+        id: input.requestId,
+        businessId: input.businessId,
+        product: input.product,
+        resourceRef,
+        quantity: input.quantity,
+        unitPrice: quote.unitPrice,
+        initialInvoiceId: input.requestId,
+        effectiveAt: at,
+        periodStart: quote.periodStart,
+        periodEnd: quote.periodEnd,
+        includedExtensions: input.product === "plan" ? pricing.plan.includedExtensions : null,
+        includedUsMinutes: input.product === "plan" ? pricing.plan.includedUsMinutes : null,
+      });
+    });
+    const billing = await billingInvoices.collect(input.businessId, input.requestId);
+    return { subscription: await get(input.businessId, input.requestId), billing };
+  }
+
+  async function update(businessId: string, id: string, renew: boolean, providerManaged = false) {
+    await db.transaction(async (tx) => {
+      await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
+      const [row] = await tx
+        .select()
+        .from(subscriptionItems)
+        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
+      if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
+      const item = row.subscription_items;
+      if (numberProduct(item.product) && !providerManaged)
+        throw new ORPCError("CONFLICT", {
+          message: "Manage phone number renewal through provisioning",
+        });
+      if (
+        item.retiredAt ||
+        item.periodEnd.getTime() <= Date.now() ||
+        row.invoices.status === "open"
+      )
+        throw new ORPCError("CONFLICT", {
+          message: "Only current accepted subscriptions can change renewal",
+        });
+      if (renew && item.product !== "plan") {
+        const [base] = await tx
+          .select()
+          .from(subscriptionItems)
+          .where(
+            and(
+              eq(subscriptionItems.businessId, businessId),
+              eq(subscriptionItems.product, "plan"),
+              isNull(subscriptionItems.retiredAt),
+            ),
+          );
+        if (!base?.renew || base.periodEnd.getTime() <= Date.now())
+          throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+      }
+      await tx
+        .update(subscriptionItems)
+        .set({ renew })
+        .where(
+          item.product === "plan" && !renew
+            ? and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt))
+            : eq(subscriptionItems.id, id),
+        );
+    });
+    return get(businessId, id);
+  }
+
+  return {
+    get,
+    purchase,
+    update,
+    list: async (businessId: string) => {
+      const rows = await db
+        .select()
+        .from(subscriptionItems)
+        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .where(eq(subscriptionItems.businessId, businessId))
+        .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
+      return { items: rows.map((row) => view(row.subscription_items, row.invoices)) };
+    },
+  };
+}

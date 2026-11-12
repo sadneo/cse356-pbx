@@ -13,7 +13,8 @@ Owns prices, usage rating, billing periods, accounts, payments, and invoices. Se
 | Accounts (`GET /billing/account`)                | Provisioned from business signup |
 | Card setup, retrieval, replacement               | Implemented                      |
 | Invoice finalization, reads, manual collection   | Implemented                      |
-| Purchases, included minutes                      | Not implemented                  |
+| Subscription purchases and renewal settings      | Implemented                      |
+| Included-minute accounting, scheduled renewal    | Not implemented                  |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
@@ -30,6 +31,9 @@ Schema `billing`, role `pbx_billing`.
   payment-method IDs link the account to its saved card.
 - `card_setups`: client request ID, business, gateway SetupIntent ID, and completion time.
   Retried completed setups preserve the current default card.
+- `subscription_items`: product, resource, quantity, catalog-price and plan-allowance snapshots,
+  initial invoice, coverage period, and renewal preference. Coverage state is derived from the
+  invoice and period rather than stored as a second payment status.
 - `invoices` / `invoice_items`: immutable exact charges, rounded payable totals, and collection state.
 - `payment_attempts`: ordered attempts with fixed customer/card references and a gateway PaymentIntent ID.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
@@ -136,6 +140,33 @@ All card operations require a business administrator.
 - `GET /billing/card` returns the default card's brand, last four digits, expiry, and payment
   method ID, or `card: null`. Display details are read from the gateway rather than duplicated
   in the database.
+
+## Subscriptions
+
+`POST /billing/subscriptions` purchases the base plan, extension capacity, or an international
+calling/recording add-on. A registered card is required. Other products require a current accepted
+base plan with renewal enabled. Prices come from the catalog. Quantity applies to additional
+extensions; other products have one unit. Reuse `requestId` and the original input to retry.
+`GET /billing/subscriptions` lists the business's items. Public operations require an administrator.
+
+Purchase time is recorded by the server. Proration uses the current seven-day account-local period
+and real elapsed time across DST changes, multiplying unit price by quantity before rounding.
+The subscription and initial invoice are finalized in the same transaction. Failed payments leave
+coverage pending; paying the invoice activates coverage without a separate status update. Small
+balances explicitly deferred by Billing grant credit through period end and remain distinguishable
+from paid invoices. Expired purchase quotes cannot start a new charge; existing payment results
+can still be reconciled.
+
+`PATCH /billing/subscriptions/{id}` changes `renew`. Stopping renewal preserves coverage through
+period end and does not refund the period. Stopping the plan stops all item renewals. Resuming the
+plan resumes only that item. Current coverage expires unless renewed by the scheduled billing
+feature. Prices and included plan allowances are snapshotted on each purchased item.
+
+Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
+subscription purchases exclude numbers. Provisioning owns number activation and release, while
+Billing owns the financial subscription. Number renewal changes use
+`billingRpc.updateSubscriptionRenewal`. Operational fulfillment and scheduled renewal are separate
+features.
 
 ## Invoices and collection
 

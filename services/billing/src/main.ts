@@ -17,11 +17,13 @@ import { catalogView, pricing, rateDecks } from "./catalog.ts";
 import { accounts } from "./schema.ts";
 import { cardService } from "./cards.ts";
 import { invoiceService } from "./invoices.ts";
+import { subscriptionService } from "./subscriptions.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
 const cards = cardService(db);
 const billingInvoices = invoiceService(db);
+const subscriptions = subscriptionService(db, billingInvoices);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
@@ -55,6 +57,23 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  subscriptions: {
+    list: base.subscriptions.list
+      .use(adminOnly)
+      .handler(({ context }) => subscriptions.list(context.actor.businessId)),
+    purchase: base.subscriptions.purchase.use(adminOnly).handler(({ input, context }) =>
+      subscriptions.purchase({
+        ...input,
+        businessId: context.actor.businessId,
+        resourceRef: null,
+      }),
+    ),
+    update: base.subscriptions.update
+      .use(adminOnly)
+      .handler(({ input, context }) =>
+        subscriptions.update(context.actor.businessId, input.id, input.renew),
+      ),
+  },
   invoices: {
     list: base.invoices.list
       .use(adminOnly)
@@ -102,6 +121,12 @@ const trusted = internal.use(databaseErrors).use(({ context, next }) => {
 mountApi(
   app,
   internal.router({
+    updateSubscriptionRenewal: trusted.updateSubscriptionRenewal.handler(({ input }) =>
+      subscriptions.update(input.businessId, input.subscriptionId, input.renew, true),
+    ),
+    purchaseSubscription: trusted.purchaseSubscription.handler(({ input }) =>
+      subscriptions.purchase(input),
+    ),
     createInvoice: trusted.createInvoice.handler(({ input }) => billingInvoices.create(input)),
     collectInvoice: trusted.collectInvoice.handler(({ input }) =>
       billingInvoices.collect(input.businessId, input.invoiceId),

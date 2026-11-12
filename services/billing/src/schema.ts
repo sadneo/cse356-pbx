@@ -7,10 +7,12 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
-import { invoiceStatuses, paymentStatuses } from "@pbx/contracts/api";
+import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
+import { sql } from "drizzle-orm";
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
@@ -92,6 +94,37 @@ export const paymentAttempts = billing.table(
   },
   (table) => [
     unique("payment_attempts_invoice_sequence_unique").on(table.invoiceId, table.sequence),
+  ],
+);
+
+export const subscriptionProduct = billing.enum("subscription_product", subscriptionProducts);
+export const subscriptionItems = billing.table(
+  "subscription_items",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => accounts.businessId),
+    product: subscriptionProduct("product").notNull(),
+    resourceRef: text("resource_ref").notNull(),
+    quantity: integer("quantity").notNull(),
+    unitPrice: numeric("unit_price").notNull(),
+    initialInvoiceId: uuid("initial_invoice_id")
+      .notNull()
+      .unique()
+      .references(() => invoices.id),
+    effectiveAt: timestamp("effective_at", { withTimezone: true }).notNull(),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    renew: boolean("renew").notNull().default(true),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+    includedExtensions: integer("included_extensions"),
+    includedUsMinutes: integer("included_us_minutes"),
+  },
+  (table) => [
+    uniqueIndex("subscription_items_live_resource_unique")
+      .on(table.businessId, table.product, table.resourceRef)
+      .where(sql`${table.retiredAt} IS NULL`),
   ],
 );
 

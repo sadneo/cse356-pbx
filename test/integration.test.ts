@@ -1028,6 +1028,135 @@ describe("deployed workspace slice", () => {
     expect(await page.json()).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
   });
 
+  test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
+    const admin = await signup("subscriptions@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const purchase = (product: string, requestId: string = randomUUID(), quantity = 1) =>
+      request("billing", "/api/v1/billing/subscriptions", {
+        token: admin.token,
+        data: { product, requestId, quantity },
+      });
+    expect((await purchase("plan")).status).toBe(400);
+    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
+      token: admin.token,
+      data: { requestId: randomUUID() },
+    });
+    expect(setupResponse.status).toBe(200);
+    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
+    const method = stripe.confirm(setup.setupIntentId);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/card", {
+          token: admin.token,
+          data: { setupIntentId: setup.setupIntentId },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await purchase("extension")).status).toBe(409);
+    const planId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    let pending: PublicApiOutputs["subscriptions"]["purchase"];
+    try {
+      const response = await purchase("plan", planId);
+      expect(response.status).toBe(200);
+      pending = (await response.json()) as typeof pending;
+      expect(pending).toMatchObject({
+        subscription: { status: "pending_payment", includedExtensions: 2, includedUsMinutes: 500 },
+        billing: { invoice: { status: "open" } },
+      });
+      expect((await purchase("plan")).status).toBe(409);
+      expect((await purchase("international_calling")).status).toBe(409);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const pay = await request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
+      token: admin.token,
+      data: {},
+    });
+    expect(pay.status).toBe(200);
+    const beforeReplay = stripe.charged.size;
+    const replay = await purchase("plan", planId);
+    expect(replay.status).toBe(200);
+    const plan = (await replay.json()) as PublicApiOutputs["subscriptions"]["purchase"];
+    expect(plan.subscription).toMatchObject({
+      status: "active",
+      unitPrice: "9.99",
+      invoiceStatus: "paid",
+    });
+    expect(stripe.charged.size).toBe(beforeReplay);
+    const extId = randomUUID();
+    const extra = await purchase("extension", extId, 3);
+    expect(extra.status).toBe(200);
+    const extension = (await extra.json()) as typeof plan;
+    expect(extension.subscription).toMatchObject({
+      quantity: 3,
+      unitPrice: "4.99",
+      periodEnd: plan.subscription.periodEnd,
+    });
+    expect(extension.billing.items).toContainEqual(expect.objectContaining({ sourceRef: extId }));
+    expect((await purchase("extension", extId, 2)).status).toBe(409);
+    expect((await purchase("local_number")).status).toBe(400);
+    const numberId = randomUUID();
+    const number = await request("billing", "/internal/rpc/purchaseSubscription", {
+      headers: { authorization: `Bearer ${internalToken}` },
+      data: {
+        json: {
+          businessId: admin.actor.businessId,
+          requestId: numberId,
+          product: "local_number",
+          resourceRef: "+16315550100",
+        },
+      },
+    });
+    expect(number.status).toBe(200);
+    const update = (id: string, renew: boolean, token = admin.token) =>
+      request("billing", `/api/v1/billing/subscriptions/${id}`, {
+        method: "PATCH",
+        token,
+        data: { renew },
+      });
+    expect((await update(numberId, false)).status).toBe(409);
+    const chargeCount = stripe.charged.size;
+    const stopped = await update(extId, false);
+    expect(stopped.status).toBe(200);
+    expect(await stopped.json()).toMatchObject({
+      status: "cancel_scheduled",
+      periodEnd: plan.subscription.periodEnd,
+      renew: false,
+    });
+    expect(stripe.charged.size).toBe(chargeCount);
+    expect((await update(planId, false)).status).toBe(200);
+    expect((await update(extId, true)).status).toBe(409);
+    expect((await update(planId, true)).status).toBe(200);
+    expect((await update(extId, true)).status).toBe(200);
+    const other = await signup("other-subscriptions@example.test");
+    expect((await update(planId, false, other.token)).status).toBe(404);
+    const expiredId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect((await purchase("call_recording", expiredId)).status).toBe(200);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    await sql`UPDATE billing.subscription_items SET period_end = now() - interval '1 second' WHERE id = ${expiredId}`;
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${expiredId}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(409);
+    const list = await request("billing", "/api/v1/billing/subscriptions", { token: admin.token });
+    expect(list.status).toBe(200);
+    const items = (await list.json()) as PublicApiOutputs["subscriptions"]["list"];
+    expect(items.items.find((item) => item.id === expiredId)?.status).toBe("ended");
+  });
+
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
       const client = postgres(required(databases, name));
