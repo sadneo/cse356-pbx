@@ -4,9 +4,11 @@ import {
   Link,
   Outlet,
   redirect,
+  useLocation,
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
+import { Button, Col, Layout, Menu, Row } from "antd";
 import { clearSession, orpc, unauthorized } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { Softphone } from "../softphone.tsx";
@@ -29,6 +31,7 @@ export const Route = createFileRoute("/_authenticated")({
 
 function Authenticated() {
   const { actor } = Route.useRouteContext();
+  const pathname = useLocation({ select: (location) => location.pathname });
   const navigate = useNavigate();
   const router = useRouter();
   const logout = useMutation(
@@ -40,30 +43,47 @@ function Authenticated() {
       },
     }),
   );
-  return (
-    <>
-      <header>
-        <p>
-          {actor.name} ({actor.role})
-        </p>
-        <button disabled={logout.isPending} onClick={() => logout.mutate({})}>
-          Log out
-        </button>
-      </header>
-      <nav aria-label="Main navigation">
-        <Link to="/">Dashboard</Link> <Link to="/extensions">Extensions</Link>{" "}
-        {actor.role === "admin" && (
-          <>
-            <Link to="/members">Members</Link>{" "}
-          </>
-        )}
+  const items = [
+    { key: "/", label: <Link to="/">Dashboard</Link> },
+    { key: "/extensions", label: <Link to="/extensions">Extensions</Link> },
+    ...(actor.role === "admin"
+      ? [{ key: "/members", label: <Link to="/members">Members</Link> }]
+      : []),
+    {
+      key: "/calls",
+      label: (
         <Link to="/calls" search={{ q: "" }}>
           Call history
         </Link>
-      </nav>
-      <ErrorNotice error={logout.error} />
-      <Softphone key={actor.userId} />
-      <Outlet />
-    </>
+      ),
+    },
+  ];
+  return (
+    <Layout className="shell">
+      <Layout.Header className="header">
+        <h1 className="brand">PBX</h1>
+        <nav aria-label="Main navigation">
+          <Menu theme="dark" mode="horizontal" selectedKeys={[pathname]} items={items} />
+        </nav>
+        <span className="actor">
+          {actor.name} ({actor.role})
+        </span>
+        <Button disabled={logout.isPending} onClick={() => logout.mutate({})}>
+          Log out
+        </Button>
+      </Layout.Header>
+      <Layout.Content className="content">
+        <ErrorNotice error={logout.error} />
+        <Row gutter={[24, 24]}>
+          <Col xs={24} xl={16}>
+            <Outlet />
+          </Col>
+          <Col xs={24} xl={8}>
+            {/* Stays mounted across child routes; unmounting it ends calls. */}
+            <Softphone key={actor.userId} />
+          </Col>
+        </Row>
+      </Layout.Content>
+    </Layout>
   );
 }

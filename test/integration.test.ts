@@ -315,16 +315,17 @@ describe("deployed workspace slice", () => {
       await page.getByLabel("Email", { exact: true }).fill("react-member@example.test");
       await page.getByLabel("Initial password", { exact: true }).fill("react-member-password");
       await page.getByRole("button", { name: "Create member", exact: true }).click();
-      await page.getByText("React Member (react-member@example.test)", { exact: true }).waitFor();
+      await page.getByRole("row", { name: "React Member react-member@example.test" }).waitFor();
       await page.getByRole("link", { name: "Extensions", exact: true }).click();
       await page.getByLabel("Number", { exact: true }).fill("301");
       await page.getByLabel("Display name", { exact: true }).fill("React phone");
-      await page.getByLabel("Assign to", { exact: true }).selectOption({ label: "React Member" });
+      await page.getByLabel("Assign to", { exact: true }).click();
+      await page.getByRole("option", { name: "React Member", exact: true }).click();
       await page.getByRole("button", { name: "Create extension", exact: true }).click();
       const credentials = page.getByTestId("extension-credentials");
       await credentials.waitFor();
       expect(await credentials.innerText()).toContain("Password:");
-      await page.getByText("301 — React phone", { exact: true }).waitFor();
+      await page.getByRole("row", { name: "301 React phone" }).waitFor();
       await page.getByRole("link", { name: "Call history", exact: true }).click();
       await page.getByRole("heading", { name: "Call history", exact: true }).waitFor();
       await page.getByLabel("Phone number", { exact: true }).fill("201555");
@@ -333,7 +334,7 @@ describe("deployed workspace slice", () => {
       await page.reload();
       expect(await page.getByLabel("Phone number", { exact: true }).inputValue()).toBe("201555");
       await page.getByRole("link", { name: "Extensions", exact: true }).click();
-      await page.getByText("301 — React phone", { exact: true }).waitFor();
+      await page.getByRole("row", { name: "301 React phone" }).waitFor();
       expect(await credentials.count()).toBe(0);
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await page.getByTestId("login-email").fill("react-member@example.test");
@@ -409,6 +410,48 @@ describe("deployed workspace slice", () => {
     }
   });
 
+  test("main menu reaches every page without remounting the softphone", async () => {
+    const email = "browser-menu@example.test";
+    await signup(email);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email, password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/`);
+      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      const menu = page.getByRole("navigation", { name: "Main navigation" });
+      // Ant Design's runtime styles apply only if they carry the CSP nonce.
+      expect(
+        await menu
+          .getByRole("menu")
+          .evaluate(
+            (element) =>
+              element.ownerDocument.defaultView?.getComputedStyle(element).backgroundColor,
+          ),
+      ).toBe("rgb(0, 21, 41)");
+      // A remounted softphone would replace its audio element and lose this marker.
+      await page.locator("audio").evaluate((audio) => audio.setAttribute("data-probe", "kept"));
+      for (const [item, path] of [
+        ["Extensions", "/extensions"],
+        ["Members", "/members"],
+        ["Call history", "/calls"],
+        ["Dashboard", "/"],
+      ] as const) {
+        const entry = menu.getByRole("menuitem", { name: item, exact: true });
+        await entry.click();
+        await page.getByRole("heading", { name: item, exact: true }).waitFor();
+        expect(new URL(page.url()).pathname).toBe(path);
+        expect(await entry.getAttribute("class")).toContain("ant-menu-item-selected");
+        expect(await page.locator('audio[data-probe="kept"]').count()).toBe(1);
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("switching business sessions shows the current business's extensions", async () => {
     const first = await signup("browser-first@example.test");
     await signup("browser-second@example.test");
@@ -428,7 +471,7 @@ describe("deployed workspace slice", () => {
         data: { email: "browser-first@example.test", password: "a-secure-test-password" },
       });
       await page.goto(`${origin}/extensions`);
-      await page.getByText("501 — First business only", { exact: true }).waitFor();
+      await page.getByRole("row", { name: "501 First business only" }).waitFor();
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await page.getByTestId("login-email").fill("browser-second@example.test");
       await page.getByTestId("login-password").fill("a-secure-test-password");

@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
+import { Button, Table, Typography } from "antd";
 import { z } from "zod";
 import { orpc } from "../api.ts";
-import { ErrorNotice } from "../components.tsx";
+import { ErrorNotice, Page } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/calls")({
@@ -26,31 +27,42 @@ function Calls({ q }: { q: string }) {
     },
   });
   return (
-    <section>
-      <h2>Call history</h2>
+    <Page>
+      <Typography.Title level={2}>Call history</Typography.Title>
       <form.AppForm>
         <form.Form submit="Search">
           <form.AppField name="q">{(field) => <field.Input label="Phone number" />}</form.AppField>
         </form.Form>
       </form.AppForm>
-      <button onClick={() => void calls.refetch()} disabled={calls.isFetching}>
-        Refresh calls
-      </button>
+      <div>
+        <Button onClick={() => void calls.refetch()} disabled={calls.isFetching}>
+          Refresh calls
+        </Button>
+      </div>
       <ErrorNotice error={calls.error} />
-      {calls.isPending ? (
-        <p>Loading calls…</p>
-      ) : calls.data?.items.length === 0 ? (
-        <p>No calls found.</p>
-      ) : (
-        <ul>
-          {calls.data?.items.map((call) => (
-            <li key={call.id}>
-              {new Date(call.endedAt).toLocaleString()} {call.caller} → {call.callee}:{" "}
-              {call.outcome}, {call.answeredSeconds}s
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+      <Table
+        rowKey="id"
+        pagination={false}
+        loading={calls.isPending}
+        dataSource={calls.data?.items ?? []}
+        locale={{ emptyText: calls.isPending ? "Loading calls..." : "No calls found." }}
+        columns={[
+          {
+            title: "Ended",
+            dataIndex: "endedAt",
+            render: (endedAt: string) => new Date(endedAt).toLocaleString(),
+          },
+          { title: "Direction", dataIndex: "direction" },
+          { title: "Caller", dataIndex: "caller" },
+          { title: "Callee", dataIndex: "callee" },
+          { title: "Outcome", dataIndex: "outcome" },
+          {
+            title: "Answered",
+            dataIndex: "answeredSeconds",
+            render: (seconds: number) => `${seconds}s`,
+          },
+        ]}
+      />
+    </Page>
   );
 }

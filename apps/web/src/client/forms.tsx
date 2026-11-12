@@ -1,22 +1,14 @@
-import { useState, type ChangeEvent, type HTMLInputTypeAttribute, type ReactNode } from "react";
+import { useId, useState, type HTMLInputTypeAttribute, type ReactNode } from "react";
 import { createFormHook, createFormHookContexts, useSelector } from "@tanstack/react-form";
+import { Button, Form as AntForm, Input as AntInput, Select as AntSelect } from "antd";
 
 const { fieldContext, formContext, useFieldContext, useFormContext } = createFormHookContexts();
 
-type InputProps = {
-  label: string;
-  as?: "input" | "select";
-  type?: HTMLInputTypeAttribute;
-  autoComplete?: string;
-  required?: boolean;
-  disabled?: boolean;
-  children?: ReactNode;
-};
-
-function Input({ label, as: Control = "input", ...props }: InputProps) {
+// TanStack Form owns the value; the unnamed Form.Item only renders the label and errors.
+function Item({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const field = useFieldContext<string>();
-  const state = useSelector(field.store);
-  const errors: readonly unknown[] = state.meta.errors;
+  const errors: readonly unknown[] = useSelector(field.store, (state) => state.meta.errors);
+  const id = useId();
   const messages = errors.flatMap((error) => {
     if (typeof error === "string") return [error];
     if (
@@ -29,22 +21,70 @@ function Input({ label, as: Control = "input", ...props }: InputProps) {
     return [];
   });
   return (
-    <div className="field">
-      <label>
-        {label}
+    <AntForm.Item
+      label={label}
+      htmlFor={id}
+      {...(messages.length > 0 && {
+        validateStatus: "error",
+        help: <span role="alert">{messages.join(". ")}</span>,
+      })}
+    >
+      {children(id)}
+    </AntForm.Item>
+  );
+}
+
+type InputProps = {
+  label: string;
+  type?: HTMLInputTypeAttribute;
+  autoComplete?: string;
+  required?: boolean;
+};
+
+function Input({ label, type, ...props }: InputProps) {
+  const field = useFieldContext<string>();
+  const value = useSelector(field.store, (state) => state.value);
+  const Control = type === "password" ? AntInput.Password : AntInput;
+  return (
+    <Item label={label}>
+      {(id) => (
         <Control
           {...props}
-          aria-label={label}
+          {...(type && type !== "password" ? { type } : {})}
+          id={id}
           name={field.name}
-          value={state.value}
+          value={value}
           onBlur={field.handleBlur}
-          onChange={(event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
-            field.handleChange(event.target.value)
-          }
+          onChange={(event) => field.handleChange(event.target.value)}
         />
-      </label>
-      {messages.length > 0 && <span role="alert">{messages.join(". ")}</span>}
-    </div>
+      )}
+    </Item>
+  );
+}
+
+type SelectProps = {
+  label: string;
+  disabled?: boolean;
+  options: { value: string; label: string }[];
+};
+
+function Select({ label, ...props }: SelectProps) {
+  const field = useFieldContext<string>();
+  const value = useSelector(field.store, (state) => state.value);
+  return (
+    <Item label={label}>
+      {(id) => (
+        // Non-virtual options keep real role="option" elements for assistive technology.
+        <AntSelect
+          {...props}
+          id={id}
+          virtual={false}
+          value={value}
+          onBlur={field.handleBlur}
+          onChange={(next: string) => field.handleChange(next)}
+        />
+      )}
+    </Item>
   );
 }
 
@@ -58,28 +98,23 @@ type FormProps = {
 function Form({ children, submit, pending = submit, submitTestId }: FormProps) {
   const form = useFormContext();
   return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        void form.handleSubmit();
-      }}
-    >
+    <AntForm layout="vertical" onFinish={() => void form.handleSubmit()}>
       {children}
       <form.Subscribe selector={(state) => state.isSubmitting}>
         {(submitting) => (
-          <button type="submit" data-testid={submitTestId} disabled={submitting}>
+          <Button type="primary" htmlType="submit" data-testid={submitTestId} disabled={submitting}>
             {submitting ? pending : submit}
-          </button>
+          </Button>
         )}
       </form.Subscribe>
-    </form>
+    </AntForm>
   );
 }
 
 export const { useAppForm } = createFormHook({
   fieldContext,
   formContext,
-  fieldComponents: { Input },
+  fieldComponents: { Input, Select },
   formComponents: { Form },
 });
 

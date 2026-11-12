@@ -23,7 +23,7 @@ export interface PhoneState {
 }
 
 export const initialPhoneState: PhoneState = {
-  status: "Connecting…",
+  status: "Connecting...",
   extension: undefined,
   registered: false,
   incoming: false,
@@ -105,7 +105,7 @@ export class Phone {
         if (state === RegistererState.Unregistered)
           this.update({ registered: false, status: "Not registered" });
       });
-      this.update({ status: "Registering…" });
+      this.update({ status: "Registering..." });
       await registerer.register();
     } catch (error) {
       if (this.disposed) return;

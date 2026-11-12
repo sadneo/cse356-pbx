@@ -1,8 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { Typography } from "antd";
 import { z } from "zod";
 import { api } from "../api.ts";
 import { useAuthentication } from "../authentication.ts";
-import { ErrorNotice } from "../components.tsx";
+import { AuthPage, ErrorNotice } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/login")({ component: Login });
@@ -16,11 +17,11 @@ function Login() {
     onSubmit: ({ value, formApi }) => authenticate(() => api.auth.login(value), formApi.reset),
   });
   return (
-    <section>
-      <h2>Log in</h2>
+    <AuthPage>
+      <Typography.Title level={2}>Log in</Typography.Title>
       <ErrorNotice error={error} />
       <form.AppForm>
-        <form.Form submit="Log in" pending="Logging in…" submitTestId="login-submit">
+        <form.Form submit="Log in" pending="Logging in..." submitTestId="login-submit">
           <form.AppField name="email">
             {(field) => (
               <field.Input
@@ -46,6 +47,6 @@ function Login() {
         </form.Form>
       </form.AppForm>
       <Link to="/signup">Create a business</Link>
-    </section>
+    </AuthPage>
   );
 }

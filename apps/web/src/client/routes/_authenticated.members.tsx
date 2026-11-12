@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
+import { Alert, Table, Typography } from "antd";
 import { z } from "zod";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice } from "../components.tsx";
+import { ErrorNotice, Page } from "../components.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/members")({
@@ -37,25 +38,25 @@ function Members() {
       }),
   });
   return (
-    <section>
-      <h2>Members</h2>
+    <Page>
+      <Typography.Title level={2}>Members</Typography.Title>
       <ErrorNotice error={members.error} />
-      {members.isPending ? (
-        <p>Loading members…</p>
-      ) : (
-        <ul>
-          {members.data?.map((member) => (
-            <li key={member.id}>
-              {member.name} ({member.email})
-            </li>
-          ))}
-        </ul>
-      )}
-      <h3>Create member</h3>
+      <Table
+        rowKey="id"
+        pagination={false}
+        loading={members.isPending}
+        dataSource={members.data ?? []}
+        columns={[
+          { title: "Name", dataIndex: "name" },
+          { title: "Email", dataIndex: "email" },
+          { title: "Role", dataIndex: "role" },
+        ]}
+      />
+      <Typography.Title level={3}>Create member</Typography.Title>
       <ErrorNotice error={error} />
-      {created && <p role="status">Member created.</p>}
+      {created && <Alert type="success" showIcon role="status" title="Member created." />}
       <form.AppForm>
-        <form.Form submit="Create member" pending="Creating…">
+        <form.Form submit="Create member" pending="Creating...">
           {(
             [
               { name: "name", label: "Name", type: "text", autoComplete: "name" },
@@ -76,6 +77,6 @@ function Members() {
           ))}
         </form.Form>
       </form.AppForm>
-    </section>
+    </Page>
   );
 }

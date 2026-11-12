@@ -1,7 +1,8 @@
 .direnv/
+/.env
+/worktrees/
 
 .env*
-!/.env
 !.env.example
 
 # nix
@@ -20,4 +21,3 @@ node_modules/
 /test/.state/
 
 *.tar
-

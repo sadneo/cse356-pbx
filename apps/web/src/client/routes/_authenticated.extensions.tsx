@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { Alert, Button, Table, Tag, Typography } from "antd";
 import { z } from "zod";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice } from "../components.tsx";
+import { ErrorNotice, Page } from "../components.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/extensions")({ component: Extensions });
@@ -13,25 +14,30 @@ function Extensions() {
   const { actor } = Route.useRouteContext();
   const extensions = useQuery(orpc.extensions.list.queryOptions({ input: {} }));
   return (
-    <section>
-      <h2>Extensions</h2>
+    <Page>
+      <Typography.Title level={2}>Extensions</Typography.Title>
       <ErrorNotice error={extensions.error} />
-      {extensions.isPending ? (
-        <p>Loading extensions…</p>
-      ) : extensions.data?.length === 0 ? (
-        <p>No extensions yet.</p>
-      ) : (
-        <ul>
-          {extensions.data?.map((extension) => (
-            <li key={extension.id}>
-              {extension.number} — {extension.displayName}
-              {!extension.enabled && " (disabled)"}
-            </li>
-          ))}
-        </ul>
-      )}
+      <Table
+        rowKey="id"
+        pagination={false}
+        loading={extensions.isPending}
+        dataSource={extensions.data ?? []}
+        locale={{
+          emptyText: extensions.isPending ? "Loading extensions..." : "No extensions yet.",
+        }}
+        columns={[
+          { title: "Number", dataIndex: "number" },
+          { title: "Display name", dataIndex: "displayName" },
+          {
+            title: "Status",
+            dataIndex: "enabled",
+            render: (enabled: boolean) =>
+              enabled ? <Tag color="green">Enabled</Tag> : <Tag>Disabled</Tag>,
+          },
+        ]}
+      />
       {actor.role === "admin" && <CreateExtension />}
-    </section>
+    </Page>
   );
 }
 
@@ -62,10 +68,10 @@ function CreateExtension() {
   });
   return (
     <>
-      <h3>Create extension</h3>
+      <Typography.Title level={3}>Create extension</Typography.Title>
       <ErrorNotice error={error ?? members.error} />
       <form.AppForm>
-        <form.Form submit="Create extension" pending="Creating…">
+        <form.Form submit="Create extension" pending="Creating...">
           {(
             [
               { name: "number", label: "Number" },
@@ -78,30 +84,39 @@ function CreateExtension() {
           ))}
           <form.AppField name="assignedUserId">
             {(field) => (
-              <field.Input as="select" label="Assign to" disabled={!members.isSuccess}>
-                <option value="">Unassigned</option>
-                {members.data?.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.name}
-                  </option>
-                ))}
-              </field.Input>
+              <field.Select
+                label="Assign to"
+                disabled={!members.isSuccess}
+                options={[
+                  { value: "", label: "Unassigned" },
+                  ...(members.data ?? []).map((member) => ({
+                    value: member.id,
+                    label: member.name,
+                  })),
+                ]}
+              />
             )}
           </form.AppField>
         </form.Form>
       </form.AppForm>
       {credentials && (
-        <div>
-          <p>
-            Runtime provisioning is asynchronous. Save this password now; it will not be returned
-            again.
-          </p>
-          <pre
-            id="credentials"
-            data-testid="extension-credentials"
-          >{`Username: ${credentials.sipUsername}\nPassword: ${credentials.sipPassword}\nDomain: ${credentials.realm}`}</pre>
-          <button onClick={() => setCredentials(undefined)}>Dismiss credentials</button>
-        </div>
+        <Alert
+          type="warning"
+          showIcon
+          role="region"
+          aria-label="New extension credentials"
+          title="Save this password now; it will not be returned again."
+          description={
+            <>
+              <Typography.Paragraph>Runtime provisioning is asynchronous.</Typography.Paragraph>
+              <pre
+                id="credentials"
+                data-testid="extension-credentials"
+              >{`Username: ${credentials.sipUsername}\nPassword: ${credentials.sipPassword}\nDomain: ${credentials.realm}`}</pre>
+            </>
+          }
+          action={<Button onClick={() => setCredentials(undefined)}>Dismiss credentials</Button>}
+        />
       )}
     </>
   );
