@@ -1,4 +1,6 @@
 .direnv/
+/.env
+/worktrees/
 
 # nix
 result
