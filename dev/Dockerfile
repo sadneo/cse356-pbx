@@ -12,6 +12,7 @@ COPY services/identity/package.json services/identity/package.json
 COPY services/pbx/package.json services/pbx/package.json
 COPY services/telephony/package.json services/telephony/package.json
 COPY services/calls-media/package.json services/calls-media/package.json
+COPY services/billing/package.json services/billing/package.json
 COPY packages/build/package.json packages/build/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/runtime/package.json packages/runtime/package.json

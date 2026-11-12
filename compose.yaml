@@ -30,6 +30,9 @@ x-node: &node
     - ./services/calls-media/src:/workspace/services/calls-media/src:ro
     - ./services/calls-media/drizzle:/workspace/services/calls-media/drizzle:ro
     - ./services/calls-media/tsdown.config.ts:/workspace/services/calls-media/tsdown.config.ts:ro
+    - ./services/billing/src:/workspace/services/billing/src:ro
+    - ./services/billing/drizzle:/workspace/services/billing/drizzle:ro
+    - ./services/billing/tsdown.config.ts:/workspace/services/billing/tsdown.config.ts:ro
     - ./tsconfig.json:/workspace/tsconfig.json:ro
     - ./tsconfig.base.json:/workspace/tsconfig.base.json:ro
   healthcheck:
@@ -152,6 +155,13 @@ services:
       <<: *api-env
       DATABASE_URL: postgresql://pbx_calls_media:pbx-local-dev@postgres:5432/pbx
 
+  billing:
+    <<: *api
+    working_dir: /workspace/services/billing
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
+
   web:
     <<: *node
     working_dir: /workspace/apps/web
@@ -169,6 +179,7 @@ services:
       PBX_URL: http://pbx:3000
       TELEPHONY_URL: http://telephony:3000
       CALLS_MEDIA_URL: http://calls-media:3000
+      BILLING_URL: http://billing:3000
       WEB_URL: http://web:3000
       # Keep atomic route-tree writes on the same filesystem as the source mount.
       TSR_TMP_DIR: /workspace/apps/web/src/.tanstack/tmp
@@ -180,6 +191,8 @@ services:
       telephony:
         condition: service_healthy
       calls-media:
+        condition: service_healthy
+      billing:
         condition: service_healthy
       web:
         condition: service_healthy
