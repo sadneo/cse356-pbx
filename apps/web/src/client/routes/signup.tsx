@@ -1,7 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Alert, Typography } from "antd";
 import { z } from "zod";
-import { api } from "../api.ts";
+import { api, orpc } from "../api.ts";
 import { useAuthentication } from "../authentication.ts";
 import { AuthPage, ErrorNotice } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
@@ -34,6 +35,7 @@ const fields = [
 
 function Signup() {
   const { error, authenticate } = useAuthentication();
+  const plan = useQuery(orpc.catalog.queryOptions({ input: {} })).data?.plan;
   const form = useAppForm({
     defaultValues: {
       businessName: "",
@@ -49,10 +51,12 @@ function Signup() {
   return (
     <AuthPage>
       <Typography.Title level={2}>Create a business</Typography.Title>
-      <Alert
-        type="info"
-        title="$9.99 every 7 days, including 2 extensions and 500 shared US minutes. Next, securely add a card and pay the prorated first invoice."
-      />
+      {plan && (
+        <Alert
+          type="info"
+          title={`$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. Next, securely add a card and pay the prorated first invoice.`}
+        />
+      )}
       <ErrorNotice error={error} />
       <form.AppForm>
         <form.Form submit="Create business" pending="Creating...">

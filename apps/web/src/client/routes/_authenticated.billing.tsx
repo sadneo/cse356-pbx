@@ -19,6 +19,8 @@ const statusTags = {
 function Billing() {
   const { actor } = Route.useRouteContext();
   const account = useQuery(orpc.account.queryOptions({ input: {}, staleTime: 0 }));
+  const catalog = useQuery(orpc.catalog.queryOptions({ input: {} }));
+  const plan = catalog.data?.plan;
   const [editing, setEditing] = useState(false);
   const { refetch } = account;
   const reconciled = useCallback(() => {
@@ -31,7 +33,7 @@ function Billing() {
         <Typography.Title level={2}>Billing</Typography.Title>
         <Typography.Text type="secondary">Manage your plan and payment card.</Typography.Text>
       </div>
-      <ErrorNotice error={account.error} />
+      <ErrorNotice error={account.error ?? catalog.error} />
       <Card
         title={
           <Flex align="center" gap="small">
@@ -54,14 +56,20 @@ function Billing() {
             Refresh billing status
           </Button>
         }
-        loading={account.isPending}
+        loading={account.isPending || catalog.isPending}
       >
         <Flex vertical gap="small">
-          <Flex align="baseline" gap="small">
-            <span className="price">$9.99</span>
-            <Typography.Text type="secondary">/ 7 days</Typography.Text>
-          </Flex>
-          <Typography.Text>2 extensions, 500 shared US minutes</Typography.Text>
+          {plan && (
+            <>
+              <Flex align="baseline" gap="small">
+                <span className="price">${plan.price}</span>
+                <Typography.Text type="secondary">/ 7 days</Typography.Text>
+              </Flex>
+              <Typography.Text>
+                {plan.includedExtensions} extensions, {plan.includedUsMinutes} shared US minutes
+              </Typography.Text>
+            </>
+          )}
           <Typography.Text type="secondary">
             The first payment is prorated to the end of the billing period.
           </Typography.Text>
