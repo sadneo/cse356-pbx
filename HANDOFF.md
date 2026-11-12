@@ -295,7 +295,7 @@ Website details:
 - It has **no database credentials or backend implementations**.
 - It is not a general reverse proxy. Production API routing is supplied by Traefik; local development routing is supplied by Vite's proxy config. Running the web server alone does not create `/api/v1` implementations.
 - `apps/web/src/client/api.ts` uses an oRPC OpenAPI client over the actual public REST interface, with an absolute same-origin API URL, not private in-process backend calls. The real-browser tests caught and fixed the earlier relative-base-URL failure.
-- The UI is React with file-based TanStack Router routes: `/login`, `/signup`, `/`, `/members`, `/extensions`, and `/calls`. The `_authenticated` layout loads the current actor, redirects unauthenticated visitors, gates the member page for administrators, and owns the persistent softphone. Backend authorization remains authoritative.
+- The UI is React with file-based TanStack Router routes: `/login`, `/signup`, `/`, `/members`, `/extensions`, and `/calls`. The `_authenticated` layout loads the current actor, redirects unauthenticated visitors, confines businesses without a confirmed first payment to `/billing`, gates the member page for administrators, and owns the persistent softphone. Backend authorization remains authoritative.
 - TanStack Query owns server-data caching/invalidation; its oRPC integration uses the existing REST client. TanStack Form/Zod owns input state/validation. Call-history search is stored in typed URL search parameters and survives reloads. Styling remains ordinary CSS and small presentational components, suitable for later replacement with a Mantine-like library.
 - Session tokens are discarded from API results and remain in HttpOnly cookies. Password-bearing submissions, softphone HA1 bootstrap, and creation-only SIP passwords bypass Query's query/mutation caches. New-extension credentials live only in their mounted creation component and disappear on dismissal/navigation/logout. Cache data is not persisted to browser storage; logout/account changes cancel outstanding queries and clear Query/router caches.
 - SIP.js is configured with assigned identity/HA1, disabled built-in/config logging, WSS transport, and audio-only WebRTC. It keeps authentication material in memory.
@@ -513,13 +513,14 @@ Runtime configuration:
 | `PUBLIC_ORIGIN`                               | Exact browser origin, cookie security and mutation-Origin checks                       |
 | `INTERNAL_TOKEN`                              | Private RPC/telephony adapter authentication                                           |
 | `IDENTITY_URL`                                | Other services' typed authorization/assignment RPC target                              |
+| `BILLING_URL`                                 | Other services' paid-access (`status`) RPC target                                      |
 | `SIP_REALM`                                   | Shared realm, fixed before credentials are created                                     |
 | `SIP_WS_URL`                                  | Browser-facing SIP WebSocket URL returned by bootstrap                                 |
 | `AMQP_URL`                                    | Optional full broker URL, used by integration tests/local development                  |
 | `AMQP_HOST`, `AMQP_USERNAME`, `AMQP_PASSWORD` | Otherwise used to build broker connection options; k3s uses operator secret references |
 | `PORT`                                        | Listener port, default 3000                                                            |
 
-The k3s ConfigMap uses internal Service DNS for Identity/RabbitMQ. Each backend gets only its own database secret; web gets no database/internal-token/broker secret. The migration init container only gets the database URL.
+The k3s ConfigMap uses internal Service DNS for Identity/Billing/RabbitMQ. Each backend gets only its own database secret; web gets no database/internal-token/broker secret. The migration init container only gets the database URL.
 
 ## 14. Recommended continuation: ordered milestones with acceptance criteria
 

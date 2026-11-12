@@ -12,12 +12,17 @@ Owns prices, usage rating, billing periods, accounts, signup payments, and invoi
 | Call rating, billing periods, proration           | Implemented as pure functions |
 | Accounts (`GET /billing/account`)                 | Read-only financial status    |
 | Card setup, signup invoices and payment recovery  | Implemented                   |
+| Paid-access check for pending businesses (402)    | Implemented                   |
 | Purchases, recurring collection, included minutes | Not implemented               |
-| Calling restrictions and entitlement propagation  | Not implemented               |
+| Calling restrictions for past-due accounts        | Not implemented               |
 
 Identity remains login-capable throughout onboarding. Billing provisions a pending account when
 an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
 account reads as pending without insertion. Only gateway-verified settlement activates Billing.
+Other services call Billing's internal `status` RPC and return 402 to pending businesses.
+
+The full design, including decisions, completion rules, and observed gateway behavior, is in
+[ONBOARDING.md](ONBOARDING.md).
 
 ## Onboarding and recovery
 
@@ -48,9 +53,9 @@ Compose needs the gateway variables in a protected environment or ignored `.env`
 bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
 schema provisioned deliberately, without deleting their data.
 
-The Ant Design Billing page keeps the authenticated layout and softphone mounted. Administrators
-collect cards in the gateway's Card Element and complete any payment authentication before server
-reconciliation; members can read status. Signup redirects to Billing. The web service needs
+Until the first payment is confirmed, the web app shows only the Billing page, without the menu
+or softphone. Administrators collect cards in the gateway's Card Element and complete any payment
+authentication before server reconciliation; members can read status. The web service needs
 `STRIPE_JS_URL` and `STRIPE_API_URL` for the public script configuration and CSP origins. Its
 `/config.json` response exposes only the script URL and uses `no-store`. Gateway permissions are
 combined with Ant Design's per-response style nonce; `unsafe-eval` remains disabled.
