@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { didwwClient } from "../src/didww.ts";
 
 function fakeDidww(routes: Record<string, unknown>, status = 200) {
@@ -160,4 +160,59 @@ test("a failed provider lookup is not cached, so the next search retries it", as
   ).rejects.toMatchObject({ status: 502 });
   routes["countries?filter[iso]=US"] = metadata["countries?filter[iso]=US"];
   expect(await client.searchAvailable({ country: "US", kind: "local", limit: 1 })).toEqual([]);
+});
+
+test("city search continues onto the next group page", async () => {
+  const { client, requests } = fakeDidww({
+    ...metadata,
+    "did_groups?filter[country.id]=us&filter[did_group_type.id]=local&page[size]=100": {
+      data: [group("g631", "631", "Stony Brook")],
+      links: { next: "https://didww.test/v3/did_groups?page[number]=2" },
+    },
+    "did_groups?filter[country.id]=us&filter[did_group_type.id]=local&page[size]=100&page[number]=2":
+      {
+        data: [group("g212", "212", "New York")],
+        links: { next: null },
+      },
+    "available_dids?filter[did_group.id]=g212": offers("12125550100"),
+  });
+  expect(
+    await client.searchAvailable({ country: "US", kind: "local", city: "york", limit: 1 }),
+  ).toMatchObject([{ number: "+12125550100" }]);
+  expect(requests).not.toContain("available_dids?filter[did_group.id]=g631");
+});
+
+test("empty country lookups are retried and group types are shared between kinds", async () => {
+  const routes: Record<string, unknown> = {
+    ...metadata,
+    "countries?filter[iso]=US": { data: [] },
+    "did_groups?filter[country.id]=us&filter[did_group_type.id]=local&page[size]=100": { data: [] },
+    "did_groups?filter[country.id]=us&filter[did_group_type.id]=tf&page[size]=100": { data: [] },
+  };
+  const { client, requests } = fakeDidww(routes);
+  expect(await client.searchAvailable({ country: "US", kind: "local", limit: 1 })).toEqual([]);
+  routes["countries?filter[iso]=US"] = metadata["countries?filter[iso]=US"];
+  await client.searchAvailable({ country: "US", kind: "local", limit: 1 });
+  await client.searchAvailable({ country: "US", kind: "toll_free", limit: 1 });
+  expect(requests.filter((path) => path === "countries?filter[iso]=US")).toHaveLength(2);
+  expect(requests.filter((path) => path === "did_group_types")).toHaveLength(1);
+});
+
+test("the search shares one deadline across provider requests", async () => {
+  const { client } = fakeDidww({
+    ...metadata,
+    "did_groups?filter[country.id]=us&filter[did_group_type.id]=local&page[size]=100": { data: [] },
+  });
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+  try {
+    await client.searchAvailable({ country: "US", kind: "local", limit: 1 });
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(10_000);
+    controller.abort();
+    await expect(
+      client.searchAvailable({ country: "US", kind: "local", limit: 1 }),
+    ).rejects.toMatchObject({ status: 502, message: "DID provider search timed out" });
+  } finally {
+    timeout.mockRestore();
+  }
 });

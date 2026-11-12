@@ -12,7 +12,6 @@ import {
   requiredEnv,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, startOutbox } from "@pbx/runtime/messaging";
 import { didwwClient } from "./didww.ts";
 import { numbers } from "./schema.ts";
 
@@ -20,8 +19,6 @@ const { sql, db } = await database(
   "provisioning",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
-const { channel } = await broker();
-startOutbox(sql, "provisioning", channel);
 const didww = didwwClient({
   baseUrl: requiredEnv("DIDWW_URL"),
   apiKey: requiredEnv("DIDWW_API_KEY"),
