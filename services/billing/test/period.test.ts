@@ -28,6 +28,15 @@ test("the signup weekday is taken in the account's time zone", () => {
   expect(periodContaining(signup, "Asia/Seoul", signup).start).toEqual(at("2026-11-10T15:00:00Z"));
 });
 
+test.each(["2026-11-04T20:00:00Z", "2026-11-11T19:59:59.999999999Z"])(
+  "instants before the signup anchor are rejected: %s",
+  (instant) => {
+    expect(() =>
+      periodContaining(at("2026-11-11T20:00:00Z"), "America/New_York", at(instant)),
+    ).toThrow(RangeError);
+  },
+);
+
 test("weeks crossing a DST change keep local midnights and are 169 or 167 hours long", () => {
   // DST ends Sunday 2026-11-01 and starts Sunday 2026-03-08 in New York.
   const fall = periodContaining(
@@ -55,6 +64,28 @@ test("mid-period purchases are prorated over real elapsed time and rounded down 
   // One day of a 169-hour DST week: 999 x 24/169 = 141.86.
   const dstWeek = { start: at("2026-10-29T04:00:00Z"), end: at("2026-11-05T05:00:00Z") };
   expect(proratedCents("9.99", at("2026-11-04T05:00:00Z"), dstWeek)).toBe("141");
+  const springWeek = { start: at("2026-03-05T05:00:00Z"), end: at("2026-03-12T04:00:00Z") };
+  expect(proratedCents("9.99", at("2026-03-11T04:00:00Z"), springWeek)).toBe("143");
+});
+
+test("signup pricing freezes at 23:59 local time rather than charging the full plan", () => {
+  const signup = at("2026-11-12T04:59:00Z");
+  const period = periodContaining(signup, "America/New_York", signup);
+  expect(proratedCents("9.99", signup, period)).toBe("856");
+});
+
+test("proration preserves nanoseconds immediately around a whole-cent boundary", () => {
+  const week = { start: at("2026-11-11T00:00:00Z"), end: at("2026-11-18T00:00:00Z") };
+  expect(proratedCents("0.02", at("2026-11-14T12:00:00.000000001Z"), week)).toBe("0");
+  expect(proratedCents("0.02", at("2026-11-14T12:00:00Z"), week)).toBe("1");
+  expect(proratedCents("0.02", at("2026-11-14T11:59:59.999999999Z"), week)).toBe("1");
+  const shifted = { start: week.start, end: at("2026-11-18T00:00:00.000000022Z") };
+  expect(proratedCents("0.02", at("2026-11-14T12:00:00.000000011Z"), shifted)).toBe("1");
+});
+
+test("proration multiplies cents before dividing so an exact cent is not rounded away", () => {
+  const period = { start: at("2026-11-11T00:00:00Z"), end: at("2026-11-11T00:00:03Z") };
+  expect(proratedCents("0.03", at("2026-11-11T00:00:02Z"), period)).toBe("1");
 });
 
 test("charges below the gateway's 50 cent minimum wait for the next invoice", () => {

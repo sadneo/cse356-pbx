@@ -59,7 +59,7 @@ function centsFor(seconds: number, ratePerMinute: string): Decimal {
 
 /** What a vendor charges us: per answered second, no 30/6, rounded to millionths of a cent. */
 export function costCents(answeredSeconds: number, ratePerMinute: string): string {
-  return centsFor(answeredSeconds, ratePerMinute).round(6).toString();
+  return centsFor(answeredSeconds, ratePerMinute).round(6, Decimal.roundHalfUp).toString();
 }
 
 /** Customer international price per minute: a multiple of the vendor rate, with a minimum. */
@@ -108,6 +108,8 @@ export interface RatingInput {
  * The caller owns the included-minute balance and must consume includedSeconds atomically.
  */
 export function rateLeg(input: RatingInput): Rating {
+  if (input.includedSecondsRemaining < 0 || input.includedSecondsRemaining % 6 !== 0)
+    throw new RangeError("Included seconds must be a nonnegative multiple of 6");
   const { leg, prices } = input;
   const billable = billableSeconds(leg.answeredSeconds);
 
@@ -144,7 +146,7 @@ export function rateLeg(input: RatingInput): Rating {
     };
   }
 
-  const included = Math.min(billable, Math.max(0, input.includedSecondsRemaining));
+  const included = Math.min(billable, input.includedSecondsRemaining);
   const charged = billable - included;
   return {
     kind: "us",
