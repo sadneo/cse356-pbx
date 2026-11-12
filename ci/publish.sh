@@ -15,8 +15,8 @@ while IFS= read -r service; do
   name="ghcr.io/$repository-$service"
   echo "Publishing $name:sha-$GITHUB_SHA"
   # Nix-built archives are unsigned; registry connections still use TLS.
-  skopeo --insecure-policy copy --digestfile "$temporary/digest" \
-    "docker-archive:$images/$service" "docker://$name:sha-$GITHUB_SHA"
+  "$images/$service" | skopeo --insecure-policy copy --digestfile "$temporary/digest" \
+    docker-archive:/dev/stdin "docker://$name:sha-$GITHUB_SHA"
   jq --arg service "$service" --arg image "$name@$(cat "$temporary/digest")" \
     '.images[$service] = $image' "$temporary/release.json" >"$temporary/next.json"
   mv "$temporary/next.json" "$temporary/release.json"

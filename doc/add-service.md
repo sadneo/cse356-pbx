@@ -61,6 +61,6 @@ Run `nix build .#platform-vm --no-link -L` for the full offline deployment test.
 Before deploying a database service, add its `pbx-example-database` Secret to the protected
 runtime secrets manifest using the fields in [scripts/secrets.ts](../scripts/secrets.ts).
 Preserve existing credentials; the generator creates fresh credentials for every service.
-CI publishes the catalog's images; make the new GHCR package public if needed, then use
-`just promote <commit-sha>` and review and commit `flake/release.json` before deploying.
-See the [deployment guide](deploy/README.md) for deployment commands and secret handling.
+CI publishes the catalog's images. Follow the [deployment guide](deploy/README.md) to make
+the new GHCR package public, promote its release, and deploy.
+Source checks use locally built images, so services can land before their first registry release.
