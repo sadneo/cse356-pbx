@@ -1,6 +1,6 @@
 import type { CallLegEnded } from "@pbx/contracts";
 import { ORPCError } from "@orpc/server";
-import { callLegSchema, id } from "@pbx/contracts/api";
+import { callLegSchema, callVendor, id } from "@pbx/contracts/api";
 
 function epoch(value: unknown, required: boolean): string | null {
   const seconds = Number(value);
@@ -28,6 +28,13 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const answeredSeconds = Number(v.billsec ?? 0);
   if (!Number.isSafeInteger(answeredSeconds) || answeredSeconds < 0)
     throw new ORPCError("BAD_REQUEST", { message: "Invalid billsec" });
+  const parsedVendor = callVendor.nullable().safeParse(v.pbx_vendor || null);
+  if (!parsedVendor.success)
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid pbx_vendor; expected us or intl" });
+  const vendor = parsedVendor.data;
+  const external = v.pbx_external === "true";
+  if (external && vendor === null)
+    throw new ORPCError("BAD_REQUEST", { message: "External legs require pbx_vendor" });
   const startedAt = epoch(v.start_epoch ?? v.created_epoch, true)!;
   const endedAt = epoch(v.end_epoch, true)!;
   if (endedAt < startedAt || (answeredAt && (answeredAt < startedAt || answeredAt > endedAt)))
@@ -42,8 +49,8 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     callee: v.pbx_callee ?? v.destination_number ?? v.sip_req_user ?? "unknown",
     extensionId: v.pbx_extension_id ?? null,
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
-    external: v.pbx_external === "true",
-    vendor: typeof v.pbx_vendor === "string" ? v.pbx_vendor : null,
+    external,
+    vendor,
     startedAt,
     answeredAt,
     endedAt,

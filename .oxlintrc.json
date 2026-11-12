@@ -10,5 +10,28 @@
     "react/exhaustive-deps": "error",
     "react/jsx-key": "error"
   },
+  "overrides": [
+    {
+      "files": ["services/billing/**"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "Number",
+            "message": "Billing money must never become a float. Keep amounts as strings and use big.js (strict mode) or SQL numeric."
+          },
+          {
+            "name": "parseFloat",
+            "message": "Billing money must never become a float. Keep amounts as strings and use big.js (strict mode) or SQL numeric."
+          },
+          {
+            "name": "parseInt",
+            "message": "parseInt silently truncates decimals such as \"6.6\". Validate integers with a schema instead."
+          }
+        ],
+        "no-implicit-coercion": ["error", { "boolean": false, "string": false, "number": true }]
+      }
+    }
+  ],
   "ignorePatterns": ["**/node_modules/**", "**/dist/**", "apps/web/src/client/routeTree.gen.ts"]
 }

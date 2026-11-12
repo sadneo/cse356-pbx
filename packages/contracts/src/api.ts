@@ -243,6 +243,10 @@ export const telephonyApi = {
   },
 };
 
+const decimalAmount = z.string().regex(/^\d+(\.\d+)?$/);
+
+export const callVendor = z.enum(["us", "intl"]);
+
 export const callLegSchema = z
   .object({
     source: z.enum(["freeswitch", "kamailio"]).describe("Accounting producer."),
@@ -261,7 +265,9 @@ export const callLegSchema = z
       .describe(
         "Whether this is a placed external leg, independently billable even for forwarding or ringing.",
       ),
-    vendor: z.string().nullable().describe("PSTN vendor, if used."),
+    vendor: callVendor
+      .nullable()
+      .describe("PSTN vendor that carried the leg: us or intl; null when no vendor was used."),
     startedAt: z.iso.datetime().describe("Call-leg start time in UTC."),
     answeredAt: z.iso.datetime().nullable().describe("Answer time, or null if never answered."),
     endedAt: z.iso.datetime().describe("Call-leg end time in UTC."),
@@ -274,6 +280,8 @@ export const callLegSchema = z
       .describe("Call-leg outcome."),
   })
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
+
+export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
 
 export const callsApi = {
   calls: {
@@ -314,14 +322,16 @@ export const callsApi = {
             .array(
               callLegSchema.extend({
                 id,
-                costCents: z
-                  .int()
+                costCents: centsAmount
                   .nullable()
-                  .describe("Vendor cost in USD cents, null while unrated."),
-                chargeCents: z
-                  .int()
+                  .describe(
+                    'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
+                  ),
+                chargeCents: centsAmount
                   .nullable()
-                  .describe("Customer charge in USD cents, null while unrated."),
+                  .describe(
+                    'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
+                  ),
               }),
             )
             .describe("Matching call legs."),
@@ -342,13 +352,88 @@ export const billingAccountSchema = z
       .describe("Whether the account may place new outbound external legs."),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })
-  .describe("Billing account status; catalog, invoices, and payments are not implemented yet.");
+  .describe("Billing account status; invoices and payments are not implemented yet.");
+
+export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
+
+export const catalogSchema = z
+  .object({
+    currency: z.literal("USD").describe("Currency of every price."),
+    plan: z
+      .object({
+        price: usdAmount.describe("Base plan price per seven-day billing period."),
+        includedExtensions: z.int().describe("Extensions included in the plan."),
+        includedUsMinutes: z
+          .int()
+          .describe(
+            "US minutes per billing period shared by the whole account; used before per-minute US charges.",
+          ),
+      })
+      .describe("The base plan every account has."),
+    extension: usdAmount.describe("Price of each additional extension per billing period."),
+    phoneNumbers: z
+      .object({
+        local: usdAmount.describe("Local number price per billing period."),
+        tollFree: usdAmount.describe("Toll-free number price per billing period."),
+      })
+      .describe("Phone number prices."),
+    addOns: z
+      .object({
+        internationalCalling: usdAmount.describe(
+          "International calling add-on price per billing period; without it, calls outside the US are blocked.",
+        ),
+        callRecording: usdAmount.describe("Call recording add-on price per billing period."),
+      })
+      .describe("Add-on prices."),
+    usage: z
+      .object({
+        usPerMinute: usdAmount.describe(
+          "Price per minute of US calls after the plan's included US minutes are used.",
+        ),
+        incomingTollFreePerMinute: usdAmount.describe(
+          "Price per minute of answered incoming calls to a toll-free number.",
+        ),
+      })
+      .describe(
+        "Usage prices. Answered time is billed in 30/6 increments: at least 30 seconds, then per started 6 seconds.",
+      ),
+    destinations: z
+      .array(
+        z
+          .object({
+            prefix: z
+              .string()
+              .describe("E.164 digits without '+'; the longest matching prefix applies."),
+            destination: text.describe("Destination name."),
+            region: z
+              .enum(["us", "international"])
+              .describe(
+                "us destinations use included US minutes; international ones (including non-US +1 countries and US territories) need the international calling add-on.",
+              ),
+            pricePerMinute: usdAmount.describe("Customer price per minute for this prefix."),
+          })
+          .describe("Per-minute price for a destination prefix."),
+      )
+      .describe(
+        "Per-minute prices by destination prefix. Destinations not listed cannot be called.",
+      ),
+  })
+  .describe(
+    "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
+  );
 
 export const billingApi = {
+  catalog: operation(
+    "GET",
+    "/billing/catalog",
+    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. No authentication required.",
+  )
+    .input(empty)
+    .output(catalogSchema),
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Development slice: account provisioning, catalog, invoices, and payments are not implemented yet.",
+    "Return the caller's billing account status. Development slice: account provisioning, invoices, and payments are not implemented yet.",
   )
     .input(empty)
     .output(billingAccountSchema),

@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { index, pgSchema, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
-export const provisioning = pgSchema("provisioning");
+const provisioning = pgSchema("provisioning");
 export const { outbox, inbox } = messagingTables(provisioning);
 
 export const numberKind = provisioning.enum("number_kind", ["local", "toll_free"]);

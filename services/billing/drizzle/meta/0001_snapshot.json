@@ -1,56 +1,59 @@
 {
-  "id": "56af4522-0e61-4401-9347-b0a4aa42eac3",
-  "prevId": "b452c1ca-cb65-4c8e-8c11-971c28606ffb",
+  "id": "ad33677b-0389-43ff-8a64-034ab3674d6d",
+  "prevId": "c965c7fe-0acb-4d6c-a023-a535e5f09752",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "telephony.cdr_receipts": {
-      "name": "cdr_receipts",
-      "schema": "telephony",
+    "billing.accounts": {
+      "name": "accounts",
+      "schema": "billing",
       "columns": {
-        "id": {
-          "name": "id",
+        "business_id": {
+          "name": "business_id",
           "type": "uuid",
           "primaryKey": true,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "account_status",
+          "typeSchema": "billing",
+          "primaryKey": false,
           "notNull": true,
-          "default": "gen_random_uuid()"
+          "default": "'active'"
         },
-        "source": {
-          "name": "source",
+        "timezone": {
+          "name": "timezone",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "source_leg_id": {
-          "name": "source_leg_id",
-          "type": "text",
+        "revision": {
+          "name": "revision",
+          "type": "integer",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": 1
         },
-        "payload": {
-          "name": "payload",
-          "type": "jsonb",
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "cdr_source_leg_unique": {
-          "name": "cdr_source_leg_unique",
-          "nullsNotDistinct": false,
-          "columns": ["source", "source_leg_id"]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "telephony.inbox": {
+    "billing.inbox": {
       "name": "inbox",
-      "schema": "telephony",
+      "schema": "billing",
       "columns": {
         "id": {
           "name": "id",
@@ -74,9 +77,9 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "telephony.outbox": {
+    "billing.outbox": {
       "name": "outbox",
-      "schema": "telephony",
+      "schema": "billing",
       "columns": {
         "id": {
           "name": "id",
@@ -141,7 +144,7 @@
             }
           ],
           "isUnique": false,
-          "where": "not \"telephony\".\"outbox\".\"published\"",
+          "where": "not \"billing\".\"outbox\".\"published\"",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -154,15 +157,16 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "telephony.sip_directory": {
-      "name": "sip_directory",
-      "schema": "telephony",
+    "billing.usage_legs": {
+      "name": "usage_legs",
+      "schema": "billing",
       "columns": {
         "id": {
           "name": "id",
           "type": "uuid",
           "primaryKey": true,
-          "notNull": true
+          "notNull": true,
+          "default": "gen_random_uuid()"
         },
         "business_id": {
           "name": "business_id",
@@ -170,55 +174,98 @@
           "primaryKey": false,
           "notNull": true
         },
-        "assigned_user_id": {
-          "name": "assigned_user_id",
+        "session_id": {
+          "name": "session_id",
           "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_leg_id": {
+          "name": "source_leg_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direction": {
+          "name": "direction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "callee": {
+          "name": "callee",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "did": {
+          "name": "did",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "number": {
-          "name": "number",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "display_name": {
-          "name": "display_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sip_username": {
-          "name": "sip_username",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sip_ha1": {
-          "name": "sip_ha1",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "enabled": {
-          "name": "enabled",
+        "external": {
+          "name": "external",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
         },
-        "revision": {
-          "name": "revision",
+        "vendor": {
+          "name": "vendor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "answered_seconds": {
+          "name": "answered_seconds",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {
-        "directory_business_idx": {
-          "name": "directory_business_idx",
+        "usage_legs_business_ended_idx": {
+          "name": "usage_legs_business_ended_idx",
           "columns": [
             {
               "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "ended_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -233,15 +280,10 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "sip_directory_sip_username_unique": {
-          "name": "sip_directory_sip_username_unique",
+        "usage_leg_source_identity_unique": {
+          "name": "usage_leg_source_identity_unique",
           "nullsNotDistinct": false,
-          "columns": ["sip_username"]
-        },
-        "directory_business_number_unique": {
-          "name": "directory_business_number_unique",
-          "nullsNotDistinct": false,
-          "columns": ["business_id", "number"]
+          "columns": ["source", "source_leg_id"]
         }
       },
       "policies": {},
@@ -249,10 +291,14 @@
       "isRLSEnabled": false
     }
   },
-  "enums": {},
-  "schemas": {
-    "telephony": "telephony"
+  "enums": {
+    "billing.account_status": {
+      "name": "account_status",
+      "schema": "billing",
+      "values": ["active", "past_due"]
+    }
   },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},

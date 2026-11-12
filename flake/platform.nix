@@ -7,15 +7,10 @@
       ...
     }:
     let
-      applications = {
-        identity = ../services/identity/package.nix;
-        configuration = ../services/pbx/package.nix;
-        telephony = ../services/telephony/package.nix;
-        calls-media = ../services/calls-media/package.nix;
-        billing = ../services/billing/package.nix;
-        provisioning = ../services/provisioning/package.nix;
-        web = ../apps/web/package.nix;
-      };
+      catalog = lib.importJSON ../services/catalog.json;
+      applications = lib.mapAttrs' (lib.const (
+        service: lib.nameValuePair service.package (../. + "/${service.path}/package.nix")
+      )) catalog;
     in
     {
       packages =
@@ -25,7 +20,15 @@
           lib.nameValuePair "${name}-image" (
             pkgs.callPackage ./packages/node-image.nix { application = config.packages.${name}; }
           )
-        ) applications;
+        ) applications
+        // {
+          release-images = pkgs.linkFarm "pbx-release-images" (
+            lib.mapAttrsToList (name: service: {
+              inherit name;
+              path = config.packages."${service.package}-image";
+            }) catalog
+          );
+        };
       checks.workspace = pkgs.callPackage ./packages/workspace-check.nix { };
     };
 }

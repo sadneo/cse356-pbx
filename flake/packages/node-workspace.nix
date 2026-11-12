@@ -10,21 +10,18 @@ let
     ../../packages/contracts
     ../../packages/runtime
   ];
-  applications = [
-    ../../apps/web
-    ../../services/identity
-    ../../services/pbx
-    ../../services/telephony
-    ../../services/calls-media
-    ../../services/billing
-    ../../services/provisioning
-  ];
+
+  catalog = lib.importJSON ../../services/catalog.json;
+  applications = lib.mapAttrsToList (lib.const (service: root + "/${service.path}")) catalog;
+
   # pnpm needs all manifests to validate the lockfile. Individual builds include
   # only the selected application's implementation and the shared packages.
   manifests = [
     ../../package.json
     ../../pnpm-lock.yaml
     ../../pnpm-workspace.yaml
+    ../../patches
+    ../../services/catalog.json
   ]
   ++ map (directory: directory + "/package.json") (shared ++ applications);
   memberFiles =
@@ -84,6 +81,6 @@ in
     };
     inherit pnpm;
     fetcherVersion = 5;
-    hash = "sha256-FngiLno2DTjz0yycfURBvlkxxsCva90jEp3FYrwv/uM=";
+    hash = "sha256-qVwrf1C0S4HRDirIVeUACF+GqLehQQWX40DmiuKf7w4=";
   };
 }

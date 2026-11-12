@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "provisioning";
---> statement-breakpoint
 CREATE TYPE "provisioning"."number_kind" AS ENUM('local', 'toll_free');--> statement-breakpoint
 CREATE TYPE "provisioning"."number_status" AS ENUM('active', 'release_scheduled', 'released');--> statement-breakpoint
 CREATE TABLE "provisioning"."inbox" (

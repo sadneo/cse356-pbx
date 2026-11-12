@@ -1,0 +1,52 @@
+[
+  {
+    "prefix": "1",
+    "destination": "United States",
+    "ratePerMinute": "0.0060"
+  },
+  {
+    "prefix": "1800",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1808",
+    "destination": "United States - Hawaii",
+    "ratePerMinute": "0.0120"
+  },
+  {
+    "prefix": "1833",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1844",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1855",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1866",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1877",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1888",
+    "destination": "United States - Toll-free",
+    "ratePerMinute": "0.0100"
+  },
+  {
+    "prefix": "1907",
+    "destination": "United States - Alaska",
+    "ratePerMinute": "0.0150"
+  }
+]

@@ -1,18 +1,27 @@
 {
-  images,
+  lib,
+  imageRefs,
+  publicHost,
   tlsSecretName ? null,
 }:
 let
   namespace = "pbx";
-  names = [
-    "identity"
-    "pbx"
-    "telephony"
-    "calls-media"
-    "billing"
-    "provisioning"
-    "web"
+
+  catalog = lib.importJSON ../../../../services/catalog.json;
+  names = builtins.attrNames catalog;
+  hasDatabase = name: catalog.${name}.databaseRole != null;
+
+  command = [
+    "node"
+    "/app/main.mjs"
   ];
+
+  containerSecurity = {
+    allowPrivilegeEscalation = false;
+    readOnlyRootFilesystem = true;
+    capabilities.drop = [ "ALL" ];
+  };
+
   secretEnv = name: secret: key: {
     inherit name;
     valueFrom.secretKeyRef = {
@@ -22,24 +31,23 @@ let
   };
   env =
     name:
-    if name == "web" then
-      [ ]
-    else
+    lib.optionals (hasDatabase name) (
       [
         (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL")
         (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token")
       ]
-      ++ (
-        if name == "identity" then
-          [ ]
-        else
-          [
-            (secretEnv "AMQP_USERNAME" "rabbitmq-default-user" "username")
-            (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
-          ]
-      )
-      ++ (if name == "provisioning" then [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ] else [ ]);
-  entry = "/app/main.mjs";
+      ++ lib.optionals (name != "identity") [
+        (secretEnv "AMQP_USERNAME" "rabbitmq-default-user" "username")
+        (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
+      ]
+      ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ]
+    );
+
+  httpGet = path: {
+    inherit path;
+    port = "http";
+  };
+
   deployment = name: {
     apiVersion = "apps/v1";
     kind = "Deployment";
@@ -65,35 +73,19 @@ let
               labelSelector.matchLabels.app = name;
             }
           ];
-          initContainers =
-            if name == "web" then
-              [ ]
-            else
-              [
-                {
-                  name = "migrate";
-                  image = images.${name}.imageRef;
-                  command = [
-                    "node"
-                    entry
-                    "--migrate"
-                  ];
-                  env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
-                  securityContext = {
-                    allowPrivilegeEscalation = false;
-                    readOnlyRootFilesystem = true;
-                    capabilities.drop = [ "ALL" ];
-                  };
-                }
-              ];
+
+          initContainers = lib.optional (hasDatabase name) {
+            name = "migrate";
+            image = imageRefs.${name};
+            command = command ++ [ "--migrate" ];
+            env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
+            securityContext = containerSecurity;
+          };
+
           containers = [
             {
-              inherit name;
-              image = images.${name}.imageRef;
-              command = [
-                "node"
-                entry
-              ];
+              inherit name command;
+              image = imageRefs.${name};
               env = env name;
               envFrom = [ { configMapRef.name = "pbx-config"; } ];
               ports = [
@@ -102,11 +94,7 @@ let
                   containerPort = 3000;
                 }
               ];
-              securityContext = {
-                allowPrivilegeEscalation = false;
-                readOnlyRootFilesystem = true;
-                capabilities.drop = [ "ALL" ];
-              };
+              securityContext = containerSecurity;
               resources = {
                 requests = {
                   cpu = "50m";
@@ -114,27 +102,19 @@ let
                 };
                 limits.memory = if name == "identity" then "384Mi" else "256Mi";
               };
+
               startupProbe = {
-                httpGet = {
-                  path = "/healthz";
-                  port = "http";
-                };
+                httpGet = httpGet "/healthz";
                 failureThreshold = 60;
                 periodSeconds = 2;
               };
               readinessProbe = {
-                httpGet = {
-                  path = "/readyz";
-                  port = "http";
-                };
+                httpGet = httpGet "/readyz";
                 periodSeconds = 5;
                 timeoutSeconds = 3;
               };
               livenessProbe = {
-                httpGet = {
-                  path = "/healthz";
-                  port = "http";
-                };
+                httpGet = httpGet "/healthz";
                 periodSeconds = 15;
                 timeoutSeconds = 3;
               };
@@ -144,6 +124,7 @@ let
       };
     };
   };
+
   service = name: {
     apiVersion = "v1";
     kind = "Service";
@@ -159,6 +140,7 @@ let
       ];
     };
   };
+
   route = path: name: {
     inherit path;
     pathType = "Prefix";
@@ -168,11 +150,7 @@ let
     };
   };
 in
-builtins.concatMap (name: [
-  (deployment name)
-  (service name)
-]) names
-++ [
+[
   {
     apiVersion = "networking.k8s.io/v1";
     kind = "Ingress";
@@ -182,9 +160,17 @@ builtins.concatMap (name: [
     };
     spec = {
       ingressClassName = "traefik";
-      tls = [ (if tlsSecretName == null then { } else { secretName = tlsSecretName; }) ];
+      tls = [
+        (
+          {
+            hosts = [ publicHost ];
+          }
+          // (if tlsSecretName == null then { } else { secretName = tlsSecretName; })
+        )
+      ];
       rules = [
         {
+          host = publicHost;
           http.paths = [
             (route "/api/v1/auth" "identity")
             (route "/api/v1/users" "identity")
@@ -201,3 +187,7 @@ builtins.concatMap (name: [
     };
   }
 ]
+++ builtins.concatMap (name: [
+  (deployment name)
+  (service name)
+]) names

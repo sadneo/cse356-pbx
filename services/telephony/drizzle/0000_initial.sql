@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS "telephony";
---> statement-breakpoint
 CREATE TABLE "telephony"."cdr_receipts" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"source" text NOT NULL,
@@ -37,4 +35,5 @@ CREATE TABLE "telephony"."sip_directory" (
 	CONSTRAINT "directory_business_number_unique" UNIQUE("business_id","number")
 );
 --> statement-breakpoint
+CREATE INDEX "outbox_pending_idx" ON "telephony"."outbox" USING btree ("occurred_at","id") WHERE not "telephony"."outbox"."published";--> statement-breakpoint
 CREATE INDEX "directory_business_idx" ON "telephony"."sip_directory" USING btree ("business_id");

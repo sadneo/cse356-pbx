@@ -34,6 +34,19 @@ test("CDRs require tenant attribution and coherent timestamps", () => {
   ).toThrowError(expect.objectContaining({ status: 400 }));
 });
 
+test("CDRs name a known PSTN vendor or none", () => {
+  expect(parseFreeSwitchCdr({ variables: { ...variables, pbx_vendor: "intl" } }).vendor).toBe(
+    "intl",
+  );
+  expect(parseFreeSwitchCdr({ variables }).vendor).toBeNull();
+  expect(() => parseFreeSwitchCdr({ variables: { ...variables, pbx_vendor: "US" } })).toThrowError(
+    expect.objectContaining({ status: 400 }),
+  );
+  expect(() =>
+    parseFreeSwitchCdr({ variables: { ...variables, pbx_external: "true" } }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
+});
+
 test("directory XML escapes names and refuses disabled accounts", () => {
   const extension = {
     id,

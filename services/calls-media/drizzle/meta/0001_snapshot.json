@@ -1,6 +1,6 @@
 {
-  "id": "e58f6677-b4db-4b3d-8503-b403ba8cb88a",
-  "prevId": "9290327c-a052-4263-b1c5-884c73373fe4",
+  "id": "4aa78d20-2965-47bc-91ad-dbd1b2fb3bb6",
+  "prevId": "642338f1-02e4-4c4b-a383-493616cd7219",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -113,13 +113,13 @@
         },
         "cost_cents": {
           "name": "cost_cents",
-          "type": "integer",
+          "type": "numeric",
           "primaryKey": false,
           "notNull": false
         },
         "charge_cents": {
           "name": "charge_cents",
-          "type": "integer",
+          "type": "numeric",
           "primaryKey": false,
           "notNull": false
         }
@@ -369,9 +369,7 @@
     }
   },
   "enums": {},
-  "schemas": {
-    "calls_media": "calls_media"
-  },
+  "schemas": {},
   "sequences": {},
   "roles": {},
   "policies": {},
