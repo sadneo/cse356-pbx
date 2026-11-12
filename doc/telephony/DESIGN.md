@@ -25,6 +25,18 @@ dialplan features, as required by the
 
 ## Existing building blocks
 
+The SIP edge is a single k3s `hostNetwork` workload pinned to `cluster-1`, the floating-IP owner.
+Its headless Service is `kamailio-1.pbx.svc.cluster.local`; pod DNS uses
+`ClusterFirstWithHostNet`. The pod stays on that host after a failure. Recovery currently depends
+on restoring the host; public-IP failover and redundant call processing are later milestones.
+
+[The Kamailio image](../../flake/images/kamailio/default.nix) bakes routing and TLS configuration
+into an unprivileged read-only image. [The platform module](../../flake/nixos/platform/sip-edge.nix)
+sets placement, runtime addresses, resource requests/limits, Secret mounts, and host firewall ports.
+UDP/TCP SIP, SIPS, and browser WSS listeners have real-protocol VM coverage. Authentication uses
+Telephony's enabled-only directory view; contacts live in a separate Kamailio-owned schema.
+Call routing and media remain unavailable until the next slice is integrated.
+
 [Telephony](../../services/telephony/src/main.ts) consumes extension snapshots and exposes private
 FreeSWITCH XML and CDR endpoints. Its [schema](../../services/telephony/src/schema.ts) separates
 the SIP directory projection from deduplicated accounting receipts. Extend these interfaces.
@@ -45,6 +57,22 @@ Use the Colmena-managed platform for deployment. Shared platform configuration l
 [flake/nixos/platform/](../../flake/nixos/platform/); named cluster nodes and Colmena defaults live in
 [flake/nixos/default.nix](../../flake/nixos/default.nix). Replace containers to activate baked-config
 changes, with call-aware draining for processes that own live sessions.
+
+Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP`, `KAM_PUBLIC_IP`, and a password-free
+`KAM_DATABASE_URL`. Its separate `PGPASSWORD` comes from `pbx-kamailio-database`. TLS files are
+mounted at `/secrets/tls/tls.crt` and `/secrets/tls/tls.key`; `/run/kamailio` is writable ephemeral
+state. The image entrypoint validates configuration and uses native Kamailio environment definitions.
+Keep debug/config dumps disabled because the directory contains password-equivalent HA1 values.
+
+The image's `--migrate` command initializes vendor-owned registration tables with upstream SQL under
+an advisory transaction lock. Kamailio validates their table versions at startup; upgrades require
+an explicit schema-upgrade procedure. Telephony applies its own Drizzle migrations and then runs
+`--configure-kamailio` to grant only schema usage and SELECT on its adapter view. Kamailio receives
+its own credential throughout. A missing view, grant, schema, database, or credential fails closed.
+
+Certificate Secret contents update on disk after renewal. Restart the Kamailio deployment to load
+the new certificate; automatic certificate reload remains follow-up work. The `Recreate` rollout
+policy releases fixed host ports before starting a replacement and interrupts its SIP connections.
 
 Reserve CPU and memory for SIP/media separately from HTTP workers, database maintenance, and media
 conversion. Scale call-processing capacity from measured codec/recording workloads and monitor CPU
@@ -122,27 +150,16 @@ from load tests; any RTP conntrack bypass must preserve the chosen cloud/NAT and
 
 ## 1. Establish placement, discovery, and access
 
-- Confirm placement before writing deployment configuration. Proposed starting point: node-networked
-  SIP/media processes, using NixOS-managed services/containers or Kubernetes `hostNetwork` workloads.
-  Preserve the existing FreeSWITCH image. Select nodes and resource budgets explicitly.
-- Generate private per-instance names and addresses from the Nix node inventory, for example
-  `kamailio-1.sip.internal`, `freeswitch-1.sip.internal`, and `rtpengine-1.sip.internal`. Use instance
-  identity for DMQ peers, connection ownership, and media selection.
+- Keep SIP/media processes on explicitly selected fixed hosts using k3s `hostNetwork` workloads.
+  Preserve the existing FreeSWITCH image. Allocate resource budgets before adding media processing.
+- Use headless per-instance Services for private discovery. Keep the selected process's signaling
+  and media addresses attached to each call; DNS discovery supplies new-call destinations.
 - Give Kamailio's dispatcher each FreeSWITCH instance as a separate SIP destination. Select an
   available instance for the initial feature call and preserve routing to that instance throughout
   the dialog. Refresh dispatcher destinations as endpoints change and probe their health. A headless
   Service can expose individual endpoints; discovery still needs a defined refresh mechanism.
-- For pod-networked FreeSWITCH replicas, a StatefulSet with a headless Service is an option for stable
-  per-instance names. A normal load-balanced Service suits outbound FreeSWITCH-to-Telephony HTTP
-  requests, with each request handled by any healthy replica. Keep SIP dialog and RTP routing tied
-  to the chosen media instance, including its advertised addresses.
-- For host-managed processes, expose suitable internal interfaces through selectorless Kubernetes
-  Services and EndpointSlices pointing at private host addresses. Use headless/per-instance records
-  where callers must select a specific process. Define endpoint health/removal behavior.
-- Forward `cluster.local` queries from SIP hosts to CoreDNS so they can resolve
-  `postgres-rw.pbx.svc.cluster.local` and `telephony.pbx.svc.cluster.local`. Verify Service routing,
-  firewall and NetworkPolicy access; separate VMs need explicit network reachability. Keep upstream
-  DNS forwarding free of resolver loops.
+- Use ordinary Kubernetes Services for FreeSWITCH-to-Telephony HTTP callbacks. Verify Service routing,
+  pod DNS, firewall and NetworkPolicy access separately from public SIP/RTP reachability.
 - Configure private control ports, public SIP/WSS listeners, advertised addresses, TLS certificates,
   and RTP ranges. Plan public entry-point failover using a mechanism supported by OpenStack;
   the floating IP attached to one node needs a failover mechanism of its own.
@@ -152,27 +169,51 @@ remain restricted. DNS discovery, endpoint health, and public failover each have
 
 ## 2. Add authentication and shared registration storage
 
-- Expose the Telephony directory through restricted SQL views/queries for authentication and
-  tenant-scoped number lookup. Give Kamailio its own credential with narrowly scoped grants.
+- Telephony exposes `telephony.kamailio_subscriber` with username, HA1, business ID, extension ID,
+  and short number for enabled extensions. Kamailio has SELECT on this view and owns its separate
+  operational `kamailio` schema. The view casts fields to `varchar` for the native digest module.
+  Extend the view deliberately for tenant-scoped number lookup.
   Treat HA1 as a password-equivalent secret: deliver it only to authorized SIP adapters and the
   user's softphone bootstrap. Keep credentials out of logs and the Nix store.
-- Provision Kamailio's operational location tables with its supported SQL schema/versioning,
-  separate from the application projection. Scope write privileges to those tables.
-- Proposed starting point: shared PostgreSQL registration storage using `usrloc db_mode=3` (DB-only).
+- Use Kamailio's upstream operational location tables and version checks, separate from Drizzle's
+  projection schema. Scope write privileges to the operational schema.
+- Shared PostgreSQL registration storage uses `usrloc db_mode=3` (DB-only).
   This shares contact lookup across instances using the existing HA database, at the cost of SQL work
   on the registration/lookup path. Test database promotion and connection recovery.
 - Keep `dmq_usrloc` as an alternative for replicated in-memory contacts when measurements justify
   the synchronization/recovery complexity. Cached database modes alone do not synchronize peers.
   Credential/configuration lookup and contact replication are separate concerns.
-- Authenticate REGISTER and initial calls, bind the asserted SIP identity to the authenticated user,
-  and enforce enabled status. Strip caller-supplied internal tenant/routing headers and derive trusted
-  context at the edge. Restrict any DMQ listener to authorized peers.
+- REGISTER and initial INVITE use digest authentication bound to the shared realm and authenticated
+  identity. REGISTER binds both From and To usernames. Disabled extensions disappear from the auth
+  view. Strip caller-supplied `X-PBX-*` context; derive business/extension attribution from the view.
+  Authenticated calls still return unavailable until direct routing and media are integrated.
 - Randomize registration refresh times to spread bursts and configure transport-appropriate NAT
   keepalives. Measure registration and lookup latency under load and database promotion. Distinguish
   registration persistence across a restart from peer synchronization and live connection ownership.
 
 Acceptance: multiple devices register per extension; invalid credentials and disabled extensions
 fail closed. A registration accepted by one instance can be located through another.
+
+The single-instance protocol suite covers multiple contacts, invalid credentials, identity mismatch,
+disable propagation, restricted SQL grants, and retained contact rows across process replacement.
+REGISTER uses SIP transactions to absorb UDP retransmissions and cache final replies. Database
+query retries are disabled because a timed-out write may already have committed. Delayed-write
+tests verify a single insert attempt during retransmission and after a query timeout.
+Stored contacts persist independently of live TCP/TLS/WSS connections; clients reconnect after owner
+replacement. Multi-instance lookup and database promotion still need their own tests.
+
+### Registration verification
+
+```sh
+nix build .#checks.x86_64-linux.kamailio-vm --no-link -L
+nix build .#platform-vm --no-link -L
+```
+
+The first test uses remote SIPp clients against the unprivileged image and PostgreSQL. The platform
+test creates an extension through public HTTP, waits for its event-driven runtime projection, and
+registers with the returned SIP credentials. It then disables the extension and checks rejection.
+Both suites check SIP listeners and WSS handshakes. Browser registration using SIP.js HA1, actual
+media, public NAT traversal, codec interoperability, and failover remain separate acceptance work.
 
 ## 3. Prove direct internal calls
 
@@ -239,6 +280,5 @@ documented, tested recovery after a node failure. Feature routing can build on t
 
 - [Kamailio usrloc database modes](https://www.kamailio.org/docs/modules/stable/modules/usrloc.html#usrloc.p.db_mode)
 - [DMQ contact replication](https://www.kamailio.org/docs/modules/stable/modules/dmq_usrloc.html)
-- [Kubernetes Services without selectors](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors)
 - [Kamailio dispatcher](https://www.kamailio.org/docs/modules/stable/modules/dispatcher.html)
 - [Kubernetes headless Services](https://kubernetes.io/docs/concepts/services-networking/service/#headless-services)
