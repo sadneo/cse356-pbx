@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="SIP listener availability and closed registration">
+  <send retrans="500"><![CDATA[
+    OPTIONS sip:[remote_ip]:[remote_port] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:probe@pbx.test>;tag=[call_number]
+    To: <sip:pbx.test>
+    Call-ID: [call_id]
+    CSeq: 1 OPTIONS
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200" timeout="5000"/>
+  <send retrans="500"><![CDATA[
+    REGISTER sip:pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:probe@pbx.test>;tag=[call_number]
+    To: <sip:probe@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 2 REGISTER
+    Contact: <sip:probe@[local_ip]:[local_port];transport=[transport]>
+    Expires: 300
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="503" timeout="5000"/>
+</scenario>

@@ -13,7 +13,10 @@ let
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
-  imports = [ ./k3s.nix ];
+  imports = [
+    ./k3s.nix
+    ./sip-edge.nix
+  ];
 
   options.services.pbx.platform = {
     deploy = lib.mkOption {

@@ -23,6 +23,7 @@
         ) applications
         // {
           freeswitch-image = pkgs.callPackage ./images/freeswitch { };
+          kamailio-image = pkgs.callPackage ./images/kamailio { };
           release-images = pkgs.linkFarm "pbx-release-images" (
             lib.mapAttrsToList (name: service: {
               inherit name;

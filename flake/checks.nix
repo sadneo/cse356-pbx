@@ -22,6 +22,7 @@
 
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
     checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch-entrypoint.nix { };
+    checks.kamailio-vm = pkgs.callPackage ./tests/kamailio.nix { };
     packages.platform-vm = pkgs.callPackage ./tests/platform.nix { };
     checks.registry-release =
       let

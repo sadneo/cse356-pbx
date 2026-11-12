@@ -114,6 +114,12 @@ let
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";
             tlsSecretName = "pbx-tls";
+            sipEdge = {
+              enable = true;
+              nodeName = "cluster-1";
+              privateAddress = nodes.cluster-1.config.services.k3s.nodeIP;
+              publicAddress = "130.245.136.47";
+            };
           };
 
           system.stateVersion = "26.11";
