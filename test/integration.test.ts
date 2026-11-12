@@ -701,23 +701,41 @@ describe("deployed workspace slice", () => {
     expect((await response.json()) as PublicApiOutputs["numbers"]["list"]).toEqual({ items: [] });
   });
 
-  test("billing account route is mounted and unprovisioned accounts return 404", async () => {
+  test("signup provisions a billing account with the business timezone and signup time", async () => {
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
     const admin = await signup("billing@example.test");
+    await eventually(async () => {
+      const response = await fetch(`${origin}/api/v1/billing/account`, {
+        headers: { authorization: `Bearer ${admin.token}` },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        businessId: admin.actor.businessId,
+        status: "active",
+        timezone: "America/New_York",
+      });
+    });
+    const [row] =
+      await sql`SELECT a.signed_up_at = date_trunc('milliseconds', b.created_at) AS same_signup
+      FROM billing.accounts a JOIN identity.businesses b ON b.id = a.business_id
+      WHERE a.business_id = ${admin.actor.businessId}`;
+    expect(row?.same_signup).toBe(true);
+
+    await sql`UPDATE billing.accounts SET status = 'past_due' WHERE business_id = ${admin.actor.businessId}`;
+    const replayId = randomUUID();
+    await sql`INSERT INTO identity.outbox (id, type, aggregate_id, aggregate_version, payload)
+      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
+      FROM identity.outbox WHERE aggregate_id = ${admin.actor.businessId} AND type = 'business.created'
+      LIMIT 1`;
+    await eventually(async () => {
+      expect(await sql`SELECT id FROM billing.inbox WHERE id = ${replayId}`).toHaveLength(1);
+    });
+    const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "past_due" });
     expect(
-      (
-        await request("billing", "/api/v1/billing/account", {
-          token: admin.token,
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await request("web", "/api/v1/billing/account", {
-          token: admin.token,
-        })
-      ).status,
-    ).toBe(404);
+      await sql`SELECT business_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`,
+    ).toHaveLength(1);
   });
 
   test("database roles are restricted to their own schemas", async () => {

@@ -1,6 +1,9 @@
 import { index, pgSchema, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
+import { messagingTables } from "@pbx/runtime/messaging";
+
 const identity = pgSchema("identity");
+export const { outbox } = messagingTables(identity);
 export const role = identity.enum("role", ["admin", "member"]);
 
 export const businesses = identity.table("businesses", {

@@ -15,6 +15,13 @@
       "when": 1794385632420,
       "tag": "0001_usage_legs",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794471145800,
+      "tag": "0002_busy_skin",
+      "breakpoints": true
     }
   ]
 }

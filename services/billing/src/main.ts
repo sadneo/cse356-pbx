@@ -19,6 +19,15 @@ const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle",
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
+await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
+  if (message.type !== "business.created") return;
+  const b = message.payload;
+  await tx`INSERT INTO billing.accounts (business_id, timezone, signed_up_at)
+    VALUES (${b.businessId}, ${b.timezone}, ${b.signedUpAt})
+    ON CONFLICT (business_id) DO UPDATE
+      SET timezone = EXCLUDED.timezone, signed_up_at = EXCLUDED.signed_up_at
+      WHERE billing.accounts.signed_up_at IS NULL`;
+});
 await consume(sql, "billing", connection, "billing.legs", async (tx, message) => {
   if (message.type !== "call.leg.ended") return;
   const c = message.payload;

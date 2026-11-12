@@ -6,7 +6,14 @@ export type Role = Actor["role"];
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshotSchema>;
 export type CallLegEnded = z.infer<typeof callLegSchema>;
 
+export const businessCreatedSchema = z.object({
+  businessId: z.uuid(),
+  timezone: z.string().min(1),
+  signedUpAt: z.iso.datetime(),
+});
+
 export interface EventPayloads {
+  "business.created": z.infer<typeof businessCreatedSchema>;
   "extension.upserted": ExtensionSnapshot;
   "call.leg.ended": CallLegEnded;
 }
@@ -22,6 +29,7 @@ const envelope = {
 
 export const eventSchema = z
   .discriminatedUnion("type", [
+    z.object({ ...envelope, type: z.literal("business.created"), payload: businessCreatedSchema }),
     z.object({
       ...envelope,
       type: z.literal("extension.upserted"),
@@ -30,6 +38,12 @@ export const eventSchema = z
     z.object({ ...envelope, type: z.literal("call.leg.ended"), payload: callLegSchema }),
   ])
   .superRefine((event, context) => {
+    if (
+      event.type === "business.created" &&
+      (event.aggregateId !== event.payload.businessId || event.aggregateVersion !== 1)
+    ) {
+      context.addIssue({ code: "custom", message: "Business does not match its envelope" });
+    }
     if (
       event.type === "extension.upserted" &&
       (event.aggregateId !== event.payload.id || event.aggregateVersion !== event.payload.revision)
@@ -48,6 +62,7 @@ export type Event = z.infer<typeof eventSchema>;
 
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
+  "billing.businesses": "business.created",
   "telephony.extensions": "extension.upserted",
   "calls_media.legs": "call.leg.ended",
   "billing.legs": "call.leg.ended",

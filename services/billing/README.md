@@ -1,29 +1,30 @@
 # Billing
 
-Owns prices, usage rating, billing periods, and (later) accounts, payments, and invoices. Served at
+Owns prices, usage rating, billing periods, accounts, and (later) payments and invoices. Served at
 `/api/v1/billing`.
 
 ## Status
 
-| Feature                                          | State                           |
-| ------------------------------------------------ | ------------------------------- |
-| Public price list (`GET /billing/catalog`)       | Implemented                     |
-| Intake of billable call legs (`billing.legs`)    | Implemented                     |
-| Call rating, billing periods, proration          | Implemented as pure functions   |
-| Accounts (`GET /billing/account`)                | Route only; returns 404 for all |
-| Cards, purchases, included minutes, invoices     | Not implemented                 |
-| Payment retries, past-due blocking, entitlements | Not implemented                 |
+| Feature                                          | State                            |
+| ------------------------------------------------ | -------------------------------- |
+| Public price list (`GET /billing/catalog`)       | Implemented                      |
+| Intake of billable call legs (`billing.legs`)    | Implemented                      |
+| Call rating, billing periods, proration          | Implemented as pure functions    |
+| Accounts (`GET /billing/account`)                | Provisioned from business signup |
+| Cards, purchases, included minutes, invoices     | Not implemented                  |
+| Payment retries, past-due blocking, entitlements | Not implemented                  |
 
-Accounts are blocked on how Billing learns about a new business (business ID, timezone, signup
-time): a `business.created` event from Identity, or an Identity internal RPC. This is still
-undecided with the Identity owner.
+Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
+account asynchronously. Account reads return 404 until the event is applied. Identity's outbox
+migration also publishes existing businesses. Replayed events preserve existing account state.
 
 ## Data
 
 Schema `billing`, role `pbx_billing`.
 
-- `accounts`: business ID, `active`/`past_due` status, copied timezone, revision. Nothing creates
-  rows yet.
+- `accounts`: business ID, `active`/`past_due` status, copied timezone and signup time, revision.
+  Signup time is nullable for legacy rows until their business event is applied. Account creation
+  does not indicate that a card or subscription has been paid.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.

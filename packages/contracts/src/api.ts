@@ -433,7 +433,7 @@ export const billingApi = {
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Development slice: account provisioning, invoices, and payments are not implemented yet.",
+    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. Invoices and payments are not implemented yet.",
   )
     .input(empty)
     .output(billingAccountSchema),

@@ -22,12 +22,15 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { businesses, sessions, users } from "./schema.ts";
+import { broker, event, startOutbox } from "@pbx/runtime/messaging";
+import { businesses, outbox, sessions, users } from "./schema.ts";
 
 const { sql, db } = await database(
   "identity",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
+const { channel } = await broker();
+startOutbox(sql, "identity", channel);
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 let hashing = 0;
 
@@ -127,6 +130,13 @@ const router = implementer.router({
           })
           .returning();
         if (!created) throw new Error("User insert returned no row");
+        await tx.insert(outbox).values(
+          event("business.created", business.id, 1, {
+            businessId: business.id,
+            timezone: business.timezone,
+            signedUpAt: business.createdAt.toISOString(),
+          }),
+        );
         return created;
       });
       return login(context, user);

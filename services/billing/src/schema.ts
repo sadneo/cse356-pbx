@@ -20,6 +20,7 @@ export const accounts = billing.table("accounts", {
   businessId: uuid("business_id").primaryKey(),
   status: accountStatus("status").notNull().default("active"),
   timezone: text("timezone").notNull(),
+  signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
   revision: integer("revision").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
