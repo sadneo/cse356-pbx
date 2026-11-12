@@ -28,11 +28,12 @@ functions. Provisioning searches available provider numbers and lists business n
 release, and trunk activation remain unfinished. Their service guides define the remaining work.
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
-and DB-only contact storage. Direct same-business UDP calls select one registered contact and use
-the colocated RTPEngine for plain RTP with matching codecs. FreeSWITCH's VM test verifies dynamic
-directory authentication and plain PCMU RTP against the real Telephony service. Its feature call path
-is unfinished. Voicemail, recordings, object storage, PSTN integration, number activation,
-recurring invoicing, and support remain product work.
+and DB-only contact storage. Direct same-business calls select one registered contact and use
+the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
+protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
+test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
+service. Its feature call path is unfinished. Voicemail, recordings, object storage, PSTN
+integration, number activation, recurring invoicing, and support remain product work.
 
 The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
 separate deployment; local VM verification does not establish public SIP reachability or audio.
@@ -86,7 +87,8 @@ repeating first-time setup.
   Live voicemail save/delete goes to its authoritative owner.
 - Browser bootstrap and creation-only credentials bypass persistent/query mutation caches. Clear
   session-specific Query/router caches on authentication changes. The softphone owns its transport
-  independently of navigation. Real media, transfer, hold, and DTMF still need protocol coverage.
+  independently of navigation. Transfer, DTMF, and browser/desk-phone interworking still need
+  protocol coverage.
 - SQL changes need checked-in generated/custom Drizzle migrations. Preserve applied migration
   history and per-owner advisory locks. Kamailio's operational schema uses its upstream SQL and
   table versions, separate from application Drizzle tables.
@@ -103,6 +105,7 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm test:integration
+pnpm test:cluster
 nix fmt
 nix flake check
 nix build .#platform-vm --no-link -L
@@ -110,8 +113,9 @@ nix build .#platform-vm --no-link -L
 
 Application integration tests require Docker and Playwright Chromium. They build isolated deployment
 artifacts, start real PostgreSQL/RabbitMQ, and exercise HTTP/browser flows. The browser registrar
-fixture is simulated; real SIP verification belongs to the Kamailio/platform VM tests. VM checks
-require KVM. Runtime evidence is x86_64; ARM evaluation alone does not establish ARM runtime behavior.
+fixture is simulated; real SIP verification belongs to the Kamailio/platform and local-cluster
+tests. VM checks require KVM. Runtime evidence is x86_64; ARM evaluation alone does not establish
+ARM runtime behavior.
 
 Preserve self-contained tsdown artifacts and migration/static-asset copying. Server and browser
 TypeScript environments are separate; use validation/narrowing rather than disabling checks. Nix
@@ -120,8 +124,8 @@ for Git-backed flakes. Dependency changes also require the pnpm fetch hash to be
 
 ## Next telephony milestone
 
-Deploy and verify the direct UDP call path with real clients behind NAT, then add browser/desk-phone
-WebRTC interworking and connect durable Kamailio accounting to public call history. Keep deployment
+Deploy and verify internal calls with real clients behind NAT, prove browser/desk-phone
+interworking, and connect durable Kamailio accounting to public call history. Keep deployment
 and HTTP/event tests passing. Test instance failure and client reconnect separately from active-call
 survival.
 

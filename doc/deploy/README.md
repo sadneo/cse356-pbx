@@ -1,7 +1,8 @@
 # Deployment
 
 Run these commands from the repository root. The platform includes the HTTP/event slice and a
-fixed-host Kamailio registration edge. Media and call routing require further integration.
+fixed-host Kamailio/RTPEngine edge for internal calls. Carrier routing and durable real-call
+accounting remain unfinished.
 
 ## Setup
 
@@ -64,7 +65,7 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. The dedicated Kamailio image is built and preloaded on its selected fixed host;
+GHCR digests. Kamailio and RTPEngine images are built and preloaded on their selected fixed host;
 it is separate from the application release catalog. Local application images are also preloaded
 in offline VM tests.
 
@@ -143,14 +144,16 @@ change.
 The smaller `nix build .#checks.x86_64-linux.kamailio-vm --no-link -L` test exercises the SIP image
 with PostgreSQL and remote SIPp clients, including identity binding and contact persistence. Normal
 `nix flake check` includes it. These tests provide all disposable fixtures and need no live-cluster
-secrets or course credentials.
+secrets or course credentials. `pnpm test:cluster` separately verifies real browser audio over
+trusted WSS, hold/resume, hangup, relay cleanup, and local-cluster restart persistence. See the
+root README for its local VM workflow.
 
 ## SIP activation and manual registration
 
 Kamailio is pinned to the floating-IP owner configured in `flake/nixos/default.nix`. Only that host
 opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the same public ports in the
-OpenStack security group when activating the edge. RTP ports remain closed until media is configured.
-Keep database, Kubernetes, and future FreeSWITCH/RTPEngine control ports private.
+OpenStack security group when activating the edge, along with UDP 30000-30199 for RTP/RTCP.
+Keep database, Kubernetes, FreeSWITCH, and RTPEngine control ports private.
 
 Create only the new Kamailio database Secret on an existing cluster:
 
@@ -179,8 +182,10 @@ until `/api/v1/runtime/extensions/{id}` reports the applied revision, then confi
 another SIP client with the returned globally unique SIP username, original password, and shared
 realm. Use the public hostname as registrar/proxy with UDP/TCP 5060 or TLS 5061 and normal certificate
 verification. The short extension number is a business-local dial target; registration uses the
-generated SIP username. Successful registration currently establishes authentication/contact storage;
-placing calls still returns unavailable.
+generated SIP username. Dial another enabled extension's short number within the same business.
+For the first deployment, verify public registration, two-way audio, hold/resume, hangup from either
+side, and relay cleanup with controlled internal calls. Local VM coverage does not establish public
+SIP/RTP reachability through the cloud firewall and NAT.
 
 Kamailio reads the existing certificate Secret at startup. After certificate renewal, restart only
 its deployment to load the updated certificate:
@@ -201,8 +206,9 @@ failover yet. See [the telephony design](../telephony/DESIGN.md) for protocol co
 
 On a confirmed fresh `cluster-1`:
 
-Supply `STRIPE_SECRET_KEY` through the protected environment before generating secrets. Billing
-alone receives it from `pbx-billing-gateway`. Configure the platform role's `stripePublicKey`,
+Supply `STRIPE_SECRET_KEY` and `DIDWW_API_KEY` through the protected environment before generating
+secrets. Billing alone receives the Stripe key from `pbx-billing-gateway`; Provisioning receives
+the DID provider key from `pbx-didww`. Configure the platform role's `stripePublicKey`,
 `stripeApiUrl`, and `stripeJsUrl` public options as described in
 [Billing configuration](../../services/billing/README.md#configuration). Existing clusters need
 the gateway Secret added deliberately while preserving their database and internal credentials.

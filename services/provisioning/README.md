@@ -65,12 +65,9 @@ generating cluster secrets.
 
 ## Local development
 
-```bash
-DIDWW_API_KEY=<course api-key> docker compose up
-```
-
-Without the key, only provisioning restarts in a loop; the rest of the stack works. If the
-`pbx_provisioning` role is missing, run `docker compose down -v` so postgres initializes again.
+Set `DIDWW_API_KEY` in `.env` before `pnpm dev:init`. The local cluster uses the production
+PostgreSQL role/schema declarations and keeps its state across restarts. See the root README for
+startup and certificate trust instructions.
 
 Never place orders or release numbers against the course provider from tests or scripts: every
 number is charged to the team's provider balance every 7 days.

@@ -35,8 +35,11 @@ into an unprivileged read-only image. [The platform module](../../flake/nixos/pl
 sets placement, runtime addresses, resource requests/limits, Secret mounts, and host firewall ports.
 UDP/TCP SIP, SIPS, and browser WSS listeners have real-protocol VM coverage. Authentication uses
 Telephony's enabled-only directory view; contacts live in a separate Kamailio-owned schema.
-Direct same-business calls use one registered UDP contact and the colocated RTPEngine relay.
-Clients must negotiate a matching codec; PCMU has real-protocol coverage.
+Direct same-business calls select one registered contact and use the colocated RTPEngine relay.
+UDP/TCP PCMU calls have real-protocol coverage. The persistent local-cluster test verifies SIP.js
+clients over trusted WSS, two-way decoded audio, hold/resume, callee hangup, relay cleanup, and
+certificate/database persistence across a VM restart. Browser-to-desk-phone interworking and
+TLS desk-phone media remain unverified. Clients must negotiate a matching codec.
 
 [Telephony](../../services/telephony/src/main.ts) consumes extension snapshots and exposes private
 FreeSWITCH XML and CDR endpoints. Its [schema](../../services/telephony/src/schema.ts) separates

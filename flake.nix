@@ -38,7 +38,6 @@
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
             colmena
-            docker-compose
             gh
             jq
             just
