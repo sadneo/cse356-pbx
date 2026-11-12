@@ -1,0 +1,549 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { Billing } from "../src/onboarding.ts";
+import type { Customer, Gateway, Method, Payment, PaymentInput, Setup } from "../src/gateway.ts";
+
+// Only the external gateway is replaced: transactions, locks, CAS and invoice math use real Postgres.
+class GatewayFixture implements Gateway {
+  customers = new Map<string, Customer>();
+  setups = new Map<string, Setup>();
+  methods = new Map<string, Method>();
+  payments = new Map<string, Payment>();
+  creates = 0;
+  confirms = 0;
+  charges = 0;
+  cancels = 0;
+  outcome = "succeeded";
+  failure: "create_lost" | "create_absent" | "confirm_lost" | "cancel_lost" | "get" | null = null;
+  barrier: (() => Promise<void>) | null = null;
+  methodBarrier: (() => Promise<void>) | null = null;
+  cancelBarrier: (() => Promise<void>) | null = null;
+  async createCustomer(businessId: string) {
+    const customer = { id: `cus_${businessId}`, metadata: { business_id: businessId } };
+    this.customers.set(customer.id, customer);
+    return customer;
+  }
+  async findCustomer(businessId: string) {
+    return [...this.customers.values()].find((c) => c.metadata.business_id === businessId) ?? null;
+  }
+  async createSetup(customerId: string) {
+    const setup: Setup = {
+      id: `seti_${randomUUID()}`,
+      customer: customerId,
+      status: "requires_payment_method",
+      usage: "off_session",
+      payment_method: null,
+      client_secret: "setup_secret",
+    };
+    this.setups.set(setup.id, setup);
+    return setup;
+  }
+  async getSetup(id: string) {
+    return structuredClone(this.required(this.setups, id));
+  }
+  async getMethod(id: string) {
+    if (this.methodBarrier) await this.methodBarrier();
+    return structuredClone(this.required(this.methods, id));
+  }
+  async createPayment(input: PaymentInput) {
+    this.creates++;
+    if (this.failure === "create_absent") throw new Error("Network outcome unknown");
+    const payment: Payment = {
+      id: `pi_${input.id}`,
+      customer: input.gateway_customer_id,
+      amount: input.total_cents,
+      currency: "usd",
+      payment_method: input.payment_method_id,
+      metadata: { invoice_id: input.id },
+      status: "requires_confirmation",
+      client_secret: "payment_secret",
+    };
+    this.payments.set(payment.id, payment);
+    if (this.failure === "create_lost") throw new Error("Response lost");
+    return structuredClone(payment);
+  }
+  async findPayment(customerId: string, invoiceId: string) {
+    return structuredClone(
+      [...this.payments.values()].find(
+        (p) => p.customer === customerId && p.metadata.invoice_id === invoiceId,
+      ) ?? null,
+    );
+  }
+  async getPayment(id: string) {
+    if (this.failure === "get") throw new Error("Gateway unavailable");
+    return structuredClone(this.required(this.payments, id));
+  }
+  async confirmPayment(id: string) {
+    if (this.barrier) await this.barrier();
+    const payment = this.required(this.payments, id);
+    if (payment.status !== "requires_confirmation") return;
+    this.confirms++;
+    payment.status = this.outcome;
+    if (this.outcome === "succeeded") this.charges++;
+    if (this.outcome === "requires_payment_method")
+      payment.last_payment_error = { code: "card_declined" };
+    if (this.failure === "confirm_lost") throw new Error("Confirm response lost");
+  }
+  async cancelPayment(id: string) {
+    if (this.cancelBarrier) await this.cancelBarrier();
+    const payment = this.required(this.payments, id);
+    this.cancels++;
+    if (payment.status !== "succeeded" && payment.status !== "processing")
+      payment.status = "canceled";
+    if (this.failure === "cancel_lost") throw new Error("Cancel response lost");
+  }
+  verify(id: string) {
+    const setup = this.required(this.setups, id);
+    setup.status = "succeeded";
+    setup.payment_method = `pm_${id}`;
+    this.methods.set(setup.payment_method, { id: setup.payment_method, customer: setup.customer });
+  }
+  required<T>(map: Map<string, T>, id: string): T {
+    const value = map.get(id);
+    if (!value) throw new Error("Fixture gateway object not found");
+    return value;
+  }
+}
+
+let pg: StartedPostgreSqlContainer;
+let sql: ReturnType<typeof postgres>;
+let billing: Billing;
+let gateway: GatewayFixture;
+let now: Date;
+let businessId: string;
+beforeAll(async () => {
+  pg = await new PostgreSqlContainer("postgres:18-alpine").start();
+  sql = postgres(pg.getConnectionUri(), { max: 5, onnotice: () => {} });
+  await migrate(drizzle(sql), {
+    migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
+    migrationsSchema: "billing",
+  });
+});
+beforeEach(async () => {
+  await sql`TRUNCATE billing.accounts CASCADE`;
+  now = new Date("2026-11-11T20:00:00Z");
+  businessId = randomUUID();
+  gateway = new GatewayFixture();
+  billing = new Billing(
+    drizzle(sql),
+    gateway,
+    "pk_test",
+    async () => ({ timezone: "America/New_York" }),
+    () => now,
+  );
+});
+afterAll(async () => {
+  await sql?.end();
+  await pg?.stop();
+});
+
+async function verified() {
+  const setup = await billing.setup(businessId);
+  gateway.verify(setup.setupIntentId);
+  return setup.setupIntentId;
+}
+async function openPayment(status = "processing") {
+  gateway.outcome = status;
+  const setup = await verified();
+  await billing.complete(businessId, setup);
+  const [invoice] = await sql`SELECT * FROM billing.invoices`;
+  if (!invoice) throw new Error("Expected frozen invoice");
+  const payment = gateway.required(gateway.payments, invoice.payment_intent_id);
+  return { setup, invoice, payment };
+}
+
+test("GET missing account is read-only pending", async () => {
+  expect(await billing.account(businessId)).toEqual({
+    businessId,
+    status: "pending",
+    timezone: "America/New_York",
+  });
+  expect(await sql`SELECT * FROM billing.accounts`).toHaveLength(0);
+});
+test("setup reload reuses its customer and setup while explicit replacement preserves the saved card", async () => {
+  const first = await billing.setup(businessId);
+  expect(await billing.setup(businessId)).toEqual(first);
+  const replacement = await billing.setup(businessId, true);
+  expect(replacement.setupIntentId).not.toBe(first.setupIntentId);
+  expect(gateway.customers.size).toBe(1);
+  expect(await sql`SELECT status, payment_method_id FROM billing.accounts`).toEqual([
+    { status: "pending", payment_method_id: null },
+  ]);
+});
+test("simultaneous completions freeze and charge one prorated invoice", async () => {
+  const setup = await verified();
+  await Promise.allSettled(Array.from({ length: 4 }, () => billing.complete(businessId, setup)));
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(
+    await sql`SELECT total_cents, status, period_start, period_end FROM billing.invoices`,
+  ).toEqual([
+    {
+      total_cents: 909,
+      status: "paid",
+      period_start: "2026-11-11 05:00:00+00",
+      period_end: "2026-11-18 05:00:00+00",
+    },
+  ]);
+  expect(await sql`SELECT amount_cents, unit_price FROM billing.invoice_lines`).toEqual([
+    { amount_cents: "909", unit_price: "9.99" },
+  ]);
+  expect(gateway.creates).toBe(1);
+  expect(gateway.charges).toBe(1);
+  expect(await sql`SELECT paid_through FROM billing.accounts`).toEqual([
+    { paid_through: "2026-11-18 05:00:00+00" },
+  ]);
+});
+test("lost unconfirmed create recovers by metadata without replaying creation", async () => {
+  const setup = await verified();
+  gateway.failure = "create_lost";
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  gateway.failure = null;
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(gateway.creates).toBe(1);
+  expect(gateway.charges).toBe(1);
+});
+test("unknown create that never arrived cannot be replayed even after expiry", async () => {
+  const setup = await verified();
+  gateway.failure = "create_absent";
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  gateway.failure = null;
+  now = new Date("2026-11-12T20:00:00Z");
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  expect(gateway.creates).toBe(1);
+  expect(gateway.charges).toBe(0);
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+});
+test("lost confirmation success settles once from GET", async () => {
+  const setup = await verified();
+  gateway.failure = "confirm_lost";
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(gateway.charges).toBe(1);
+});
+test.each(["processing", "requires_capture", "unrecognized", "requires_payment_method"])(
+  "%s cannot activate or trigger another charge",
+  async (status) => {
+    const { setup, payment } = await openPayment("processing");
+    payment.status = status;
+    await billing.complete(businessId, setup).catch(() => undefined);
+    expect(await billing.account(businessId)).toMatchObject({ status: "pending" });
+    expect(gateway.creates).toBe(1);
+    expect(gateway.charges).toBe(0);
+    expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+  },
+);
+test.each(["requires_action", "authentication_required"])(
+  "%s returns only the frozen payment authentication",
+  async (status) => {
+    const { setup, payment } = await openPayment();
+    payment.status = status === "requires_action" ? status : "requires_payment_method";
+    payment.last_payment_error = { code: status };
+    expect(await billing.complete(businessId, setup)).toEqual({
+      status: "pending",
+      nextAction: {
+        type: "authenticate",
+        clientSecret: "payment_secret",
+        paymentMethodId: payment.payment_method,
+      },
+    });
+    expect(gateway.confirms).toBe(1);
+  },
+);
+test.each(["customer", "amount", "currency", "payment_method", "metadata"])(
+  "mismatched payment %s fails closed",
+  async (field) => {
+    const { setup, payment } = await openPayment();
+    Object.assign(payment, {
+      [field]: field === "amount" ? 999 : field === "metadata" ? {} : "wrong",
+    });
+    payment.status = "succeeded";
+    await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+    });
+    expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+  },
+);
+test("stale and foreign setup paths disclose no payment secret or state mutation", async () => {
+  const { setup, payment } = await openPayment("requires_action");
+  await billing.setup(businessId, true);
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "pending" });
+  expect(await billing.complete(randomUUID(), setup)).toEqual({ status: "pending" });
+  expect(payment.status).toBe("requires_action");
+  expect(gateway.cancels).toBe(0);
+});
+test("verified foreign payment method never freezes an invoice", async () => {
+  const setup = await verified();
+  const method = gateway.required(gateway.methods, `pm_${setup}`);
+  method.customer = "cus_foreign";
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  expect(await sql`SELECT * FROM billing.invoices`).toHaveLength(0);
+});
+test("decline is canceled and verified before requesting another card", async () => {
+  gateway.outcome = "requires_payment_method";
+  const setup = await verified();
+  expect(await billing.complete(businessId, setup)).toEqual({
+    status: "pending",
+    nextAction: { type: "new_card" },
+  });
+  expect([...gateway.payments.values()][0]?.status).toBe("canceled");
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "void" }]);
+  const replacement = await verified();
+  gateway.outcome = "succeeded";
+  expect(await billing.complete(businessId, replacement)).toEqual({ status: "active" });
+  expect(gateway.charges).toBe(1);
+});
+test("processing remains open even beyond expiry", async () => {
+  const { setup } = await openPayment();
+  now = new Date("2026-11-12T20:00:00Z");
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "pending" });
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+  expect(gateway.creates).toBe(1);
+});
+test("expired successful payment settles its frozen period and reports historical past due", async () => {
+  const { setup, payment } = await openPayment();
+  payment.status = "succeeded";
+  now = new Date("2026-11-28T05:00:00Z");
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "past_due" });
+  expect(await sql`SELECT status, paid_through FROM billing.accounts`).toEqual([
+    { status: "past_due", paid_through: "2026-11-18 05:00:00+00" },
+  ]);
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "paid" }]);
+});
+test("GET enforces the exact grace boundary without waiting for worker state", async () => {
+  const setup = await verified();
+  await billing.complete(businessId, setup);
+  now = new Date("2026-11-19T04:59:59.999Z");
+  expect(await billing.account(businessId)).toMatchObject({ status: "active" });
+  now = new Date("2026-11-19T05:00:00Z");
+  expect(await billing.account(businessId)).toMatchObject({ status: "past_due" });
+});
+test("closed-tab verified setups older than two hours resume without Identity", async () => {
+  await verified();
+  now = new Date("2026-11-11T22:01:00Z");
+  billing = new Billing(
+    drizzle(sql),
+    gateway,
+    "pk_test",
+    async () => {
+      throw new Error("Identity down");
+    },
+    () => now,
+  );
+  await billing.resume();
+  expect(await billing.account(businessId)).toMatchObject({ status: "active" });
+  expect(gateway.charges).toBe(1);
+});
+test("worker expires entitlement without gateway I/O", async () => {
+  const setup = await verified();
+  await billing.complete(businessId, setup);
+  gateway.failure = "get";
+  now = new Date("2026-11-19T05:00:00Z");
+  await billing.resume();
+  expect(await sql`SELECT status, next_check_at FROM billing.accounts`).toEqual([
+    { status: "past_due", next_check_at: null },
+  ]);
+});
+test("active closed-tab replacement saves verified card without signup recharge or extending paid-through", async () => {
+  const setup = await verified();
+  await billing.complete(businessId, setup);
+  const replacement = await billing.setup(businessId, true);
+  gateway.verify(replacement.setupIntentId);
+  now = new Date("2026-11-11T22:01:00Z");
+  await billing.resume();
+  expect(await sql`SELECT payment_method_id, paid_through FROM billing.accounts`).toEqual([
+    {
+      payment_method_id: `pm_${replacement.setupIntentId}`,
+      paid_through: "2026-11-18 05:00:00+00",
+    },
+  ]);
+  expect(gateway.charges).toBe(1);
+});
+test("terminal canceled setup stops polling and a new setup schedules work", async () => {
+  const setup = await billing.setup(businessId);
+  gateway.required(gateway.setups, setup.setupIntentId).status = "canceled";
+  now = new Date("2026-11-11T20:01:00Z");
+  await billing.resume();
+  expect(await sql`SELECT next_check_at FROM billing.accounts`).toEqual([{ next_check_at: null }]);
+  await billing.setup(businessId);
+  expect(await sql`SELECT next_check_at IS NOT NULL AS scheduled FROM billing.accounts`).toEqual([
+    { scheduled: true },
+  ]);
+});
+
+test.each(["requires_capture", "unrecognized"])(
+  "expired %s is not canceled or replaced",
+  async (status) => {
+    const { setup, payment } = await openPayment();
+    payment.status = status;
+    now = new Date("2026-11-12T20:00:00Z");
+    await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+    });
+    expect(gateway.cancels).toBe(0);
+    expect(gateway.creates).toBe(1);
+  },
+);
+test("restart after a confirmed decline cancellation still requests a new card", async () => {
+  const { setup, payment } = await openPayment();
+  payment.status = "canceled";
+  payment.last_payment_error = { code: "card_declined" };
+  expect(await billing.complete(businessId, setup)).toEqual({
+    status: "pending",
+    nextAction: { type: "new_card" },
+  });
+  expect(gateway.creates).toBe(1);
+});
+test("stale non-success cancels before replacement and preserves old frozen values", async () => {
+  const { setup, payment, invoice } = await openPayment("requires_action");
+  now = new Date("2026-11-11T20:11:00Z");
+  gateway.outcome = "succeeded";
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(payment.status).toBe("canceled");
+  expect(
+    await sql`SELECT status, total_cents, payment_method_id FROM billing.invoices WHERE id = ${invoice.id}`,
+  ).toEqual([{ status: "void", total_cents: 909, payment_method_id: payment.payment_method }]);
+  expect(gateway.charges).toBe(1);
+});
+test("failed GET leaves the invoice open and schedules transient backoff", async () => {
+  const { setup } = await openPayment();
+  gateway.failure = "get";
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+  expect(
+    await sql`SELECT next_check_at = '2026-11-11T20:01:00Z'::timestamptz AS delayed FROM billing.accounts`,
+  ).toEqual([{ delayed: true }]);
+});
+
+function barrier() {
+  let entered!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    reached,
+    release,
+    pause: async () => {
+      entered();
+      await wait;
+    },
+  };
+}
+test("an old verified card cannot overwrite a newer setup after the gateway call", async () => {
+  const old = await verified();
+  const gate = barrier();
+  gateway.methodBarrier = gate.pause;
+  const completing = billing.complete(businessId, old);
+  await gate.reached;
+  const next = await billing.setup(businessId, true);
+  gate.release();
+  await completing;
+  expect(await sql`SELECT setup_intent_id, payment_method_id FROM billing.accounts`).toEqual([
+    { setup_intent_id: next.setupIntentId, payment_method_id: null },
+  ]);
+  expect(gateway.charges).toBe(0);
+});
+test("clearing an old declined setup cannot clear the replacement requested during cancellation", async () => {
+  const { setup, payment } = await openPayment();
+  payment.status = "requires_payment_method";
+  payment.last_payment_error = { code: "card_declined" };
+  const gate = barrier();
+  gateway.cancelBarrier = gate.pause;
+  const completing = billing.complete(businessId, setup);
+  await gate.reached;
+  const next = await billing.setup(businessId, true);
+  gate.release();
+  await completing;
+  expect(await sql`SELECT setup_intent_id FROM billing.accounts`).toEqual([
+    { setup_intent_id: next.setupIntentId },
+  ]);
+});
+test("canceled replacement setup cannot stop an open invoice from being resumed", async () => {
+  await openPayment();
+  const next = await billing.setup(businessId, true);
+  gateway.required(gateway.setups, next.setupIntentId).status = "canceled";
+  await billing.complete(businessId, next.setupIntentId);
+  expect(await sql`SELECT next_check_at IS NOT NULL AS scheduled FROM billing.accounts`).toEqual([
+    { scheduled: true },
+  ]);
+});
+test("cancel error followed by GET success settles rather than replacing", async () => {
+  const { setup, payment } = await openPayment("requires_action");
+  now = new Date("2026-11-11T20:11:00Z");
+  gateway.cancelBarrier = async () => {
+    payment.status = "succeeded";
+  };
+  gateway.failure = "cancel_lost";
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(gateway.creates).toBe(1);
+  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "paid" }]);
+});
+
+test.each(["canceled", "requires_payment_method"])(
+  "%s replacement cannot suppress paid-account grace expiry",
+  async (status) => {
+    const setup = await verified();
+    await billing.complete(businessId, setup);
+    const replacement = await billing.setup(businessId, true);
+    gateway.required(gateway.setups, replacement.setupIntentId).status = status;
+    now = new Date("2026-11-11T20:01:00Z");
+    await billing.resume();
+    expect(await sql`SELECT next_check_at IS NOT NULL AS scheduled FROM billing.accounts`).toEqual([
+      { scheduled: true },
+    ]);
+    now = new Date("2026-11-19T05:00:00Z");
+    await billing.resume();
+    expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+  },
+);
+test("invoice captures one pricing instant after acquiring its account lock", async () => {
+  const setup = await verified();
+  const method = barrier();
+  gateway.methodBarrier = method.pause;
+  const completing = billing.complete(businessId, setup);
+  await method.reached;
+  const lock = barrier();
+  const locking = sql.begin(async (tx) => {
+    await tx`SELECT business_id FROM billing.accounts WHERE business_id = ${businessId} FOR UPDATE`;
+    await lock.pause();
+  });
+  await lock.reached;
+  method.release();
+  try {
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql`SELECT count(*)::int AS blocked FROM pg_stat_activity
+      WHERE wait_event_type = 'Lock' AND query LIKE '%from "billing"."accounts"%for update'`
+          )[0]?.blocked,
+      )
+      .toBe(1);
+    now = new Date("2026-11-11T20:09:00Z");
+  } finally {
+    lock.release();
+  }
+  await locking;
+  await completing;
+  expect(await sql`SELECT created_at, total_cents FROM billing.invoices`).toEqual([
+    { created_at: "2026-11-11 20:09:00+00", total_cents: 908 },
+  ]);
+});

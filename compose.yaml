@@ -83,6 +83,7 @@ x-api: &api
   environment: &api-env
     PUBLIC_ORIGIN: http://localhost:${PBX_DEV_PORT:-5173}
     IDENTITY_URL: http://identity:3000
+    BILLING_URL: http://billing:3000
     INTERNAL_TOKEN: pbx-local-dev-internal-token
     AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq:5672
     SIP_REALM: sip.example.test
@@ -165,6 +166,9 @@ services:
     environment:
       <<: *api-env
       DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_PUBLIC_KEY: ${STRIPE_PUBLIC_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
 
   provisioning:
     <<: *api
@@ -178,6 +182,9 @@ services:
   web:
     <<: *node
     working_dir: /workspace/apps/web
+    environment:
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_JS_URL: ${STRIPE_JS_URL:-}
     # Vite serves the client in development; the server only needs an index.html to exist.
     command:
       - pnpm

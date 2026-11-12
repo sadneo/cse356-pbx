@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { hashPassword, verifyPassword } from "../src/auth.ts";
+import { hashPassword, requirePaid, verifyPassword } from "../src/auth.ts";
+
+test("payment guard rejects only businesses that have not completed their first payment", async () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+  await expect(requirePaid(id, async () => "pending")).rejects.toMatchObject({ status: 402 });
+  await expect(requirePaid(id, async () => "active")).resolves.toBeUndefined();
+  await expect(requirePaid(id, async () => "past_due")).resolves.toBeUndefined();
+});
 
 test("stored password hashes are independently salted and reject incorrect passwords", async () => {
   const password = "correct-horse-battery-staple";

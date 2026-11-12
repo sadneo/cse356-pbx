@@ -9,8 +9,13 @@ import { publicApi } from "@pbx/contracts/api";
 export const api: JsonifiedClient<ContractRouterClient<typeof publicApi>> = createORPCClient(
   new OpenAPILink(publicApi, {
     url: new URL("/api/v1", window.location.origin).href,
-    fetch: (request, init) =>
-      fetch(request, { ...init, credentials: "same-origin", cache: "no-store" }),
+    fetch: (request, init) => {
+      const headers = new Headers(request.headers);
+      // Path-only POSTs still require the JSON CSRF boundary.
+      if (!["GET", "HEAD"].includes(request.method) && !headers.has("content-type"))
+        headers.set("content-type", "application/json");
+      return fetch(request, { ...init, headers, credentials: "same-origin", cache: "no-store" });
+    },
   }),
 );
 

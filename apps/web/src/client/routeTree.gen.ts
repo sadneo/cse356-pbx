@@ -13,6 +13,7 @@ import { Route as AuthenticatedRouteImport } from "./routes/_authenticated";
 import { Route as LoginRouteImport } from "./routes/login";
 import { Route as SignupRouteImport } from "./routes/signup";
 import { Route as AuthenticatedIndexRouteImport } from "./routes/_authenticated.index";
+import { Route as AuthenticatedBillingRouteImport } from "./routes/_authenticated.billing";
 import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.calls";
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
 import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticated.members";
@@ -36,6 +37,11 @@ const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
   path: "/",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedBillingRoute = AuthenticatedBillingRouteImport.update({
+  id: "/billing",
+  path: "/billing",
+  getParentRoute: () => AuthenticatedRoute,
+} as any);
 const AuthenticatedCallsRoute = AuthenticatedCallsRouteImport.update({
   id: "/calls",
   path: "/calls",
@@ -56,6 +62,7 @@ export interface FileRoutesByFullPath {
   "/": typeof AuthenticatedIndexRoute;
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
+  "/billing": typeof AuthenticatedBillingRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
@@ -63,6 +70,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
+  "/billing": typeof AuthenticatedBillingRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
@@ -73,6 +81,7 @@ export interface FileRoutesById {
   "/_authenticated": typeof AuthenticatedRouteWithChildren;
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
+  "/_authenticated/billing": typeof AuthenticatedBillingRoute;
   "/_authenticated/calls": typeof AuthenticatedCallsRoute;
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
   "/_authenticated/members": typeof AuthenticatedMembersRoute;
@@ -80,14 +89,29 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath;
-  fullPaths: "/" | "/login" | "/signup" | "/calls" | "/extensions" | "/members";
+  fullPaths:
+    | "/"
+    | "/login"
+    | "/signup"
+    | "/billing"
+    | "/calls"
+    | "/extensions"
+    | "/members";
   fileRoutesByTo: FileRoutesByTo;
-  to: "/login" | "/signup" | "/calls" | "/extensions" | "/members" | "/";
+  to:
+    | "/login"
+    | "/signup"
+    | "/billing"
+    | "/calls"
+    | "/extensions"
+    | "/members"
+    | "/";
   id:
     | "__root__"
     | "/_authenticated"
     | "/login"
     | "/signup"
+    | "/_authenticated/billing"
     | "/_authenticated/calls"
     | "/_authenticated/extensions"
     | "/_authenticated/members"
@@ -130,6 +154,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedIndexRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
+    "/_authenticated/billing": {
+      id: "/_authenticated/billing";
+      path: "/billing";
+      fullPath: "/billing";
+      preLoaderRoute: typeof AuthenticatedBillingRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
     "/_authenticated/calls": {
       id: "/_authenticated/calls";
       path: "/calls";
@@ -155,6 +186,7 @@ declare module "@tanstack/react-router" {
 }
 
 interface AuthenticatedRouteChildren {
+  AuthenticatedBillingRoute: typeof AuthenticatedBillingRoute;
   AuthenticatedCallsRoute: typeof AuthenticatedCallsRoute;
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
   AuthenticatedMembersRoute: typeof AuthenticatedMembersRoute;
@@ -162,6 +194,7 @@ interface AuthenticatedRouteChildren {
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
+  AuthenticatedBillingRoute: AuthenticatedBillingRoute,
   AuthenticatedCallsRoute: AuthenticatedCallsRoute,
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,
   AuthenticatedMembersRoute: AuthenticatedMembersRoute,

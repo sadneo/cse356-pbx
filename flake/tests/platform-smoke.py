@@ -1,5 +1,6 @@
 import json
 import ssl
+import subprocess
 import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -41,6 +42,15 @@ admin = request("/api/v1/auth/signup", {
     "email": "admin@example.test",
     "password": "vm-test-admin-password",
 }, status=201)
+assert request("/api/v1/billing/account", token=admin["token"])["status"] == "pending"
+request("/api/v1/extensions", token=admin["token"], status=402)
+# Stands in for a confirmed first payment; the VM has no payment gateway.
+subprocess.run([
+    "k3s", "kubectl", "exec", "-n", "pbx", "postgres-1", "--",
+    "psql", "-U", "postgres", "-d", "pbx", "-v", "ON_ERROR_STOP=1", "-c",
+    "INSERT INTO billing.accounts (business_id, status, timezone, paid_through) "
+    f"VALUES ('{admin['actor']['businessId']}', 'active', 'America/New_York', now() + interval '7 days')",
+], check=True)
 member = request("/api/v1/users", {
     "name": "VM Member",
     "email": "member@example.test",
@@ -78,6 +88,10 @@ def projection(enabled):
 projection(True)
 request(f'/api/v1/extensions/{extension["id"]}', {"enabled": False}, token=admin["token"], method="PATCH")
 projection(False)
-# Billing account provisioning is not implemented in this development slice.
-request("/api/v1/billing/account", token=admin["token"], status=404)
+assert request("/api/v1/billing/account", token=admin["token"]) == {
+    "businessId": admin["actor"]["businessId"],
+    "status": "active",
+    "timezone": "America/New_York",
+}
+assert request("/config.json") == {"stripeJsUrl": None}
 print("Platform smoke test passed: HTTPS, signup, login, members, extensions, and broker projection.")

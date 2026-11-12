@@ -12,6 +12,7 @@
     "@pbx/runtime": "workspace:*",
     "big.js": "7.0.1",
     "drizzle-orm": "0.45.4",
+    "stripe": "23.1.0",
     "temporal-polyfill": "1.0.8"
   },
   "devDependencies": {
