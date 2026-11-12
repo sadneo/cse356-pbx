@@ -2036,6 +2036,108 @@ describe("deployed workspace slice", () => {
     expect(original?.charge_cents).toBe("2");
   });
 
+  test("billing cycles invoice recurring items and usage once and retry declined cards after restart", async () => {
+    const admin = await signup("billing-cycles@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    const planId = randomUUID();
+    const canceledId = randomUUID();
+    for (const [requestId, product] of [
+      [planId, "plan"],
+      [canceledId, "call_recording"],
+    ]) {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId, product },
+          })
+        ).status,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await request("billing", `/api/v1/billing/subscriptions/${canceledId}`, {
+          token: admin.token,
+          method: "PATCH",
+          data: { renew: false },
+        })
+      ).status,
+    ).toBe(200);
+    const usageId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      await sql.begin(async (tx) => {
+        const [period] =
+          await tx`SELECT period_start AS boundary, ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start FROM billing.subscription_items WHERE id = ${planId}`;
+        if (!period) throw new Error("Expected billing period");
+        await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
+        await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
+        await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${canceledId})`;
+        await tx`INSERT INTO billing.usage_legs (id, business_id, session_id, source, source_leg_id, direction, callee, external, vendor, ended_at, answered_seconds, outcome, rating_status)
+          VALUES (${usageId}, ${businessId}, ${randomUUID()}, 'freeswitch', ${usageId}, 'outgoing', '+12015550911', true, 'us', ${period.boundary}::timestamptz - interval '1 second', 31, 'answered', 'rated')`;
+        await tx`INSERT INTO billing.usage_charges (id, business_id, period_start, period_end, kind, billable_seconds, included_seconds, charged_seconds, customer_rate_per_minute, vendor_rate_per_minute, cost_cents, charge_cents)
+          VALUES (${usageId}, ${businessId}, ${period.previous_start}, ${period.boundary}, 'us', 36, 24, 12, '0.02', '0.006', '0.31', '0.4')`;
+      });
+      await eventually(async () => {
+        const rows =
+          await sql`SELECT i.status, i.amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+        expect(rows).toEqual([{ status: "open", amount_cents: "999" }]);
+        const [attempt] =
+          await sql`SELECT p.status FROM billing.payment_attempts p JOIN billing.billing_cycles c ON c.invoice_id = p.invoice_id WHERE c.business_id = ${businessId}`;
+        expect(attempt?.status).toBe("failed");
+      });
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const [cycle] =
+      await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+    if (!cycle) throw new Error("Expected billing cycle");
+    const response = await request("billing", `/api/v1/billing/invoices/${cycle.invoice_id}`, {
+      token: admin.token,
+    });
+    const detail = (await response.json()) as PublicApiOutputs["invoices"]["get"];
+    expect(detail.items).toHaveLength(2);
+    expect(detail.items.find((item) => item.sourceRef === usageId)).toMatchObject({
+      amountCents: "0.4",
+    });
+    expect(detail.items.find((item) => item.sourceRef === canceledId)).toBeUndefined();
+    const process = required(running, "billing");
+    const exited = once(process, "exit");
+    process.kill("SIGTERM");
+    await exited;
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE business_id = ${businessId}`;
+    await startService("billing");
+    await eventually(async () => {
+      const [invoice] =
+        await sql`SELECT status FROM billing.invoices WHERE id = ${cycle.invoice_id}`;
+      expect(invoice?.status).toBe("paid");
+    });
+    expect(
+      await sql`SELECT id FROM billing.billing_cycles WHERE business_id = ${businessId}`,
+    ).toHaveLength(1);
+    expect(
+      await sql`SELECT period_start FROM billing.subscription_periods WHERE subscription_id = ${planId}`,
+    ).toHaveLength(2);
+    const [linked] = await sql`SELECT invoice_id FROM billing.usage_charges WHERE id = ${usageId}`;
+    expect(linked?.invoice_id).toBe(cycle.invoice_id);
+    const subscriptions = (await (
+      await request("billing", "/api/v1/billing/subscriptions", { token: admin.token })
+    ).json()) as PublicApiOutputs["subscriptions"]["list"];
+    expect(subscriptions.items.find((item) => item.id === planId)).toMatchObject({
+      status: "active",
+      invoiceId: cycle.invoice_id,
+    });
+    expect(subscriptions.items.find((item) => item.id === canceledId)).toMatchObject({
+      status: "ended",
+    });
+  });
+
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
       const client = postgres(required(databases, name));

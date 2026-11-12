@@ -13,6 +13,7 @@ import {
   invoices,
   outbox,
   subscriptionItems,
+  subscriptionPeriods,
   usageCharges,
   usageLegs,
   usagePeriods,
@@ -25,14 +26,25 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
   return tx
     .select()
     .from(subscriptionItems)
-    .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+    .leftJoin(
+      subscriptionPeriods,
+      and(
+        eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+        lte(subscriptionPeriods.periodStart, at),
+        gt(subscriptionPeriods.periodEnd, at),
+      ),
+    )
+    .innerJoin(
+      invoices,
+      sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+    )
     .where(
       and(
         eq(subscriptionItems.businessId, businessId),
         eq(subscriptionItems.product, "plan"),
         lte(subscriptionItems.effectiveAt, at),
-        lte(subscriptionItems.periodStart, at),
-        gt(subscriptionItems.periodEnd, at),
+        sql`coalesce(${subscriptionPeriods.periodStart}, ${subscriptionItems.periodStart}) <= ${at.toISOString()}::timestamptz`,
+        sql`coalesce(${subscriptionPeriods.periodEnd}, ${subscriptionItems.periodEnd}) > ${at.toISOString()}::timestamptz`,
         or(isNull(subscriptionItems.retiredAt), gt(subscriptionItems.retiredAt, at)),
       ),
     )
@@ -127,14 +139,25 @@ export function usageService(db: Database) {
         const [number] = await tx
           .select()
           .from(subscriptionItems)
-          .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+          .leftJoin(
+            subscriptionPeriods,
+            and(
+              eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+              lte(subscriptionPeriods.periodStart, row.endedAt),
+              gt(subscriptionPeriods.periodEnd, row.endedAt),
+            ),
+          )
+          .innerJoin(
+            invoices,
+            sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+          )
           .where(
             and(
               eq(subscriptionItems.businessId, row.businessId),
               eq(subscriptionItems.resourceRef, leg.did),
               inArray(subscriptionItems.product, ["local_number", "toll_free_number"]),
               lte(subscriptionItems.effectiveAt, row.endedAt),
-              gt(subscriptionItems.periodEnd, row.endedAt),
+              sql`coalesce(${subscriptionPeriods.periodEnd}, ${subscriptionItems.periodEnd}) > ${row.endedAt.toISOString()}::timestamptz`,
               or(isNull(subscriptionItems.retiredAt), gt(subscriptionItems.retiredAt, row.endedAt)),
               inArray(invoices.status, ["paid", "deferred", "carried_forward"]),
             ),

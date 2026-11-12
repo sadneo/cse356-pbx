@@ -571,7 +571,7 @@ export const subscriptionSchema = z
     status: z
       .enum(["pending_payment", "active", "cancel_scheduled", "ended"])
       .describe("Derived from invoice collection and the coverage period."),
-    invoiceId: id.describe("Original purchase invoice."),
+    invoiceId: id.describe("Invoice for the subscription's current coverage period."),
     invoiceStatus: z
       .enum(invoiceStatuses)
       .describe(

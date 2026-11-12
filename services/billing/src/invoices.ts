@@ -127,13 +127,13 @@ export function invoiceService(db: Database) {
       status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
       paidAt: zero ? new Date() : null,
     });
-    await tx.insert(invoiceItems).values(
-      items.map((item, position) => ({
-        ...item,
-        invoiceId: input.requestId,
-        position,
-      })),
-    );
+    const rows = items.map((item, position) => ({
+      ...item,
+      invoiceId: input.requestId,
+      position,
+    }));
+    for (let offset = 0; offset < rows.length; offset += 500)
+      await tx.insert(invoiceItems).values(rows.slice(offset, offset + 500));
     if (deferred.length)
       await tx
         .update(invoices)

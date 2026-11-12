@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, lte } from "drizzle-orm";
+import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
 import type { database } from "@pbx/runtime/database";
@@ -12,7 +12,13 @@ import { Decimal } from "./decimal.ts";
 import { pricing, subscriptionCatalog } from "./catalog.ts";
 import { periodContaining, proratedCents } from "./period.ts";
 import type { invoiceService } from "./invoices.ts";
-import { accounts, compensations, invoices, subscriptionItems } from "./schema.ts";
+import {
+  accounts,
+  compensations,
+  invoices,
+  subscriptionItems,
+  subscriptionPeriods,
+} from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 type Item = typeof subscriptionItems.$inferSelect;
@@ -58,7 +64,7 @@ function view(item: Item, invoice: Invoice): SubscriptionView {
     unitPrice: item.unitPrice,
     resourceRef: item.resourceRef,
     status,
-    invoiceId: item.initialInvoiceId,
+    invoiceId: invoice.id,
     invoiceStatus: invoice.status,
     effectiveAt: item.effectiveAt.toISOString(),
     periodStart: item.periodStart.toISOString(),
@@ -77,7 +83,17 @@ export function subscriptionService(
     const [row] = await db
       .select()
       .from(subscriptionItems)
-      .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+      .leftJoin(
+        subscriptionPeriods,
+        and(
+          eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+          eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+        ),
+      )
+      .innerJoin(
+        invoices,
+        sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+      )
       .where(and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
     return view(row.subscription_items, row.invoices);
@@ -121,6 +137,10 @@ export function subscriptionService(
         throw new ORPCError("BAD_REQUEST", { message: "Register a card before purchasing" });
       if (account.status === "past_due")
         throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
+        throw new ORPCError("CONFLICT", {
+          message: "Billing period renewal is pending; retry shortly",
+        });
       const at = new Date();
       await tx
         .update(subscriptionItems)
@@ -135,7 +155,17 @@ export function subscriptionService(
       const live = await tx
         .select()
         .from(subscriptionItems)
-        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .leftJoin(
+          subscriptionPeriods,
+          and(
+            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+          ),
+        )
+        .innerJoin(
+          invoices,
+          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+        )
         .where(
           and(
             eq(subscriptionItems.businessId, input.businessId),
@@ -194,6 +224,17 @@ export function subscriptionService(
         includedExtensions: input.product === "plan" ? pricing.plan.includedExtensions : null,
         includedUsMinutes: input.product === "plan" ? pricing.plan.includedUsMinutes : null,
       });
+      await tx.insert(subscriptionPeriods).values({
+        subscriptionId: input.requestId,
+        periodStart: quote.periodStart,
+        periodEnd: quote.periodEnd,
+        invoiceId: input.requestId,
+      });
+      if (!account.nextBillingAt)
+        await tx
+          .update(accounts)
+          .set({ nextBillingAt: quote.periodEnd })
+          .where(eq(accounts.businessId, input.businessId));
     });
     const billing = await billingInvoices.collect(input.businessId, input.requestId);
     return { subscription: await get(input.businessId, input.requestId), billing };
@@ -205,7 +246,17 @@ export function subscriptionService(
       const [row] = await tx
         .select()
         .from(subscriptionItems)
-        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .leftJoin(
+          subscriptionPeriods,
+          and(
+            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+          ),
+        )
+        .innerJoin(
+          invoices,
+          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+        )
         .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
       const item = row.subscription_items;
@@ -260,7 +311,17 @@ export function subscriptionService(
       const rows = await db
         .select()
         .from(subscriptionItems)
-        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .leftJoin(
+          subscriptionPeriods,
+          and(
+            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+          ),
+        )
+        .innerJoin(
+          invoices,
+          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+        )
         .where(eq(subscriptionItems.businessId, businessId))
         .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
       return { items: rows.map((row) => view(row.subscription_items, row.invoices)) };

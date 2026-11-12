@@ -16,7 +16,7 @@ Owns prices, usage rating, billing periods, accounts, payments, and invoices. Se
 | Subscription purchases and renewal settings      | Implemented                      |
 | Failed number purchase credits and refunds       | Implemented                      |
 | Shared included-minute accounting, usage API     | Implemented                      |
-| Scheduled renewal                                | Not implemented                  |
+| Scheduled renewal and cycle payment retries      | Implemented                      |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
@@ -196,7 +196,8 @@ Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource ref
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
 Billing owns the financial subscription. Number renewal changes use
 `billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering, trunk assignment,
-and recovery; it requests failed-purchase compensation from Billing. Scheduled renewal is separate.
+and recovery; it requests failed-purchase compensation from Billing. Billing schedules recurring charges;
+provider number renewal is coordinated by Provisioning.
 
 ## Invoices and collection
 
@@ -211,6 +212,17 @@ balances below the gateway minimum remain deferred. The next invoice incorporate
 balances and links the original invoices to it; original invoices are no longer independently
 payable. Zero-total invoices are paid without a gateway request.
 
+`src/cycles.ts` closes elapsed account-local periods and invoices the new period's renewing items
+plus available uninvoiced usage ending before the boundary. Call lines identify the session, leg,
+destination, billed seconds, and included seconds. Late accounting goes onto a later invoice.
+Pending accounting gets a settlement window within the one-hour invoicing deadline; accounting
+requiring review stays unbilled. Subscription period history preserves earlier coverage and invoices.
+
+The account cursor, coverage changes, invoice, and usage references commit together under an account
+lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
+calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
+is defined in `src/cycles.ts`. Provider renewal and past-due enforcement are separate responsibilities.
+
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
 An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
 holds the invoice lock so compensation can safely block collection and cancel or refund the intent.
@@ -218,7 +230,7 @@ Retries retrieve that intent first, including after a process restart. Concurren
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
-available for reconciliation. Scheduled retries and past-due enforcement are separate features.
+available for reconciliation. Cycle invoices are retried by the scheduler; past-due enforcement is separate.
 
 `billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
 of its invoice's remaining balance. A credit removes only that purchase's charge, following carried

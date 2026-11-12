@@ -28,6 +28,7 @@ export const accounts = billing.table("accounts", {
   status: accountStatus("status").notNull().default("active"),
   timezone: text("timezone").notNull(),
   signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
+  nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
   stripeCustomerId: text("stripe_customer_id").unique(),
   defaultPaymentMethodId: text("default_payment_method_id"),
   revision: integer("revision").notNull().default(1),
@@ -149,6 +150,42 @@ export const subscriptionItems = billing.table(
     uniqueIndex("subscription_items_live_resource_unique")
       .on(table.businessId, table.product, table.resourceRef)
       .where(sql`${table.retiredAt} IS NULL`),
+  ],
+);
+
+export const subscriptionPeriods = billing.table(
+  "subscription_periods",
+  {
+    subscriptionId: uuid("subscription_id")
+      .notNull()
+      .references(() => subscriptionItems.id),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id),
+  },
+  (table) => [primaryKey({ columns: [table.subscriptionId, table.periodStart] })],
+);
+
+export const billingCycles = billing.table(
+  "billing_cycles",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => accounts.businessId),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .unique()
+      .references(() => invoices.id),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("billing_cycles_business_period_unique").on(table.businessId, table.periodStart),
+    index("billing_cycles_retry_idx").on(table.nextAttemptAt),
   ],
 );
 
