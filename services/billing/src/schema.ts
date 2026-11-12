@@ -48,6 +48,9 @@ export const accounts = billing.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index("accounts_next_billing_idx")
+      .on(table.nextBillingAt)
+      .where(sql`${table.nextBillingAt} IS NOT NULL`),
     index("accounts_next_check_idx")
       .on(table.nextCheckAt)
       .where(sql`${table.nextCheckAt} IS NOT NULL`),
