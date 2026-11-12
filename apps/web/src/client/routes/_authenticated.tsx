@@ -46,6 +46,7 @@ function Authenticated() {
   const items = [
     { key: "/", label: <Link to="/">Dashboard</Link> },
     { key: "/extensions", label: <Link to="/extensions">Extensions</Link> },
+    { key: "/billing", label: <Link to="/billing">Billing</Link> },
     ...(actor.role === "admin"
       ? [{ key: "/members", label: <Link to="/members">Members</Link> }]
       : []),

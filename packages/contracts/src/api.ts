@@ -1,6 +1,9 @@
 import { oc, type InferContractRouterOutputs } from "@orpc/contract";
 import { z } from "zod";
 
+// Configure before schema construction, including when Vite hoists shared contract chunks.
+if ("document" in globalThis) z.config({ jitless: true });
+
 export const id = z.uuid().describe("Globally unique resource identifier.");
 const text = z.string().min(1).max(200);
 const password = z
@@ -67,7 +70,7 @@ export const identityApi = {
     signup: operation(
       "POST",
       "/auth/signup",
-      "Create a business and its administrator. Development slice: plan/card onboarding is not implemented yet.",
+      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Identity remains login-capable throughout onboarding.",
       201,
     )
       .input(

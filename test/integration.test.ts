@@ -18,6 +18,7 @@ import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
+const gatewayE2e = process.env.BILLING_GATEWAY_E2E === "1";
 type Application = keyof typeof catalog;
 type Service = {
   [Name in Application]: (typeof catalog)[Name]["databaseRole"] extends string ? Name : never;
@@ -161,9 +162,10 @@ beforeAll(async () => {
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       PUBLIC_ORIGIN: origin,
-      STRIPE_API_URL: "http://127.0.0.1:9",
-      STRIPE_SECRET_KEY: "sk_integration_only",
-      STRIPE_PUBLIC_KEY: "pk_integration_only",
+      STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : "http://127.0.0.1:9",
+      STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
+      STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "sk_integration_only",
+      STRIPE_PUBLIC_KEY: gatewayE2e ? process.env.STRIPE_PUBLIC_KEY : "pk_integration_only",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
@@ -308,7 +310,9 @@ describe("deployed workspace slice", () => {
       await page.getByLabel("Email", { exact: true }).fill("react-admin@example.test");
       await page.getByLabel("Password", { exact: true }).fill("react-admin-password");
       await page.getByRole("button", { name: "Create business", exact: true }).click();
-      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
+      await page.getByTestId("softphone-call").waitFor();
+      await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
       await page.getByRole("link", { name: "Members", exact: true }).click();
       await page.getByLabel("Name", { exact: true }).fill("React Member");
       await page.getByLabel("Email", { exact: true }).fill("react-member@example.test");
@@ -342,6 +346,10 @@ describe("deployed workspace slice", () => {
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
       await page.goto(`${origin}/members`);
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.goto(`${origin}/billing`);
+      await page.getByText("Only a business administrator can manage the payment card.").waitFor();
+      expect(await page.getByRole("form", { name: "Payment card" }).count()).toBe(0);
+      await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
     } finally {
       await browser.close();
     }
@@ -437,6 +445,7 @@ describe("deployed workspace slice", () => {
         ["Extensions", "/extensions"],
         ["Members", "/members"],
         ["Call history", "/calls"],
+        ["Billing", "/billing"],
         ["Dashboard", "/"],
       ] as const) {
         const entry = menu.getByRole("menuitem", { name: item, exact: true });
@@ -699,6 +708,9 @@ describe("deployed workspace slice", () => {
   });
 
   test("missing billing accounts report pending without provisioning on GET", async () => {
+    const config = await request("web", "/config.json");
+    expect(config.headers.get("cache-control")).toBe("no-store");
+    expect(Object.keys((await config.json()) as Record<string, unknown>)).toEqual(["stripeJsUrl"]);
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
     const admin = await signup("billing@example.test");
     const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
@@ -776,6 +788,106 @@ describe("deployed workspace slice", () => {
       }
     }
   });
+
+  test
+    .skipIf(!gatewayE2e)
+    .each(["4242424242424242", "4000002500003155", "4000002760003184", "4000000000000341"])(
+    "gateway iframe signup with %s reaches active without leaking card data",
+    async (cardNumber) => {
+      const email = `gateway-${crypto.randomUUID()}@example.test`;
+      const admin = await signup(email);
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(10_000);
+        const leaks: string[] = [];
+        const violations: string[] = [];
+        page.on("request", (request) => {
+          if (new URL(request.url()).origin === origin && request.postData()?.includes(cardNumber))
+            leaks.push(request.url());
+        });
+        await page.exposeFunction("cspFailure", (directive: string) => violations.push(directive));
+        await page.addInitScript(`document.addEventListener("securitypolicyviolation", event => {
+        void window.cspFailure(event.effectiveDirective + ": " + event.blockedURI);
+      });`);
+        await page.goto(`${origin}/login`);
+        await page.getByTestId("login-email").fill(email);
+        await page.getByTestId("login-password").fill("a-secure-test-password");
+        await page.getByTestId("login-submit").click();
+        await page.getByRole("link", { name: "Billing", exact: true }).click();
+        const card = page.frameLocator('iframe[title="Secure card payment input frame"]');
+        await card.getByLabel("Card number").waitFor();
+        const [before] =
+          await sql`SELECT setup_intent_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
+        await page.reload();
+        await card.getByLabel("Card number").waitFor();
+        expect(
+          await sql`SELECT setup_intent_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`,
+        ).toEqual([before]);
+        async function submit(number: string, expected: "active" | "declined") {
+          await card.getByLabel("Card number").fill(number);
+          await card.getByLabel("MM / YY").fill("12 / 30");
+          await card.getByLabel("CVC", { exact: true }).fill("123");
+          await card.getByLabel("ZIP", { exact: true }).fill("11790");
+          await page.getByRole("button", { name: "Save payment card", exact: true }).click();
+          const target =
+            expected === "active"
+              ? page.getByRole("status").filter({ hasText: "Billing status: active" })
+              : page.getByRole("status").filter({ hasText: "The payment was declined" });
+          const deadline = Date.now() + 30_000;
+          while (Date.now() < deadline && !(await target.isVisible())) {
+            const challenge = page.locator('iframe[title="3D Secure authentication"]');
+            if (await challenge.count()) {
+              await page
+                .frameLocator('iframe[title="3D Secure authentication"]')
+                .getByRole("button", { name: /complete|success|authenticate|authorize/i })
+                .first()
+                .click();
+              await challenge.waitFor({ state: "detached" });
+            } else await page.waitForTimeout(100);
+          }
+          await target.waitFor();
+        }
+        await submit(cardNumber, cardNumber.endsWith("0341") ? "declined" : "active");
+        if (cardNumber.endsWith("0341")) {
+          expect(
+            await sql`SELECT status FROM billing.invoices WHERE business_id = ${admin.actor.businessId}`,
+          ).toEqual([{ status: "void" }]);
+          await page.getByRole("button", { name: "Use a different card", exact: true }).click();
+          await card.getByLabel("Card number").waitFor();
+          await submit("4242424242424242", "active");
+        }
+        expect(
+          await sql`SELECT count(*)::int AS paid FROM billing.invoices WHERE business_id = ${admin.actor.businessId} AND status = 'paid'`,
+        ).toEqual([{ paid: 1 }]);
+        const [account] =
+          await sql`SELECT gateway_customer_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
+        const chargesResponse = await fetch(
+          `${process.env.STRIPE_API_URL}/v1/charges?customer=${encodeURIComponent(account?.gateway_customer_id)}&limit=100`,
+          {
+            headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` },
+          },
+        );
+        expect(chargesResponse.status).toBe(200);
+        const charges = (await chargesResponse.json()) as {
+          data: { status: string; paid: boolean; customer: string }[];
+        };
+        expect(
+          charges.data.filter(
+            (charge) =>
+              charge.customer === account?.gateway_customer_id &&
+              charge.paid &&
+              charge.status === "succeeded",
+          ),
+        ).toHaveLength(1);
+        expect(leaks).toEqual([]);
+        expect(violations).toEqual([]);
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
 
   test("cross-site and form-based authenticated mutations are rejected", async () => {
     expect(

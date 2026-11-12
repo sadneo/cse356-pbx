@@ -78,6 +78,10 @@ def projection(enabled):
 projection(True)
 request(f'/api/v1/extensions/{extension["id"]}', {"enabled": False}, token=admin["token"], method="PATCH")
 projection(False)
-# Billing account provisioning is not implemented in this development slice.
-request("/api/v1/billing/account", token=admin["token"], status=404)
+assert request("/api/v1/billing/account", token=admin["token"]) == {
+    "businessId": admin["actor"]["businessId"],
+    "status": "pending",
+    "timezone": "America/New_York",
+}
+assert request("/config.json") == {"stripeJsUrl": None}
 print("Platform smoke test passed: HTTPS, signup, login, members, extensions, and broker projection.")

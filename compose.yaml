@@ -169,6 +169,9 @@ services:
   web:
     <<: *node
     working_dir: /workspace/apps/web
+    environment:
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_JS_URL: ${STRIPE_JS_URL:-}
     # Vite serves the client in development; the server only needs an index.html to exist.
     command:
       - pnpm

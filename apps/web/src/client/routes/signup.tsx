@@ -43,14 +43,15 @@ function Signup() {
       password: "",
     },
     validators: { onSubmit: schema },
-    onSubmit: ({ value, formApi }) => authenticate(() => api.auth.signup(value), formApi.reset),
+    onSubmit: ({ value, formApi }) =>
+      authenticate(() => api.auth.signup(value), formApi.reset, "/billing"),
   });
   return (
     <AuthPage>
       <Typography.Title level={2}>Create a business</Typography.Title>
       <Alert
         type="info"
-        title="Development slice: plan selection, purchasing, and card onboarding are not implemented yet."
+        title="$9.99 every 7 days, including 2 extensions and 500 shared US minutes. Next, securely add a card and pay the prorated first invoice."
       />
       <ErrorNotice error={error} />
       <form.AppForm>

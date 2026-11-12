@@ -115,6 +115,12 @@ change. ARM64 has been evaluated but not runtime-tested.
 
 On a confirmed fresh `cluster-1`:
 
+Supply `STRIPE_SECRET_KEY` through the protected environment before generating secrets. Billing
+alone receives it from `pbx-billing-gateway`. Configure the platform role's `stripePublicKey`,
+`stripeApiUrl`, and `stripeJsUrl` public options as described in
+[Billing configuration](../../services/billing/README.md#configuration). Existing clusters need
+the gateway Secret added deliberately while preserving their database and internal credentials.
+
 ```sh
 pnpm install --frozen-lockfile
 set -o pipefail

@@ -48,6 +48,13 @@ Compose needs the gateway variables in a protected environment or ignored `.env`
 bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
 schema provisioned deliberately, without deleting their data.
 
+The Ant Design Billing page keeps the authenticated layout and softphone mounted. Administrators
+collect cards in the gateway's Card Element and complete any payment authentication before server
+reconciliation; members can read status. Signup redirects to Billing. The web service needs
+`STRIPE_JS_URL` and `STRIPE_API_URL` for the public script configuration and CSP origins. Its
+`/config.json` response exposes only the script URL and uses `no-store`. Gateway permissions are
+combined with Ant Design's per-response style nonce; `unsafe-eval` remains disabled.
+
 ## Data
 
 Schema `billing`, role `pbx_billing`.
@@ -161,3 +168,15 @@ are validated before use, and errors exclude credentials and response internals.
   migration takes an accounts-table lock; schedule upgrades accordingly.
 - `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
   completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.
+- `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
+  Ordinary integration tests use local fixtures and never contact the course gateway.
+
+Real gateway browser tests require all four `STRIPE_*` variables and explicit opt-in:
+
+```sh
+BILLING_GATEWAY_E2E=1 pnpm exec vitest run --project integration test/integration.test.ts -t 'gateway iframe signup'
+```
+
+These tests create remote customers and payments. They cover normal payment, authentication,
+decline/replacement, reload reuse, one successful signup charge, card-data isolation and CSP.
+Keep credentials in protected environment variables and enable this suite deliberately.
