@@ -521,12 +521,106 @@ export const billingApi = {
   },
 };
 
+export const e164 = z
+  .string()
+  .regex(/^\+[1-9]\d{5,14}$/)
+  .describe("The phone number in E.164 format, e.g. +16315550100.");
+
+export const countryCode = z
+  .string()
+  .regex(/^[A-Z]{2}$/)
+  .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB.");
+
+export const numberKinds = ["local", "toll_free"] as const;
+export const numberKind = z.enum(numberKinds).describe("Local or toll-free number.");
+
+export const numberStatuses = ["active", "release_scheduled", "released"] as const;
+export const numberStatus = z
+  .enum(numberStatuses)
+  .describe(
+    "active: receiving calls; release_scheduled: released by the customer but still working until the paid billing period ends; released: returned to the provider (not listed).",
+  );
+
+export const phoneNumberSchema = z
+  .object({
+    id: id.describe("Phone number identifier."),
+    number: e164,
+    kind: numberKind,
+    status: numberStatus,
+    createdAt: z.iso.datetime().describe("When the number was bought, in UTC."),
+  })
+  .describe("A phone number owned by the business.");
+
+export const availableNumberSchema = z
+  .object({
+    number: e164,
+    kind: numberKind,
+    country: countryCode,
+    areaCode: z.string().describe("Area code or toll-free prefix, e.g. 631 or 800."),
+    areaName: z.string().describe("Area name, e.g. Stony Brook, or Toll-free."),
+  })
+  .describe("A phone number that can be bought now. Prices are in GET /billing/catalog.");
+
+export const numberSearchSchema = z.object({
+  country: countryCode
+    .default("US")
+    .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB. Defaults to US."),
+  kind: numberKind.default("local").describe("local or toll_free. Defaults to local."),
+  areaCode: z
+    .string()
+    .regex(/^\d{1,5}$/)
+    .optional()
+    .describe("Area code (e.g. 631) or toll-free prefix (e.g. 800) to search within."),
+  city: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Part of a city or region name, case-insensitive, e.g. york or Stony Brook."),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(50)
+    .default(20)
+    .describe("Maximum number of results, 1 to 50. Defaults to 20."),
+});
+
+export const provisioningApi = {
+  numbers: {
+    available: operation(
+      "GET",
+      "/numbers/available",
+      "Search phone numbers that can be bought now from the DID provider, by country, local or toll-free, area code, and city or region. Numbers are not reserved: another buyer may take one before it is purchased. Development slice: purchase is not implemented yet.",
+    )
+      .input(numberSearchSchema)
+      .output(
+        z
+          .object({ items: z.array(availableNumberSchema).describe("Numbers available to buy.") })
+          .describe("Phone number search results; empty when nothing matches."),
+      ),
+    list: operation(
+      "GET",
+      "/numbers",
+      "List the business's phone numbers that are active or scheduled for release, oldest first. Development slice: purchase, release, and routing are not implemented yet.",
+    )
+      .input(empty)
+      .output(
+        z
+          .object({ items: z.array(phoneNumberSchema).describe("The business's phone numbers.") })
+          .describe("Phone numbers of the business."),
+      ),
+  },
+};
+
 export const publicApi = {
   ...identityApi,
   ...pbxApi,
   ...telephonyApi,
   ...callsApi,
   ...billingApi,
+  ...provisioningApi,
 };
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 

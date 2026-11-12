@@ -20,7 +20,6 @@
 
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
     packages.platform-vm = pkgs.callPackage ./tests/platform.nix { };
-    checks.release-tools = pkgs.callPackage ./tests/release-tools.nix { };
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);

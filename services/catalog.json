@@ -24,6 +24,11 @@
     "package": "billing",
     "databaseRole": "pbx_billing"
   },
+  "provisioning": {
+    "path": "services/provisioning",
+    "package": "provisioning",
+    "databaseRole": "pbx_provisioning"
+  },
   "web": {
     "path": "apps/web",
     "package": "web",

@@ -1,4 +1,4 @@
-{ inputs, ... }:
+{ inputs, lib, ... }:
 
 let
   publicHostname = "cattle-not-pets.cse356.compas.cs.stonybrook.edu";
@@ -101,20 +101,42 @@ let
     };
   };
 
-  mkConfig = role: inputs.nixpkgs.lib.nixosSystem { modules = modulesFor role; };
-in
-{
-  flake = {
-    colmenaHive = inputs.colmena.lib.makeHive (
+  mkConfig =
+    role:
+    inputs.nixpkgs.lib.nixosSystem {
+      modules =
+        modulesFor role
+        ++ lib.optional (role == "platform") { services.pbx.platform.preloadImages = lib.mkDefault true; };
+    };
+  mkHive =
+    preloadImages:
+    inputs.colmena.lib.makeHive (
       {
         meta = {
           nixpkgs = import inputs.nixpkgs { system = "x86_64-linux"; };
           allowApplyAll = false;
         };
-        defaults.imports = modulesFor "platform";
+        defaults = {
+          imports = modulesFor "platform";
+          services.pbx.platform.preloadImages = preloadImages;
+        };
       }
       // builtins.mapAttrs clusterConfig nodes
     );
+in
+{
+  perSystem = { pkgs, ... }: {
+    checks = lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+      source-cluster =
+        let
+          paths = builtins.mapAttrs (_: node: node.config.system.build.toplevel.drvPath) (mkHive true).nodes;
+        in
+        builtins.deepSeq paths (pkgs.runCommand "pbx-source-cluster-check" { } "touch $out");
+    };
+  };
+
+  flake = {
+    colmenaHive = mkHive false;
 
     nixosModules = {
       k3s-cluster = ./modules/k3s-cluster.nix;
@@ -124,7 +146,6 @@ in
     nixosConfigurations = {
       telephony = mkConfig "telephony";
       platform = mkConfig "platform";
-    }
-    // inputs.self.colmenaHive.nodes;
+    };
   };
 }

@@ -30,7 +30,27 @@ ssh cluster-3 hostname
 authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. All three
 nodes are k3s servers; only `cluster-1` bootstraps etcd and installs the shared manifests.
 
-## Check and deploy
+## Publish, promote, and deploy
+
+After main-branch checks pass, [CI](../../.github/workflows/ci.yaml) streams the catalog's
+images to GHCR, verifies anonymous digest access, evaluates the production cluster with the
+candidate release, and saves a `pbx-release` artifact. Skopeo
+buffers each image on temporary disk; publishing uses DockerTools streams rather than storing
+full archives in Nix. New GHCR packages must be public; set their visibility and rerun CI if
+anonymous verification fails.
+
+Source checks and the standalone platform image use locally built images. Production nodes live
+under `colmenaHive.nodes` and use registry digests. Promotion validates the candidate against the
+current catalog and evaluates every production node before updating `flake/release.json`.
+
+With `gh` authenticated, select a successful main-branch release:
+
+```sh
+just promote <commit-sha>
+git diff -- flake/release.json
+```
+
+Review and commit `flake/release.json`, then deploy separately:
 
 ```sh
 nix fmt
@@ -38,9 +58,8 @@ nix flake check
 just deploy-services '@cluster'
 ```
 
-The recipe runs `colmena apply --on '@cluster' --parallel 1`. It builds locally, copies the system
-closures/images, and activates the selected hosts. No manual image push, Helm install, SQL
-bootstrap, or `kubectl apply` is needed.
+Colmena copies system closures and activates the selected hosts; workloads pull the promoted
+GHCR digests. Local image archives are preloaded in standalone platform images and offline VM tests.
 
 For changes that restart k3s, deploy one node at a time and verify recovery before continuing.
 `--parallel 1` serializes activation but does not wait for Kubernetes readiness:

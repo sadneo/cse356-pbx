@@ -6,7 +6,7 @@ Build a hosted virtual PBX for small businesses. Customers sign up on your websi
 
 URLs, keys, SIP addresses, credentials, and rate decks are on the Course Services tab.
 
-**Bank.** Your group's bank account starts with an initial balance. Each customer charge through the gateway is deposited, minus 2.9% + $0.30. Charges to cards you enter yourself deposit nothing. A simulated customer's card declines charges above the price ceilings (§2). Each vendor (DID provider, US vendor, international vendor) keeps a prepaid balance that you top up from your bank on the Course Services tab. At zero, the DID provider refuses orders and stops delivering calls; a PSTN vendor rejects calls with `402 Payment Required`.
+**Bank.** Your group's bank account starts with an initial balance. Each customer charge through the gateway is deposited, minus 2.9% + $0.30. Charges to cards you enter yourself deposit nothing. A simulated customer's card declines charges above the price ceilings (§2). Each vendor (DID provider, US vendor, international vendor) keeps a prepaid balance that you top up from your bank on the Course Services tab. At zero, the DID provider refuses orders and stops delivering calls; a PSTN vendor rejects calls with `402 Payment Required`. Your VMs are billed by Clanode; pay it from your bank on the same tab, and the payment becomes credit for your group's cloud project.
 
 **DID provider.** [DIDWW API v3](https://doc.didww.com/api3/2026-04-16/index.html): coverage, inventory (orders, DIDs, inbound trunks and trunk groups), balance, and CDR exports. It charges a setup fee per number, a renewal fee per number every 7 days, and a per-second fee on answered incoming toll-free calls. Incoming calls arrive as SIP INVITEs at the DID's inbound trunk.
 
@@ -31,9 +31,9 @@ Each account has a base plan (recurring fee, some extensions and US minutes incl
 - **International calling.** Without it, calls outside the US (including other `+1` countries) are blocked.
 - **Call recording** of the account's calls.
 
-You set prices in USD. Show them before purchase, on invoices, and in your API: plan (with included extensions and US minutes), extension, number, add-on, per-minute rate by destination prefix, and incoming toll-free per-minute charge.
+You set prices in USD. Show them before purchase, on invoices, and in your API: plan (with included extensions and US minutes), extension, number, add-on, per-minute rate by destination prefix, incoming toll-free per-minute charge, and, if you charge them, a one-time signup fee and your prepaid top-up (§5).
 
-Customers do not buy above these ceilings per billing period: plan $11.50 per included extension; extension $11.50; local number $3.25; toll-free number $3.50; international calling or recording $4.60 each. Per minute: US beyond included minutes and incoming toll-free $0.06; other countries 6× the international vendor's rate (at least $0.06).
+Customers do not buy above these ceilings per billing period: plan $11.50 per included extension; extension $11.50; local number $3.25; toll-free number $3.50; international calling or recording $4.60 each. Per minute: US beyond included minutes and incoming toll-free $0.06; other countries 6× the international vendor's rate (at least $0.06). Signup fee $20 (one time); prepaid top-up $25 per 10 extensions.
 
 ## 3. Call handling
 
@@ -66,7 +66,9 @@ Everything is manageable on your website: signup, login, purchases, call handlin
 
 **Usage.** Every leg you place to an external number is charged to the account (dialed, forwarded, simultaneous ring, transferred). US calls use the plan's shared included minutes, then are charged per minute. Other destinations (including other `+1` countries) and incoming toll-free calls are always per minute. Everything else is free. Bill answered time in 30/6 increments. Invoices show included minutes used.
 
-**Billing period.** Seven days from midnight (account time zone) on the signup weekday. Recurring items are paid in advance; items bought mid-period (including the plan at signup) are charged immediately, prorated linearly to period end. Removed items work until their paid period ends and are not renewed. Within one hour after a period ends, invoice the new period's recurring charges plus the ended period's usage itemized by call, and charge the card; retry failures. Unpaid 24 hours after period end: past due, outgoing calls blocked. When a new card is added, charge overdue invoices immediately and unblock within one minute of payment. Customers see all invoices on the web.
+**Billing period.** Seven days from midnight (account time zone) on the signup weekday. Recurring items are paid in advance; items bought mid-period (including the plan at signup) are charged immediately, prorated linearly to period end, together with the signup fee if you charge one. Removed items work until their paid period ends and are not renewed. Within one hour after a period ends, invoice the new period's recurring charges plus the ended period's usage itemized by call, and charge the card; retry failures. Unpaid 24 hours after period end: past due, outgoing calls blocked. When a new card is added, charge overdue invoices immediately and unblock within one minute of payment. Customers see all invoices on the web.
+
+**Prepaid usage (optional).** Instead of invoicing usage after the period, you may sell it in advance. You publish a top-up amount per 10 extensions; an account's top-up is that amount times its extensions divided by 10, rounded up (at least once). Charge it at signup and automatically whenever the account's credit balance drops below a threshold you choose (at most one top-up). Deduct usage from the balance as calls end; unused credit carries over. Never refuse or cut off calls for lack of credit while the card works. The API reports the balance; invoices show credit charged and usage deducted. Your prices say which model you use, and it applies to every account.
 
 ## 6. API
 
