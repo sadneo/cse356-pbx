@@ -1,0 +1,120 @@
+name: pbx-local
+
+# Services run from the bind-mounted checkout using the host's `pnpm install`.
+x-service: &service
+  image: docker.io/library/node:24.22.3-bookworm-slim
+  init: true
+  # The image's uid 1000; Vite writes the generated route tree into the checkout.
+  user: node
+  volumes:
+    - .:/workspace
+  restart: unless-stopped
+  command:
+    - sh
+    - -c
+    - node /workspace/node_modules/drizzle-kit/bin.cjs migrate && exec node /workspace/node_modules/tsx/dist/cli.mjs watch --clear-screen=false src/main.ts
+  environment: &env
+    PUBLIC_ORIGIN: http://localhost:5173
+    IDENTITY_URL: http://identity:3000
+    BILLING_URL: http://billing:3000
+    INTERNAL_TOKEN: pbx-local-dev
+    AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq
+    # Compose has no SIP edge; these only fill the softphone settings.
+    SIP_REALM: sip.example.test
+    SIP_WS_URL: wss://sip.example.test:8443
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: pbx
+      POSTGRES_PASSWORD: pbx-local-dev
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./dev/postgres.sql:/docker-entrypoint-initdb.d/postgres.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, pbx]
+      interval: 2s
+      retries: 30
+
+  rabbitmq:
+    image: docker.io/library/rabbitmq:4.2.9-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: pbx
+      RABBITMQ_DEFAULT_PASS: pbx-local-dev
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      start_period: 30s
+      retries: 12
+
+  identity:
+    <<: *service
+    working_dir: /workspace/services/identity
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_identity:pbx-local-dev@postgres/pbx
+
+  pbx:
+    <<: *service
+    working_dir: /workspace/services/pbx
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_configuration:pbx-local-dev@postgres/pbx
+
+  telephony:
+    <<: *service
+    working_dir: /workspace/services/telephony
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_telephony:pbx-local-dev@postgres/pbx
+
+  calls-media:
+    <<: *service
+    working_dir: /workspace/services/calls-media
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_calls_media:pbx-local-dev@postgres/pbx
+
+  billing:
+    <<: *service
+    working_dir: /workspace/services/billing
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres/pbx
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_PUBLIC_KEY: ${STRIPE_PUBLIC_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+
+  provisioning:
+    <<: *service
+    working_dir: /workspace/services/provisioning
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres/pbx
+      DIDWW_URL: https://didww.cse356.compas.cs.stonybrook.edu/v3
+      DIDWW_API_KEY: ${DIDWW_API_KEY:-}
+
+  # The Vite dev server serves the client and proxies the API (see apps/web/vite.config.ts).
+  web:
+    <<: *service
+    working_dir: /workspace/apps/web
+    command: [node, /workspace/node_modules/vite/bin/vite.js, --host, 0.0.0.0, --strictPort]
+    ports:
+      - 127.0.0.1:5173:5173
+    environment:
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_JS_URL: ${STRIPE_JS_URL:-}
+    depends_on: !reset []
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
