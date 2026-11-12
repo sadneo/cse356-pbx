@@ -348,7 +348,7 @@ export const billingAccountSchema = z
   .object({
     businessId: id.describe("Business whose financial account this is."),
     status: z
-      .enum(["active", "past_due"])
+      .enum(["pending", "active", "past_due"])
       .describe("Whether the account may place new outbound external legs."),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })

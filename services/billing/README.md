@@ -22,8 +22,11 @@ undecided with the Identity owner.
 
 Schema `billing`, role `pbx_billing`.
 
-- `accounts`: business ID, `active`/`past_due` status, copied timezone, revision. Nothing creates
-  rows yet.
+- `accounts`: business ID, explicit `pending`/`active`/`past_due` status, copied timezone,
+  gateway references, creation claims, paid-through and reconciliation timestamps, and revision.
+- `invoices`/`invoice_lines`: frozen periods, whole-cent totals and exact line amounts. Partial
+  uniqueness permits one non-void signup invoice and one non-void renewal per business/period.
+  The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.
@@ -116,3 +119,6 @@ authorize/capture step.
   ceiling check over real prices).
 - Integration: `test/integration.test.ts` covers leg intake (each external leg stored once despite
   duplicate CDRs) and the price list served from the built bundle.
+- `test/schema.integration.test.ts` checks fresh, populated-upgrade and repeated migrations,
+  same-batch pending status, foreign keys, uniqueness, and amount constraints. The account-status
+  migration takes an accounts-table lock; schedule upgrades accordingly.
