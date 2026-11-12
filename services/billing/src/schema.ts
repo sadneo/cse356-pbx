@@ -2,8 +2,10 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   numeric,
   pgSchema,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -13,6 +15,7 @@ import {
 import { messagingTables } from "@pbx/runtime/messaging";
 import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
 import { sql } from "drizzle-orm";
+import type { CallLegEnded } from "@pbx/contracts";
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
@@ -149,7 +152,7 @@ export const subscriptionItems = billing.table(
   ],
 );
 
-/** Potentially billable call legs: placed external legs and incoming legs to a DID. */
+/** Completed call legs retained for durable usage rating. */
 export const usageLegs = billing.table(
   "usage_legs",
   {
@@ -167,10 +170,55 @@ export const usageLegs = billing.table(
     endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
     answeredSeconds: integer("answered_seconds").notNull(),
     outcome: text("outcome").notNull(),
+    payload: jsonb("payload").$type<CallLegEnded>(),
+    ratingStatus: text("rating_status").notNull().default("pending"),
+    ratingError: text("rating_error"),
+    nextRatingAt: timestamp("next_rating_at", { withTimezone: true }).notNull().defaultNow(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     unique("usage_leg_source_identity_unique").on(table.source, table.sourceLegId),
     index("usage_legs_business_ended_idx").on(table.businessId, table.endedAt),
+    index("usage_legs_rating_idx").on(table.ratingStatus, table.nextRatingAt),
   ],
+);
+
+export const usagePeriods = billing.table(
+  "usage_periods",
+  {
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => accounts.businessId),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    planSubscriptionId: uuid("plan_subscription_id").references(() => subscriptionItems.id),
+    includedSeconds: integer("included_seconds").notNull().default(0),
+    usedSeconds: integer("used_seconds").notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.businessId, table.periodStart] })],
+);
+
+export const usageCharges = billing.table(
+  "usage_charges",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .references(() => usageLegs.id),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => accounts.businessId),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    kind: text("kind").$type<"free" | "us" | "intl" | "toll_free_in">().notNull(),
+    billableSeconds: integer("billable_seconds").notNull(),
+    includedSeconds: integer("included_seconds").notNull(),
+    chargedSeconds: integer("charged_seconds").notNull(),
+    customerRatePerMinute: numeric("customer_rate_per_minute").notNull(),
+    vendorRatePerMinute: numeric("vendor_rate_per_minute").notNull(),
+    costCents: numeric("cost_cents").notNull(),
+    chargeCents: numeric("charge_cents").notNull(),
+    invoiceId: uuid("invoice_id").references(() => invoices.id),
+    ratedAt: timestamp("rated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("usage_charges_period_idx").on(table.businessId, table.periodStart)],
 );

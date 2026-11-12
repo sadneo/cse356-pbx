@@ -14,6 +14,7 @@ import postgres from "postgres";
 import { chromium } from "playwright";
 import { sipHa1 } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
+import type { CallLegEnded } from "../packages/contracts/src/index.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
@@ -1595,6 +1596,445 @@ describe("deployed workspace slice", () => {
     expect(stripe.charged.size).toBe(charged);
     expect(didww.orderPosts).toBe(posts);
   }, 60_000);
+
+  test("usage rating shares included seconds across concurrent legs and projects exact call charges", async () => {
+    const admin = await signup("usage-rating@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    // Use a small purchased allowance to exercise its exact exhaustion without long fixtures.
+    await sql`UPDATE billing.subscription_items SET included_us_minutes = 1 WHERE id = ${planId}`;
+    const rpc = (product: string, resourceRef: string) =>
+      request("billing", "/internal/rpc/purchaseSubscription", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: {
+          json: {
+            businessId: admin.actor.businessId,
+            requestId: randomUUID(),
+            product,
+            quantity: 1,
+            resourceRef,
+          },
+        },
+      });
+    expect((await rpc("toll_free_number", "+18005550901")).status).toBe(200);
+    expect((await rpc("local_number", "+16315550901")).status).toBe(200);
+    const { entry, env } = required(commands, "billing");
+    const replicaPort = await freePort();
+    const replica = spawn(process.execPath, [entry], {
+      env: { ...env, PORT: String(replicaPort) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(replica);
+    replica.stderr?.on("data", (chunk) => logs.push(`billing-replica: ${chunk}`));
+    await eventually(async () =>
+      expect((await fetch(`http://127.0.0.1:${replicaPort}/readyz`)).status).toBe(200),
+    );
+    const end = Math.ceil(Date.now() / 1000) + 1;
+    const inputs = [
+      {
+        destination: "+12015550901",
+        seconds: 31,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12015550902",
+        seconds: 31,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12045550901",
+        seconds: 60,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "101",
+        seconds: 61,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: "+18005550901",
+      },
+      {
+        destination: "102",
+        seconds: 61,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: "+16315550901",
+      },
+      {
+        destination: "+84912345678",
+        seconds: 60,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12045550902",
+        seconds: 60,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+84912345679",
+        seconds: 0,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "103",
+        seconds: 60,
+        vendor: "",
+        external: false,
+        direction: "internal",
+        did: undefined,
+      },
+      {
+        destination: "104",
+        seconds: 60,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: undefined,
+      },
+    ].map((input) => ({ ...input, legId: randomUUID(), sessionId: randomUUID() }));
+    try {
+      await Promise.all(
+        inputs.flatMap((input) =>
+          Array.from({ length: 2 }, async () => {
+            expect(
+              (
+                await request("telephony", "/internal/freeswitch/cdr", {
+                  token: internalToken,
+                  data: {
+                    variables: {
+                      uuid: input.legId,
+                      pbx_session_id: input.sessionId,
+                      pbx_business_id: admin.actor.businessId,
+                      pbx_direction: input.direction,
+                      pbx_external: String(input.external),
+                      pbx_vendor: input.vendor,
+                      pbx_did: input.did,
+                      sip_from_user: "101",
+                      destination_number: input.destination,
+                      start_epoch: String(end - input.seconds - 2),
+                      answer_epoch: input.seconds ? String(end - input.seconds) : undefined,
+                      end_epoch: String(end),
+                      billsec: String(input.seconds),
+                    },
+                  },
+                })
+              ).status,
+            ).toBe(202);
+          }),
+        ),
+      );
+      await eventually(async () => {
+        const [counts] =
+          await sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE rating_status = 'rated')::int AS rated,
+          count(*) FILTER (WHERE rating_status = 'needs_review')::int AS review FROM billing.usage_legs WHERE business_id = ${admin.actor.businessId}`;
+        expect(counts).toMatchObject({ total: 10, rated: 8, review: 2 });
+      });
+      const [totals] =
+        await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
+        sum(charge_cents)::text AS cents FROM billing.usage_charges WHERE business_id = ${admin.actor.businessId}`;
+      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "7.8" });
+      const [period] =
+        await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${admin.actor.businessId}`;
+      expect(period).toMatchObject({ included_seconds: 60, used_seconds: 60 });
+      const [events] =
+        await sql`SELECT count(*)::int AS count FROM billing.outbox WHERE type = 'call.leg.rated' AND payload->'leg'->>'businessId' = ${admin.actor.businessId}`;
+      expect(events?.count).toBe(8);
+      const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
+      expect(summary.status).toBe(200);
+      expect(await summary.json()).toMatchObject({
+        includedSeconds: 60,
+        usedSeconds: 60,
+        remainingSeconds: 0,
+        chargeCents: "7.8",
+      });
+      const page = await request("billing", "/api/v1/billing/usage/legs?limit=2", {
+        token: admin.token,
+      });
+      expect(page.status).toBe(200);
+      expect(await page.json()).toMatchObject({
+        items: [expect.anything(), expect.anything()],
+        nextOffset: 2,
+      });
+      await eventually(async () => {
+        const history = (await (
+          await request("calls-media", "/api/v1/calls", { token: admin.token })
+        ).json()) as PublicApiOutputs["calls"]["list"];
+        expect(history.items.find((item) => item.sourceLegId === inputs[3]!.legId)).toMatchObject({
+          chargeCents: "4.4",
+          costCents: "2.541667",
+        });
+        expect(history.items.find((item) => item.sourceLegId === inputs[4]!.legId)).toMatchObject({
+          chargeCents: "0",
+        });
+        expect(history.items.find((item) => item.sourceLegId === inputs[5]!.legId)).toMatchObject({
+          chargeCents: null,
+        });
+      });
+      expect((await request("billing", "/api/v1/billing/usage")).status).toBe(401);
+      const other = await signup("other-usage@example.test");
+      expect(
+        await (
+          await request("billing", "/api/v1/billing/usage/legs", { token: other.token })
+        ).json(),
+      ).toMatchObject({ items: [], nextOffset: null });
+    } finally {
+      const exit = once(replica, "exit");
+      replica.kill("SIGTERM");
+      await exit;
+    }
+  }, 60_000);
+
+  test("usage rating recovers across restarts, separates periods, and tolerates event reordering", async () => {
+    const admin = await signup("usage-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const [period] = await sql`SELECT period_start, period_end,
+      ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start
+      FROM billing.subscription_items WHERE id = ${planId}`;
+    if (!period) throw new Error("Expected billing period");
+    const priorPlan = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: priorPlan,
+              items: [{ description: "Prior coverage fixture", amountCents: "0" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`UPDATE billing.accounts SET signed_up_at = ${period.previous_start} WHERE business_id = ${businessId}`;
+    await sql`UPDATE billing.subscription_items SET effective_at = period_start, included_us_minutes = 1 WHERE id = ${planId}`;
+    await sql`INSERT INTO billing.subscription_items
+      (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end, retired_at, included_us_minutes)
+      VALUES (${priorPlan}, ${businessId}, 'plan', 'plan', 1, '9.99', ${priorPlan}, ${period.previous_start}, ${period.previous_start}, ${period.period_start}, ${period.period_start}, 1)`;
+    const makeLeg = (endedAt: Date): CallLegEnded => ({
+      source: "freeswitch",
+      sourceLegId: randomUUID(),
+      sessionId: randomUUID(),
+      businessId,
+      direction: "outgoing",
+      caller: "101",
+      callee: "+12015550909",
+      extensionId: null,
+      did: null,
+      external: true,
+      vendor: "us",
+      startedAt: new Date(endedAt.getTime() - 62_000).toISOString(),
+      answeredAt: new Date(endedAt.getTime() - 60_000).toISOString(),
+      endedAt: endedAt.toISOString(),
+      answeredSeconds: 60,
+      outcome: "answered",
+    });
+    const publish = (
+      leg: CallLegEnded,
+    ) => sql`INSERT INTO telephony.outbox (id, type, aggregate_id, aggregate_version, payload)
+      VALUES (${randomUUID()}, 'call.leg.ended', ${leg.sessionId}, 1, ${sql.json(leg)})`;
+    const legs = [
+      makeLeg(new Date(new Date(period.period_start).getTime() - 1)),
+      makeLeg(new Date(period.period_start)),
+    ];
+    const billingProcess = required(running, "billing");
+    const exited = once(billingProcess, "exit");
+    billingProcess.kill("SIGTERM");
+    await exited;
+    await Promise.all(legs.map(publish));
+    await startService("billing");
+    await eventually(async () => {
+      const periods =
+        await sql`SELECT used_seconds, included_seconds FROM billing.usage_periods WHERE business_id = ${businessId} ORDER BY period_start`;
+      expect(periods).toEqual([
+        { used_seconds: 60, included_seconds: 60 },
+        { used_seconds: 60, included_seconds: 60 },
+      ]);
+    });
+    await Promise.all(legs.map(publish));
+    await eventually(async () => {
+      const [pending] =
+        await sql`SELECT count(*)::int AS count FROM telephony.outbox WHERE aggregate_id IN (${legs[0]!.sessionId}, ${legs[1]!.sessionId}) AND NOT published`;
+      expect(pending?.count).toBe(0);
+    });
+    const [rated] =
+      await sql`SELECT count(*)::int AS count, sum(included_seconds)::int AS included FROM billing.usage_charges WHERE business_id = ${businessId}`;
+    expect(rated).toMatchObject({ count: 2, included: 120 });
+
+    const free = {
+      ...makeLeg(new Date()),
+      direction: "internal" as const,
+      external: false,
+      vendor: null,
+      callee: "102",
+    };
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload)
+      VALUES (${randomUUID()}, 'call.leg.rated', ${free.sessionId}, 1, ${sql.json({ usageId: randomUUID(), leg: free, costCents: "0", chargeCents: "0" })})`;
+    await eventually(async () => {
+      const history = (await (
+        await request("calls-media", "/api/v1/calls", { token: admin.token })
+      ).json()) as PublicApiOutputs["calls"]["list"];
+      expect(history.items.find((item) => item.sourceLegId === free.sourceLegId)).toMatchObject({
+        chargeCents: "0",
+        costCents: "0",
+      });
+    });
+    expect(
+      await sql`SELECT id FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`,
+    ).toHaveLength(0);
+    await publish(free);
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT rating_status FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`;
+      expect(row?.rating_status).toBe("rated");
+    });
+    const rows =
+      await sql`SELECT charge_cents FROM calls_media.call_legs WHERE source_leg_id = ${free.sourceLegId}`;
+    expect(rows).toEqual([{ charge_cents: "0" }]);
+  });
+
+  test("usage waits for plan payment and grants included time without rewriting earlier charges", async () => {
+    const admin = await signup("usage-plan-payment@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    const send = async () => {
+      const id = randomUUID();
+      const end = Math.ceil(Date.now() / 1000) + 1;
+      expect(
+        (
+          await request("telephony", "/internal/freeswitch/cdr", {
+            token: internalToken,
+            data: {
+              variables: {
+                uuid: id,
+                pbx_session_id: id,
+                pbx_business_id: admin.actor.businessId,
+                pbx_direction: "outgoing",
+                pbx_external: "true",
+                pbx_vendor: "us",
+                sip_from_user: "101",
+                destination_number: "+12015550908",
+                start_epoch: String(end - 62),
+                answer_epoch: String(end - 60),
+                end_epoch: String(end),
+                billsec: "60",
+              },
+            },
+          })
+        ).status,
+      ).toBe(202);
+      return id;
+    };
+    const first = await send();
+    await eventually(async () => {
+      const [charge] =
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+      expect(charge).toMatchObject({ charge_cents: "2", included_seconds: 0 });
+    });
+    const planId = randomUUID();
+    stripe.processingMethods.add(method.id);
+    try {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId: planId, product: "plan" },
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      stripe.processingMethods.delete(method.id);
+    }
+    const second = await send();
+    await eventually(async () => {
+      const [pending] =
+        await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE source_leg_id = ${second}`;
+      expect(pending).toMatchObject({
+        rating_status: "pending",
+        rating_error: "Waiting for plan payment",
+      });
+    });
+    const [attempt] =
+      await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${planId}`;
+    const intent = stripe.payments.get(attempt!.payment_intent_id);
+    if (!intent) throw new Error("Expected plan payment");
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    stripe.charged.add(intent.id);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    await eventually(async () => {
+      const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
+      expect(await summary.json()).toMatchObject({
+        includedSeconds: 30_000,
+        usedSeconds: 60,
+        remainingSeconds: 29_940,
+        chargeCents: "2",
+        pendingLegs: 0,
+      });
+    });
+    const [original] =
+      await sql`SELECT charge_cents FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+    expect(original?.charge_cents).toBe("2");
+  });
 
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {

@@ -614,6 +614,95 @@ export const billingRpc = {
 };
 
 export const billingApi = {
+  usage: {
+    summary: operation(
+      "GET",
+      "/billing/usage",
+      "Read current-period usage and the account's shared included US seconds. Administrator only.",
+    )
+      .input(empty)
+      .output(
+        z
+          .object({
+            periodStart: z.iso.datetime().describe("Inclusive account-local billing period start."),
+            periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
+            includedSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Included US seconds granted in this period."),
+            usedSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Shared included US seconds consumed by rated legs."),
+            remainingSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Shared included US seconds remaining."),
+            chargeCents: centsAmount.describe("Exact rated usage charge before invoice rounding."),
+            pendingLegs: z
+              .int()
+              .nonnegative()
+              .describe("Current-period call legs still awaiting rating."),
+            reviewLegs: z
+              .int()
+              .nonnegative()
+              .describe("Current-period call legs requiring accounting review."),
+          })
+          .describe("Current-period rated usage; pending accounting is excluded."),
+      ),
+    legs: operation(
+      "GET",
+      "/billing/usage/legs",
+      "List rated billable call legs and included time used. Administrator only.",
+    )
+      .input(
+        z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(50).describe("Page size."),
+          offset: z.coerce.number().int().nonnegative().default(0).describe("Page offset."),
+        }),
+      )
+      .output(
+        z
+          .object({
+            items: z.array(
+              z
+                .object({
+                  id: id.describe("Rated usage identifier."),
+                  sessionId: id.describe("Call session identifier."),
+                  sourceLegId: text.describe("Accounting producer's leg identifier."),
+                  callee: text.describe("Called number or SIP user."),
+                  endedAt: z.iso
+                    .datetime()
+                    .describe("Call completion time assigning its billing period."),
+                  kind: z
+                    .enum(["free", "us", "intl", "toll_free_in"])
+                    .describe("Usage rating category."),
+                  billableSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Answered time in 30/6 billing increments."),
+                  includedSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Shared US seconds applied to this leg."),
+                  chargedSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Seconds charged at the per-minute price."),
+                  chargeCents: centsAmount.describe("Exact charge before invoice rounding."),
+                  periodStart: z.iso.datetime().describe("Inclusive billing period start."),
+                  periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
+                  invoiceId: id
+                    .nullable()
+                    .describe("Invoice containing this usage, or null before invoicing."),
+                })
+                .describe("An immutable rated call leg."),
+            ),
+            nextOffset: z.int().nonnegative().nullable().describe("Next page offset, or null."),
+          })
+          .describe("Rated usage page."),
+      ),
+  },
   subscriptions: {
     list: operation(
       "GET",

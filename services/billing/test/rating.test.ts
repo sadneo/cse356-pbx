@@ -122,3 +122,13 @@ test("legs whose vendor or destination cannot be priced are flagged instead of g
   expect(rateLeg(outgoing("+12045550100", "us", 60))).toMatchObject({ kind: "unrateable" });
   expect(rateLeg(outgoing("+84912345678", "intl", 60))).toMatchObject({ kind: "unrateable" });
 });
+
+test("unanswered legs are free even when routing metadata is unavailable", () => {
+  const input = outgoing("+84912345678", "intl", 0);
+  expect(rateLeg({ ...input, leg: { ...input.leg, vendor: null } })).toMatchObject({
+    kind: "free",
+    billableSeconds: 0,
+    costCents: "0",
+    chargeCents: "0",
+  });
+});

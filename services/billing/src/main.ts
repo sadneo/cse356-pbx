@@ -19,6 +19,7 @@ import { cardService } from "./cards.ts";
 import { invoiceService } from "./invoices.ts";
 import { subscriptionService } from "./subscriptions.ts";
 import { compensationService } from "./compensations.ts";
+import { usageService } from "./usage.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
@@ -26,6 +27,10 @@ const cards = cardService(db);
 const billingInvoices = invoiceService(db);
 const subscriptions = subscriptionService(db, billingInvoices);
 const compensate = compensationService(db);
+const usage = usageService(db);
+setInterval(() => {
+  void usage.recover().catch(() => console.error("Usage recovery scan failed"));
+}, 1_000).unref();
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
@@ -40,12 +45,11 @@ await consume(sql, "billing", connection, "billing.businesses", async (tx, messa
 await consume(sql, "billing", connection, "billing.legs", async (tx, message) => {
   if (message.type !== "call.leg.ended") return;
   const c = message.payload;
-  if (!c.external && !(c.direction === "incoming" && c.did !== null)) return;
   await tx`INSERT INTO billing.usage_legs
     (business_id, session_id, source, source_leg_id, direction, callee, did, external, vendor,
-     answered_at, ended_at, answered_seconds, outcome)
+     answered_at, ended_at, answered_seconds, outcome, payload)
     VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.callee},
-      ${c.did}, ${c.external}, ${c.vendor}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
+      ${c.did}, ${c.external}, ${c.vendor}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome}, ${JSON.stringify(c)}::jsonb)
     ON CONFLICT (source, source_leg_id) DO NOTHING`;
 });
 
@@ -59,6 +63,16 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  usage: {
+    summary: base.usage.summary
+      .use(adminOnly)
+      .handler(({ context }) => usage.summary(context.actor.businessId)),
+    legs: base.usage.legs
+      .use(adminOnly)
+      .handler(({ context, input }) =>
+        usage.list(context.actor.businessId, input.limit, input.offset),
+      ),
+  },
   subscriptions: {
     list: base.subscriptions.list
       .use(adminOnly)

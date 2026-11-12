@@ -77,6 +77,8 @@ export type Rating =
       billableSeconds: number;
       costCents: string;
       chargeCents: string;
+      customerRatePerMinute: string;
+      vendorRatePerMinute: string;
     }
   | {
       kind: "us" | "intl" | "toll_free_in";
@@ -87,6 +89,8 @@ export type Rating =
       chargedSeconds: number;
       costCents: string;
       chargeCents: string;
+      customerRatePerMinute: string;
+      vendorRatePerMinute: string;
     }
   | { kind: "unrateable"; reason: string };
 
@@ -111,6 +115,16 @@ export function rateLeg(input: RatingInput): Rating {
   const { leg, prices } = input;
   const billable = billableSeconds(leg.answeredSeconds);
 
+  const free: Rating = {
+    kind: "free",
+    billableSeconds: billable,
+    costCents: "0",
+    chargeCents: "0",
+    customerRatePerMinute: "0",
+    vendorRatePerMinute: "0",
+  };
+  if (billable === 0) return free;
+
   if (!leg.external) {
     if (leg.direction === "incoming" && input.didTollFree) {
       return {
@@ -120,9 +134,11 @@ export function rateLeg(input: RatingInput): Rating {
         chargedSeconds: billable,
         costCents: costCents(leg.answeredSeconds, input.tollFreeInCostPerMinute),
         chargeCents: centsFor(billable, prices.tollFreeInPerMinute).toString(),
+        customerRatePerMinute: prices.tollFreeInPerMinute,
+        vendorRatePerMinute: input.tollFreeInCostPerMinute,
       };
     }
-    return { kind: "free", billableSeconds: billable, costCents: "0", chargeCents: "0" };
+    return free;
   }
 
   if (!leg.vendor) return { kind: "unrateable", reason: "External leg without a vendor" };
@@ -141,6 +157,8 @@ export function rateLeg(input: RatingInput): Rating {
       chargedSeconds: billable,
       costCents: cost,
       chargeCents: centsFor(billable, price).toString(),
+      customerRatePerMinute: price,
+      vendorRatePerMinute: route.ratePerMinute,
     };
   }
 
@@ -153,5 +171,7 @@ export function rateLeg(input: RatingInput): Rating {
     chargedSeconds: charged,
     costCents: cost,
     chargeCents: centsFor(charged, prices.usPerMinute).toString(),
+    customerRatePerMinute: prices.usPerMinute,
+    vendorRatePerMinute: route.ratePerMinute,
   };
 }

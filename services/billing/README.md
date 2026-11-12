@@ -8,14 +8,15 @@ Owns prices, usage rating, billing periods, accounts, payments, and invoices. Se
 | Feature                                          | State                            |
 | ------------------------------------------------ | -------------------------------- |
 | Public price list (`GET /billing/catalog`)       | Implemented                      |
-| Intake of billable call legs (`billing.legs`)    | Implemented                      |
-| Call rating, billing periods, proration          | Implemented as pure functions    |
+| Intake and rating of call legs (`billing.legs`)  | Implemented                      |
+| Billing periods and proration                    | Implemented as pure functions    |
 | Accounts (`GET /billing/account`)                | Provisioned from business signup |
 | Card setup, retrieval, replacement               | Implemented                      |
 | Invoice finalization, reads, manual collection   | Implemented                      |
 | Subscription purchases and renewal settings      | Implemented                      |
 | Failed number purchase credits and refunds       | Implemented                      |
-| Included-minute accounting, scheduled renewal    | Not implemented                  |
+| Shared included-minute accounting, usage API     | Implemented                      |
+| Scheduled renewal                                | Not implemented                  |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
@@ -38,9 +39,13 @@ Schema `billing`, role `pbx_billing`.
 - `invoices` / `invoice_items`: immutable exact charges, rounded payable totals, and collection state.
 - `payment_attempts`: ordered attempts with fixed customer/card references and a gateway PaymentIntent ID.
 - `compensations`: durable number-purchase cancellations, credited cents, and gateway refund references.
-- `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
-  external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
-  on `(source, source_leg_id)`, so redelivered accounting is stored once.
+- `usage_legs`: completed legs from `call.leg.ended` (queue `billing.legs`), including free calls.
+  The original payload supports rating and history projection after restarts. Unique on
+  `(source, source_leg_id)`, so redelivered accounting is stored once. Rating state distinguishes
+  pending work from accounting that needs review; legacy rows without a payload need review.
+- `usage_periods`: account-period allowance snapshots and shared US seconds consumed.
+- `usage_charges`: immutable per-leg charges, included and charged seconds, effective customer
+  and vendor rates, and an invoice reference assigned when invoiced.
 
 ## Money
 
@@ -86,7 +91,7 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
 
 ## Rating
 
-`rateLeg` in `src/rating.ts` (not yet wired to `usage_legs`):
+`src/usage.ts` rates durable accounting through `rateLeg` in `src/rating.ts`:
 
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
@@ -94,6 +99,29 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
   International and incoming toll-free time is always per minute.
 - Legs without a vendor, without a route, or whose vendor disagrees with the route are returned as
   `unrateable` rather than guessed.
+
+Each leg belongs to the account-local period containing its end time. Its entire answered duration
+is rated in that period, including calls spanning a boundary. The accepted plan's included-minute
+snapshot supplies one shared allowance for all extensions; included minutes are granted in full
+for an accepted plan in the period. Account and period locks serialize consumption across workers.
+The charge, consumed seconds, rating state, and `call.leg.rated` outbox event commit together.
+Completed ratings remain fixed when duplicate accounting arrives. Late accounting uses its end-time
+period and that period's remaining allowance.
+
+Pending account provisioning leaves rating pending; US calls also wait for unresolved plan payments.
+Calls without accepted plan
+coverage use no included seconds. Incoming DID type comes from the business's accepted number
+subscription. Unknown DIDs and unrateable answered calls require review. Unanswered and internal
+calls are free. A periodic worker resumes pending accounting after restarts.
+
+`GET /billing/usage` reports the current period's allowance, usage charge, and unresolved leg counts.
+`GET /billing/usage/legs` lists rated legs with pagination, exact charges, and included seconds used.
+Both require a business administrator. Usage collection through an invoice is handled by scheduled
+billing separately.
+
+Calls Media consumes `call.leg.rated` to fill exact call-history amounts. The event includes the
+original leg so history can be created when rating arrives first; later accounting preserves its
+amounts. Inbox deduplication and the producer leg identity make replay safe.
 
 Routing rules from the instructor on Piazza:
 
