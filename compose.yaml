@@ -33,6 +33,9 @@ x-node: &node
     - ./services/billing/src:/workspace/services/billing/src:ro
     - ./services/billing/drizzle:/workspace/services/billing/drizzle:ro
     - ./services/billing/tsdown.config.ts:/workspace/services/billing/tsdown.config.ts:ro
+    - ./services/provisioning/src:/workspace/services/provisioning/src:ro
+    - ./services/provisioning/drizzle:/workspace/services/provisioning/drizzle:ro
+    - ./services/provisioning/tsdown.config.ts:/workspace/services/provisioning/tsdown.config.ts:ro
     - ./tsconfig.json:/workspace/tsconfig.json:ro
     - ./tsconfig.base.json:/workspace/tsconfig.base.json:ro
   healthcheck:
@@ -163,6 +166,15 @@ services:
       <<: *api-env
       DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
 
+  provisioning:
+    <<: *api
+    working_dir: /workspace/services/provisioning
+    environment:
+      <<: *api-env
+      DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres:5432/pbx
+      DIDWW_URL: https://didww.cse356.compas.cs.stonybrook.edu/v3
+      DIDWW_API_KEY: ${DIDWW_API_KEY:-}
+
   web:
     <<: *node
     working_dir: /workspace/apps/web
@@ -181,6 +193,7 @@ services:
       TELEPHONY_URL: http://telephony:3000
       CALLS_MEDIA_URL: http://calls-media:3000
       BILLING_URL: http://billing:3000
+      PROVISIONING_URL: http://provisioning:3000
       WEB_URL: http://web:3000
       # Keep atomic route-tree writes on the same filesystem as the source mount.
       TSR_TMP_DIR: /workspace/apps/web/src/.tanstack/tmp

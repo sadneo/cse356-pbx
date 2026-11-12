@@ -40,6 +40,7 @@ let
         (secretEnv "AMQP_USERNAME" "rabbitmq-default-user" "username")
         (secretEnv "AMQP_PASSWORD" "rabbitmq-default-user" "password")
       ]
+      ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ]
     );
 
   httpGet = path: {
@@ -178,6 +179,7 @@ in
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
             (route "/api/v1/billing" "billing")
+            (route "/api/v1/numbers" "provisioning")
             (route "/" "web")
           ];
         }

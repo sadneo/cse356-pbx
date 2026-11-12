@@ -90,6 +90,12 @@ in
       description = "Browser-facing Kamailio WSS URL.";
     };
 
+    didwwUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://didww.cse356.compas.cs.stonybrook.edu/v3";
+      description = "DIDWW API v3 base URL of the course DID provider; the api-key is in the pbx-didww Secret.";
+    };
+
     tlsSecretName = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -167,6 +173,7 @@ in
             PUBLIC_ORIGIN = cfg.publicOrigin;
             SIP_REALM = cfg.sipRealm;
             SIP_WS_URL = cfg.sipWebSocketUrl;
+            DIDWW_URL = cfg.didwwUrl;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };

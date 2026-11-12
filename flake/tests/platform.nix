@@ -31,6 +31,15 @@ let
         };
         stringData.token = "vm-test-internal-token";
       }
+      {
+        apiVersion = "v1";
+        kind = "Secret";
+        metadata = {
+          name = "pbx-didww";
+          namespace = "pbx";
+        };
+        stringData.apiKey = "vm-test-didww-key";
+      }
     ]
     ++ lib.mapAttrsToList (name: username: {
       apiVersion = "v1";

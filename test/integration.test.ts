@@ -161,6 +161,8 @@ beforeAll(async () => {
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       PUBLIC_ORIGIN: origin,
+      DIDWW_URL: "http://127.0.0.1:9/v3",
+      DIDWW_API_KEY: "integration-only-didww-key",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
@@ -184,7 +186,9 @@ beforeAll(async () => {
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
-            : "web";
+            : /^\/api\/v1\/numbers(?:\/|\?|$)/.test(path)
+              ? "provisioning"
+              : "web";
     const upstream = proxyRequest(
       new URL(path, required(urls, owner)),
       {
@@ -644,6 +648,14 @@ describe("deployed workspace slice", () => {
     expect(catalog.destinations).toContainEqual(
       expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.03" }),
     );
+  });
+
+  test("phone numbers require a session and start empty for a new business", async () => {
+    expect((await request("provisioning", "/api/v1/numbers")).status).toBe(401);
+    const admin = await signup("numbers@example.test");
+    const response = await request("provisioning", "/api/v1/numbers", { token: admin.token });
+    expect(response.status).toBe(200);
+    expect((await response.json()) as PublicApiOutputs["numbers"]["list"]).toEqual({ items: [] });
   });
 
   test("billing account route is mounted and unprovisioned accounts return 404", async () => {
