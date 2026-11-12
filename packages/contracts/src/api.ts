@@ -444,7 +444,117 @@ const cardResult = z
   })
   .describe("The account's current default payment card.");
 
+export const invoiceStatuses = ["open", "deferred", "paid", "carried_forward"] as const;
+export const paymentStatuses = ["pending", "requires_action", "succeeded", "failed"] as const;
+export const invoiceSchema = z
+  .object({
+    id: id.describe("Invoice identifier."),
+    status: z
+      .enum(invoiceStatuses)
+      .describe(
+        "Deferred balances move to the next invoice; carried_forward invoices are payable there.",
+      ),
+    currency: z.literal("USD").describe("Invoice currency."),
+    exactAmountCents: centsAmount.describe("Sum of exact item amounts before rounding."),
+    amountCents: centsAmount.describe(
+      "Total payable cents, rounded down once at invoice finalization.",
+    ),
+    issuedAt: z.iso.datetime().describe("Invoice finalization time."),
+    paidAt: z.iso.datetime().nullable().describe("Payment completion time, or null."),
+    carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance, or null."),
+  })
+  .describe("An immutable finalized invoice and its collection state.");
+const invoiceItemSchema = z
+  .object({
+    description: text.describe("What this invoice item charges for."),
+    amountCents: centsAmount.describe("Exact item amount in cents; may contain fractional cents."),
+    sourceRef: text.nullable().describe("Originating purchase or call reference, or null."),
+    sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance, or null."),
+  })
+  .describe("A fixed invoice line item.");
+export const invoiceDetailSchema = z
+  .object({
+    invoice: invoiceSchema,
+    items: z.array(invoiceItemSchema).describe("Ordered charges, including any carried balances."),
+    attempts: z
+      .array(
+        z
+          .object({
+            id: id.describe("Collection attempt identifier."),
+            status: z
+              .enum(paymentStatuses)
+              .describe("Pending results are reconciled before another attempt is created."),
+            createdAt: z.iso.datetime().describe("Attempt creation time."),
+            finishedAt: z.iso.datetime().nullable().describe("Terminal result time, or null."),
+          })
+          .describe("A payment attempt; contains no card credentials."),
+      )
+      .describe("Payment attempts, newest first."),
+  })
+  .describe("Invoice details and payment progress.");
+export const createInvoiceSchema = z.object({
+  businessId: id.describe("Business to invoice."),
+  requestId: id.describe("Stable invoice ID; retries must use identical input."),
+  items: z
+    .array(
+      z.object({
+        description: text.describe("Customer-facing charge description."),
+        amountCents: centsAmount.max(100).describe("Nonnegative exact charge in USD cents."),
+        sourceRef: text.nullable().default(null).describe("Purchase or call reference, or null."),
+      }),
+    )
+    .min(1)
+    .max(1000)
+    .describe("Trusted, server-calculated charges; public clients cannot specify these."),
+});
+export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
+export const billingRpc = {
+  createInvoice: oc.input(createInvoiceSchema).output(invoiceDetailSchema),
+  collectInvoice: oc.input(z.object({ businessId: id, invoiceId: id })).output(invoiceDetailSchema),
+};
+
 export const billingApi = {
+  invoices: {
+    list: operation(
+      "GET",
+      "/billing/invoices",
+      "List the business's invoices, newest first. Deferred small balances are collected on a subsequent invoice. Administrator only.",
+    )
+      .input(
+        z.object({
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .default(20)
+            .describe("Maximum invoices per page."),
+          offset: z.coerce.number().int().min(0).default(0).describe("Number of invoices to skip."),
+        }),
+      )
+      .output(
+        z
+          .object({
+            items: z.array(invoiceSchema).describe("Invoice page."),
+            nextOffset: z.int().nullable().describe("Next page offset, or null."),
+          })
+          .describe("A page of invoices."),
+      ),
+    get: operation(
+      "GET",
+      "/billing/invoices/{id}",
+      "Read an invoice with its fixed line items and payment attempts. Administrator only.",
+    )
+      .input(z.object({ id }))
+      .output(invoiceDetailSchema),
+    pay: operation(
+      "POST",
+      "/billing/invoices/{id}/pay",
+      "Collect an open invoice using the saved card. Reconcile pending attempts before retrying. Paid invoices are never charged again; deferred small balances wait for a later invoice. Additional authentication may be required by the card provider. Administrator only.",
+    )
+      .input(z.object({ id }))
+      .output(invoiceDetailSchema),
+  },
   card: {
     setup: operation(
       "POST",
@@ -493,7 +603,7 @@ export const billingApi = {
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. Invoices and payments are not implemented yet.",
+    "Return the caller's billing account status. Accounts are provisioned asynchronously after signup. Returns 404 until provisioning completes. Recurring collection and past-due enforcement are implemented separately.",
   )
     .input(empty)
     .output(billingAccountSchema),

@@ -1,0 +1,264 @@
+import { createHash } from "node:crypto";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { ORPCError } from "@orpc/server";
+import type Stripe from "stripe";
+import type { database } from "@pbx/runtime/database";
+import type { CreateInvoiceInput } from "@pbx/contracts/api";
+import { Decimal } from "./decimal.ts";
+import { chargeableNow } from "./period.ts";
+import { paymentGateway, referenceId } from "./gateway.ts";
+import { accounts, invoices, invoiceItems, paymentAttempts } from "./schema.ts";
+
+type Database = Awaited<ReturnType<typeof database>>["db"];
+
+export function invoiceTotal(amounts: string[]) {
+  const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
+  if (exact.lt("0") || exact.gt("99999999"))
+    throw new ORPCError("BAD_REQUEST", { message: "Invoice amount exceeds payment limits" });
+  return {
+    exactAmountCents: exact.toString(),
+    amountCents: exact.round(0, Decimal.roundDown).toString(),
+  };
+}
+
+function view(row: typeof invoices.$inferSelect) {
+  return {
+    id: row.id,
+    status: row.status,
+    currency: "USD" as const,
+    exactAmountCents: row.exactAmountCents,
+    amountCents: row.amountCents,
+    issuedAt: row.issuedAt.toISOString(),
+    paidAt: row.paidAt?.toISOString() ?? null,
+    carriedToInvoiceId: row.carriedToInvoiceId,
+  };
+}
+
+export function invoiceService(db: Database) {
+  let gateway: ReturnType<typeof paymentGateway> | undefined;
+  const provider = () => (gateway ??= paymentGateway());
+
+  async function get(businessId: string, invoiceId: string) {
+    const [row] = await db
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
+    if (!row) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
+    const [items, attempts] = await Promise.all([
+      db
+        .select({
+          description: invoiceItems.description,
+          amountCents: invoiceItems.amountCents,
+          sourceRef: invoiceItems.sourceRef,
+          sourceInvoiceId: invoiceItems.sourceInvoiceId,
+        })
+        .from(invoiceItems)
+        .where(eq(invoiceItems.invoiceId, invoiceId))
+        .orderBy(asc(invoiceItems.position)),
+      db
+        .select({
+          id: paymentAttempts.id,
+          status: paymentAttempts.status,
+          createdAt: paymentAttempts.createdAt,
+          finishedAt: paymentAttempts.finishedAt,
+        })
+        .from(paymentAttempts)
+        .where(eq(paymentAttempts.invoiceId, invoiceId))
+        .orderBy(desc(paymentAttempts.sequence)),
+    ]);
+    return {
+      invoice: view(row),
+      items,
+      attempts: attempts.map((attempt) => ({
+        ...attempt,
+        createdAt: attempt.createdAt.toISOString(),
+        finishedAt: attempt.finishedAt?.toISOString() ?? null,
+      })),
+    };
+  }
+
+  async function create(input: CreateInvoiceInput) {
+    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    await db.transaction(async (tx) => {
+      const [account] = await tx
+        .select()
+        .from(accounts)
+        .where(eq(accounts.businessId, input.businessId))
+        .for("update");
+      if (!account)
+        throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      const [existing] = await tx.select().from(invoices).where(eq(invoices.id, input.requestId));
+      if (existing) {
+        if (existing.businessId !== input.businessId || existing.requestHash !== hash)
+          throw new ORPCError("CONFLICT", { message: "Invoice request ID has different input" });
+        return;
+      }
+      const deferred = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "deferred")))
+        .orderBy(asc(invoices.issuedAt), asc(invoices.id));
+      const items = [
+        ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
+        ...deferred.map((invoice) => ({
+          description: `Balance from invoice ${invoice.id}`,
+          amountCents: invoice.exactAmountCents,
+          sourceRef: null,
+          sourceInvoiceId: invoice.id,
+        })),
+      ];
+      const totals = invoiceTotal(items.map((item) => item.amountCents));
+      const zero = new Decimal(totals.exactAmountCents).eq("0");
+      await tx.insert(invoices).values({
+        id: input.requestId,
+        businessId: input.businessId,
+        requestHash: hash,
+        ...totals,
+        status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
+        paidAt: zero ? new Date() : null,
+      });
+      await tx.insert(invoiceItems).values(
+        items.map((item, position) => ({
+          ...item,
+          invoiceId: input.requestId,
+          position,
+        })),
+      );
+      if (deferred.length)
+        await tx
+          .update(invoices)
+          .set({ status: "carried_forward", carriedToInvoiceId: input.requestId })
+          .where(
+            inArray(
+              invoices.id,
+              deferred.map((row) => row.id),
+            ),
+          );
+    });
+    return get(input.businessId, input.requestId);
+  }
+
+  async function collect(businessId: string, invoiceId: string) {
+    const claim = await db.transaction(async (tx) => {
+      const [invoice] = await tx
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
+        .for("update");
+      if (!invoice) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
+      if (invoice.status !== "open") return null;
+      const [latest] = await tx
+        .select()
+        .from(paymentAttempts)
+        .where(eq(paymentAttempts.invoiceId, invoiceId))
+        .orderBy(desc(paymentAttempts.sequence))
+        .limit(1);
+      if (latest && latest.status !== "failed") return { invoice, attempt: latest };
+      const [account] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
+      if (!account?.stripeCustomerId || !account.defaultPaymentMethodId)
+        throw new ORPCError("BAD_REQUEST", { message: "Register a card before paying" });
+      const [attempt] = await tx
+        .insert(paymentAttempts)
+        .values({
+          invoiceId,
+          sequence: (latest?.sequence ?? 0) + 1,
+          customerId: account.stripeCustomerId,
+          paymentMethodId: account.defaultPaymentMethodId,
+        })
+        .returning();
+      if (!attempt) throw new ORPCError("INTERNAL_SERVER_ERROR");
+      return { invoice, attempt };
+    });
+    if (!claim) return get(businessId, invoiceId);
+    const { invoice, attempt } = claim;
+    let paymentIntentId = attempt.paymentIntentId;
+    if (!paymentIntentId) {
+      const intent = await provider().createPaymentIntent({
+        invoiceId,
+        attemptId: attempt.id,
+        customerId: attempt.customerId,
+        paymentMethodId: attempt.paymentMethodId,
+        amountCents: invoice.amountCents,
+      });
+      await db
+        .update(paymentAttempts)
+        .set({ paymentIntentId: intent.id })
+        .where(and(eq(paymentAttempts.id, attempt.id), isNull(paymentAttempts.paymentIntentId)));
+      const [saved] = await db
+        .select()
+        .from(paymentAttempts)
+        .where(eq(paymentAttempts.id, attempt.id));
+      paymentIntentId = saved?.paymentIntentId ?? null;
+      if (!paymentIntentId) throw new ORPCError("INTERNAL_SERVER_ERROR");
+    }
+    let intent: Stripe.PaymentIntent = await provider().retrievePaymentIntent(paymentIntentId);
+    const verify = () => {
+      if (
+        intent.id !== paymentIntentId ||
+        referenceId(intent.customer) !== attempt.customerId ||
+        intent.currency !== "usd" ||
+        !new Decimal(String(intent.amount)).eq(invoice.amountCents)
+      )
+        throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
+    };
+    verify();
+    if (intent.status === "requires_confirmation") {
+      intent = await provider().confirmPaymentIntent(paymentIntentId, attempt.id);
+      verify();
+    }
+    const status =
+      intent.status === "succeeded"
+        ? "succeeded"
+        : intent.status === "requires_payment_method" || intent.status === "canceled"
+          ? "failed"
+          : intent.status === "requires_action"
+            ? "requires_action"
+            : "pending";
+    if (
+      status === "succeeded" &&
+      !new Decimal(String(intent.amount_received)).eq(invoice.amountCents)
+    )
+      throw new ORPCError("BAD_GATEWAY", {
+        message: "Payment received amount does not match invoice",
+      });
+    await db.transaction(async (tx) => {
+      await tx
+        .update(paymentAttempts)
+        .set({
+          status,
+          finishedAt: status === "succeeded" || status === "failed" ? new Date() : null,
+        })
+        .where(
+          and(
+            eq(paymentAttempts.id, attempt.id),
+            inArray(paymentAttempts.status, ["pending", "requires_action"]),
+          ),
+        );
+      if (status === "succeeded")
+        await tx
+          .update(invoices)
+          .set({ status: "paid", paidAt: new Date() })
+          .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")));
+    });
+    return get(businessId, invoiceId);
+  }
+
+  return {
+    get,
+    create,
+    collect,
+    list: async (businessId: string, limit: number, offset: number) => {
+      const rows = await db
+        .select()
+        .from(invoices)
+        .where(eq(invoices.businessId, businessId))
+        .orderBy(desc(invoices.issuedAt), desc(invoices.id))
+        .limit(limit + 1)
+        .offset(offset);
+      return {
+        items: rows.slice(0, limit).map(view),
+        nextOffset: rows.length > limit ? offset + limit : null,
+      };
+    },
+  };
+}

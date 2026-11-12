@@ -841,6 +841,193 @@ describe("deployed workspace slice", () => {
     expect(row?.status).toBe("past_due");
   });
 
+  test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
+    expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
+    const admin = await signup("invoices@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const setupResponse = await request("billing", "/api/v1/billing/card/setup", {
+      token: admin.token,
+      data: { requestId: randomUUID() },
+    });
+    expect(setupResponse.status).toBe(200);
+    const setup = (await setupResponse.json()) as PublicApiOutputs["card"]["setup"];
+    const method = stripe.confirm(setup.setupIntentId);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/card", {
+          token: admin.token,
+          data: { setupIntentId: setup.setupIntentId },
+        })
+      ).status,
+    ).toBe(200);
+    const rpc = (input: unknown, token = internalToken) =>
+      request("billing", "/internal/rpc/createInvoice", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { json: input },
+      });
+    const create = async (amountCents: string, requestId: string = randomUUID()) => {
+      const response = await rpc({
+        businessId: admin.actor.businessId,
+        requestId,
+        items: [{ description: "Test charge", amountCents }],
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { json: PublicApiOutputs["invoices"]["get"] }).json;
+    };
+    const pay = (id: string, token = admin.token) =>
+      request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+        token,
+        data: {},
+      });
+    const first = await create("100.9");
+    expect(first.invoice).toMatchObject({
+      amountCents: "100",
+      exactAmountCents: "100.9",
+      status: "open",
+    });
+    expect((await create("100.9", first.invoice.id)).invoice.id).toBe(first.invoice.id);
+    expect(
+      (
+        await rpc({
+          businessId: admin.actor.businessId,
+          requestId: first.invoice.id,
+          items: [{ description: "Changed", amountCents: "200" }],
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await rpc(
+          {
+            businessId: admin.actor.businessId,
+            requestId: randomUUID(),
+            items: [{ description: "Unauthorized", amountCents: "100" }],
+          },
+          "wrong-token",
+        )
+      ).status,
+    ).toBe(401);
+    const paid = await Promise.all([pay(first.invoice.id), pay(first.invoice.id)]);
+    for (const response of paid) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        invoice: { status: "paid" },
+        attempts: [{ status: "succeeded" }],
+      });
+    }
+    const charges = stripe.charged.size;
+    expect((await pay(first.invoice.id)).status).toBe(200);
+    expect(stripe.charged.size).toBe(charges);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${first.invoice.id}`,
+    ).toHaveLength(1);
+
+    const lost = await create("200");
+    stripe.faults.dropConfirmationResponses = true;
+    try {
+      expect((await pay(lost.invoice.id)).status).toBe(502);
+    } finally {
+      stripe.faults.dropConfirmationResponses = false;
+    }
+    const chargedAfterLoss = stripe.charged.size;
+    const billingProcess = required(running, "billing");
+    billingProcess.kill("SIGTERM");
+    await once(billingProcess, "exit");
+    await startService("billing");
+    expect(await (await pay(lost.invoice.id)).json()).toMatchObject({
+      invoice: { status: "paid" },
+    });
+    expect(stripe.charged.size).toBe(chargedAfterLoss);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${lost.invoice.id}`,
+    ).toHaveLength(1);
+
+    const declined = await create("300");
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect(await (await pay(declined.invoice.id)).json()).toMatchObject({
+        invoice: { status: "open" },
+        attempts: [{ status: "failed" }],
+      });
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const retried = await pay(declined.invoice.id);
+    expect(await retried.json()).toMatchObject({
+      invoice: { status: "paid" },
+      attempts: [{ status: "succeeded" }, { status: "failed" }],
+    });
+
+    const processing = await create("400");
+    stripe.processingMethods.add(method.id);
+    try {
+      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+        invoice: { status: "open" },
+        attempts: [{ status: "pending" }],
+      });
+      const count = stripe.payments.size;
+      expect((await pay(processing.invoice.id)).status).toBe(200);
+      expect(stripe.payments.size).toBe(count);
+      const [attempt] =
+        await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${processing.invoice.id}`;
+      const payment = stripe.payments.get(attempt?.payment_intent_id as string);
+      expect(payment).toBeDefined();
+      if (!payment) throw new Error("Expected processing payment");
+      payment.status = "succeeded";
+      payment.amount_received = payment.amount;
+      stripe.charged.add(payment.id);
+      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+        invoice: { status: "paid" },
+      });
+    } finally {
+      stripe.processingMethods.delete(method.id);
+    }
+
+    const small = await create("49.9");
+    expect(small.invoice.status).toBe("deferred");
+    const beforeSmall = stripe.charged.size;
+    expect(await (await pay(small.invoice.id)).json()).toMatchObject({
+      invoice: { status: "deferred" },
+      attempts: [],
+    });
+    expect(stripe.charged.size).toBe(beforeSmall);
+    const next = await create("0.2");
+    expect(next.invoice).toMatchObject({
+      exactAmountCents: "50.1",
+      amountCents: "50",
+      status: "open",
+    });
+    expect(next.items).toContainEqual(
+      expect.objectContaining({ sourceInvoiceId: small.invoice.id, amountCents: "49.9" }),
+    );
+    const moved = await request("billing", `/api/v1/billing/invoices/${small.invoice.id}`, {
+      token: admin.token,
+    });
+    expect(await moved.json()).toMatchObject({
+      invoice: { status: "carried_forward", carriedToInvoiceId: next.invoice.id },
+    });
+    expect((await pay(next.invoice.id)).status).toBe(200);
+
+    const other = await signup("other-invoices@example.test");
+    expect((await pay(first.invoice.id, other.token)).status).toBe(404);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${first.invoice.id}`, {
+          token: other.token,
+        })
+      ).status,
+    ).toBe(404);
+    const page = await request("billing", "/api/v1/billing/invoices?limit=1", {
+      token: admin.token,
+    });
+    expect(page.status).toBe(200);
+    expect(await page.json()).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+  });
+
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
       const client = postgres(required(databases, name));

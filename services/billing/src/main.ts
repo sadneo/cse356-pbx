@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
-import { billingApi } from "@pbx/contracts/api";
+import { billingApi, billingRpc } from "@pbx/contracts/api";
 import { actor } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
@@ -9,16 +9,19 @@ import {
   databaseErrors,
   listen,
   mountApi,
+  requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, pricing, rateDecks } from "./catalog.ts";
 import { accounts } from "./schema.ts";
 import { cardService } from "./cards.ts";
+import { invoiceService } from "./invoices.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
 const cards = cardService(db);
+const billingInvoices = invoiceService(db);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
@@ -52,6 +55,19 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  invoices: {
+    list: base.invoices.list
+      .use(adminOnly)
+      .handler(({ input, context }) =>
+        billingInvoices.list(context.actor.businessId, input.limit, input.offset),
+      ),
+    get: base.invoices.get
+      .use(adminOnly)
+      .handler(({ input, context }) => billingInvoices.get(context.actor.businessId, input.id)),
+    pay: base.invoices.pay
+      .use(adminOnly)
+      .handler(({ input, context }) => billingInvoices.collect(context.actor.businessId, input.id)),
+  },
   card: {
     setup: base.card.setup
       .use(adminOnly)
@@ -78,4 +94,19 @@ const router = implementer.router({
 
 const app = createApp(sql);
 mountApi(app, router);
+const internal = implement(billingRpc).$context<RequestContext>();
+const trusted = internal.use(databaseErrors).use(({ context, next }) => {
+  requireInternal(context.headers);
+  return next();
+});
+mountApi(
+  app,
+  internal.router({
+    createInvoice: trusted.createInvoice.handler(({ input }) => billingInvoices.create(input)),
+    collectInvoice: trusted.collectInvoice.handler(({ input }) =>
+      billingInvoices.collect(input.businessId, input.invoiceId),
+    ),
+  }),
+  "rpc",
+);
 listen(app);

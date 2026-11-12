@@ -24,7 +24,24 @@ export function stripeFixture() {
       card: { brand: string; last4: string; exp_month: number; exp_year: number };
     }
   >();
-  const idempotency = new Map<string, unknown>();
+  const payments = new Map<
+    string,
+    {
+      id: string;
+      object: string;
+      customer: string;
+      payment_method: string;
+      amount: number;
+      currency: string;
+      amount_received: number;
+      status: string;
+    }
+  >();
+  const declinedMethods = new Set<string>();
+  const processingMethods = new Set<string>();
+  const faults = { dropConfirmationResponses: false };
+  const charged = new Set<string>();
+  const idempotency = new Map<string, { body: unknown; status: number }>();
   const server = createServer(async (request, response) => {
     response.setHeader("content-type", "application/json");
     if (request.headers.authorization !== "Bearer integration-only-stripe-key") {
@@ -36,8 +53,12 @@ export function stripeFixture() {
     const params = new URLSearchParams(Buffer.concat(chunks).toString());
     const key = String(request.headers["idempotency-key"]);
     let result: unknown;
-    if (request.method === "POST" && idempotency.has(key)) result = idempotency.get(key);
-    else if (request.method === "POST" && request.url === "/v1/customers") {
+    let status = 200;
+    if (request.method === "POST" && idempotency.has(key)) {
+      const cached = idempotency.get(key)!;
+      result = cached.body;
+      status = cached.status;
+    } else if (request.method === "POST" && request.url === "/v1/customers") {
       const customer = { id: `cus_${randomUUID()}`, object: "customer" };
       customers.set(customer.id, customer);
       result = customer;
@@ -61,10 +82,58 @@ export function stripeFixture() {
         setups.set(id, setup);
         result = setup;
       }
+    } else if (request.method === "POST" && request.url === "/v1/payment_intents") {
+      const customer = params.get("customer");
+      const method = params.get("payment_method");
+      if (
+        customer &&
+        method &&
+        methods.get(method)?.customer === customer &&
+        params.get("confirm") === "false"
+      ) {
+        const payment = {
+          id: `pi_${randomUUID()}`,
+          object: "payment_intent",
+          customer,
+          payment_method: method,
+          amount: Number(params.get("amount")),
+          currency: "usd",
+          amount_received: 0,
+          status: "requires_confirmation",
+        };
+        payments.set(payment.id, payment);
+        result = payment;
+      }
+    } else if (request.method === "POST" && request.url?.endsWith("/confirm")) {
+      const payment = payments.get(request.url.split("/").at(-2) ?? "");
+      if (payment && params.get("off_session") === "true") {
+        if (declinedMethods.has(payment.payment_method)) {
+          payment.status = "requires_payment_method";
+          result = {
+            error: {
+              type: "card_error",
+              code: "card_declined",
+              message: "Card declined",
+              payment_intent: payment,
+            },
+          };
+          status = 402;
+        } else {
+          payment.status = processingMethods.has(payment.payment_method)
+            ? "processing"
+            : "succeeded";
+          if (payment.status === "succeeded") {
+            payment.amount_received = payment.amount;
+            charged.add(payment.id);
+          }
+          result = payment;
+        }
+      }
     } else if (request.method === "GET") {
       const id = request.url?.split("/").at(-1) ?? "";
       if (request.url?.startsWith("/v1/setup_intents/")) result = setups.get(id);
       if (request.url?.startsWith("/v1/payment_methods/")) result = methods.get(id);
+      if (request.url?.startsWith("/v1/payment_intents/")) result = payments.get(id);
     }
     if (!result) {
       response
@@ -72,14 +141,23 @@ export function stripeFixture() {
         .end(JSON.stringify({ error: { message: "Invalid fixture request" } }));
       return;
     }
-    if (request.method === "POST") idempotency.set(key, result);
-    response.end(JSON.stringify(result));
+    if (request.method === "POST") idempotency.set(key, { body: structuredClone(result), status });
+    if (faults.dropConfirmationResponses && request.url?.endsWith("/confirm")) {
+      response.destroy();
+      return;
+    }
+    response.writeHead(status).end(JSON.stringify(result));
   });
   return {
     server,
     customers,
     setups,
     methods,
+    payments,
+    declinedMethods,
+    processingMethods,
+    faults,
+    charged,
     confirm(setupId: string, last4 = "4242") {
       const setup = setups.get(setupId);
       if (!setup) throw new Error("Unknown test setup");

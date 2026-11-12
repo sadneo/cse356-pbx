@@ -1,6 +1,6 @@
 # Billing
 
-Owns prices, usage rating, billing periods, accounts, and (later) payments and invoices. Served at
+Owns prices, usage rating, billing periods, accounts, payments, and invoices. Served at
 `/api/v1/billing`.
 
 ## Status
@@ -12,7 +12,8 @@ Owns prices, usage rating, billing periods, accounts, and (later) payments and i
 | Call rating, billing periods, proration          | Implemented as pure functions    |
 | Accounts (`GET /billing/account`)                | Provisioned from business signup |
 | Card setup, retrieval, replacement               | Implemented                      |
-| Purchases, included minutes, invoices            | Not implemented                  |
+| Invoice finalization, reads, manual collection   | Implemented                      |
+| Purchases, included minutes                      | Not implemented                  |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
@@ -29,6 +30,8 @@ Schema `billing`, role `pbx_billing`.
   payment-method IDs link the account to its saved card.
 - `card_setups`: client request ID, business, gateway SetupIntent ID, and completion time.
   Retried completed setups preserve the current default card.
+- `invoices` / `invoice_items`: immutable exact charges, rounded payable totals, and collection state.
+- `payment_attempts`: ordered attempts with fixed customer/card references and a gateway PaymentIntent ID.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.
@@ -133,6 +136,27 @@ All card operations require a business administrator.
 - `GET /billing/card` returns the default card's brand, last four digits, expiry, and payment
   method ID, or `card: null`. Display details are read from the gateway rather than duplicated
   in the database.
+
+## Invoices and collection
+
+Trusted services finalize invoices through `billingRpc.createInvoice` and collect them through
+`billingRpc.collectInvoice`, authenticated with the internal token. Public clients can list and
+read their business's invoices and request collection through `POST /billing/invoices/{id}/pay`.
+All public invoice operations require an administrator. Clients cannot supply charge amounts.
+
+Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
+returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive
+balances below the gateway minimum remain deferred. The next invoice incorporates those exact
+balances and links the original invoices to it; original invoices are no longer independently
+payable. Zero-total invoices are paid without a gateway request.
+
+Collection reserves an attempt under an invoice row lock, then releases the transaction before
+network calls. An unconfirmed PaymentIntent is created and its ID persisted before confirmation.
+Retries retrieve that intent first, including after a process restart. Concurrent requests share
+the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
+and customer must match before the invoice is marked paid. Processing or additional-authentication
+results remain unresolved rather than starting another charge. Provider errors leave the attempt
+available for reconciliation. Scheduled retries and past-due enforcement are separate features.
 
 ## Payment gateway rules
 

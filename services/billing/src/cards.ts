@@ -1,14 +1,10 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
-import { paymentGateway } from "./gateway.ts";
+import { paymentGateway, referenceId } from "./gateway.ts";
 import { accounts, cardSetups } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
-
-function referenceId(value: string | { id: string } | null) {
-  return typeof value === "string" ? value : value?.id;
-}
 
 export function cardService(db: Database) {
   let gateway: ReturnType<typeof paymentGateway> | undefined;

@@ -2,6 +2,7 @@ import {
   boolean,
   index,
   integer,
+  numeric,
   pgSchema,
   text,
   timestamp,
@@ -9,6 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
+import { invoiceStatuses, paymentStatuses } from "@pbx/contracts/api";
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
@@ -36,6 +38,62 @@ export const cardSetups = billing.table("card_setups", {
   completedAt: timestamp("completed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const invoiceStatus = billing.enum("invoice_status", invoiceStatuses);
+export const paymentStatus = billing.enum("payment_status", paymentStatuses);
+export const invoices = billing.table(
+  "invoices",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id")
+      .notNull()
+      .references(() => accounts.businessId),
+    requestHash: text("request_hash").notNull(),
+    status: invoiceStatus("status").notNull(),
+    exactAmountCents: numeric("exact_amount_cents").notNull(),
+    amountCents: numeric("amount_cents", { precision: 8, scale: 0 }).notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    carriedToInvoiceId: uuid("carried_to_invoice_id"),
+  },
+  (table) => [index("invoices_business_issued_idx").on(table.businessId, table.issuedAt, table.id)],
+);
+
+export const invoiceItems = billing.table(
+  "invoice_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id),
+    position: integer("position").notNull(),
+    description: text("description").notNull(),
+    amountCents: numeric("amount_cents").notNull(),
+    sourceRef: text("source_ref"),
+    sourceInvoiceId: uuid("source_invoice_id").references(() => invoices.id),
+  },
+  (table) => [unique("invoice_items_position_unique").on(table.invoiceId, table.position)],
+);
+
+export const paymentAttempts = billing.table(
+  "payment_attempts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id),
+    sequence: integer("sequence").notNull(),
+    status: paymentStatus("status").notNull().default("pending"),
+    customerId: text("customer_id").notNull(),
+    paymentMethodId: text("payment_method_id").notNull(),
+    paymentIntentId: text("payment_intent_id").unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("payment_attempts_invoice_sequence_unique").on(table.invoiceId, table.sequence),
+  ],
+);
 
 /** Potentially billable call legs: placed external legs and incoming legs to a DID. */
 export const usageLegs = billing.table(

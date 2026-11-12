@@ -1,6 +1,11 @@
 import Stripe from "stripe";
 import { ORPCError } from "@orpc/server";
 import { requiredEnv } from "@pbx/runtime/http";
+import { Decimal } from "./decimal.ts";
+
+export function referenceId(value: string | { id: string } | null) {
+  return typeof value === "string" ? value : value?.id;
+}
 
 export function paymentGateway({
   baseUrl = requiredEnv("STRIPE_URL"),
@@ -43,6 +48,42 @@ export function paymentGateway({
   }
 
   return {
+    createPaymentIntent: (input: {
+      invoiceId: string;
+      attemptId: string;
+      customerId: string;
+      paymentMethodId: string;
+      amountCents: string;
+    }) =>
+      request(() =>
+        stripe.paymentIntents.create(
+          {
+            amount: new Decimal(input.amountCents).toNumber(),
+            currency: "usd",
+            customer: input.customerId,
+            payment_method: input.paymentMethodId,
+            confirm: false,
+            metadata: { invoiceId: input.invoiceId, attemptId: input.attemptId },
+          },
+          { idempotencyKey: `payment:${input.attemptId}:create` },
+        ),
+      ),
+    retrievePaymentIntent: (paymentIntentId: string) =>
+      request(() => stripe.paymentIntents.retrieve(paymentIntentId)),
+    confirmPaymentIntent: (paymentIntentId: string, attemptId: string) =>
+      request(async () => {
+        try {
+          return await stripe.paymentIntents.confirm(
+            paymentIntentId,
+            { off_session: true },
+            { idempotencyKey: `payment:${attemptId}:confirm` },
+          );
+        } catch (error) {
+          if (error instanceof Stripe.errors.StripeCardError && error.payment_intent)
+            return error.payment_intent;
+          throw error;
+        }
+      }),
     createSetupIntent: (customerId: string, requestId: string) => {
       // The course gateway uses the payment_method_types parameter.
       const params: Stripe.SetupIntentCreateParams & { payment_method_types: ["card"] } = {
