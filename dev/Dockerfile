@@ -15,5 +15,6 @@ COPY services/calls-media/package.json services/calls-media/package.json
 COPY packages/build/package.json packages/build/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/runtime/package.json packages/runtime/package.json
+COPY patches/ patches/
 RUN pnpm install --frozen-lockfile
 COPY . .
