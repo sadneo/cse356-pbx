@@ -13,6 +13,7 @@ result
 
 # service workspace
 node_modules/
+.pnpm-store/
 .tanstack/
 /dist/
 **/dist/

@@ -449,10 +449,12 @@ export const countryCode = z
   .regex(/^[A-Z]{2}$/)
   .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB.");
 
-export const numberKind = z.enum(["local", "toll_free"]).describe("Local or toll-free number.");
+export const numberKinds = ["local", "toll_free"] as const;
+export const numberKind = z.enum(numberKinds).describe("Local or toll-free number.");
 
+export const numberStatuses = ["active", "release_scheduled", "released"] as const;
 export const numberStatus = z
-  .enum(["active", "release_scheduled", "released"])
+  .enum(numberStatuses)
   .describe(
     "active: receiving calls; release_scheduled: released by the customer but still working until the paid billing period ends; released: returned to the provider (not listed).",
   );

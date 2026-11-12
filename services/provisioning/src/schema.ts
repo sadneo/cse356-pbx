@@ -1,14 +1,12 @@
 import { sql } from "drizzle-orm";
 import { index, pgSchema, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import { numberKind as kinds, numberStatus as statuses } from "@pbx/contracts/api";
-import { messagingTables } from "@pbx/runtime/messaging";
+import { numberKinds, numberStatuses } from "@pbx/contracts/api";
 
 const provisioning = pgSchema("provisioning");
-export const { outbox, inbox } = messagingTables(provisioning);
 
-export const numberKind = provisioning.enum("number_kind", kinds.enum);
+export const numberKind = provisioning.enum("number_kind", numberKinds);
 
-export const numberStatus = provisioning.enum("number_status", statuses.enum);
+export const numberStatus = provisioning.enum("number_status", numberStatuses);
 
 export const numbers = provisioning.table(
   "numbers",
