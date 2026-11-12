@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Alert, Button, Flex, Typography } from "antd";
+import { Alert, Button, Card, Flex, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { loadStripe, type CardElement, type Stripe } from "../billing.ts";
 import { completeSetup } from "../billing-flow.ts";
-import { ErrorNotice, Page } from "../components.tsx";
+import { ErrorNotice } from "../components.tsx";
 
 export const Route = createFileRoute("/_authenticated/billing")({ component: Billing });
+
+const statusTags = {
+  pending: { color: "orange", label: "Pending" },
+  active: { color: "green", label: "Active" },
+  past_due: { color: "red", label: "Past due" },
+} as const;
 
 function Billing() {
   const { actor } = Route.useRouteContext();
@@ -18,58 +24,82 @@ function Billing() {
   const reconciled = useCallback(() => {
     void refetch();
   }, [refetch]);
+  const status = account.data?.status;
   return (
-    <Page>
-      <Typography.Title level={2}>Billing</Typography.Title>
-      <Typography.Paragraph>
-        $9.99 every 7 days, including 2 extensions and 500 shared US minutes.
-      </Typography.Paragraph>
-      <Typography.Paragraph>
-        The first payment is charged now, prorated to the period end in your business timezone.
-      </Typography.Paragraph>
+    <Flex vertical gap="large" className="billing">
+      <div>
+        <Typography.Title level={2}>Billing</Typography.Title>
+        <Typography.Text type="secondary">Manage your plan and payment card.</Typography.Text>
+      </div>
       <ErrorNotice error={account.error} />
-      {account.isPending && (
-        <Typography.Paragraph role="status">Loading billing status...</Typography.Paragraph>
+      <Card
+        title={
+          <Flex align="center" gap="small">
+            Current plan
+            {status && (
+              <Tag role="status" color={statusTags[status].color}>
+                <span className="visually-hidden">Billing status: </span>
+                {statusTags[status].label}
+              </Tag>
+            )}
+          </Flex>
+        }
+        extra={
+          <Button
+            type="link"
+            size="small"
+            loading={account.isFetching}
+            onClick={() => void account.refetch()}
+          >
+            Refresh billing status
+          </Button>
+        }
+        loading={account.isPending}
+      >
+        <Flex vertical gap="small">
+          <Flex align="baseline" gap="small">
+            <span className="price">$9.99</span>
+            <Typography.Text type="secondary">/ 7 days</Typography.Text>
+          </Flex>
+          <Typography.Text>2 extensions, 500 shared US minutes</Typography.Text>
+          <Typography.Text type="secondary">
+            The first payment is prorated to the end of the billing period.
+          </Typography.Text>
+          {account.data && (
+            <Typography.Text type="secondary">
+              Business timezone: {account.data.timezone}
+            </Typography.Text>
+          )}
+        </Flex>
+      </Card>
+      {status === "past_due" && (
+        <Alert
+          type="warning"
+          showIcon
+          title="Payment is past due. Saving a card alone does not settle overdue invoices."
+        />
       )}
-      {account.data && (
-        <>
-          <Typography.Paragraph role="status">
-            Billing status: {account.data.status.replace("_", " ")}
-          </Typography.Paragraph>
-          <Typography.Paragraph>Business timezone: {account.data.timezone}</Typography.Paragraph>
-          {account.data.status === "pending" && (
-            <Alert
-              type="info"
-              showIcon
-              title="Add a payment card and pay the first invoice to start using PBX."
-            />
-          )}
-          {account.data.status === "past_due" && (
-            <Alert
-              type="warning"
-              showIcon
-              title="Payment is past due. Saving a card alone does not settle overdue invoices."
-            />
-          )}
-          {actor.role === "admin" ? (
-            account.data.status === "pending" || editing ? (
-              <CardSetup replace={editing} onReconciled={reconciled} />
-            ) : (
-              <Button onClick={() => setEditing(true)}>Update payment card</Button>
-            )
-          ) : (
-            <Typography.Paragraph>
-              {account.data.status === "pending"
+      {status && (
+        <Card title="Payment method">
+          {actor.role !== "admin" ? (
+            <Typography.Text>
+              {status === "pending"
                 ? "Ask your administrator to finish payment setup."
                 : "Only a business administrator can manage the payment card."}
-            </Typography.Paragraph>
+            </Typography.Text>
+          ) : status === "pending" || editing ? (
+            <CardSetup replace={editing} onReconciled={reconciled} />
+          ) : (
+            <Flex vertical gap="middle" align="start">
+              <Typography.Text type="secondary">
+                Your saved card is charged for each billing period.
+              </Typography.Text>
+              <Button onClick={() => setEditing(true)}>Update payment card</Button>
+            </Flex>
           )}
-        </>
+        </Card>
       )}
-      <Button loading={account.isFetching} onClick={() => void account.refetch()}>
-        Refresh billing status
-      </Button>
-    </Page>
+    </Flex>
   );
 }
 
@@ -173,6 +203,7 @@ function CardSetup({ replace, onReconciled }: { replace: boolean; onReconciled: 
   }
 
   const newCard = result?.nextAction?.type === "new_card";
+  const failedToLoad = error !== undefined && !ready && !busy;
   return (
     <form
       aria-label="Payment card"
@@ -183,10 +214,11 @@ function CardSetup({ replace, onReconciled }: { replace: boolean; onReconciled: 
       }}
     >
       <Flex vertical gap="middle">
-        <Typography.Title level={3}>Payment card</Typography.Title>
-        <Typography.Paragraph id="card-help">
-          Card details go directly to the payment gateway.
-        </Typography.Paragraph>
+        <Typography.Text>
+          {replace
+            ? "Enter a new card. Your current card stays on file until the new one is verified."
+            : "Add a card to activate your plan. Your first payment will be prorated."}
+        </Typography.Text>
         <div
           role="group"
           aria-label="Secure card details"
@@ -194,7 +226,7 @@ function CardSetup({ replace, onReconciled }: { replace: boolean; onReconciled: 
           ref={target}
         />
         <ErrorNotice error={error} />
-        <Typography.Paragraph role="status">
+        <Typography.Text type="secondary" role="status" className="status-line">
           {busy
             ? "Contacting the payment gateway. Complete any authentication prompt and wait..."
             : newCard
@@ -205,30 +237,38 @@ function CardSetup({ replace, onReconciled }: { replace: boolean; onReconciled: 
                   ? "Card saved. Your account is still past due."
                   : verified
                     ? "Card verified. Payment is pending; check payment status to continue."
-                    : "Enter your card to finish billing setup."}
-        </Typography.Paragraph>
-        <Typography.Paragraph>
-          By saving your card, you authorize the prorated first payment and future plan payments.
-        </Typography.Paragraph>
-        <Flex wrap gap="small">
-          <Button
-            type="primary"
-            htmlType="submit"
-            loading={busy}
-            disabled={busy || !ready || !cardComplete || verified || newCard}
-          >
-            Save payment card
-          </Button>
-          <Button disabled={busy || !ready} onClick={() => void submit(false)}>
-            Check payment status
-          </Button>
-          <Button disabled={busy} onClick={() => restart(false)}>
-            Retry existing setup
-          </Button>
-          <Button disabled={busy} onClick={() => restart(true)}>
-            Use a different card
-          </Button>
-        </Flex>
+                    : ""}
+        </Typography.Text>
+        <Button
+          type="primary"
+          htmlType="submit"
+          block
+          loading={busy}
+          disabled={busy || !ready || !cardComplete || verified || newCard}
+        >
+          Save payment card
+        </Button>
+        {(verified || newCard || failedToLoad) && (
+          <Flex wrap gap="small">
+            {verified && !newCard && (
+              <Button disabled={busy || !ready} onClick={() => void submit(false)}>
+                Check payment status
+              </Button>
+            )}
+            {failedToLoad && (
+              <Button disabled={busy} onClick={() => restart(false)}>
+                Retry existing setup
+              </Button>
+            )}
+            <Button disabled={busy} onClick={() => restart(true)}>
+              Use a different card
+            </Button>
+          </Flex>
+        )}
+        <Typography.Text type="secondary" className="fine-print" id="card-help">
+          Card details go directly to the payment gateway. By saving your card, you authorize the
+          prorated first payment and future plan payments.
+        </Typography.Text>
       </Flex>
     </form>
   );
