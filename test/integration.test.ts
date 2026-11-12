@@ -554,7 +554,7 @@ describe("deployed workspace slice", () => {
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
-    const legs = [randomUUID(), randomUUID()];
+    const legs = [randomUUID(), randomUUID()] as const;
     const consumer = required(running, "calls-media");
     const exited = once(consumer, "exit");
     consumer.kill("SIGTERM");
@@ -568,6 +568,7 @@ describe("deployed workspace slice", () => {
           pbx_business_id: admin.actor.businessId,
           pbx_direction: "outgoing",
           pbx_external: "true",
+          pbx_vendor: "us",
           is_outbound: "true",
           sip_from_user: "101",
           destination_number: `+1201555010${i}`,
@@ -610,9 +611,39 @@ describe("deployed workspace slice", () => {
     expect(first.items[0]?.id).toBeTypeOf("string");
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
     expect(second.nextCursor).toBeNull();
+    // Rated amounts are fractional cents and must reach the API exactly, without float rounding.
+    await sql`UPDATE calls_media.call_legs SET cost_cents = 0.508, charge_cents = 6.6
+      WHERE source_leg_id = ${legs[0]}`;
+    const rated = (await (
+      await request("calls-media", "/api/v1/calls?q=201555", { token: admin.token })
+    ).json()) as PublicApiOutputs["calls"]["list"];
+    expect(rated.items.find((item) => item.sourceLegId === legs[0])).toMatchObject({
+      costCents: "0.508",
+      chargeCents: "6.6",
+    });
     expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
       { count: 2 },
     ]);
+    // Billing receives the same accounting independently and keeps each external leg once.
+    await eventually(async () => {
+      const usage = await sql`SELECT source_leg_id, answered_seconds FROM billing.usage_legs
+        WHERE business_id = ${admin.actor.businessId}`;
+      expect(usage).toHaveLength(2);
+      expect(usage).toEqual(
+        expect.arrayContaining(
+          legs.map((legId, i) => ({ source_leg_id: legId, answered_seconds: 10 + i })),
+        ),
+      );
+    });
+  });
+
+  test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
+    const response = await request("billing", "/api/v1/billing/catalog");
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as PublicApiOutputs["catalog"];
+    expect(catalog.destinations).toContainEqual(
+      expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.03" }),
+    );
   });
 
   test("billing account route is mounted and unprovisioned accounts return 404", async () => {

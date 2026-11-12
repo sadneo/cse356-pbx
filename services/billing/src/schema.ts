@@ -1,4 +1,13 @@
-import { integer, pgSchema, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  index,
+  integer,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const billing = pgSchema("billing");
@@ -14,3 +23,29 @@ export const accounts = billing.table("accounts", {
   revision: integer("revision").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Potentially billable call legs: placed external legs and incoming legs to a DID. */
+export const usageLegs = billing.table(
+  "usage_legs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    source: text("source").notNull(),
+    sourceLegId: text("source_leg_id").notNull(),
+    direction: text("direction").notNull(),
+    callee: text("callee").notNull(),
+    did: text("did"),
+    external: boolean("external").notNull(),
+    vendor: text("vendor"),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+    answeredSeconds: integer("answered_seconds").notNull(),
+    outcome: text("outcome").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique("usage_leg_source_identity_unique").on(table.source, table.sourceLegId),
+    index("usage_legs_business_ended_idx").on(table.businessId, table.endedAt),
+  ],
+);

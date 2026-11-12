@@ -15,6 +15,7 @@ The following exist in the new root pnpm workspace:
 - A PBX configuration service implementing extensions and administrator assignments.
 - A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
 - A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
+- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (`services/billing/README.md`). Accounts, payments, invoices and delinquency are **not implemented yet**.
 - RabbitMQ outbox/inbox delivery between those services.
 - Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
 - A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
@@ -23,7 +24,7 @@ The following do **not** exist in that new deployment:
 
 - A deployed Kamailio/RTPEngine/FreeSWITCH call path, SIP registrations, or verified real browser/desk-phone calls.
 - Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
-- Number purchasing/releasing, billing, payments, invoices, allowance allocation, financial restrictions, or support tickets.
+- Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
 - Voicemail, recordings, audio uploads/downloads, or deployed object storage.
 - Tested multi-node failover, backups, or load-test evidence.
 
@@ -98,17 +99,17 @@ The user wants the simplest implementation that satisfies the course specificati
 
 ## 4. Intended service split versus what has been implemented
 
-The proposed target split was accepted as a reasonable direction. Only the first four backend services have been implemented; do not confuse the target table below with existing directories or migrations.
+The proposed target split was accepted as a reasonable direction. The first four backend services and an initial Billing slice have been implemented; do not confuse the target table below with existing directories or migrations.
 
-| Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                 |
-| PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                    |
-| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Not implemented                                                   |
-| Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Not implemented                                                   |
-| Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/` |
-| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                      |
-| Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                   |
+| Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                                 |
+| PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                                    |
+| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Not implemented                                                                   |
+| Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Price list, usage-leg intake, pure rating/period functions in `services/billing/` |
+| Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/`                 |
+| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                                      |
+| Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                                   |
 
 Number provisioning could be folded into PBX configuration if that materially simplifies the MVP. The reason to separate it is its carrier-operation/retry lifecycle, not a desire to maximize process count. Discuss a significant ownership change with the user rather than mechanically creating seven empty services.
 
@@ -223,6 +224,7 @@ CDR behavior:
 - B-leg records are **not discarded**. External legs from forwarding, simultaneous ringing, and transfer will need distinct billable accounting.
 - Required attribution includes a valid call UUID, business UUID, business-relative direction, valid start/end times, and a coherent answer-time ordering. `billsec` must be a nonnegative safe integer.
 - Correlation uses `pbx_session_id` when supplied, otherwise the channel UUID. Caller/callee, extension, DID, external-leg marker, and vendor come from the documented `pbx_*` variables/fallbacks in `src/cdr.ts`.
+- `pbx_vendor` must be `us` or `intl`, and is required when `pbx_external` is true; otherwise the CDR is rejected with a 400. FreeSWITCH must retry rejected CDR deliveries.
 - `pbx_external` is true only for the literal string `"true"`; outgoing SIP B-leg status alone does not identify an external PSTN leg.
 - The schema permits `kamailio` accounting events, but **there is no Kamailio accounting intake/producer yet**.
 
@@ -236,13 +238,18 @@ Schema: `services/calls-media/src/schema.ts`.
 - `call_legs`: local ID, local session FK, external business/extension references, unique producer/source-leg identity, direction/parties/DID/vendor, timestamps, answered seconds, outcome, and nullable cost/charge cents.
 - Inbox transaction deduplicates events. Session span updates and insertion of a unique leg occur in that same transaction; duplicate legs are ignored.
 - API history currently returns **legs**, not an aggregate call-session detail view. Do not silently sum A/B legs when implementing invoices or a future session-oriented UI.
-- Cost/charge are null because no rating service exists. Null means pending/unknown, not free.
+- Cost/charge are null because rating is not wired yet. Null means pending/unknown, not free.
+- `cost_cents`/`charge_cents` are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`). Never convert them with `Number()`.
 - Search supports literal partial caller/callee matches (escaping SQL wildcard characters), direction, outcome, extension ID, and start-time bounds.
 - Pagination is keyset-based using descending `(ended_at, id)`, default 50/max 100, with an opaque continuation cursor.
 - B-tree indexes support business/newest-first access; caller/callee GIN trigram indexes support substring search. `pg_trgm` must be installed by bootstrap.
 - There are no voicemail, recording, audio-asset, object-storage, or media-download tables/endpoints yet despite the service's intended name.
 
 Review additional accounting consistency as real producers arrive: duplicated business IDs on sessions/legs are not enforced by a composite FK, and answered-second/timestamp consistency is only partially validated. Stable correlation/source-leg identities and tenant attribution must come from trusted producers, not arbitrary public SIP headers.
+
+### 6.5 Billing
+
+See `services/billing/README.md`.
 
 ## 7. Interfaces, request handling, and browser behavior
 
@@ -264,6 +271,8 @@ Implemented public REST paths (prefix `/api/v1`):
 | GET       | `/me/softphone`            | Secret bootstrap for assigned enabled extension |
 | GET       | `/runtime/extensions/{id}` | Applied runtime revision                        |
 | GET       | `/calls`                   | Search/paginate completed call legs             |
+| GET       | `/billing/catalog`         | Public price list; no authentication            |
+| GET       | `/billing/account`         | Billing status; 404 until accounts are created  |
 
 Internal interfaces:
 
@@ -307,6 +316,7 @@ Current exchange is durable topic exchange `pbx.events`. Current durable quorum 
 | ---------------------- | -------------------- | -------------------- | ----------- |
 | `telephony.extensions` | `extension.upserted` | PBX                  | Telephony   |
 | `calls_media.legs`     | `call.leg.ended`     | Telephony CDR intake | Calls/media |
+| `billing.legs`         | `call.leg.ended`     | Telephony CDR intake | Billing     |
 
 Each has a durable sibling `.failed` queue. Queue topology is declared before publishers proceed, including when another service has not started yet, so an early event is not lost merely because its consumer was deployed later.
 
@@ -342,6 +352,7 @@ Database deployment is a single PostgreSQL cluster (`pbx`) with isolated schemas
 | PBX configuration | `pbx`         | `pbx_configuration` |
 | Telephony         | `telephony`   | `pbx_telephony`     |
 | Calls/media       | `calls_media` | `pbx_calls_media`   |
+| Billing           | `billing`     | `pbx_billing`       |
 
 Every backend has `drizzle.config.ts`, `src/schema.ts`, and checked-in `drizzle/` SQL/metadata. A shared messaging-table factory constructs tables **inside the owning schema**, not global shared tables.
 
@@ -466,7 +477,30 @@ Application containers remain non-root/read-only and do not mount service-accoun
 
 Real secrets stay outside Git and the Nix store. The initial server's runtime secrets already exist; do not regenerate them during deployment. sops-nix is not configured. RabbitMQ credentials come from its operator's `rabbitmq-default-user` Secret.
 
-Runtime configuration for local development and application code:
+### 11.3 Credentials and environment
+
+Never put real secrets in Nix expressions, committed YAML, this handoff, terminal transcripts, or browser storage.
+
+The initial server expects a Kubernetes Secret manifest at `/var/lib/pbx-platform/secrets.yaml` by default. Supply it outside the Nix store; `secretsFile` can point to a secret-management runtime path. sops-nix is **not** installed/configured merely because the option supports such a path.
+
+`pnpm --silent secrets:generate` prints a new YAML List containing:
+
+- `pbx-internal`: the shared internal token.
+- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`, `pbx-billing-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
+
+Generate this **once**, into a protected destination or encrypted workflow. Do not rerun it as an ordinary deployment step: it would replace credentials, not harmlessly regenerate configuration. Do not overwrite an existing secret file without a deliberate rotation plan. The RabbitMQ operator separately creates `rabbitmq-default-user`; those credentials are not generated by the script.
+
+For a confirmed **first-time** host setup, an example that keeps secret contents out of the repository and refuses to overwrite an existing file is:
+
+```sh
+pnpm --silent secrets:generate |
+  ssh root@CONFIRMED_HOST \
+    'umask 077; install -d -m 0700 /var/lib/pbx-platform; set -C; cat > /var/lib/pbx-platform/secrets.yaml'
+```
+
+This is an example, not an operation that was performed. Confirm the host and authorization first, do not print the generated YAML into a transcript, and arrange a secure backup/recovery strategy for the secret material. A secret-management system is also appropriate; preserve the runtime-path interface rather than embedding plaintext secrets in Nix.
+
+Runtime configuration:
 
 | Variable                                      | Use                                                                                    |
 | --------------------------------------------- | -------------------------------------------------------------------------------------- |

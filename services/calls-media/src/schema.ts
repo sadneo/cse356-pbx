@@ -2,6 +2,7 @@ import {
   boolean,
   index,
   integer,
+  numeric,
   pgSchema,
   text,
   timestamp,
@@ -42,8 +43,9 @@ export const callLegs = callsMedia.table(
     endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
     answeredSeconds: integer("answered_seconds").notNull(),
     outcome: text("outcome").notNull(),
-    costCents: integer("cost_cents"),
-    chargeCents: integer("charge_cents"),
+    // Fractional cents as an exact decimal string; never convert with Number().
+    costCents: numeric("cost_cents"),
+    chargeCents: numeric("charge_cents"),
   },
   (table) => [
     unique("leg_source_identity_unique").on(table.source, table.sourceLegId),
