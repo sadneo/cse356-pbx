@@ -25,7 +25,7 @@
           release-images = pkgs.linkFarm "pbx-release-images" (
             lib.mapAttrsToList (name: service: {
               inherit name;
-              path = config.packages."${service.package}-image";
+              path = config.packages."${service.package}-image".stream;
             }) catalog
           );
         };
