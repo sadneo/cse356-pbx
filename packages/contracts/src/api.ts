@@ -422,7 +422,67 @@ export const catalogSchema = z
     "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
   );
 
+const setupIntentId = z
+  .string()
+  .regex(/^seti_[A-Za-z0-9_]+$/)
+  .describe("Gateway SetupIntent identifier.");
+export const savedCardSchema = z
+  .object({
+    paymentMethodId: z.string().describe("Gateway ID of the saved default card."),
+    brand: z.string().describe("Card brand reported by the payment gateway."),
+    last4: z
+      .string()
+      .regex(/^\d{4}$/)
+      .describe("Last four digits of the card."),
+    expMonth: z.int().min(1).max(12).describe("Card expiry month."),
+    expYear: z.int().positive().describe("Card expiry year."),
+  })
+  .describe("Display details of a saved card; full card numbers and CVC are never returned.");
+const cardResult = z
+  .object({
+    card: savedCardSchema.nullable().describe("Default card, or null before registration."),
+  })
+  .describe("The account's current default payment card.");
+
 export const billingApi = {
+  card: {
+    setup: operation(
+      "POST",
+      "/billing/card/setup",
+      "Create a card-only off-session SetupIntent. Returns client_secret for confirmation with the course Stripe.js in the browser. Reuse requestId to retry the same setup. Administrator only.",
+    )
+      .input(
+        z.object({
+          requestId: id.describe(
+            "Unique client-generated ID for this card setup; reuse on retries.",
+          ),
+        }),
+      )
+      .output(
+        z
+          .object({
+            setupIntentId,
+            clientSecret: z
+              .string()
+              .describe("SetupIntent client_secret for the course Stripe.js. Treat as a secret."),
+          })
+          .describe("Card setup credentials for browser-side confirmation."),
+      ),
+    get: operation(
+      "GET",
+      "/billing/card",
+      "Read the saved default card's display details. Returns null when no card is saved. Administrator only.",
+    )
+      .input(empty)
+      .output(cardResult),
+    save: operation(
+      "POST",
+      "/billing/card",
+      "Save or replace the default card after Stripe.js confirms a SetupIntent created for this business. The server verifies successful setup and customer ownership. Replaying a completed setup preserves the current card. This endpoint does not charge the card or clear past-due status. Administrator only.",
+    )
+      .input(z.object({ setupIntentId }))
+      .output(cardResult),
+  },
   catalog: operation(
     "GET",
     "/billing/catalog",

@@ -11,7 +11,8 @@ Owns prices, usage rating, billing periods, accounts, and (later) payments and i
 | Intake of billable call legs (`billing.legs`)    | Implemented                      |
 | Call rating, billing periods, proration          | Implemented as pure functions    |
 | Accounts (`GET /billing/account`)                | Provisioned from business signup |
-| Cards, purchases, included minutes, invoices     | Not implemented                  |
+| Card setup, retrieval, replacement               | Implemented                      |
+| Purchases, included minutes, invoices            | Not implemented                  |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
 Identity publishes `business.created` in the signup transaction. Billing consumes it to create an
@@ -24,7 +25,10 @@ Schema `billing`, role `pbx_billing`.
 
 - `accounts`: business ID, `active`/`past_due` status, copied timezone and signup time, revision.
   Signup time is nullable for legacy rows until their business event is applied. Account creation
-  does not indicate that a card or subscription has been paid.
+  does not indicate that a card or subscription has been paid. Gateway customer and default
+  payment-method IDs link the account to its saved card.
+- `card_setups`: client request ID, business, gateway SetupIntent ID, and completion time.
+  Retried completed setups preserve the current default card.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.
@@ -111,7 +115,24 @@ factory is called, so account and catalog routes can run without payment credent
 Customer creation uses a stable business-specific idempotency key. Callers must persist the
 returned customer ID before reusing it; provider idempotency retention is finite. SDK requests
 have a ten-second timeout per attempt and one network retry. Provider errors become sanitized
-502 responses. Card setup and charging use separate APIs added by their respective features.
+502 responses. Card setup uses the APIs below. Charging is implemented separately.
+
+For local test fixtures, HTTP is allowed only for the loopback addresses `127.0.0.1` and `[::1]`.
+All other gateway origins require HTTPS.
+
+## Card APIs
+
+All card operations require a business administrator.
+
+- `POST /billing/card/setup` with a client-generated UUID `requestId` returns a SetupIntent ID
+  and its `clientSecret`. Retry with the same request ID. Confirm the setup with the course
+  Stripe.js in the browser; card numbers and CVC must go directly to the gateway.
+- `POST /billing/card` with `setupIntentId` verifies successful setup, the account's customer,
+  and the payment method's customer before saving or replacing the default card. Saving a card
+  does not charge it or clear past-due status.
+- `GET /billing/card` returns the default card's brand, last four digits, expiry, and payment
+  method ID, or `card: null`. Display details are read from the gateway rather than duplicated
+  in the database.
 
 ## Payment gateway rules
 

@@ -21,7 +21,19 @@ export const accounts = billing.table("accounts", {
   status: accountStatus("status").notNull().default("active"),
   timezone: text("timezone").notNull(),
   signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
+  stripeCustomerId: text("stripe_customer_id").unique(),
+  defaultPaymentMethodId: text("default_payment_method_id"),
   revision: integer("revision").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const cardSetups = billing.table("card_setups", {
+  requestId: uuid("request_id").primaryKey(),
+  businessId: uuid("business_id")
+    .notNull()
+    .references(() => accounts.businessId),
+  setupIntentId: text("setup_intent_id").unique(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

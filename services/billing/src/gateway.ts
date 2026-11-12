@@ -12,8 +12,9 @@ export function paymentGateway({
   fetch?: typeof globalThis.fetch;
 } = {}) {
   const url = new URL(baseUrl);
+  const localHttp = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
   if (
-    url.protocol !== "https:" ||
+    (!localHttp && url.protocol !== "https:") ||
     url.username ||
     url.password ||
     url.pathname !== "/" ||
@@ -24,8 +25,8 @@ export function paymentGateway({
 
   const stripe = new Stripe(secretKey, {
     host: url.hostname,
-    port: url.port || "443",
-    protocol: "https",
+    port: url.port || (localHttp ? "80" : "443"),
+    protocol: localHttp ? "http" : "https",
     timeout: 10_000,
     maxNetworkRetries: 1,
     httpClient: Stripe.createFetchHttpClient(fetch),
@@ -42,6 +43,21 @@ export function paymentGateway({
   }
 
   return {
+    createSetupIntent: (customerId: string, requestId: string) => {
+      // The course gateway uses the payment_method_types parameter.
+      const params: Stripe.SetupIntentCreateParams & { payment_method_types: ["card"] } = {
+        customer: customerId,
+        usage: "off_session",
+        payment_method_types: ["card"],
+      };
+      return request(() =>
+        stripe.setupIntents.create(params, { idempotencyKey: `card-setup:${requestId}` }),
+      );
+    },
+    retrieveSetupIntent: (setupIntentId: string) =>
+      request(() => stripe.setupIntents.retrieve(setupIntentId)),
+    retrievePaymentMethod: (paymentMethodId: string) =>
+      request(() => stripe.paymentMethods.retrieve(paymentMethodId)),
     createCustomer: (businessId: string) =>
       request(() =>
         stripe.customers.create(

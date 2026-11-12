@@ -17,6 +17,9 @@ import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
+import { stripeFixture } from "./stripe.ts";
+
+const stripe = stripeFixture();
 const internalToken = "integration-only-internal-token";
 type Application = keyof typeof catalog;
 type Service = {
@@ -130,6 +133,11 @@ beforeAll(async () => {
     new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
   ]);
   sql = postgres(pg.getConnectionUri(), { max: 1 });
+  await new Promise<void>((resolve) => stripe.server.listen(0, "127.0.0.1", resolve));
+  const stripeAddress = stripe.server.address();
+  if (!stripeAddress || typeof stripeAddress === "string")
+    throw new Error("Invalid Stripe fixture address");
+  const stripeUrl = `http://127.0.0.1:${stripeAddress.port}`;
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
   await sql`CREATE EXTENSION pg_trgm`;
@@ -161,6 +169,8 @@ beforeAll(async () => {
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       PUBLIC_ORIGIN: origin,
+      STRIPE_URL: stripeUrl,
+      STRIPE_SECRET_KEY: "integration-only-stripe-key",
       DIDWW_URL: "http://127.0.0.1:9/v3",
       DIDWW_API_KEY: "integration-only-didww-key",
       SIP_REALM: "sip.example.test",
@@ -210,6 +220,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
+  stripe.server.closeAllConnections();
+  await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
   if (ingress) {
     ingress.closeAllConnections();
     await new Promise<void>((resolve, reject) =>
@@ -736,6 +748,97 @@ describe("deployed workspace slice", () => {
     expect(
       await sql`SELECT business_id FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`,
     ).toHaveLength(1);
+  });
+
+  test("card setup verifies ownership, supports replacement, and preserves newer cards on replay", async () => {
+    expect((await request("billing", "/api/v1/billing/card")).status).toBe(401);
+    const admin = await signup("cards@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const read = () => request("billing", "/api/v1/billing/card", { token: admin.token });
+    expect(await (await read()).json()).toEqual({ card: null });
+    const requestId = randomUUID();
+    const setupCard = async (id = requestId) => {
+      const response = await request("billing", "/api/v1/billing/card/setup", {
+        token: admin.token,
+        data: { requestId: id },
+      });
+      expect(response.status).toBe(200);
+      return response.json() as Promise<PublicApiOutputs["card"]["setup"]>;
+    };
+    const [first, concurrent] = await Promise.all([setupCard(), setupCard()]);
+    expect(concurrent).toEqual(first);
+    expect(await setupCard()).toEqual(first);
+    const save = (setupIntentId: string, token = admin.token) =>
+      request("billing", "/api/v1/billing/card", {
+        token,
+        data: { setupIntentId },
+      });
+    expect((await save(first.setupIntentId)).status).toBe(400);
+    const firstMethod = stripe.confirm(first.setupIntentId);
+    expect((await save(first.setupIntentId)).status).toBe(200);
+    expect(await (await read()).json()).toMatchObject({
+      card: { paymentMethodId: firstMethod.id, last4: "4242" },
+    });
+
+    const other = await signup("other-cards@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: other.token })).status,
+      ).toBe(200);
+    });
+    expect((await save(first.setupIntentId, other.token)).status).toBe(404);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/card/setup", {
+          token: other.token,
+          data: { requestId },
+        })
+      ).status,
+    ).toBe(409);
+    const memberResponse = await request("identity", "/api/v1/users", {
+      token: admin.token,
+      data: {
+        name: "Card member",
+        email: "card-member@example.test",
+        password: "a-secure-test-password",
+      },
+    });
+    expect(memberResponse.status).toBe(201);
+    const login = await request("identity", "/api/v1/auth/login", {
+      data: { email: "card-member@example.test", password: "a-secure-test-password" },
+    });
+    expect(login.status).toBe(200);
+    const member = (await login.json()) as PublicApiOutputs["auth"]["login"];
+    expect((await request("billing", "/api/v1/billing/card", { token: member.token })).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await request("billing", "/api/v1/billing/card/setup", {
+          token: member.token,
+          data: { requestId: randomUUID() },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await save(first.setupIntentId, member.token)).status).toBe(403);
+    const second = await setupCard(randomUUID());
+    const secondMethod = stripe.confirm(second.setupIntentId, "4444");
+    secondMethod.customer = "cus_foreign";
+    expect((await save(second.setupIntentId)).status).toBe(400);
+    secondMethod.customer = firstMethod.customer;
+    await sql`UPDATE billing.accounts SET status = 'past_due' WHERE business_id = ${admin.actor.businessId}`;
+    expect((await save(second.setupIntentId)).status).toBe(200);
+    expect((await save(first.setupIntentId)).status).toBe(200);
+    expect(await (await read()).json()).toMatchObject({
+      card: { paymentMethodId: secondMethod.id, last4: "4444" },
+    });
+    const [row] =
+      await sql`SELECT status FROM billing.accounts WHERE business_id = ${admin.actor.businessId}`;
+    expect(row?.status).toBe("past_due");
   });
 
   test("database roles are restricted to their own schemas", async () => {

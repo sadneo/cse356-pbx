@@ -14,9 +14,11 @@ import {
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, pricing, rateDecks } from "./catalog.ts";
 import { accounts } from "./schema.ts";
+import { cardService } from "./cards.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
+const cards = cardService(db);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
@@ -45,8 +47,20 @@ const base = implementer.use(databaseErrors);
 const authenticated = implementer.middleware(async ({ context, next }) =>
   next({ context: { actor: await actor(context.headers) } }),
 );
+const adminOnly = implementer.middleware(async ({ context, next }) =>
+  next({ context: { actor: await actor(context.headers, true) } }),
+);
 
 const router = implementer.router({
+  card: {
+    setup: base.card.setup
+      .use(adminOnly)
+      .handler(({ input, context }) => cards.setup(context.actor.businessId, input.requestId)),
+    get: base.card.get.use(adminOnly).handler(({ context }) => cards.get(context.actor.businessId)),
+    save: base.card.save
+      .use(adminOnly)
+      .handler(({ input, context }) => cards.save(context.actor.businessId, input.setupIntentId)),
+  },
   catalog: base.catalog.handler(() => catalog),
   account: base.account.use(authenticated).handler(async ({ context }) => {
     const [row] = await db
