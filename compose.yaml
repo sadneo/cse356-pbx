@@ -155,8 +155,14 @@ services:
   web:
     <<: *node
     working_dir: /workspace/apps/web
+    # Vite serves the client in development; the server only needs an index.html to exist.
     command:
-      [pnpm, exec, tsdown, --watch, --on-success, "mkdir -p dist/public && node dist/main.mjs"]
+      - pnpm
+      - exec
+      - tsdown
+      - --watch
+      - --on-success
+      - mkdir -p dist/public && touch dist/public/index.html && node dist/main.mjs
 
   vite:
     <<: *node

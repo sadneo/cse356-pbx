@@ -1,8 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { Alert, Typography } from "antd";
 import { z } from "zod";
 import { api } from "../api.ts";
 import { useAuthentication } from "../authentication.ts";
-import { ErrorNotice } from "../components.tsx";
+import { AuthPage, ErrorNotice } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/signup")({ component: Signup });
@@ -45,14 +46,15 @@ function Signup() {
     onSubmit: ({ value, formApi }) => authenticate(() => api.auth.signup(value), formApi.reset),
   });
   return (
-    <section>
-      <h2>Create a business</h2>
-      <p>
-        Development slice: plan selection, purchasing, and card onboarding are not implemented yet.
-      </p>
+    <AuthPage>
+      <Typography.Title level={2}>Create a business</Typography.Title>
+      <Alert
+        type="info"
+        title="Development slice: plan selection, purchasing, and card onboarding are not implemented yet."
+      />
       <ErrorNotice error={error} />
       <form.AppForm>
-        <form.Form submit="Create business" pending="Creating…">
+        <form.Form submit="Create business" pending="Creating...">
           {fields.map(({ name, label, type, autoComplete }) => (
             <form.AppField key={name} name={name}>
               {(field) => (
@@ -63,6 +65,6 @@ function Signup() {
         </form.Form>
       </form.AppForm>
       <Link to="/login">Already have an account? Log in</Link>
-    </section>
+    </AuthPage>
   );
 }

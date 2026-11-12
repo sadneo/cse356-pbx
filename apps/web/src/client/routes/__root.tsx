@@ -1,24 +1,22 @@
 import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
+import { Button, Result } from "antd";
 import { ErrorNotice } from "../components.tsx";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  component: () => (
-    <main>
-      <h1>PBX</h1>
-      <Outlet />
-    </main>
-  ),
+  component: Outlet,
   errorComponent: ({ error, reset }) => (
-    <>
-      <ErrorNotice error={error} />
-      <button onClick={reset}>Try again</button>
-    </>
+    <Result
+      status="error"
+      title={<ErrorNotice error={error} />}
+      extra={<Button onClick={reset}>Try again</Button>}
+    />
   ),
   notFoundComponent: () => (
-    <section>
-      <h2>Page not found</h2>
-      <Link to="/">Go to dashboard</Link>
-    </section>
+    <Result
+      status="404"
+      title={<h2>Page not found</h2>}
+      extra={<Link to="/">Go to dashboard</Link>}
+    />
   ),
 });

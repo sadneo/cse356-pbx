@@ -16,6 +16,8 @@ export default defineConfig({
     }),
     react(),
   ],
+  // apps/web/src/main.ts replaces this placeholder with a per-response nonce.
+  html: { cspNonce: "__CSP_NONCE__" },
   build: { outDir: "dist/public", emptyOutDir: true },
   server: {
     proxy: {
