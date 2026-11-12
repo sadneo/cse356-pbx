@@ -23,6 +23,8 @@ export default defineConfig({
     proxy: {
       "/api/v1/auth": process.env.IDENTITY_URL ?? "http://localhost:3001",
       "/api/v1/users": process.env.IDENTITY_URL ?? "http://localhost:3001",
+      "/api/v1/support": process.env.IDENTITY_URL ?? "http://localhost:3001",
+      "/api/v1/operator": process.env.IDENTITY_URL ?? "http://localhost:3001",
       "/api/v1/extensions": process.env.PBX_URL ?? "http://localhost:3002",
       "/api/v1/me/softphone": process.env.PBX_URL ?? "http://localhost:3002",
       "/api/v1/runtime": process.env.TELEPHONY_URL ?? "http://localhost:3003",
