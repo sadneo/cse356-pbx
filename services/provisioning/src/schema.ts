@@ -52,6 +52,12 @@ export const numbers = provisioning.table(
     orderId: uuid("order_id")
       .unique()
       .references(() => numberOrders.id),
+    coverageEnd: timestamp("coverage_end", { withTimezone: true }),
+    releaseAt: timestamp("release_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    leaseOwner: uuid("lease_owner"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -60,5 +66,6 @@ export const numbers = provisioning.table(
       .where(sql`${table.status} <> 'released'`),
     uniqueIndex("numbers_didww_did_unique").on(table.didwwDidId),
     index("numbers_business_idx").on(table.businessId),
+    index("numbers_lifecycle_idx").on(table.status, table.nextAttemptAt),
   ],
 );

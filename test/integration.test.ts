@@ -2138,6 +2138,203 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("number release preserves coverage, recovers unknown provider changes, and frees claims after expiry", async () => {
+    const admin = await signup("number-lifecycle@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    didww.offers.set("offer-lifecycle", { number: "16315550301", group: "local" });
+    const purchaseId = randomUUID();
+    const response = await request("provisioning", "/api/v1/numbers", {
+      token: admin.token,
+      data: { requestId: purchaseId, availableDidId: "offer-lifecycle" },
+    });
+    expect(response.status).toBe(200);
+    const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
+    if (!purchased.phoneNumber) throw new Error("Expected owned number");
+    const numberId = purchased.phoneNumber.id;
+    const provider = [...didww.dids.values()].find((did) => did.number === "16315550301");
+    if (!provider) throw new Error("Expected provider DID");
+    const posts = didww.orderPosts;
+    const charges = stripe.charged.size;
+    provider.cycles = 0;
+    provider.terminated = true;
+    await eventually(async () => {
+      expect(provider).toMatchObject({ cycles: null, terminated: false, trunkId: "trunk-test" });
+    });
+    const release = (token = admin.token) =>
+      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE", data: {} });
+    expect((await release("")).status).toBe(401);
+    const other = await signup("other-number-lifecycle@example.test");
+    expect((await release(other.token)).status).toBe(404);
+    const scheduled = await release();
+    expect(scheduled.status).toBe(200);
+    expect(await scheduled.json()).toMatchObject({
+      number: { id: numberId, status: "release_scheduled" },
+      releaseAt: purchased.coverageEnd,
+    });
+    expect(provider).toMatchObject({ terminated: false, trunkId: "trunk-test" });
+    expect((await release()).status).toBe(200);
+    const [billing] =
+      await sql`SELECT renew FROM billing.subscription_items WHERE id = ${purchaseId}`;
+    expect(billing?.renew).toBe(false);
+    didww.flags.failLifecycle = true;
+    try {
+      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second', next_attempt_at = now() WHERE id = ${numberId}`;
+      await eventually(async () => {
+        const [row] =
+          await sql`SELECT status, last_error FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row?.status).toBe("release_scheduled");
+        expect(row?.last_error).toBeTruthy();
+      });
+      expect(provider.trunkId).toBe("trunk-test");
+    } finally {
+      didww.flags.failLifecycle = false;
+    }
+    didww.flags.dropLifecycleResponse = true;
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(provider).toMatchObject({ trunkId: null, terminated: true, cycles: 0 });
+        },
+        { timeout: 30_000, interval: 100 },
+      );
+    } finally {
+      didww.flags.dropLifecycleResponse = false;
+    }
+    const [waiting] = await sql`SELECT status FROM provisioning.numbers WHERE id = ${numberId}`;
+    expect(waiting?.status).toBe("release_scheduled");
+    const [claim] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
+    expect(claim?.closed_at).toBeNull();
+    provider.blocked = true;
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await vi.waitFor(
+      async () => {
+        const [row] =
+          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row).toMatchObject({
+          status: "release_scheduled",
+          last_error: null,
+          lease_until: null,
+          reconciled: true,
+        });
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    provider.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await vi.waitFor(
+      async () => {
+        const [row] = await sql`SELECT status FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row?.status).toBe("released");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    const owned = (await (
+      await request("provisioning", "/api/v1/numbers", { token: admin.token })
+    ).json()) as PublicApiOutputs["numbers"]["list"];
+    expect(owned.items.find((item) => item.id === numberId)).toBeUndefined();
+    const [closed] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
+    expect(closed?.closed_at).toBeTruthy();
+    expect(await (await release()).json()).toMatchObject({ number: { status: "released" } });
+    expect(didww.orderPosts).toBe(posts);
+    expect(stripe.charged.size).toBe(charges);
+  }, 90_000);
+
+  test("number renewal follows Billing coverage and excludes unfulfilled purchases", async () => {
+    const admin = await signup("number-renewal@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    didww.offers.set("offer-renewal", { number: "16315550302", group: "local" });
+    const purchaseId = randomUUID();
+    const response = await request("provisioning", "/api/v1/numbers", {
+      token: admin.token,
+      data: { requestId: purchaseId, availableDidId: "offer-renewal" },
+    });
+    expect(response.status).toBe(200);
+    const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
+    if (!purchased.phoneNumber) throw new Error("Expected owned number");
+    const pendingId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/purchaseSubscription", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: pendingId,
+              product: "local_number",
+              quantity: 1,
+              resourceRef: "+16315550303",
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const posts = didww.orderPosts;
+    await sql.begin(async (tx) => {
+      const [period] =
+        await tx`SELECT period_start AS boundary, ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start FROM billing.subscription_items WHERE id = ${planId}`;
+      if (!period) throw new Error("Expected billing period");
+      await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
+      await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
+      await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${purchaseId}, ${pendingId})`;
+    });
+    await eventually(async () => {
+      const [cycle] =
+        await sql`SELECT i.status, i.amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+      expect(cycle).toMatchObject({ status: "paid", amount_cents: "1228" });
+      const [number] =
+        await sql`SELECT n.coverage_end = s.period_end AS synced FROM provisioning.numbers n JOIN billing.subscription_items s ON s.id = n.order_id WHERE n.order_id = ${purchaseId}`;
+      expect(number?.synced).toBe(true);
+    });
+    const [pending] =
+      await sql`SELECT retired_at FROM billing.subscription_items WHERE id = ${pendingId}`;
+    expect(pending?.retired_at).toBeTruthy();
+    expect(didww.orderPosts).toBe(posts);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/subscriptions/${planId}`, {
+          token: admin.token,
+          method: "PATCH",
+          data: { renew: false },
+        })
+      ).status,
+    ).toBe(200);
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT status FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(row?.status).toBe("release_scheduled");
+    });
+  });
+
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
       const client = postgres(required(databases, name));

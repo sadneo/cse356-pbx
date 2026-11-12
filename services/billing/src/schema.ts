@@ -132,6 +132,7 @@ export const subscriptionItems = billing.table(
       .references(() => accounts.businessId),
     product: subscriptionProduct("product").notNull(),
     resourceRef: text("resource_ref").notNull(),
+    numberFulfilledAt: timestamp("number_fulfilled_at", { withTimezone: true }),
     quantity: integer("quantity").notNull(),
     unitPrice: numeric("unit_price").notNull(),
     initialInvoiceId: uuid("initial_invoice_id")

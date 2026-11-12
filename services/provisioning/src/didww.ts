@@ -70,6 +70,12 @@ const did = resource(
   }),
 });
 const trunkResult = z.object({ data: resource("voice_in_trunks", z.object({})) });
+const lifecycleDid = did.extend({
+  attributes: did.shape.attributes.extend({
+    expires_at: z.iso.datetime({ offset: true }),
+    billing_cycles_count: z.int().nonnegative().nullable(),
+  }),
+});
 
 export class DidwwRequestError extends ORPCError<"BAD_GATEWAY", undefined> {
   constructor(readonly httpStatus: number) {
@@ -198,6 +204,44 @@ export function didwwClient({
   }
 
   return {
+    getDid: async (didId: string) =>
+      (
+        await get(
+          `dids/${encodeURIComponent(didId)}`,
+          { include: "order,voice_in_trunk" },
+          z.object({ data: lifecycleDid }),
+        )
+      ).data,
+    setRenewal: async (didId: string, renew: boolean) =>
+      (
+        await request(
+          "PATCH",
+          `dids/${encodeURIComponent(didId)}`,
+          { include: "order,voice_in_trunk" },
+          z.object({ data: lifecycleDid }),
+          AbortSignal.timeout(10_000),
+          {
+            data: {
+              id: didId,
+              type: "dids",
+              attributes: { terminated: !renew, billing_cycles_count: renew ? null : 0 },
+            },
+          },
+        )
+      ).data,
+    disconnectDid: async (didId: string) =>
+      (
+        await request(
+          "PATCH",
+          `dids/${encodeURIComponent(didId)}`,
+          { include: "order,voice_in_trunk" },
+          z.object({ data: lifecycleDid }),
+          AbortSignal.timeout(10_000),
+          {
+            data: { id: didId, type: "dids", relationships: { voice_in_trunk: { data: null } } },
+          },
+        )
+      ).data,
     findOrders: async (reference: string) => {
       const matches: z.infer<typeof providerOrder>[] = [];
       let page = 1;

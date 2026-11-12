@@ -14,7 +14,16 @@ export function didwwFixture() {
   >();
   const dids = new Map<
     string,
-    { id: string; number: string; orderId: string; trunkId: string | null }
+    {
+      id: string;
+      number: string;
+      orderId: string;
+      trunkId: string | null;
+      terminated: boolean;
+      cycles: number | null;
+      expiresAt: string;
+      blocked: boolean;
+    }
   >();
   const sold = new Set<string>();
   const flags = {
@@ -24,6 +33,8 @@ export function didwwFixture() {
     rejectOrders: false,
     failRouting: false,
     trunkAvailable: true,
+    failLifecycle: false,
+    dropLifecycleResponse: false,
   };
   let orderPosts = 0;
   const link = (type: string, id: string) => ({ data: { type, id } });
@@ -37,13 +48,19 @@ export function didwwFixture() {
     number: string;
     orderId: string;
     trunkId: string | null;
+    terminated: boolean;
+    cycles: number | null;
+    expiresAt: string;
+    blocked: boolean;
   }) => ({
     id: did.id,
     type: "dids",
     attributes: {
       number: did.number,
-      blocked: false,
-      terminated: false,
+      blocked: did.blocked,
+      terminated: did.terminated,
+      billing_cycles_count: did.cycles,
+      expires_at: did.expiresAt,
       awaiting_registration: false,
     },
     relationships: {
@@ -67,7 +84,16 @@ export function didwwFixture() {
     if (!order || !offer) throw new Error("Unknown fixture order");
     order.status = "completed";
     if (![...dids.values()].some((did) => did.orderId === orderId)) {
-      const did = { id: `did-${randomUUID()}`, number: offer.number, orderId, trunkId: null };
+      const did = {
+        id: `did-${randomUUID()}`,
+        number: offer.number,
+        orderId,
+        trunkId: null,
+        terminated: false,
+        cycles: null,
+        expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+        blocked: false,
+      };
       dids.set(did.id, did);
     }
   }
@@ -150,6 +176,11 @@ export function didwwFixture() {
         return;
       }
       if (resource === "dids") {
+        if (id) {
+          const did = dids.get(id);
+          reply(did ? 200 : 404, did ? { data: didData(did) } : {});
+          return;
+        }
         reply(200, {
           data: [...dids.values()]
             .filter((did) => did.orderId === url.searchParams.get("filter[order.id]"))
@@ -169,8 +200,10 @@ export function didwwFixture() {
         attributes?: {
           external_reference_id: string;
           items: { type: string; attributes: { sku_id: string; available_did_id: string } }[];
+          terminated?: boolean;
+          billing_cycles_count?: number | null;
         };
-        relationships?: { voice_in_trunk: { data: { id: string } } };
+        relationships?: { voice_in_trunk: { data: { id: string } | null } };
       };
     };
     if (resource === "orders" && request.method === "POST") {
@@ -218,11 +251,28 @@ export function didwwFixture() {
         return;
       }
       const did = dids.get(id)!;
-      if (body.data.relationships?.voice_in_trunk.data.id !== "trunk-test") {
-        reply(422, {});
+      const lifecycle =
+        body.data.attributes?.terminated !== undefined ||
+        body.data.relationships?.voice_in_trunk.data === null;
+      if (lifecycle && flags.failLifecycle) {
+        reply(503, {});
         return;
       }
-      did.trunkId = "trunk-test";
+      if (body.data.attributes?.terminated !== undefined) {
+        did.terminated = body.data.attributes.terminated;
+        did.cycles = body.data.attributes.billing_cycles_count ?? null;
+      } else if (body.data.relationships?.voice_in_trunk.data === null) {
+        did.trunkId = null;
+      } else if (body.data.relationships?.voice_in_trunk.data?.id !== "trunk-test") {
+        reply(422, {});
+        return;
+      } else {
+        did.trunkId = "trunk-test";
+      }
+      if (lifecycle && flags.dropLifecycleResponse) {
+        response.destroy();
+        return;
+      }
       reply(200, { data: didData(did) });
       return;
     }

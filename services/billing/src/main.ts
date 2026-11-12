@@ -142,6 +142,12 @@ const trusted = internal.use(databaseErrors).use(({ context, next }) => {
 mountApi(
   app,
   internal.router({
+    activateNumberSubscription: trusted.activateNumberSubscription.handler(({ input }) =>
+      subscriptions.activateNumber(input.businessId, input.subscriptionId, input.number),
+    ),
+    numberSubscription: trusted.numberSubscription.handler(({ input }) =>
+      subscriptions.number(input.businessId, input.subscriptionId),
+    ),
     compensateNumberPurchase: trusted.compensateNumberPurchase.handler(({ input }) =>
       compensate(input.businessId, input.purchaseId),
     ),

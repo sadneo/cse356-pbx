@@ -2,6 +2,10 @@ import { oc, type InferContractRouterOutputs } from "@orpc/contract";
 import { z } from "zod";
 
 export const id = z.uuid().describe("Globally unique resource identifier.");
+export const e164 = z
+  .string()
+  .regex(/^\+[1-9]\d{5,14}$/)
+  .describe("The phone number in E.164 format, e.g. +16315550100.");
 const text = z.string().min(1).max(200);
 const password = z
   .string()
@@ -48,7 +52,7 @@ const session = z
   .describe("Successful login and session creation.");
 
 const operation = (
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: `/${string}`,
   description: string,
   successStatus = 200,
@@ -599,6 +603,12 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  activateNumberSubscription: oc
+    .input(z.object({ businessId: id, subscriptionId: id, number: e164 }))
+    .output(subscriptionSchema),
+  numberSubscription: oc
+    .input(z.object({ businessId: id, subscriptionId: id }))
+    .output(subscriptionSchema),
   compensateNumberPurchase: oc
     .input(z.object({ businessId: id, purchaseId: id }))
     .output(z.object({ status: z.enum(["pending", "completed", "needs_review"]) })),
@@ -832,11 +842,6 @@ export const billingApi = {
     .output(billingAccountSchema),
 };
 
-export const e164 = z
-  .string()
-  .regex(/^\+[1-9]\d{5,14}$/)
-  .describe("The phone number in E.164 format, e.g. +16315550100.");
-
 export const countryCode = z
   .string()
   .regex(/^[A-Z]{2}$/)
@@ -939,6 +944,24 @@ export const numberOrderSchema = z
 
 export const provisioningApi = {
   numbers: {
+    release: operation(
+      "DELETE",
+      "/numbers/{id}",
+      "Stop phone number renewal and schedule release at the end of its current coverage. The number continues working until then. Administrator only. Repeated requests reuse the release schedule.",
+    )
+      .input(z.object({ id }))
+      .output(
+        z
+          .object({
+            number: phoneNumberSchema,
+            releaseAt: z.iso
+              .datetime()
+              .describe(
+                "Customer coverage ends at this time; provider reclamation can complete later.",
+              ),
+          })
+          .describe("Scheduled number release."),
+      ),
     purchase: operation(
       "POST",
       "/numbers",
@@ -976,7 +999,7 @@ export const provisioningApi = {
     list: operation(
       "GET",
       "/numbers",
-      "List the business's phone numbers that are active or scheduled for release, oldest first. Release scheduling and PBX destination routing are implemented separately.",
+      "List the business's phone numbers that are active or scheduled for release, oldest first. Release scheduling is available through DELETE /numbers/{id}; PBX destination routing is managed separately.",
     )
       .input(empty)
       .output(

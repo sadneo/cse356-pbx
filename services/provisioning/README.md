@@ -11,7 +11,7 @@ Served at `/api/v1/numbers`.
 | List the business's numbers       | Implemented     |
 | Purchase and durable order status | Implemented     |
 | Order recovery and compensation   | Implemented     |
-| Release and scheduled release     | Not implemented |
+| Release and scheduled release     | Implemented     |
 | Assign an existing inbound trunk  | Implemented     |
 | Events (e.g. `number.activated`)  | Not implemented |
 
@@ -30,6 +30,9 @@ Search and number lists require a session. Purchases and order status require an
   number through Billing. Reuse both values to retry the same purchase. The response contains the
   durable order state, invoice reference, coverage end, and owned number after routing completes.
 - `GET /numbers/orders/{id}` reads local order status without charging or contacting the provider.
+- `DELETE /numbers/{id}` with an empty JSON body stops renewal in Billing and returns the number
+  and `releaseAt`. Coverage continues until that time. Repeated requests preserve the schedule.
+  Public subscription renewal changes for numbers remain owned by Provisioning.
 
 Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 
@@ -44,6 +47,7 @@ completed compensation; number release must also close the originating claim. Re
 expiring database leases shared by HTTP requests and background workers.
 
 `numbers`: one row per DID bought for a business, linked to its originating order when available.
+Coverage, release time, recovery lease, next attempt, and last error support durable lifecycle work.
 
 - `status`: `active` -> `release_scheduled` -> `released`. A number the customer releases keeps
   working until its paid billing period ends, and only then is it released at the provider.
@@ -89,6 +93,28 @@ releases its number claim after Billing confirms the credit or refund. Pending c
 the claim reserved. Failed refunds or ambiguous financial outcomes become `needs_review`.
 Routing errors keep the existing DID and retry its trunk assignment. A canceled provider order
 that still owns DIDs requires review before any refund.
+
+## Renewal and release
+
+Verified provider routing records fulfillment in Billing before number activation. Recurring
+invoices renew only fulfilled number purchases. The lifecycle worker also synchronizes existing
+active numbers' fulfillment and coverage with Billing. A number without a linked purchase requires
+review rather than a guessed release deadline.
+
+`src/lifecycle.ts` uses expiring database leases to reconcile active and scheduled numbers across
+workers and restarts. Provider renewal is enabled with `terminated: false` and
+`billing_cycles_count: null`. These are desired-state updates; no new number order is submitted.
+Stopping the base plan also stops number renewal in Billing and is reflected by this worker.
+
+At `releaseAt`, the worker disconnects the inbound trunk and disables provider renewal. DIDWW
+termination takes effect at the provider's billing boundary, which can differ from the customer's
+coverage boundary. The local number stays `release_scheduled` until provider expiration or a
+missing DID confirms reclamation. A blocked DID alone does not confirm release. The originating number claim is closed in the same
+transaction that marks it released. Uncertain PATCH responses are reconciled by reading the DID
+before retrying, preserving idempotence. Provider failures retain the claim and schedule another
+attempt. A mismatched DID identity or unexpected schema leaves the record for retry and review.
+
+Lifecycle attributes and semantics follow the [DIDWW Update DID API](https://doc.didww.com/api3/2026-04-16/inventory-resources/did/update-did.html).
 
 ## Configuration
 

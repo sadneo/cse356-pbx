@@ -265,9 +265,8 @@ export function subscriptionService(
           message: "Manage phone number renewal through provisioning",
         });
       if (
-        item.retiredAt ||
-        item.periodEnd.getTime() <= Date.now() ||
-        row.invoices.status === "open"
+        (renew || !providerManaged) &&
+        (item.retiredAt || item.periodEnd.getTime() <= Date.now() || row.invoices.status === "open")
       )
         throw new ORPCError("CONFLICT", {
           message: "Only current accepted subscriptions can change renewal",
@@ -299,6 +298,35 @@ export function subscriptionService(
   }
 
   return {
+    activateNumber: async (businessId: string, id: string, number: string) => {
+      await db.transaction(async (tx) => {
+        await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
+        const [item] = await tx
+          .select()
+          .from(subscriptionItems)
+          .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
+        if (!item || !numberProduct(item.product) || item.resourceRef !== number)
+          throw new ORPCError("CONFLICT", {
+            message: "Number purchase does not match fulfillment",
+          });
+        if (item.numberFulfilledAt) return;
+        if (item.retiredAt || item.periodEnd.getTime() <= Date.now())
+          throw new ORPCError("CONFLICT", {
+            message: "Number coverage expired before fulfillment",
+          });
+        await tx
+          .update(subscriptionItems)
+          .set({ numberFulfilledAt: new Date() })
+          .where(eq(subscriptionItems.id, id));
+      });
+      return get(businessId, id);
+    },
+    number: async (businessId: string, id: string) => {
+      const item = await get(businessId, id);
+      if (!numberProduct(item.product))
+        throw new ORPCError("CONFLICT", { message: "Subscription is not a phone number" });
+      return item;
+    },
     resume: async (businessId: string, purchaseId: string) => {
       const item = await get(businessId, purchaseId);
       const billing = await billingInvoices.collect(businessId, item.invoiceId, false);

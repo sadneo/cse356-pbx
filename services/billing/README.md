@@ -198,6 +198,8 @@ Billing owns the financial subscription. Number renewal changes use
 `billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering, trunk assignment,
 and recovery; it requests failed-purchase compensation from Billing. Billing schedules recurring charges;
 provider number renewal is coordinated by Provisioning.
+Provisioning confirms `number_fulfilled_at` after validating the DID and trunk. Number purchases
+that have not been fulfilled are excluded from recurring renewal charges.
 
 ## Invoices and collection
 

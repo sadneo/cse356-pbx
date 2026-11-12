@@ -15,6 +15,7 @@ import {
 import { didwwClient } from "./didww.ts";
 import { numbers } from "./schema.ts";
 import { numberOrderService } from "./orders.ts";
+import { numberLifecycleService } from "./lifecycle.ts";
 
 const { sql, db } = await database(
   "provisioning",
@@ -25,8 +26,10 @@ const didww = didwwClient({
   apiKey: requiredEnv("DIDWW_API_KEY"),
 });
 const orders = numberOrderService(db, didww);
+const lifecycle = numberLifecycleService(db, didww);
 setInterval(() => {
   void orders.recover().catch(() => console.error("Number recovery scan failed"));
+  void lifecycle.recover().catch(() => console.error("Number lifecycle scan failed"));
 }, 5_000).unref();
 
 const implementer = implement(provisioningApi).$context<RequestContext>();
@@ -40,6 +43,9 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 
 const router = implementer.router({
   numbers: {
+    release: base.numbers.release
+      .use(adminOnly)
+      .handler(({ input, context }) => lifecycle.release(context.actor.businessId, input.id)),
     purchase: base.numbers.purchase
       .use(adminOnly)
       .handler(({ input, context }) =>

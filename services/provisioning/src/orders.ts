@@ -79,6 +79,21 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         did.relationships.order.data.id === order.didwwOrderId,
     );
     if (!owned) return;
+    if (order.coverageEnd && order.coverageEnd.getTime() <= Date.now()) {
+      await db
+        .update(numberOrders)
+        .set({
+          status: "needs_review",
+          lastError: "Provider fulfilled the order after customer coverage expired",
+        })
+        .where(
+          and(
+            eq(numberOrders.id, order.id),
+            inArray(numberOrders.status, ["processing", "routing"]),
+          ),
+        );
+      return;
+    }
     await db
       .update(numberOrders)
       .set({ status: "routing", didwwDidId: owned.id })
@@ -98,6 +113,11 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       throw new ORPCError("BAD_GATEWAY", {
         message: "Provider DID is not ready on the configured trunk",
       });
+    await billingClient().activateNumberSubscription({
+      businessId: order.businessId,
+      subscriptionId: order.id,
+      number: order.e164,
+    });
     await db.transaction(async (tx) => {
       await tx
         .insert(numbers)

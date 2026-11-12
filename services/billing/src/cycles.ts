@@ -74,6 +74,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
           (row) =>
             renewPlan &&
             row.subscription_items.renew &&
+            (!["local_number", "toll_free_number"].includes(row.subscription_items.product) ||
+              row.subscription_items.numberFulfilledAt !== null) &&
             row.invoices.status !== "open" &&
             row.invoices.status !== "credited",
         )
