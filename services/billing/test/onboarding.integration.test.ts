@@ -130,7 +130,7 @@ beforeEach(async () => {
   businessId = randomUUID();
   gateway = new GatewayFixture();
   billing = new Billing(
-    sql,
+    drizzle(sql),
     gateway,
     "pk_test",
     async () => ({ timezone: "America/New_York" }),
@@ -334,7 +334,7 @@ test("closed-tab verified setups older than two hours resume without Identity", 
   await verified();
   now = new Date("2026-11-11T22:01:00Z");
   billing = new Billing(
-    sql,
+    drizzle(sql),
     gateway,
     "pk_test",
     async () => {
@@ -533,7 +533,7 @@ test("invoice captures one pricing instant after acquiring its account lock", as
         async () =>
           (
             await sql`SELECT count(*)::int AS blocked FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT * FROM billing.accounts%'`
+      WHERE wait_event_type = 'Lock' AND query LIKE '%from "billing"."accounts"%for update'`
           )[0]?.blocked,
       )
       .toBe(1);

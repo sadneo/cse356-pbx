@@ -17,9 +17,9 @@ import { catalogView, pricing, rateDecks } from "./catalog.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 
-const { sql } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
+const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const billing = new Billing(
-  sql,
+  db,
   createGateway(requiredEnv("STRIPE_API_URL"), requiredEnv("STRIPE_SECRET_KEY")),
   requiredEnv("STRIPE_PUBLIC_KEY"),
   (id) => identityClient().business({ id }),
