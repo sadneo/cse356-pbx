@@ -2,6 +2,7 @@
   kamailio,
   fetchurl,
   libunistring,
+  libpq,
 }:
 
 kamailio.overrideAttrs (old: {
@@ -20,6 +21,10 @@ kamailio.overrideAttrs (old: {
     "xhttp"
     "tls"
     "websocket"
+    "db_postgres"
   ];
-  buildInputs = old.buildInputs ++ [ libunistring ];
+  buildInputs = old.buildInputs ++ [
+    libunistring
+    libpq
+  ];
 })

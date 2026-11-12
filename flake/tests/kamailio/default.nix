@@ -1,0 +1,148 @@
+{ pkgs, lib }:
+
+let
+  image = pkgs.callPackage ../../images/kamailio { };
+  python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
+in
+pkgs.testers.runNixOSTest (
+  { config, ... }:
+  let
+    serverIP = config.nodes.server.networking.primaryIPAddress;
+  in
+  {
+    name = "kamailio-listeners";
+    nodes.server = {
+      virtualisation = {
+        cores = 2;
+        memorySize = 1024;
+        diskSize = 4096;
+      };
+      virtualisation.podman.enable = true;
+      networking.firewall = {
+        allowedUDPPorts = [ 5060 ];
+        allowedTCPPorts = [
+          5060
+          5061
+          8443
+        ];
+      };
+      environment.systemPackages = [ pkgs.openssl ];
+      services.postgresql = {
+        enable = true;
+        package = pkgs.postgresql_18;
+        authentication = lib.mkForce ''
+          local all all peer
+          host all all 127.0.0.1/32 scram-sha-256
+        '';
+        ensureDatabases = [ "pbx" ];
+      };
+      environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
+      environment.etc."sip-test-view.sql".source =
+        ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
+    };
+    nodes.client.environment.systemPackages = [
+      pkgs.openssl
+      pkgs.sipp
+      python
+    ];
+
+    testScript = ''
+      from datetime import timedelta
+
+      start_all()
+      server.wait_for_unit("multi-user.target")
+      client.wait_for_unit("multi-user.target")
+      server.wait_for_unit("postgresql.service")
+      server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
+      server.succeed("podman load < ${image}")
+      database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
+      for _ in range(2):
+          server.succeed(f"podman run --rm --network host {database}${image.imageRef} --migrate")
+      server.succeed("mkdir -p /run/test-tls")
+      server.succeed(
+          "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+          "-subj /CN=pbx.test -addext subjectAltName=DNS:pbx.test "
+          "-keyout /run/test-tls/tls.key -out /run/test-tls/tls.crt"
+      )
+      # Disposable test key, readable by the unprivileged container.
+      server.succeed("chmod 0644 /run/test-tls/tls.key")
+      server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio")
+      client.succeed("cat > /run/test-ca.crt <<'CERT'\n" + server.succeed("cat /run/test-tls/tls.crt") + "CERT")
+      client.succeed(
+          "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+          "-subj /CN=sipp.test -keyout /run/client.key -out /run/client.crt"
+      )
+
+      with subtest("missing runtime configuration fails closed"):
+          output = server.fail("podman run --rm --network none ${image.imageRef} 2>&1")
+          assert "KAM_DATABASE_URL" in output, output
+
+      try:
+          with subtest("unprivileged read-only edge starts on its fixed address"):
+              server.succeed(
+                  "podman run -d --name kamailio --network host --read-only "
+                  "--cap-drop ALL --security-opt no-new-privileges "
+                  "-v /run/test-kamailio:/run/kamailio "
+                  "-v /run/test-tls:/secrets/tls:ro "
+                  + database +
+                  "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
+                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} ${image.imageRef}"
+              )
+              for port in [5060, 5061, 8443]:
+                  server.wait_for_open_port(port, addr="${serverIP}", timeout=timedelta(seconds=60))
+
+          with subtest("remote SIPp clients reach UDP, TCP, and TLS listeners"):
+              for transport, port in [("u1", 5060), ("t1", 5060), ("l1", 5061)]:
+                  tls = " -tls_cert /run/client.crt -tls_key /run/client.key" if transport == "l1" else ""
+                  client.succeed(
+                      f"sipp ${serverIP}:{port} -sf ${../sip/listeners.xml} "
+                      f"-t {transport} -m 1 -l 1 -timeout 10s -nostdin{tls}"
+                  )
+
+          with subtest("browser WSS verifies TLS, origins, and authentication challenges"):
+              client.succeed("python3 ${../sip/websocket.py} ${serverIP} /run/test-ca.crt")
+
+          register = "python3 ${../sip/register.py} ${serverIP} ${../sip/register.xml} "
+          with subtest("digest authentication binds both identities and stores multiple contacts"):
+              for transport in ["u1", "t1", "l1"]:
+                  client.succeed(register + f"phone_a vm-phone-password --transport {transport} --certificate /run/client.crt --key /run/client.key")
+              client.succeed(register + "phone_b vm-phone-password")
+              client.succeed(register + "phone_a wrong-password --expected 401")
+              client.succeed(register + "unknown vm-phone-password --expected 401")
+              client.succeed(register + "phone_a vm-phone-password --aor phone_b --expected 403")
+              client.succeed(register + "phone_a vm-phone-password --from-user phone_b --expected 403")
+              contacts = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip()
+              assert contacts == "3", contacts
+              server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
+              server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
+
+          with subtest("disable changes apply before another registration can be accepted"):
+              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
+              client.succeed(register + "phone_a vm-phone-password --expected 401")
+
+          with subtest("process replacement retains committed contact storage"):
+              server.succeed("podman restart kamailio")
+              server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
+              assert server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip() == contacts
+              client.succeed(register + "phone_b vm-phone-password")
+
+          with subtest("delayed writes absorb UDP retransmissions and timed-out writes are attempted once"):
+              for delay, expected in [(1.2, 200), (4, 500)]:
+                  server.succeed(f"sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -v delay={delay} -f ${./delayed-registration.sql}")
+                  client.succeed(register + f"phone_b vm-phone-password --expected {expected}")
+                  # DROP waits for any in-flight trigger before counting attempts.
+                  server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'DROP TRIGGER delay_registration ON kamailio.location'")
+                  attempts = server.succeed("sudo -u postgres psql -d pbx -Atc 'SELECT last_value, is_called FROM public.registration_attempts'").strip()
+                  assert attempts == "1|t", attempts
+              client.succeed(register + "phone_b vm-phone-password")
+
+          with subtest("edge stops cleanly"):
+              server.succeed("podman stop --time 30 kamailio")
+              assert server.succeed("podman inspect --format '{{.State.ExitCode}}' kamailio").strip() == "0"
+      except Exception:
+          print(server.execute("podman logs kamailio"))
+          print(server.execute("ss -lntup"))
+          raise
+    '';
+  }
+)

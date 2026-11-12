@@ -26,5 +26,5 @@
     Content-Length: 0
 
   ]]></send>
-  <recv response="503" timeout="5000"/>
+  <recv response="401" timeout="5000"/>
 </scenario>

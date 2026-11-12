@@ -2,6 +2,7 @@ import json
 import ssl
 import subprocess
 import time
+import sys
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -86,8 +87,17 @@ def projection(enabled):
 
 
 projection(True)
+address, registration_script, scenario = sys.argv[1:]
+subprocess.run([
+    "python3", registration_script, address, scenario,
+    extension["sipUsername"], extension["sipPassword"],
+], check=True, timeout=20)
 request(f'/api/v1/extensions/{extension["id"]}', {"enabled": False}, token=admin["token"], method="PATCH")
 projection(False)
+subprocess.run([
+    "python3", registration_script, address, scenario,
+    extension["sipUsername"], extension["sipPassword"], "--expected", "401",
+], check=True, timeout=20)
 assert request("/api/v1/billing/account", token=admin["token"]) == {
     "businessId": admin["actor"]["businessId"],
     "status": "active",

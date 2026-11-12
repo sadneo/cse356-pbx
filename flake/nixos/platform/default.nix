@@ -180,6 +180,8 @@ in
         "20-pbx-infrastructure".content = import ./infrastructure.nix {
           inherit lib;
           inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
+          sipEdgeEnabled = cfg.sipEdge.enable;
+          sipEdgeAddress = cfg.sipEdge.privateAddress;
         };
         "30-pbx-config".content = {
           apiVersion = "v1";
@@ -204,6 +206,7 @@ in
         "40-pbx-services".content = import ./services.nix {
           inherit lib publicHost;
           inherit (cfg) imageRefs tlsSecretName;
+          sipEdgeEnabled = cfg.sipEdge.enable;
         };
       };
     };

@@ -3,14 +3,17 @@
   postgresInstances,
   rabbitmqReplicas,
   storageClass,
+  sipEdgeEnabled ? false,
+  sipEdgeAddress ? "",
 }:
 let
   namespace = "pbx";
 
   catalog = lib.importJSON ../../../services/catalog.json;
-  roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
+  applicationRoles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
     lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
   );
+  roles = applicationRoles // lib.optionalAttrs sipEdgeEnabled { kamailio = "pbx_kamailio"; };
 
   resources = {
     requests = {
@@ -124,7 +127,16 @@ in
         { from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "cnpg-system"; } ]; }
         { from = [ { namespaceSelector.matchLabels."kubernetes.io/metadata.name" = "rabbitmq-system"; } ]; }
         (traefikIngress 3000)
-      ];
+      ]
+      ++ lib.optional sipEdgeEnabled {
+        from = [ { ipBlock.cidr = "${sipEdgeAddress}/32"; } ];
+        ports = [
+          {
+            protocol = "TCP";
+            port = 5432;
+          }
+        ];
+      };
     };
   }
   {

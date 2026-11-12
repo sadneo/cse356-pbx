@@ -18,6 +18,22 @@ let
     name = "kamailio-1";
     namespace = "pbx";
   };
+  databaseEnv = [
+    {
+      name = "KAM_DATABASE_URL";
+      valueFrom.secretKeyRef = {
+        name = "pbx-kamailio-database";
+        key = "DATABASE_URL";
+      };
+    }
+    {
+      name = "PGPASSWORD";
+      valueFrom.secretKeyRef = {
+        name = "pbx-kamailio-database";
+        key = "password";
+      };
+    }
+  ];
   ports = [
     {
       name = "sip-udp";
@@ -64,6 +80,11 @@ in
       default = pkgs.callPackage ../../images/kamailio { };
       description = "Kamailio image, preloaded on the selected host.";
     };
+    secretsFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Optional additional runtime Secret manifest for adding Kamailio to an existing cluster.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -89,6 +110,9 @@ in
 
     services.k3s = {
       images = lib.optional local cfg.image;
+      manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
+        source = cfg.secretsFile;
+      };
       manifests."45-pbx-sip-edge" = lib.mkIf platform.deploy {
         content = [
           {
@@ -115,18 +139,34 @@ in
                     fsGroup = 1000;
                     seccompProfile.type = "RuntimeDefault";
                   };
+                  initContainers = [
+                    {
+                      name = "migrate";
+                      image = cfg.image.imageRef;
+                      imagePullPolicy = "Never";
+                      args = [ "--migrate" ];
+                      env = databaseEnv;
+                      securityContext = {
+                        allowPrivilegeEscalation = false;
+                        readOnlyRootFilesystem = true;
+                        capabilities.drop = [ "ALL" ];
+                      };
+                    }
+                  ];
                   containers = [
                     {
                       name = "kamailio";
                       image = cfg.image.imageRef;
                       imagePullPolicy = "Never";
                       inherit ports;
-                      env = lib.mapAttrsToList (name: value: { inherit name value; }) {
-                        KAM_SIP_IP = cfg.privateAddress;
-                        KAM_PUBLIC_IP = cfg.publicAddress;
-                        SIP_REALM = platform.sipRealm;
-                        PUBLIC_ORIGIN = platform.publicOrigin;
-                      };
+                      env =
+                        databaseEnv
+                        ++ lib.mapAttrsToList (name: value: { inherit name value; }) {
+                          KAM_SIP_IP = cfg.privateAddress;
+                          KAM_PUBLIC_IP = cfg.publicAddress;
+                          SIP_REALM = platform.sipRealm;
+                          PUBLIC_ORIGIN = platform.publicOrigin;
+                        };
                       securityContext = {
                         allowPrivilegeEscalation = false;
                         readOnlyRootFilesystem = true;

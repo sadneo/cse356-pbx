@@ -1,4 +1,14 @@
 # shellcheck shell=bash
+: "${KAM_DATABASE_URL:?KAM_DATABASE_URL is required}"
+: "${PGPASSWORD:?PGPASSWORD is required}"
+if [[ ! $KAM_DATABASE_URL =~ ^postgres://[a-zA-Z0-9_.~%:/@?=\&+-]+$ ]]; then
+  echo "KAM_DATABASE_URL must be a postgres URI with URL-encoded credentials" >&2
+  exit 1
+fi
+if [[ ${1:-} == --migrate ]]; then
+  exec psql "$KAM_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f /etc/pbx-kamailio/bootstrap.sql
+fi
+
 : "${SIP_REALM:?SIP_REALM is required}"
 : "${PUBLIC_ORIGIN:?PUBLIC_ORIGIN is required}"
 : "${KAM_SIP_IP:?KAM_SIP_IP is required}"

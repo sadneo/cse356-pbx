@@ -142,6 +142,7 @@ beforeAll(async () => {
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
   await sql`CREATE EXTENSION pg_trgm`;
+  await sql`CREATE ROLE pbx_kamailio LOGIN NOINHERIT PASSWORD 'integration-only-password'`;
   for (const name of services) {
     await sql.unsafe(
       `CREATE ROLE ${catalog[name].databaseRole} LOGIN NOINHERIT PASSWORD 'integration-only-password'`,
@@ -183,6 +184,10 @@ beforeAll(async () => {
     };
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
+      if (name === "telephony") {
+        await run(process.execPath, [entry, "--configure-kamailio"], { env });
+        await run(process.execPath, [entry, "--configure-kamailio"], { env });
+      }
       // Re-running migrations is a supported deployment operation.
       await run(process.execPath, [entry, "--migrate"], { env });
     }
@@ -246,6 +251,51 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("restricts the SIP database adapter to enabled projected credentials", async () => {
+    const owner = await signup("sip-adapter@example.test");
+    const response = await request("pbx", "/api/v1/extensions", {
+      token: owner.token,
+      data: { number: "101", displayName: "SIP adapter test" },
+    });
+    expect(response.status).toBe(201);
+    const extension = (await response.json()) as PublicApiOutputs["extensions"]["create"];
+    const url = new URL(pg.getConnectionUri());
+    url.username = "pbx_kamailio";
+    url.password = "integration-only-password";
+    const adapter = postgres(url.toString(), { max: 1 });
+    try {
+      await eventually(async () => {
+        const rows =
+          await adapter`SELECT * FROM telephony.kamailio_subscriber WHERE username=${extension.sipUsername}`;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.ha1).toBe(
+          sipHa1(extension.sipUsername, "sip.example.test", extension.sipPassword),
+        );
+      });
+      await expect(adapter`SELECT * FROM telephony.sip_directory`).rejects.toMatchObject({
+        code: "42501",
+      });
+      await expect(adapter`DELETE FROM telephony.kamailio_subscriber`).rejects.toMatchObject({
+        code: "42501",
+      });
+      expect(
+        (
+          await request("pbx", `/api/v1/extensions/${extension.id}`, {
+            method: "PATCH",
+            token: owner.token,
+            data: { enabled: false },
+          })
+        ).status,
+      ).toBe(200);
+      await eventually(async () => {
+        expect(
+          await adapter`SELECT * FROM telephony.kamailio_subscriber WHERE username=${extension.sipUsername}`,
+        ).toHaveLength(0);
+      });
+    } finally {
+      await adapter.end();
+    }
+  });
   test("publishes OpenAPI 3.1 and serves frontend assets", async () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {

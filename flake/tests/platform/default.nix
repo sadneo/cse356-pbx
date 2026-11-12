@@ -1,11 +1,15 @@
 { pkgs, lib }:
 
 let
-  catalog = lib.importJSON ../../services/catalog.json;
+  catalog = lib.importJSON ../../../services/catalog.json;
   names = builtins.attrNames catalog;
-  roles = lib.mapAttrs (lib.const (service: service.databaseRole)) (
-    lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
-  );
+  roles =
+    (lib.mapAttrs (lib.const (service: service.databaseRole)) (
+      lib.filterAttrs (lib.const (service: service.databaseRole != null)) catalog
+    ))
+    // {
+      kamailio = "pbx_kamailio";
+    };
 
   images = lib.mapAttrsToList (lib.const (
     image:
@@ -13,7 +17,7 @@ let
       inherit (image) imageName imageDigest finalImageTag;
       hash = image.hashes.${pkgs.stdenv.hostPlatform.go.GOARCH};
     }
-  )) (lib.importJSON ./platform-images.json);
+  )) (lib.importJSON ./images.json);
 
   # Public, disposable test fixtures. Never use these credentials on a deployed cluster.
   secrets = {
@@ -60,7 +64,9 @@ let
       stringData = {
         inherit username;
         password = "vm-test-database-password";
-        DATABASE_URL = "postgres://${username}:vm-test-database-password@postgres-rw.pbx.svc.cluster.local:5432/pbx";
+        DATABASE_URL = "postgres://${username}${
+          lib.optionalString (name != "kamailio") ":vm-test-database-password"
+        }@postgres-rw.pbx.svc.cluster.local:5432/pbx";
       };
     }) roles;
   };
@@ -71,7 +77,7 @@ pkgs.testers.runNixOSTest (
     globalTimeout = 1200;
 
     nodes.server = { config, ... }: {
-      imports = [ ../nixos/platform ];
+      imports = [ ../../nixos/platform ];
 
       virtualisation = {
         cores = 4;
@@ -141,6 +147,7 @@ pkgs.testers.runNixOSTest (
               server.succeed("k3s kubectl exec -n pbx rabbitmq-server-0 -- rabbitmq-diagnostics -q ping")
               for name in ${builtins.toJSON names}:
                   server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
+              server.succeed("k3s kubectl rollout status deployment/kamailio-1 -n pbx --timeout=120s")
               server.wait_for_open_port(443, timeout=startup_timeout)
 
           with subtest("declarative schemas have isolated owners"):
@@ -157,10 +164,9 @@ pkgs.testers.runNixOSTest (
                   ).strip() == "t", f"Unexpected schema ownership or privileges for {service}"
 
           with subtest("HTTPS ingress, migrations, authentication, and broker delivery work"):
-              server.succeed("python3 ${./platform-smoke.py}")
+              server.succeed("python3 ${./smoke.py} ${config.nodes.server.networking.primaryIPAddress} ${../sip/register.py} ${../sip/register.xml}")
 
           with subtest("fixed-host SIP workload serves real SIP and WSS"):
-              server.succeed("k3s kubectl rollout status deployment/kamailio-1 -n pbx --timeout=120s")
               address = "${config.nodes.server.networking.primaryIPAddress}"
               server.succeed(
                   "k3s kubectl exec -n pbx deployment/telephony -- node --input-type=module -e "
@@ -171,10 +177,10 @@ pkgs.testers.runNixOSTest (
               for transport, port in [("u1", 5060), ("t1", 5060), ("l1", 5061)]:
                   tls = " -tls_cert /run/test-tls.crt -tls_key /run/test-tls.key" if transport == "l1" else ""
                   server.succeed(
-                      f"sipp {address}:{port} -sf ${./sip-listeners.xml} "
+                      f"sipp {address}:{port} -sf ${../sip/listeners.xml} "
                       f"-t {transport} -m 1 -l 1 -timeout 10s -nostdin{tls}"
                   )
-              server.succeed(f"python3 ${./sip-websocket.py} {address} /run/test-tls.crt")
+              server.succeed(f"python3 ${../sip/websocket.py} {address} /run/test-tls.crt")
 
       except Exception:
           for command in [

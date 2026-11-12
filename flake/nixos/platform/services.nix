@@ -3,6 +3,7 @@
   imageRefs,
   publicHost,
   tlsSecretName ? null,
+  sipEdgeEnabled ? false,
 }:
 let
   namespace = "pbx";
@@ -77,13 +78,21 @@ let
             }
           ];
 
-          initContainers = lib.optional (hasDatabase name) {
-            name = "migrate";
-            image = imageRefs.${name};
-            command = command ++ [ "--migrate" ];
-            env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
-            securityContext = containerSecurity;
-          };
+          initContainers =
+            lib.optional (hasDatabase name) {
+              name = "migrate";
+              image = imageRefs.${name};
+              command = command ++ [ "--migrate" ];
+              env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
+              securityContext = containerSecurity;
+            }
+            ++ lib.optional (name == "telephony" && sipEdgeEnabled) {
+              name = "configure-kamailio";
+              image = imageRefs.${name};
+              command = command ++ [ "--configure-kamailio" ];
+              env = [ (secretEnv "DATABASE_URL" "pbx-telephony-database" "DATABASE_URL") ];
+              securityContext = containerSecurity;
+            };
 
           containers = [
             {

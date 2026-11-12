@@ -1,7 +1,7 @@
 { pkgs }:
 
 let
-  image = pkgs.callPackage ../images/freeswitch { };
+  image = pkgs.callPackage ../../images/freeswitch { };
 in
 pkgs.testers.runNixOSTest (
   { config, ... }:

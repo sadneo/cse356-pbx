@@ -1,7 +1,7 @@
 { pkgs, lib }:
 
 let
-  image = pkgs.callPackage ../images/freeswitch { };
+  image = pkgs.callPackage ../../images/freeswitch { };
   entrypoint = lib.getExe image.entrypoint;
 in
 pkgs.runCommand "freeswitch-entrypoint-check" { } ''

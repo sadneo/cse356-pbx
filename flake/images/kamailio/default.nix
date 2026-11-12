@@ -3,6 +3,7 @@
   callPackage,
   dockerTools,
   iana-etc,
+  postgresql,
   writeShellApplication,
 }:
 let
@@ -10,6 +11,7 @@ let
   kamailio = callPackage ../../packages/kamailio/package.nix { };
   entrypoint = writeShellApplication {
     name = "kamailio-entrypoint";
+    runtimeInputs = [ postgresql ];
     text = builtins.readFile ./entrypoint.sh;
   };
   image = dockerTools.buildLayeredImage {
@@ -23,6 +25,9 @@ let
       mkdir -p etc/pbx-kamailio run/kamailio
       cp ${./kamailio.cfg} etc/pbx-kamailio/kamailio.cfg
       cp ${./tls.cfg} etc/pbx-kamailio/tls.cfg
+      cp ${./bootstrap.sql} etc/pbx-kamailio/bootstrap.sql
+      cp ${kamailio}/share/kamailio/postgres/standard-create.sql etc/pbx-kamailio/standard.sql
+      cp ${kamailio}/share/kamailio/postgres/usrloc-create.sql etc/pbx-kamailio/location.sql
       echo 'kamailio:x:1000:1000:Kamailio:/run/kamailio:/sbin/nologin' > etc/passwd
       echo 'kamailio:x:1000:' > etc/group
       mkdir -m 1777 tmp
