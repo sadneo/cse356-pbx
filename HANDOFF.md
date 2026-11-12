@@ -15,7 +15,7 @@ The following exist in the new root pnpm workspace:
 - A PBX configuration service implementing extensions and administrator assignments.
 - A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
 - A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
-- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (section 6.5). Accounts, payments, invoices and delinquency are **not implemented yet**.
+- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (`services/billing/README.md`). Accounts, payments, invoices and delinquency are **not implemented yet**.
 - RabbitMQ outbox/inbox delivery between those services.
 - Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
 - A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
@@ -140,7 +140,7 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | `services/calls-media/src/main.ts`                      | Accounting-event consumer and history search                                                  |
 | `services/billing/src/main.ts`                          | Usage-leg consumer, public price list, account status                                         |
 | `services/billing/src/rating.ts`, `period.ts`           | Pure call rating, billing periods and proration (big.js, temporal-polyfill)                   |
-| `services/billing/rates/`                               | Course PSTN vendor rate decks, shipped with the billing bundle                                |
+| `services/billing/src/rates/`                           | Course PSTN vendor rate decks as JSON                                                         |
 | Each `services/*/src/schema.ts`                         | That service's own Drizzle schema, including local projections/messaging tables               |
 | Each `services/*/drizzle/`                              | Generated, checked-in SQL migrations and Drizzle metadata                                     |
 | `packages/contracts/src/api.ts`                         | Zod schemas and public/internal oRPC contracts, REST routes/descriptions                      |
@@ -246,7 +246,7 @@ CDR behavior:
 - B-leg records are **not discarded**. External legs from forwarding, simultaneous ringing, and transfer will need distinct billable accounting.
 - Required attribution includes a valid call UUID, business UUID, business-relative direction, valid start/end times, and a coherent answer-time ordering. `billsec` must be a nonnegative safe integer.
 - Correlation uses `pbx_session_id` when supplied, otherwise the channel UUID. Caller/callee, extension, DID, external-leg marker, and vendor come from the documented `pbx_*` variables/fallbacks in `src/cdr.ts`.
-- `pbx_vendor` must be `us` or `intl`, and is required when `pbx_external` is true; otherwise the CDR is rejected with a 400 naming the problem. Billing picks the vendor rate deck from it, so a typo must fail loudly at intake. FreeSWITCH must therefore retry rejected CDR deliveries once its configuration is fixed.
+- `pbx_vendor` must be `us` or `intl`, and is required when `pbx_external` is true; otherwise the CDR is rejected with a 400. FreeSWITCH must retry rejected CDR deliveries.
 - `pbx_external` is true only for the literal string `"true"`; outgoing SIP B-leg status alone does not identify an external PSTN leg.
 - The schema permits `kamailio` accounting events, but **there is no Kamailio accounting intake/producer yet**.
 
@@ -260,8 +260,8 @@ Schema: `services/calls-media/src/schema.ts`.
 - `call_legs`: local ID, local session FK, external business/extension references, unique producer/source-leg identity, direction/parties/DID/vendor, timestamps, answered seconds, outcome, and nullable cost/charge cents.
 - Inbox transaction deduplicates events. Session span updates and insertion of a unique leg occur in that same transaction; duplicate legs are ignored.
 - API history currently returns **legs**, not an aggregate call-session detail view. Do not silently sum A/B legs when implementing invoices or a future session-oriented UI.
-- Cost/charge are null because rating is not wired yet (section 6.5). Null means pending/unknown, not free.
-- `cost_cents`/`charge_cents` are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`), agreed with the calls-media owner. Per-leg amounts are often fractional cents; only invoice totals are rounded. The driver returns numeric as a string; never convert it with `Number()` for arithmetic.
+- Cost/charge are null because rating is not wired yet. Null means pending/unknown, not free.
+- `cost_cents`/`charge_cents` are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`). Never convert them with `Number()`.
 - Search supports literal partial caller/callee matches (escaping SQL wildcard characters), direction, outcome, extension ID, and start-time bounds.
 - Pagination is keyset-based using descending `(ended_at, id)`, default 50/max 100, with an opaque continuation cursor.
 - B-tree indexes support business/newest-first access; caller/callee GIN trigram indexes support substring search. `pg_trgm` must be installed by bootstrap.
@@ -271,18 +271,7 @@ Review additional accounting consistency as real producers arrive: duplicated bu
 
 ### 6.5 Billing
 
-Schema: `services/billing/src/schema.ts`. Pure logic: `src/rating.ts`, `src/catalog.ts`, `src/period.ts`, `src/decimal.ts`.
-
-- `accounts`: business ID primary key, `active`/`past_due` status, copied timezone, revision. **Nothing creates rows yet**, so `GET /billing/account` returns 404 for every business. How Billing learns about a new business (business ID, timezone, signup time) is still undecided with the Identity owner: a `business.created` event published on signup, or an Identity internal RPC that Billing calls when the customer starts card registration. Either way the timezone is copied into Billing, since it is immutable and period closing must not depend on Identity being up. This blocks accounts, card onboarding, plans, included minutes, invoices and delinquency.
-- `usage_legs`: consumer-owned copy of potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed external legs and incoming legs to a DID. Internal legs are skipped because they are always free. Unique on `(source, source_leg_id)`, so redelivered accounting is stored once.
-- Money: big.js in strict mode (throws on JavaScript number inputs), chosen over decimal.js for that reason. Amounts travel as decimal strings and are stored as SQL `numeric`. Oxlint forbids `Number`, `parseFloat`, `parseInt` and implicit number coercion under `services/billing`. Overcharging a course customer is disputed and costs the excess plus a $15 fee, so rounding always favors the customer.
-- Rating (`rateLeg`, not yet wired to `usage_legs`): 30/6 on answered time; vendor cost per answered second without 30/6; the longest prefix across both course rate decks picks the vendor and rate; shared included US minutes first, then per-minute; international and incoming toll-free always per-minute; prices above course ceilings are refused; legs without a vendor, without a route, or whose vendor disagrees with the route are returned as `unrateable` instead of guessed. Per-leg charges need no rounding because billable time is a multiple of 0.1 minute.
-- Routing rules from the instructor on Piazza: the US vendor serves only the 50 states and DC; Puerto Rico, USVI, Guam and other non-US NANP codes are international (no included minutes, need the international add-on); destinations missing from the international deck have no route (the vendor returns 404) and must be blocked.
-- Rate decks: `services/billing/rates/*.csv`, copied from the Course Services tab, read with csv-parse with casting disabled, and shipped next to the bundle through the shared build config's `assets` option and the Nix source filter.
-- Prices (`pricing` in `src/catalog.ts`, per seven-day period): plan $9.99 with 2 extensions and 500 shared US minutes, extension $4.99, local number $2.29, toll-free number $3.29, international calling $1.99, call recording $1.99, US overage $0.02/min, incoming toll-free $0.04/min, international 3x the vendor rate with a $0.03/min minimum. Chosen below the ceilings to compete while covering each item's cost. The service refuses to start if any price exceeds its ceiling.
-- Periods (`periodContaining`): seven days from local midnight on the signup weekday in the account's timezone, computed with temporal-polyfill (Node 24 has no built-in Temporal), so DST weeks are 167 or 169 hours.
-- Proration (`proratedCents`): linear over real elapsed time, rounded down to whole cents. The course gateway rejects charges below $0.50 with `amount_too_small` (verified), so `chargeableNow` defers smaller prorated amounts to the next invoice; the customer must be told when this happens.
-- Not implemented: account provisioning, Stripe customers/SetupIntents/PaymentIntents, subscription items and purchases, included-minute balance with row locking, `call.leg.rated` events to calls-media, period closing, invoices, payment retries (including 3-D Secure `requires_action`), past-due blocking and entitlement events to Telephony/PBX.
+See `services/billing/README.md`.
 
 ## 7. Interfaces, request handling, and browser behavior
 
