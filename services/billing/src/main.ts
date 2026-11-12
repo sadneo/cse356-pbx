@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { implement } from "@orpc/server";
-import { billingApi } from "@pbx/contracts/api";
+import { billingApi, billingRpc } from "@pbx/contracts/api";
 import { actor, identityClient } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
@@ -9,6 +9,7 @@ import {
   listen,
   mountApi,
   requiredEnv,
+  requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
@@ -65,6 +66,18 @@ const router = implementer.router({
   },
 });
 
+const internal = implement(billingRpc).$context<RequestContext>();
+const trusted = internal.middleware(({ context, next }) => {
+  requireInternal(context.headers);
+  return next();
+});
+const internalRouter = internal.use(trusted).router({
+  status: internal.status.handler(async ({ input }) => ({
+    status: await billing.accountStatus(input.businessId),
+  })),
+});
+
 const app = createApp(sql);
 mountApi(app, router);
+mountApi(app, internalRouter, "rpc");
 listen(app);

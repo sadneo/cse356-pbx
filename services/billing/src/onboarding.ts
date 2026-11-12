@@ -60,6 +60,10 @@ export class Billing {
       ? "past_due"
       : row.status;
   }
+  async accountStatus(businessId: string): Promise<Status> {
+    const row = await this.stored(businessId);
+    return row ? this.status(row) : "pending";
+  }
   async account(businessId: string): Promise<PublicApiOutputs["account"]> {
     const row = await this.stored(businessId);
     return {

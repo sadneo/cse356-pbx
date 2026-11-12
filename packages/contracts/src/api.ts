@@ -539,3 +539,9 @@ export const identityRpc = {
     }),
   ),
 };
+
+export const billingRpc = {
+  status: oc
+    .input(z.object({ businessId: id }))
+    .output(z.object({ status: billingAccountSchema.shape.status })),
+};
