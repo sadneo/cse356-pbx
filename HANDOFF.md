@@ -16,6 +16,7 @@ The following exist in the new root pnpm workspace:
 - A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
 - A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
 - A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (`services/billing/README.md`). Accounts, payments, invoices and delinquency are **not implemented yet**.
+- A Number provisioning service that searches the course DID provider for available numbers and lists a business's numbers (`services/provisioning/README.md`). Purchase, release, and trunk routing are **not implemented yet**.
 - RabbitMQ outbox/inbox delivery between those services.
 - Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
 - A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
@@ -99,13 +100,13 @@ The user wants the simplest implementation that satisfies the course specificati
 
 ## 4. Intended service split versus what has been implemented
 
-The proposed target split was accepted as a reasonable direction. The first four backend services and an initial Billing slice have been implemented; do not confuse the target table below with existing directories or migrations.
+The proposed target split was accepted as a reasonable direction. The first four backend services and initial Billing and Number provisioning slices have been implemented; do not confuse the target table below with existing directories or migrations.
 
 | Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                                     |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                                 |
 | PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                                    |
-| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Not implemented                                                                   |
+| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Number search and listing in `services/provisioning/`                             |
 | Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Price list, usage-leg intake, pure rating/period functions in `services/billing/` |
 | Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/`                 |
 | Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                                      |
@@ -135,6 +136,7 @@ The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are l
 | `services/telephony/src/xml.ts`                 | Pure directory XML rendering and not-found response                                           |
 | `services/telephony/src/cdr.ts`                 | FreeSWITCH CDR normalization/validation                                                       |
 | `services/calls-media/src/main.ts`              | Accounting-event consumer and history search                                                  |
+| `services/provisioning/`                        | Number provisioning service; see its `README.md`                                              |
 | Each `services/*/src/schema.ts`                 | That service's own Drizzle schema, including local projections/messaging tables               |
 | Each `services/*/drizzle/`                      | Generated, checked-in SQL migrations and Drizzle metadata                                     |
 | `packages/contracts/src/api.ts`                 | Zod schemas and public/internal oRPC contracts, REST routes/descriptions                      |
@@ -251,6 +253,10 @@ Review additional accounting consistency as real producers arrive: duplicated bu
 
 See `services/billing/README.md`.
 
+### 6.6 Number provisioning
+
+See `services/provisioning/README.md`.
+
 ## 7. Interfaces, request handling, and browser behavior
 
 The canonical contracts and descriptions are `packages/contracts/src/api.ts`; do not maintain a second handwritten OpenAPI document.
@@ -273,6 +279,8 @@ Implemented public REST paths (prefix `/api/v1`):
 | GET       | `/calls`                   | Search/paginate completed call legs             |
 | GET       | `/billing/catalog`         | Public price list; no authentication            |
 | GET       | `/billing/account`         | Billing status; 404 until accounts are created  |
+| GET       | `/numbers`                 | Business phone numbers                          |
+| GET       | `/numbers/available`       | Search numbers available from the DID provider  |
 
 Internal interfaces:
 
@@ -346,13 +354,14 @@ Important current limitations:
 
 Database deployment is a single PostgreSQL cluster (`pbx`) with isolated schemas/roles:
 
-| Service           | Schema        | SQL role            |
-| ----------------- | ------------- | ------------------- |
-| Identity          | `identity`    | `pbx_identity`      |
-| PBX configuration | `pbx`         | `pbx_configuration` |
-| Telephony         | `telephony`   | `pbx_telephony`     |
-| Calls/media       | `calls_media` | `pbx_calls_media`   |
-| Billing           | `billing`     | `pbx_billing`       |
+| Service             | Schema         | SQL role            |
+| ------------------- | -------------- | ------------------- |
+| Identity            | `identity`     | `pbx_identity`      |
+| PBX configuration   | `pbx`          | `pbx_configuration` |
+| Telephony           | `telephony`    | `pbx_telephony`     |
+| Calls/media         | `calls_media`  | `pbx_calls_media`   |
+| Billing             | `billing`      | `pbx_billing`       |
+| Number provisioning | `provisioning` | `pbx_provisioning`  |
 
 Every backend has `drizzle.config.ts`, `src/schema.ts`, and checked-in `drizzle/` SQL/metadata. A shared messaging-table factory constructs tables **inside the owning schema**, not global shared tables.
 
@@ -418,16 +427,17 @@ The emitted entrypoint is now at the output root. Service migration URLs resolve
 
 ### 10.3 Separate Nix packages/images
 
-Each of the five backend services and web has its own adjacent `package.nix`. Shared helpers under `flake/packages/` implement the mechanics once.
+Each of the six backend services and web has its own adjacent `package.nix`. Shared helpers under `flake/packages/` implement the mechanics once.
 
-| Deployable        | Application package | Image package           |
-| ----------------- | ------------------- | ----------------------- |
-| Identity          | `.#identity`        | `.#identity-image`      |
-| PBX configuration | `.#configuration`   | `.#configuration-image` |
-| Telephony         | `.#telephony`       | `.#telephony-image`     |
-| Calls/media       | `.#calls-media`     | `.#calls-media-image`   |
-| Billing           | `.#billing`         | `.#billing-image`       |
-| Web               | `.#web`             | `.#web-image`           |
+| Deployable          | Application package | Image package           |
+| ------------------- | ------------------- | ----------------------- |
+| Identity            | `.#identity`        | `.#identity-image`      |
+| PBX configuration   | `.#configuration`   | `.#configuration-image` |
+| Telephony           | `.#telephony`       | `.#telephony-image`     |
+| Calls/media         | `.#calls-media`     | `.#calls-media-image`   |
+| Billing             | `.#billing`         | `.#billing-image`       |
+| Number provisioning | `.#provisioning`    | `.#provisioning-image`  |
+| Web                 | `.#web`             | `.#web-image`           |
 
 An image contains one deployable's built application and, for a backend, its own migrations. All images run `/app/main.mjs`, use UID/GID 1000, and share a Node/CA runtime. Kubernetes migration init containers use the same entrypoint with `--migrate`. Their tags derive from the individual application's Nix output path rather than a mutable `latest` tag.
 
@@ -486,7 +496,8 @@ The initial server expects a Kubernetes Secret manifest at `/var/lib/pbx-platfor
 `pnpm --silent secrets:generate` prints a new YAML List containing:
 
 - `pbx-internal`: the shared internal token.
-- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`, `pbx-billing-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
+- `pbx-didww`: the course DID provider api-key, read from `DIDWW_API_KEY`.
+- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`, `pbx-billing-database`, `pbx-provisioning-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
 
 Generate this **once**, into a protected destination or encrypted workflow. Do not rerun it as an ordinary deployment step: it would replace credentials, not harmlessly regenerate configuration. Do not overwrite an existing secret file without a deliberate rotation plan. The RabbitMQ operator separately creates `rabbitmq-default-user`; those credentials are not generated by the script.
 
