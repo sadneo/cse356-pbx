@@ -29,6 +29,8 @@ function view(row: typeof invoices.$inferSelect) {
     currency: "USD" as const,
     exactAmountCents: row.exactAmountCents,
     amountCents: row.amountCents,
+    creditedAmountCents: row.creditedAmountCents,
+    collectionBlocked: row.collectionBlocked,
     issuedAt: row.issuedAt.toISOString(),
     paidAt: row.paidAt?.toISOString() ?? null,
     carriedToInvoiceId: row.carriedToInvoiceId,
@@ -59,6 +61,7 @@ export function invoiceService(db: Database) {
       db
         .select({
           id: paymentAttempts.id,
+          amountCents: paymentAttempts.amountCents,
           status: paymentAttempts.status,
           createdAt: paymentAttempts.createdAt,
           finishedAt: paymentAttempts.finishedAt,
@@ -95,13 +98,21 @@ export function invoiceService(db: Database) {
     const deferred = await tx
       .select()
       .from(invoices)
-      .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "deferred")))
+      .where(
+        and(
+          eq(invoices.businessId, input.businessId),
+          eq(invoices.status, "deferred"),
+          eq(invoices.collectionBlocked, false),
+        ),
+      )
       .orderBy(asc(invoices.issuedAt), asc(invoices.id));
     const items = [
       ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
       ...deferred.map((invoice) => ({
         description: `Balance from invoice ${invoice.id}`,
-        amountCents: invoice.exactAmountCents,
+        amountCents: new Decimal(invoice.exactAmountCents)
+          .minus(invoice.creditedAmountCents)
+          .toString(),
         sourceRef: null,
         sourceInvoiceId: invoice.id,
       })),
@@ -140,7 +151,7 @@ export function invoiceService(db: Database) {
     return get(input.businessId, input.requestId);
   }
 
-  async function collect(businessId: string, invoiceId: string) {
+  async function collect(businessId: string, invoiceId: string, retryFailed = true) {
     const claim = await db.transaction(async (tx) => {
       const [invoice] = await tx
         .select()
@@ -148,7 +159,7 @@ export function invoiceService(db: Database) {
         .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
         .for("update");
       if (!invoice) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
-      if (invoice.status !== "open") return null;
+      if (invoice.status !== "open" || invoice.collectionBlocked) return null;
       const [purchase] = await tx
         .select({ periodEnd: subscriptionItems.periodEnd })
         .from(subscriptionItems)
@@ -161,6 +172,7 @@ export function invoiceService(db: Database) {
         .orderBy(desc(paymentAttempts.sequence))
         .limit(1);
       if (latest && latest.status !== "failed") return { invoice, attempt: latest, expiresAt };
+      if (latest && !retryFailed) return null;
       if (expiresAt && expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
       const [account] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
@@ -171,6 +183,9 @@ export function invoiceService(db: Database) {
         .values({
           invoiceId,
           sequence: (latest?.sequence ?? 0) + 1,
+          amountCents: new Decimal(invoice.amountCents)
+            .minus(invoice.creditedAmountCents)
+            .toString(),
           customerId: account.stripeCustomerId,
           paymentMethodId: account.defaultPaymentMethodId,
         })
@@ -179,7 +194,7 @@ export function invoiceService(db: Database) {
       return { invoice, attempt, expiresAt };
     });
     if (!claim) return get(businessId, invoiceId);
-    const { invoice, attempt } = claim;
+    const { attempt } = claim;
     let paymentIntentId = attempt.paymentIntentId;
     if (!paymentIntentId) {
       const intent = await provider().createPaymentIntent({
@@ -187,7 +202,7 @@ export function invoiceService(db: Database) {
         attemptId: attempt.id,
         customerId: attempt.customerId,
         paymentMethodId: attempt.paymentMethodId,
-        amountCents: invoice.amountCents,
+        amountCents: attempt.amountCents,
       });
       await db
         .update(paymentAttempts)
@@ -206,7 +221,7 @@ export function invoiceService(db: Database) {
         intent.id !== paymentIntentId ||
         referenceId(intent.customer) !== attempt.customerId ||
         intent.currency !== "usd" ||
-        !new Decimal(String(intent.amount)).eq(invoice.amountCents)
+        !new Decimal(String(intent.amount)).eq(attempt.amountCents)
       )
         throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
     };
@@ -214,7 +229,17 @@ export function invoiceService(db: Database) {
     if (intent.status === "requires_confirmation") {
       if (claim.expiresAt && claim.expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
-      intent = await provider().confirmPaymentIntent(paymentIntentId, attempt.id);
+      const confirmed = await db.transaction(async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(invoices)
+          .where(eq(invoices.id, invoiceId))
+          .for("update");
+        if (!current || current.collectionBlocked || current.status !== "open") return null;
+        return provider().confirmPaymentIntent(paymentIntentId, attempt.id);
+      });
+      if (!confirmed) return get(businessId, invoiceId);
+      intent = confirmed;
       verify();
     }
     const status =
@@ -227,12 +252,13 @@ export function invoiceService(db: Database) {
             : "pending";
     if (
       status === "succeeded" &&
-      !new Decimal(String(intent.amount_received)).eq(invoice.amountCents)
+      !new Decimal(String(intent.amount_received)).eq(attempt.amountCents)
     )
       throw new ORPCError("BAD_GATEWAY", {
         message: "Payment received amount does not match invoice",
       });
     await db.transaction(async (tx) => {
+      await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
       await tx
         .update(paymentAttempts)
         .set({

@@ -20,6 +20,7 @@ export function didwwFixture() {
   const flags = {
     pending: false,
     dropOrderResponse: false,
+    dropBeforeOrder: false,
     rejectOrders: false,
     failRouting: false,
     trunkAvailable: true,
@@ -138,6 +139,16 @@ export function didwwFixture() {
         reply(200, { data: orderData(orders.get(id)!) });
         return;
       }
+      if (resource === "orders" && !id) {
+        reply(200, {
+          data: [...orders.values()]
+            .filter(
+              (order) => order.reference === url.searchParams.get("filter[external_reference_id]"),
+            )
+            .map(orderData),
+        });
+        return;
+      }
       if (resource === "dids") {
         reply(200, {
           data: [...dids.values()]
@@ -164,6 +175,10 @@ export function didwwFixture() {
     };
     if (resource === "orders" && request.method === "POST") {
       orderPosts++;
+      if (flags.dropBeforeOrder) {
+        response.destroy();
+        return;
+      }
       if (flags.rejectOrders) {
         reply(402, {});
         return;

@@ -15,6 +15,13 @@
       "when": 1794475580058,
       "tag": "0001_outstanding_psynapse",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794478208479,
+      "tag": "0002_free_salo",
+      "breakpoints": true
     }
   ]
 }

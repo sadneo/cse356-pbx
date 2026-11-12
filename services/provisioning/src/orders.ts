@@ -1,4 +1,5 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import type { database } from "@pbx/runtime/database";
@@ -43,7 +44,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
   async function fail(order: Order, message: string) {
     await db
       .update(numberOrders)
-      .set({ status: "provider_failed", lastError: message, closedAt: new Date() })
+      .set({ status: "provider_failed", lastError: message })
       .where(
         and(
           eq(numberOrders.id, order.id),
@@ -62,6 +63,13 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       throw new ORPCError("BAD_GATEWAY", { message: "Provider order does not match purchase" });
     if (providerOrder.attributes.status === "pending") return;
     if (providerOrder.attributes.status === "canceled") {
+      if ((await didww.orderDids(order.didwwOrderId)).length) {
+        await db
+          .update(numberOrders)
+          .set({ status: "needs_review", lastError: "Canceled provider order still owns DIDs" })
+          .where(eq(numberOrders.id, order.id));
+        return;
+      }
       await fail(order, "Provider canceled the number order");
       return;
     }
@@ -108,7 +116,29 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
     });
   }
 
-  async function purchase(businessId: string, requestId: string, availableDidId: string) {
+  async function compensate(order: Order) {
+    const result = await billingClient().compensateNumberPurchase({
+      businessId: order.businessId,
+      purchaseId: order.id,
+    });
+    if (result.status !== "pending")
+      await db
+        .update(numberOrders)
+        .set({
+          status: result.status === "completed" ? "compensated" : "needs_review",
+          ...(result.status === "completed"
+            ? { closedAt: new Date(), lastError: null }
+            : { lastError: "Billing compensation requires review" }),
+        })
+        .where(eq(numberOrders.id, order.id));
+  }
+
+  async function purchase(
+    businessId: string,
+    requestId: string,
+    availableDidId: string,
+    recovery = false,
+  ) {
     let [order] = await db.select().from(numberOrders).where(eq(numberOrders.id, requestId));
     if (!order) {
       const trunkId = process.env.DIDWW_TRUNK_ID;
@@ -138,6 +168,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
             kind: offer.kind,
             skuId: offer.skuId,
             trunkId,
+            nextAttemptAt: new Date(Date.now() + 30_000),
           })
           .onConflictDoNothing({ target: numberOrders.id });
       });
@@ -147,63 +178,163 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       throw new ORPCError("NOT_FOUND", { message: "Number order not found" });
     if (order.availableDidId !== availableDidId)
       throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
-    if (order.status === "pending_payment") {
-      const billed = await billingClient().purchaseSubscription({
-        businessId,
-        requestId,
-        product: order.kind === "local" ? "local_number" : "toll_free_number",
-        quantity: 1,
-        resourceRef: order.e164,
-      });
-      const coverageEnd = new Date(billed.subscription.periodEnd);
-      const accepted =
-        billed.subscription.status === "active" ||
-        billed.subscription.status === "cancel_scheduled";
-      const [claimed] = await db
+    const owner = randomUUID();
+    const [leased] = await db
+      .update(numberOrders)
+      .set({ leaseOwner: owner, leaseUntil: new Date(Date.now() + 300_000) })
+      .where(
+        and(
+          eq(numberOrders.id, requestId),
+          or(isNull(numberOrders.leaseUntil), lte(numberOrders.leaseUntil, new Date())),
+        ),
+      )
+      .returning();
+    if (!leased) return get(businessId, requestId);
+    order = leased;
+    const heartbeat = setInterval(() => {
+      void db
         .update(numberOrders)
-        .set({
-          status: accepted ? "submitting" : "pending_payment",
-          billingInvoiceId: billed.billing.invoice.id,
-          coverageEnd,
-        })
-        .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "pending_payment")))
-        .returning();
-      if (!claimed || !accepted) return get(businessId, requestId);
-      order = claimed;
-      if (coverageEnd.getTime() <= Date.now()) {
-        await fail(order, "Coverage expired before the provider order");
-        return get(businessId, requestId);
+        .set({ leaseUntil: new Date(Date.now() + 300_000) })
+        .where(and(eq(numberOrders.id, requestId), eq(numberOrders.leaseOwner, owner)))
+        .catch(() => console.error("Number order lease renewal failed"));
+    }, 30_000);
+    heartbeat.unref();
+    try {
+      if (
+        recovery &&
+        order.status === "pending_payment" &&
+        Date.now() - order.createdAt.getTime() > 900_000
+      ) {
+        await fail(order, "Payment was not accepted before the order deadline");
+        order = await load(businessId, requestId);
       }
-      let placed: Awaited<ReturnType<typeof didww.placeOrder>>;
-      try {
-        placed = await didww.placeOrder({ requestId, availableDidId, skuId: order.skuId });
-      } catch (error) {
-        if (
-          error instanceof DidwwRequestError &&
-          error.httpStatus >= 400 &&
-          error.httpStatus < 500 &&
-          ![408, 409, 429].includes(error.httpStatus)
-        )
-          await fail(order, "Provider rejected the number order");
-        else if (error instanceof ORPCError)
+      if (recovery && order.status === "submitting") {
+        const matches = await didww.findOrders(order.id);
+        if (matches.length === 1) {
           await db
             .update(numberOrders)
-            .set({ lastError: "Provider order outcome is unknown; reconciliation is required" })
-            .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "submitting")));
-        else throw error;
+            .set({ status: "processing", didwwOrderId: matches[0]!.id, lastError: null })
+            .where(eq(numberOrders.id, requestId));
+          order = await load(businessId, requestId);
+        } else if (matches.length > 1 || Date.now() - order.createdAt.getTime() > 1_800_000) {
+          await db
+            .update(numberOrders)
+            .set({
+              status: "needs_review",
+              lastError: "Provider submission could not be uniquely reconciled",
+            })
+            .where(eq(numberOrders.id, requestId));
+          return get(businessId, requestId);
+        }
+      }
+      if (order.status === "provider_failed") {
+        await compensate(order);
         return get(businessId, requestId);
       }
-      if (placed.attributes.external_reference_id !== requestId)
-        throw new ORPCError("BAD_GATEWAY", { message: "Unexpected provider order reference" });
+      if (order.status === "pending_payment") {
+        const billed = recovery
+          ? await billingClient().resumeSubscription({ businessId, purchaseId: requestId })
+          : await billingClient().purchaseSubscription({
+              businessId,
+              requestId,
+              product: order.kind === "local" ? "local_number" : "toll_free_number",
+              quantity: 1,
+              resourceRef: order.e164,
+            });
+        const coverageEnd = new Date(billed.subscription.periodEnd);
+        const accepted =
+          billed.subscription.status === "active" ||
+          billed.subscription.status === "cancel_scheduled";
+        const [claimed] = await db
+          .update(numberOrders)
+          .set({
+            status: accepted ? "submitting" : "pending_payment",
+            billingInvoiceId: billed.billing.invoice.id,
+            coverageEnd,
+          })
+          .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "pending_payment")))
+          .returning();
+        if (!claimed || !accepted) return get(businessId, requestId);
+        order = claimed;
+        if (coverageEnd.getTime() <= Date.now()) {
+          await fail(order, "Coverage expired before the provider order");
+          return get(businessId, requestId);
+        }
+        let placed: Awaited<ReturnType<typeof didww.placeOrder>>;
+        try {
+          placed = await didww.placeOrder({ requestId, availableDidId, skuId: order.skuId });
+        } catch (error) {
+          if (
+            error instanceof DidwwRequestError &&
+            error.httpStatus >= 400 &&
+            error.httpStatus < 500 &&
+            ![408, 409, 429].includes(error.httpStatus)
+          )
+            await fail(order, "Provider rejected the number order");
+          else if (error instanceof ORPCError)
+            await db
+              .update(numberOrders)
+              .set({ lastError: "Provider order outcome is unknown; reconciliation is required" })
+              .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "submitting")));
+          else throw error;
+          return get(businessId, requestId);
+        }
+        if (placed.attributes.external_reference_id !== requestId)
+          throw new ORPCError("BAD_GATEWAY", { message: "Unexpected provider order reference" });
+        await db
+          .update(numberOrders)
+          .set({ status: "processing", didwwOrderId: placed.id })
+          .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "submitting")));
+        order = await load(businessId, requestId);
+      }
+      if (order.status === "processing" || order.status === "routing") await fulfill(order);
+      if (recovery) {
+        const current = await load(businessId, requestId);
+        if (current.status === "provider_failed") await compensate(current);
+      }
+      return get(businessId, requestId);
+    } finally {
+      clearInterval(heartbeat);
       await db
         .update(numberOrders)
-        .set({ status: "processing", didwwOrderId: placed.id })
-        .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "submitting")));
-      order = await load(businessId, requestId);
+        .set({ leaseOwner: null, leaseUntil: null, nextAttemptAt: new Date(Date.now() + 5_000) })
+        .where(and(eq(numberOrders.id, requestId), eq(numberOrders.leaseOwner, owner)));
     }
-    if (order.status === "processing" || order.status === "routing") await fulfill(order);
-    return get(businessId, requestId);
   }
 
-  return { purchase, get };
+  let running = false;
+  async function recover() {
+    if (running) return;
+    running = true;
+    try {
+      const due = await db
+        .select()
+        .from(numberOrders)
+        .where(
+          and(
+            inArray(numberOrders.status, [
+              "pending_payment",
+              "submitting",
+              "processing",
+              "routing",
+              "provider_failed",
+            ]),
+            lte(numberOrders.nextAttemptAt, new Date()),
+            or(isNull(numberOrders.leaseUntil), lte(numberOrders.leaseUntil, new Date())),
+          ),
+        )
+        .orderBy(asc(numberOrders.nextAttemptAt))
+        .limit(20);
+      for (const row of due) {
+        try {
+          await purchase(row.businessId, row.id, row.availableDidId, true);
+        } catch {
+          console.error("Number order recovery failed", row.id);
+        }
+      }
+    } finally {
+      running = false;
+    }
+  }
+  return { purchase, get, recover };
 }

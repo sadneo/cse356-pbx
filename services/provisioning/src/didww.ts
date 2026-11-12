@@ -198,6 +198,31 @@ export function didwwClient({
   }
 
   return {
+    findOrders: async (reference: string) => {
+      const matches: z.infer<typeof providerOrder>[] = [];
+      let page = 1;
+      let next = true;
+      const signal = AbortSignal.timeout(10_000);
+      while (next) {
+        const result = await request(
+          "GET",
+          "orders",
+          {
+            "filter[external_reference_id]": reference,
+            "page[number]": String(page),
+            "page[size]": "100",
+          },
+          list(providerOrder),
+          signal,
+        );
+        matches.push(
+          ...result.data.filter((order) => order.attributes.external_reference_id === reference),
+        );
+        next = Boolean(result.links?.next);
+        page++;
+      }
+      return matches;
+    },
     searchAvailable,
     resolveOffer: async (availableDidId: string) => {
       const offer = (

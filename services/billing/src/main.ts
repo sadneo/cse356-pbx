@@ -18,12 +18,14 @@ import { accounts } from "./schema.ts";
 import { cardService } from "./cards.ts";
 import { invoiceService } from "./invoices.ts";
 import { subscriptionService } from "./subscriptions.ts";
+import { compensationService } from "./compensations.ts";
 
 const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const catalog = catalogView(pricing, rateDecks);
 const cards = cardService(db);
 const billingInvoices = invoiceService(db);
 const subscriptions = subscriptionService(db, billingInvoices);
+const compensate = compensationService(db);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.businesses", async (tx, message) => {
@@ -121,6 +123,12 @@ const trusted = internal.use(databaseErrors).use(({ context, next }) => {
 mountApi(
   app,
   internal.router({
+    compensateNumberPurchase: trusted.compensateNumberPurchase.handler(({ input }) =>
+      compensate(input.businessId, input.purchaseId),
+    ),
+    resumeSubscription: trusted.resumeSubscription.handler(({ input }) =>
+      subscriptions.resume(input.businessId, input.purchaseId),
+    ),
     updateSubscriptionRenewal: trusted.updateSubscriptionRenewal.handler(({ input }) =>
       subscriptions.update(input.businessId, input.subscriptionId, input.renew, true),
     ),

@@ -444,7 +444,7 @@ const cardResult = z
   })
   .describe("The account's current default payment card.");
 
-export const invoiceStatuses = ["open", "deferred", "paid", "carried_forward"] as const;
+export const invoiceStatuses = ["open", "deferred", "paid", "carried_forward", "credited"] as const;
 export const paymentStatuses = ["pending", "requires_action", "succeeded", "failed"] as const;
 export const invoiceSchema = z
   .object({
@@ -460,6 +460,8 @@ export const invoiceSchema = z
       "Total payable cents, rounded down once at invoice finalization.",
     ),
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
+    creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
+    collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
     paidAt: z.iso.datetime().nullable().describe("Payment completion time, or null."),
     carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance, or null."),
   })
@@ -481,6 +483,7 @@ export const invoiceDetailSchema = z
         z
           .object({
             id: id.describe("Collection attempt identifier."),
+            amountCents: centsAmount.describe("Fixed amount requested by this payment attempt."),
             status: z
               .enum(paymentStatuses)
               .describe("Pending results are reconciled before another attempt is created."),
@@ -596,6 +599,12 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  compensateNumberPurchase: oc
+    .input(z.object({ businessId: id, purchaseId: id }))
+    .output(z.object({ status: z.enum(["pending", "completed", "needs_review"]) })),
+  resumeSubscription: oc
+    .input(z.object({ businessId: id, purchaseId: id }))
+    .output(subscriptionPurchaseResult),
   updateSubscriptionRenewal: oc
     .input(z.object({ businessId: id, subscriptionId: id, renew: z.boolean() }))
     .output(subscriptionSchema),
@@ -810,6 +819,8 @@ export const numberOrderStatuses = [
   "routing",
   "active",
   "provider_failed",
+  "compensated",
+  "needs_review",
 ] as const;
 export const numberOrderSchema = z
   .object({

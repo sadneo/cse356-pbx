@@ -39,7 +39,19 @@ export function stripeFixture() {
   >();
   const declinedMethods = new Set<string>();
   const processingMethods = new Set<string>();
-  const faults = { dropConfirmationResponses: false };
+  const faults = { dropConfirmationResponses: false, dropRefundResponses: false };
+  const refunds = new Map<
+    string,
+    {
+      id: string;
+      object: string;
+      payment_intent: string;
+      amount: number;
+      currency: string;
+      status: string;
+      metadata: { purchaseId: string };
+    }
+  >();
   const charged = new Set<string>();
   const idempotency = new Map<string, { body: unknown; status: number }>();
   const server = createServer(async (request, response) => {
@@ -104,6 +116,40 @@ export function stripeFixture() {
         payments.set(payment.id, payment);
         result = payment;
       }
+    } else if (request.method === "POST" && request.url === "/v1/refunds") {
+      const payment = payments.get(params.get("payment_intent") ?? "");
+      const amount = Number(params.get("amount"));
+      const already = [...refunds.values()]
+        .filter((refund) => refund.payment_intent === payment?.id)
+        .reduce((sum, refund) => sum + refund.amount, 0);
+      if (
+        payment?.status === "succeeded" &&
+        amount > 0 &&
+        amount + already <= payment.amount_received
+      ) {
+        const refund = {
+          id: `re_${randomUUID()}`,
+          object: "refund",
+          payment_intent: payment.id,
+          amount,
+          currency: "usd",
+          status: "succeeded",
+          metadata: { purchaseId: params.get("metadata[purchaseId]") ?? "" },
+        };
+        refunds.set(refund.id, refund);
+        result = refund;
+      }
+    } else if (request.method === "POST" && request.url?.endsWith("/cancel")) {
+      const payment = payments.get(request.url.split("/").at(-2) ?? "");
+      if (
+        payment &&
+        ["requires_confirmation", "requires_action", "requires_payment_method"].includes(
+          payment.status,
+        )
+      ) {
+        payment.status = "canceled";
+        result = payment;
+      }
     } else if (request.method === "POST" && request.url?.endsWith("/confirm")) {
       const payment = payments.get(request.url.split("/").at(-2) ?? "");
       if (payment && params.get("off_session") === "true") {
@@ -130,6 +176,15 @@ export function stripeFixture() {
         }
       }
     } else if (request.method === "GET") {
+      const url = new URL(request.url ?? "/", "http://stripe.test");
+      if (url.pathname === "/v1/refunds")
+        result = {
+          object: "list",
+          data: [...refunds.values()].filter(
+            (refund) => refund.payment_intent === url.searchParams.get("payment_intent"),
+          ),
+          has_more: false,
+        };
       const id = request.url?.split("/").at(-1) ?? "";
       if (request.url?.startsWith("/v1/setup_intents/")) result = setups.get(id);
       if (request.url?.startsWith("/v1/payment_methods/")) result = methods.get(id);
@@ -146,6 +201,10 @@ export function stripeFixture() {
       response.destroy();
       return;
     }
+    if (faults.dropRefundResponses && request.url === "/v1/refunds") {
+      response.destroy();
+      return;
+    }
     response.writeHead(status).end(JSON.stringify(result));
   });
   return {
@@ -158,6 +217,7 @@ export function stripeFixture() {
     processingMethods,
     faults,
     charged,
+    refunds,
     confirm(setupId: string, last4 = "4242") {
       const setup = setups.get(setupId);
       if (!setup) throw new Error("Unknown test setup");

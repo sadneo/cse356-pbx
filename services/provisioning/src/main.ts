@@ -25,6 +25,9 @@ const didww = didwwClient({
   apiKey: requiredEnv("DIDWW_API_KEY"),
 });
 const orders = numberOrderService(db, didww);
+setInterval(() => {
+  void orders.recover().catch(() => console.error("Number recovery scan failed"));
+}, 5_000).unref();
 
 const implementer = implement(provisioningApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);

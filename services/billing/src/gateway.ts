@@ -48,6 +48,34 @@ export function paymentGateway({
   }
 
   return {
+    cancelPaymentIntent: (paymentIntentId: string, purchaseId: string) =>
+      request(() =>
+        stripe.paymentIntents.cancel(
+          paymentIntentId,
+          {},
+          { idempotencyKey: `compensation:${purchaseId}:cancel` },
+        ),
+      ),
+    createRefund: (paymentIntentId: string, purchaseId: string, amountCents: string) =>
+      request(() =>
+        stripe.refunds.create(
+          {
+            payment_intent: paymentIntentId,
+            amount: new Decimal(amountCents).toNumber(),
+            metadata: { purchaseId },
+          },
+          { idempotencyKey: `compensation:${purchaseId}:refund` },
+        ),
+      ),
+    findRefund: (paymentIntentId: string, purchaseId: string) =>
+      request(async () => {
+        for await (const refund of stripe.refunds.list({
+          payment_intent: paymentIntentId,
+          limit: 100,
+        }))
+          if (refund.metadata?.purchaseId === purchaseId) return refund;
+        return null;
+      }),
     createPaymentIntent: (input: {
       invoiceId: string;
       attemptId: string;

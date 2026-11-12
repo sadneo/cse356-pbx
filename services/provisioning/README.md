@@ -10,6 +10,7 @@ Served at `/api/v1/numbers`.
 | Search available numbers          | Implemented     |
 | List the business's numbers       | Implemented     |
 | Purchase and durable order status | Implemented     |
+| Order recovery and compensation   | Implemented     |
 | Release and scheduled release     | Not implemented |
 | Assign an existing inbound trunk  | Implemented     |
 | Events (e.g. `number.activated`)  | Not implemented |
@@ -39,7 +40,8 @@ Schema `provisioning`, role `pbx_provisioning`.
 `number_orders` persists the provider inventory ID, number, kind, SKU, trunk, Billing invoice,
 provider order/DID IDs, coverage end, and progress. A live-number unique index prevents competing
 local purchases from collecting for the same number. `closed_at` releases the claim after a
-definitive provider failure; number release must also close the originating claim.
+completed compensation; number release must also close the originating claim. Recovery uses
+expiring database leases shared by HTTP requests and background workers.
 
 `numbers`: one row per DID bought for a business, linked to its originating order when available.
 
@@ -73,9 +75,20 @@ A compare-and-set transition reserves submission before `POST /orders`. The purc
 as `external_reference_id`. An uncertain response stays `submitting` without blindly repeating
 the provider POST. A stored provider order ID permits status polling on repeated purchase requests.
 Completed orders become owned numbers only after the exact DID is verified and assigned to the
-configured trunk. Routing retries reuse the existing provider order. Automatic recovery and
-refund/credit compensation for provider failures are separate features; this slice records those
-states for recovery. PBX destination configuration is owned by PBX.
+configured trunk. Routing retries reuse the existing provider order. PBX destination configuration
+is owned by PBX.
+
+A background worker resumes unfinished orders after process restarts. Unknown submissions are
+looked up by their exact external reference; one matching order is adopted. The worker never
+repeats an uncertain provider POST. Multiple matches or an outcome that remains unknown require
+review and preserve the number claim. Pending payments expire after the order deadline; background
+reconciliation does not start another attempt after a card decline. Timing is defined in `src/orders.ts`.
+
+Definitive provider failures request Billing compensation. The order becomes `compensated` and
+releases its number claim after Billing confirms the credit or refund. Pending compensation keeps
+the claim reserved. Failed refunds or ambiguous financial outcomes become `needs_review`.
+Routing errors keep the existing DID and retry its trunk assignment. A canceled provider order
+that still owns DIDs requires review before any refund.
 
 ## Configuration
 

@@ -12,7 +12,7 @@ import { Decimal } from "./decimal.ts";
 import { pricing, subscriptionCatalog } from "./catalog.ts";
 import { periodContaining, proratedCents } from "./period.ts";
 import type { invoiceService } from "./invoices.ts";
-import { accounts, invoices, subscriptionItems } from "./schema.ts";
+import { accounts, compensations, invoices, subscriptionItems } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 type Item = typeof subscriptionItems.$inferSelect;
@@ -97,6 +97,12 @@ export function subscriptionService(
         .for("update");
       if (!account?.signedUpAt)
         throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      const [compensated] = await tx
+        .select()
+        .from(compensations)
+        .where(eq(compensations.purchaseId, input.requestId));
+      if (compensated)
+        throw new ORPCError("CONFLICT", { message: "Number purchase has been canceled" });
       const [existing] = await tx
         .select()
         .from(subscriptionItems)
@@ -242,6 +248,11 @@ export function subscriptionService(
   }
 
   return {
+    resume: async (businessId: string, purchaseId: string) => {
+      const item = await get(businessId, purchaseId);
+      const billing = await billingInvoices.collect(businessId, item.invoiceId, false);
+      return { subscription: await get(businessId, purchaseId), billing };
+    },
     get,
     purchase,
     update,

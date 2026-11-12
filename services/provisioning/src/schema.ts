@@ -26,6 +26,9 @@ export const numberOrders = provisioning.table(
     didwwDidId: text("didww_did_id").unique(),
     lastError: text("last_error"),
     closedAt: timestamp("closed_at", { withTimezone: true }),
+    leaseOwner: uuid("lease_owner"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -33,6 +36,7 @@ export const numberOrders = provisioning.table(
       .on(table.e164)
       .where(sql`${table.closedAt} IS NULL`),
     index("number_orders_business_idx").on(table.businessId),
+    index("number_orders_recovery_idx").on(table.status, table.nextAttemptAt),
   ],
 );
 

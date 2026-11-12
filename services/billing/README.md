@@ -14,6 +14,7 @@ Owns prices, usage rating, billing periods, accounts, payments, and invoices. Se
 | Card setup, retrieval, replacement               | Implemented                      |
 | Invoice finalization, reads, manual collection   | Implemented                      |
 | Subscription purchases and renewal settings      | Implemented                      |
+| Failed number purchase credits and refunds       | Implemented                      |
 | Included-minute accounting, scheduled renewal    | Not implemented                  |
 | Payment retries, past-due blocking, entitlements | Not implemented                  |
 
@@ -36,6 +37,7 @@ Schema `billing`, role `pbx_billing`.
   invoice and period rather than stored as a second payment status.
 - `invoices` / `invoice_items`: immutable exact charges, rounded payable totals, and collection state.
 - `payment_attempts`: ordered attempts with fixed customer/card references and a gateway PaymentIntent ID.
+- `compensations`: durable number-purchase cancellations, credited cents, and gateway refund references.
 - `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
   external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
   on `(source, source_leg_id)`, so redelivered accounting is stored once.
@@ -165,8 +167,8 @@ feature. Prices and included plan allowances are snapshotted on each purchased i
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
 Billing owns the financial subscription. Number renewal changes use
-`billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering and trunk assignment. Automatic compensation and
-scheduled renewal are separate features.
+`billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering, trunk assignment,
+and recovery; it requests failed-purchase compensation from Billing. Scheduled renewal is separate.
 
 ## Invoices and collection
 
@@ -181,13 +183,27 @@ balances below the gateway minimum remain deferred. The next invoice incorporate
 balances and links the original invoices to it; original invoices are no longer independently
 payable. Zero-total invoices are paid without a gateway request.
 
-Collection reserves an attempt under an invoice row lock, then releases the transaction before
-network calls. An unconfirmed PaymentIntent is created and its ID persisted before confirmation.
+Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
+An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
+holds the invoice lock so compensation can safely block collection and cancel or refund the intent.
 Retries retrieve that intent first, including after a process restart. Concurrent requests share
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
 available for reconciliation. Scheduled retries and past-due enforcement are separate features.
+
+`billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
+of its invoice's remaining balance. A credit removes only that purchase's charge, following carried
+balances to the collecting invoice. Paid charges receive a partial refund; unpaid charges receive
+a credit. Original invoice items and totals stay fixed. `creditedAmountCents` reports the adjustment;
+`payment_attempts.amount_cents` records each collection's actual amount.
+
+Compensation holds the account and invoice locks while settling the gateway result. Pending
+payments and refunds keep collection blocked for a later recovery pass. Refunds use a purchase-specific
+idempotency key and are looked up by payment intent and purchase metadata after an uncertain response.
+Unresolved operations beyond the safe idempotency window or failed refunds require review. A
+cancellation without a subscription creates a tombstone that prevents a late purchase from charging.
+`billingRpc.resumeSubscription` reconciles existing collection without retrying a declined card.
 
 ## Payment gateway rules
 

@@ -1266,6 +1266,14 @@ describe("deployed workspace slice", () => {
     });
     expect(didww.orderPosts).toBe(unknownPosts);
     expect(stripe.charged.size).toBe(charges);
+    await eventually(async () => {
+      expect(await (await read(unknownId)).json()).toMatchObject({
+        status: "active",
+        phoneNumber: { number: "+16315550125" },
+      });
+    });
+    expect(didww.orderPosts).toBe(unknownPosts);
+    expect(stripe.charged.size).toBe(charges);
     didww.offers.set("offer-pending", { number: "16315550126", group: "local" });
     const pendingId = randomUUID();
     didww.flags.pending = true;
@@ -1297,11 +1305,296 @@ describe("deployed workspace slice", () => {
       didww.flags.rejectOrders = false;
     }
     const rejectedPosts = didww.orderPosts;
+    await eventually(async () => {
+      expect(await (await read(rejectedId)).json()).toMatchObject({ status: "compensated" });
+    });
     expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
-      status: "provider_failed",
+      status: "compensated",
     });
     expect(didww.orderPosts).toBe(rejectedPosts);
+    const refunds = [...stripe.refunds.values()].filter(
+      (refund) => refund.metadata.purchaseId === rejectedId,
+    );
+    expect(refunds).toHaveLength(1);
+    const original = await request("billing", `/api/v1/billing/invoices/${rejectedId}`, {
+      token: admin.token,
+    });
+    const invoice = (await original.json()) as PublicApiOutputs["invoices"]["get"];
+    expect(invoice.invoice).toMatchObject({
+      status: "paid",
+      creditedAmountCents: String(refunds[0]!.amount),
+      collectionBlocked: false,
+    });
+    expect(refunds[0]!.amount).toBe(Number(invoice.items[0]!.amountCents));
+    await purchase("offer-rejected", rejectedId);
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === rejectedId),
+    ).toHaveLength(1);
   });
+
+  test("number compensation preserves carried balances and reconciles lost refunds", async () => {
+    const admin = await signup("number-compensation@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const rpc = (method: string, input: unknown) =>
+      request("billing", `/internal/rpc/${method}`, {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: { json: input },
+      });
+    const create = async (amountCents: string) => {
+      const id = randomUUID();
+      expect(
+        (
+          await rpc("createInvoice", {
+            businessId,
+            requestId: id,
+            items: [{ description: "Test charge", amountCents, sourceRef: id }],
+          })
+        ).status,
+      ).toBe(200);
+      return id;
+    };
+    const numberPurchase = async (amountCents: string) => {
+      const id = await create(amountCents);
+      await sql`INSERT INTO billing.subscription_items
+        (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
+        VALUES (${id}, ${businessId}, 'local_number', ${id}, 1, '2.29', ${id}, now(), now(), now() + interval '1 day')`;
+      return id;
+    };
+    const compensate = (purchaseId: string) =>
+      rpc("compensateNumberPurchase", { businessId, purchaseId });
+    const read = async (id: string) =>
+      (await (
+        await request("billing", `/api/v1/billing/invoices/${id}`, { token: admin.token })
+      ).json()) as PublicApiOutputs["invoices"]["get"];
+    const pay = (id: string) =>
+      request("billing", `/api/v1/billing/invoices/${id}/pay`, { token: admin.token, data: {} });
+    const small = await numberPurchase("30");
+    const combined = await create("200.9");
+    expect((await pay(combined)).status).toBe(200);
+    stripe.faults.dropRefundResponses = true;
+    try {
+      expect((await compensate(small)).status).toBe(502);
+    } finally {
+      stripe.faults.dropRefundResponses = false;
+    }
+    expect((await read(combined)).invoice.collectionBlocked).toBe(true);
+    const retried = await Promise.all([compensate(small), compensate(small)]);
+    for (const response of retried)
+      expect(await response.json()).toMatchObject({ json: { status: "completed" } });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === small),
+    ).toMatchObject([{ amount: 30 }]);
+    expect((await read(combined)).invoice).toMatchObject({
+      status: "paid",
+      amountCents: "230",
+      exactAmountCents: "230.9",
+      creditedAmountCents: "30",
+      collectionBlocked: false,
+    });
+    expect((await read(small)).invoice).toMatchObject({
+      status: "carried_forward",
+      creditedAmountCents: "30",
+    });
+    const [retired] =
+      await sql`SELECT renew, retired_at FROM billing.subscription_items WHERE id = ${small}`;
+    expect(retired?.renew).toBe(false);
+    expect(retired?.retired_at).toBeTruthy();
+
+    const unpaid = await numberPurchase("30");
+    const unpaidCombined = await create("100.7");
+    expect((await compensate(unpaid)).status).toBe(200);
+    expect((await read(unpaidCombined)).invoice).toMatchObject({
+      status: "open",
+      creditedAmountCents: "30",
+      amountCents: "130",
+    });
+    const before = stripe.charged.size;
+    expect((await pay(unpaidCombined)).status).toBe(200);
+    expect(stripe.charged.size).toBe(before + 1);
+    const [attempt] =
+      await sql`SELECT amount_cents FROM billing.payment_attempts WHERE invoice_id = ${unpaidCombined}`;
+    expect(attempt?.amount_cents).toBe("100");
+
+    const deferred = await numberPurchase("20");
+    expect((await compensate(deferred)).status).toBe(200);
+    expect((await read(deferred)).invoice).toMatchObject({
+      status: "credited",
+      creditedAmountCents: "20",
+    });
+    const next = await create("100");
+    expect((await read(next)).invoice.amountCents).toBe("100");
+    expect((await pay(next)).status).toBe(200);
+
+    const processing = await numberPurchase("100");
+    const currentMethod = await registerTestCard(admin.token);
+    stripe.processingMethods.add(currentMethod.id);
+    try {
+      expect((await pay(processing)).status).toBe(200);
+    } finally {
+      stripe.processingMethods.delete(currentMethod.id);
+    }
+    expect(await (await compensate(processing)).json()).toMatchObject({
+      json: { status: "pending" },
+    });
+    expect((await read(processing)).invoice.collectionBlocked).toBe(true);
+    const [paymentRow] =
+      await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${processing}`;
+    const payment = stripe.payments.get(paymentRow!.payment_intent_id);
+    if (!payment) throw new Error("Expected processing payment");
+    payment.status = "succeeded";
+    payment.amount_received = payment.amount;
+    stripe.charged.add(payment.id);
+    expect(await (await compensate(processing)).json()).toMatchObject({
+      json: { status: "completed" },
+    });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === processing),
+    ).toMatchObject([{ amount: 100 }]);
+
+    const unconfirmed = await numberPurchase("100");
+    await sql`INSERT INTO billing.payment_attempts (invoice_id, sequence, amount_cents, customer_id, payment_method_id)
+      VALUES (${unconfirmed}, 1, '100', ${currentMethod.customer}, ${currentMethod.id})`;
+    const chargeCount = stripe.charged.size;
+    expect(await (await compensate(unconfirmed)).json()).toMatchObject({
+      json: { status: "completed" },
+    });
+    expect((await read(unconfirmed)).invoice.status).toBe("credited");
+    expect((await pay(unconfirmed)).status).toBe(200);
+    expect(stripe.charged.size).toBe(chargeCount);
+    const [canceledAttempt] =
+      await sql`SELECT payment_intent_id, status FROM billing.payment_attempts WHERE invoice_id = ${unconfirmed}`;
+    expect(canceledAttempt?.status).toBe("failed");
+    expect(stripe.payments.get(canceledAttempt!.payment_intent_id)?.status).toBe("canceled");
+
+    const firstCredit = await numberPurchase("10");
+    const secondCredit = await numberPurchase("20");
+    const shared = await create("200");
+    expect((await pay(shared)).status).toBe(200);
+    for (const response of await Promise.all([compensate(firstCredit), compensate(secondCredit)]))
+      expect(await response.json()).toMatchObject({ json: { status: "completed" } });
+    expect((await read(shared)).invoice).toMatchObject({
+      status: "paid",
+      amountCents: "230",
+      creditedAmountCents: "30",
+      collectionBlocked: false,
+    });
+    const noPurchase = randomUUID();
+    expect((await compensate(noPurchase)).status).toBe(200);
+    expect(
+      (
+        await rpc("purchaseSubscription", {
+          businessId,
+          requestId: noPurchase,
+          product: "local_number",
+          quantity: 1,
+          resourceRef: "+16315550129",
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  test("number recovery survives restarts and retains ambiguous provider submissions", async () => {
+    const admin = await signup("number-recovery@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const purchase = (id: string, availableDidId: string) =>
+      request("provisioning", "/api/v1/numbers", {
+        token: admin.token,
+        data: { requestId: id, availableDidId },
+      });
+    const read = (id: string) =>
+      request("provisioning", `/api/v1/numbers/orders/${id}`, { token: admin.token });
+    didww.offers.set("offer-restart", { number: "16315550201", group: "local" });
+    const restartedId = randomUUID();
+    didww.flags.failRouting = true;
+    try {
+      expect((await purchase(restartedId, "offer-restart")).status).toBe(502);
+    } finally {
+      didww.flags.failRouting = false;
+    }
+    const provisioningProcess = required(running, "provisioning");
+    provisioningProcess.kill("SIGTERM");
+    await once(provisioningProcess, "exit");
+    await startService("provisioning");
+    await eventually(async () => {
+      expect(await (await read(restartedId)).json()).toMatchObject({ status: "active" });
+    });
+
+    didww.offers.set("offer-canceled", { number: "16315550202", group: "local" });
+    const canceledId = randomUUID();
+    didww.flags.pending = true;
+    try {
+      expect((await purchase(canceledId, "offer-canceled")).status).toBe(200);
+    } finally {
+      didww.flags.pending = false;
+    }
+    const providerOrder = [...didww.orders.values()].find(
+      (order) => order.reference === canceledId,
+    );
+    if (!providerOrder) throw new Error("Expected provider order");
+    providerOrder.status = "canceled";
+    await eventually(async () => {
+      expect(await (await read(canceledId)).json()).toMatchObject({ status: "compensated" });
+    });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === canceledId),
+    ).toHaveLength(1);
+
+    didww.offers.set("offer-ambiguous", { number: "16315550203", group: "local" });
+    const ambiguousId = randomUUID();
+    didww.flags.dropBeforeOrder = true;
+    try {
+      expect((await purchase(ambiguousId, "offer-ambiguous")).status).toBe(200);
+    } finally {
+      didww.flags.dropBeforeOrder = false;
+    }
+    const posts = didww.orderPosts;
+    await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '31 minutes', next_attempt_at = now() WHERE id = ${ambiguousId}`;
+    await eventually(async () => {
+      expect(await (await read(ambiguousId)).json()).toMatchObject({ status: "needs_review" });
+    });
+    expect(didww.orderPosts).toBe(posts);
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === ambiguousId),
+    ).toHaveLength(0);
+    const [ambiguous] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${ambiguousId}`;
+    expect(ambiguous?.closed_at).toBeNull();
+
+    didww.offers.set("offer-expired", { number: "16315550204", group: "local" });
+    const expiredId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect((await purchase(expiredId, "offer-expired")).status).toBe(200);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const charged = stripe.charged.size;
+    await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '16 minutes', next_attempt_at = now() WHERE id = ${expiredId}`;
+    await eventually(async () => {
+      expect(await (await read(expiredId)).json()).toMatchObject({ status: "compensated" });
+    });
+    expect(stripe.charged.size).toBe(charged);
+    expect(didww.orderPosts).toBe(posts);
+  }, 60_000);
 
   test("database roles are restricted to their own schemas", async () => {
     for (const name of services) {
