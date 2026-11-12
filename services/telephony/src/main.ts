@@ -8,6 +8,7 @@ import {
   createApp,
   listen,
   mountApi,
+  equalSecrets,
   requiredEnv,
   requireInternal,
   type RequestContext,
@@ -71,7 +72,10 @@ const router = base.router({
 const app = createApp(sql);
 mountApi(app, router);
 app.post("/internal/freeswitch/xml", async (c) => {
-  requireInternal(c.req.raw.headers);
+  const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
+  if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
+    requireInternal(c.req.raw.headers);
+  }
   const input = await c.req.parseBody();
   let xml = notFound;
   if (

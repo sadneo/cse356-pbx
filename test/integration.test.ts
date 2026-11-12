@@ -634,11 +634,11 @@ describe("deployed workspace slice", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ revision: 1 });
     });
-    const xmlRequest = () =>
+    const xmlRequest = (authorization = `Bearer ${internalToken}`) =>
       fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${internalToken}`,
+          authorization,
           "content-type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({
@@ -648,6 +648,13 @@ describe("deployed workspace slice", () => {
         }),
       });
     expect(await (await xmlRequest()).text()).toContain("Member &lt;phone&gt;");
+    const basic = (user: string, password: string) =>
+      `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+    expect(await (await xmlRequest(basic("freeswitch", internalToken))).text()).toContain(
+      "a1-hash",
+    );
+    expect((await xmlRequest(basic("freeswitch", "wrong-password"))).status).toBe(401);
+    expect((await xmlRequest(basic("other", internalToken))).status).toBe(401);
     expect((await request("telephony", "/internal/freeswitch/xml", { data: {} })).status).toBe(401);
     const disabled = await request("pbx", `/api/v1/extensions/${extension.id}`, {
       method: "PATCH",
