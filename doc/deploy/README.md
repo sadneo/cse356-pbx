@@ -33,10 +33,15 @@ nodes are k3s servers; only `cluster-1` bootstraps etcd and installs the shared 
 ## Publish, promote, and deploy
 
 After main-branch checks pass, [CI](../../.github/workflows/ci.yaml) streams the catalog's
-images to GHCR, verifies anonymous digest access, and saves a `pbx-release` artifact. Skopeo
+images to GHCR, verifies anonymous digest access, evaluates the production cluster with the
+candidate release, and saves a `pbx-release` artifact. Skopeo
 buffers each image on temporary disk; publishing uses DockerTools streams rather than storing
 full archives in Nix. New GHCR packages must be public; set their visibility and rerun CI if
 anonymous verification fails.
+
+Source checks and the standalone platform image use locally built images. Production nodes live
+under `colmenaHive.nodes` and use registry digests. Promotion validates the candidate against the
+current catalog and evaluates every production node before updating `flake/release.json`.
 
 With `gh` authenticated, select a successful main-branch release:
 
@@ -54,7 +59,7 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. Local image archives are preloaded before the first promotion and in offline VM tests.
+GHCR digests. Local image archives are preloaded in standalone platform images and offline VM tests.
 
 For changes that restart k3s, deploy one node at a time and verify recovery before continuing.
 `--parallel 1` serializes activation but does not wait for Kubernetes readiness:

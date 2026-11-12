@@ -29,5 +29,6 @@ if ! jq -e --arg repository "$repository" --arg revision "$commit" \
   echo "Release artifact does not match $repository at $commit." >&2
   exit 1
 fi
+bash scripts/validate-release.sh "$temporary/release.json"
 cp "$temporary/release.json" flake/release.json
 echo "Selected $commit. Review and commit flake/release.json, then deploy separately."

@@ -63,3 +63,4 @@ runtime secrets manifest using the fields in [scripts/secrets.ts](../scripts/sec
 Preserve existing credentials; the generator creates fresh credentials for every service.
 CI publishes the catalog's images. Follow the [deployment guide](deploy/README.md) to make
 the new GHCR package public, promote its release, and deploy.
+Source checks use locally built images, so services can land before their first registry release.
