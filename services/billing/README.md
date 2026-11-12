@@ -114,6 +114,12 @@ From the instructor's Piazza post on the payment gateway:
 Verified against the course gateway: refunds do not return gateway fees, and there is no separate
 authorize/capture step.
 
+`src/gateway.ts` uses the Stripe SDK with a four-second timeout and two concurrent operations.
+Payment creation is unconfirmed; confirmation follows persistence of its identifier. Uncertain
+creates are recovered through paginated metadata lookup. Only explicit idempotency-in-use
+conflicts retry automatically; ambiguous outcomes require reconciliation. Gateway responses
+are validated before use, and errors exclude credentials and response internals.
+
 ## Tests
 
 - Unit: `test/rating.test.ts`, `test/period.test.ts`, `test/catalog.test.ts` (including the
