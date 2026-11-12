@@ -51,6 +51,22 @@
         in
         (builtins.head spec.containers).image == refs.${deployment.metadata.name}
         && lib.all (container: container.image == refs.${deployment.metadata.name}) spec.initContainers
+        && lib.all (
+          container:
+          lib.all (
+            env:
+            env.name != "STRIPE_SECRET_KEY"
+            || (
+              deployment.metadata.name == "billing"
+              && env.valueFrom.secretKeyRef.name == "pbx-billing-gateway"
+              && env.valueFrom.secretKeyRef.key == "STRIPE_SECRET_KEY"
+            )
+          ) container.env
+        ) (spec.containers ++ spec.initContainers)
+        && (
+          deployment.metadata.name != "billing"
+          || lib.any (env: env.name == "STRIPE_SECRET_KEY") (builtins.head spec.containers).env
+        )
       ) deployments;
       pkgs.runCommand "pbx-registry-release-check" { } "touch $out";
   };

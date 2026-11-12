@@ -1,9 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { stringify } from "yaml";
+
+const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
+if (!stripeSecretKey) throw new Error("Set STRIPE_SECRET_KEY before generating deployment secrets");
 import catalog from "../services/catalog.json" with { type: "json" };
 
 const secret = () => randomBytes(32).toString("hex");
 const items = [
+  {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: "pbx-billing-gateway", namespace: "pbx" },
+    stringData: { STRIPE_SECRET_KEY: stripeSecretKey },
+  },
   {
     apiVersion: "v1",
     kind: "Secret",

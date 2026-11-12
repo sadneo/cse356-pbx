@@ -349,10 +349,12 @@ export const billingAccountSchema = z
     businessId: id.describe("Business whose financial account this is."),
     status: z
       .enum(["pending", "active", "past_due"])
-      .describe("Whether the account may place new outbound external legs."),
+      .describe(
+        "Financial status: pending until verified payment, active through the paid period and 24-hour grace, then past_due.",
+      ),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })
-  .describe("Billing account status; invoices and payments are not implemented yet.");
+  .describe("Billing account financial status. Calling enforcement is managed separately.");
 
 export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
 
@@ -433,10 +435,87 @@ export const billingApi = {
   account: operation(
     "GET",
     "/billing/account",
-    "Return the caller's billing account status. Development slice: account provisioning, invoices, and payments are not implemented yet.",
+    "Return the caller's financial status without provisioning. Missing accounts are pending; paid accounts become past_due 24 elapsed hours after paid-through.",
   )
     .input(empty)
     .output(billingAccountSchema),
+  setupIntents: {
+    create: operation(
+      "POST",
+      "/billing/setup-intents",
+      "Start or resume card onboarding. Administrator only. Confirm the returned clientSecret with Stripe.js confirmCardSetup, then call complete. Card details go directly to the gateway iframe. Replacement preserves the saved card until verified.",
+    )
+      .errors({
+        SERVICE_UNAVAILABLE: { message: "Gateway state is uncertain; retry reconciliation later." },
+      })
+      .input(
+        z
+          .object({
+            replace: z
+              .boolean()
+              .optional()
+              .describe(
+                "Request a new setup instead of resuming the current one; defaults to false.",
+              ),
+          })
+          .strict(),
+      )
+      .output(
+        z.object({
+          setupIntentId: z.string().describe("Current SetupIntent identifier; pass to complete."),
+          clientSecret: z
+            .string()
+            .describe("SetupIntent client_secret for Stripe.js. Sensitive: never log or persist."),
+          publishableKey: z.string().describe("Public gateway key for constructing Stripe.js."),
+        }),
+      ),
+    complete: operation(
+      "POST",
+      "/billing/setup-intents/{id}/complete",
+      "Reconcile verified card setup and the prorated first payment. Administrator only. Stale or foreign setup IDs return current status only. Declines return new_card. Retry HTTP 503 later without assuming the charge failed; only server-verified settlement activates Billing.",
+    )
+      .errors({
+        SERVICE_UNAVAILABLE: {
+          message: "Payment state could not be established; retry reconciliation later.",
+        },
+      })
+      .input(
+        z.object({
+          id: z
+            .string()
+            .min(1)
+            .max(200)
+            .describe("SetupIntent ID scoped to the authenticated business."),
+        }),
+      )
+      .output(
+        z.object({
+          status: billingAccountSchema.shape.status,
+          nextAction: z
+            .discriminatedUnion("type", [
+              z.object({
+                type: z.literal("authenticate"),
+                clientSecret: z
+                  .string()
+                  .describe(
+                    "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
+                  ),
+                paymentMethodId: z
+                  .string()
+                  .describe(
+                    "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
+                  ),
+              }),
+              z.object({
+                type: z
+                  .literal("new_card")
+                  .describe("Prior payment was confirmed canceled; request a replacement setup."),
+              }),
+            ])
+            .optional(),
+        }),
+      ),
+  },
 };
 
 export const publicApi = {
@@ -451,4 +530,9 @@ export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 export const identityRpc = {
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
   user: oc.input(z.object({ id })).output(actorSchema),
+  business: oc.input(z.object({ id })).output(
+    z.object({
+      timezone: text.describe("Immutable IANA business timezone; internal provisioning data only."),
+    }),
+  ),
 };

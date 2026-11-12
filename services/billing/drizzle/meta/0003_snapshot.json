@@ -108,16 +108,12 @@
         "accounts_gateway_customer_id_unique": {
           "name": "accounts_gateway_customer_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "gateway_customer_id"
-          ]
+          "columns": ["gateway_customer_id"]
         },
         "accounts_setup_intent_id_unique": {
           "name": "accounts_setup_intent_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "setup_intent_id"
-          ]
+          "columns": ["setup_intent_id"]
         }
       },
       "policies": {},
@@ -198,12 +194,8 @@
           "tableFrom": "invoice_lines",
           "tableTo": "invoices",
           "schemaTo": "billing",
-          "columnsFrom": [
-            "invoice_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["invoice_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -211,10 +203,7 @@
       "compositePrimaryKeys": {
         "invoice_lines_invoice_id_position_pk": {
           "name": "invoice_lines_invoice_id_position_pk",
-          "columns": [
-            "invoice_id",
-            "position"
-          ]
+          "columns": ["invoice_id", "position"]
         }
       },
       "uniqueConstraints": {},
@@ -393,12 +382,8 @@
           "tableFrom": "invoices",
           "tableTo": "accounts",
           "schemaTo": "billing",
-          "columnsFrom": [
-            "business_id"
-          ],
-          "columnsTo": [
-            "business_id"
-          ],
+          "columnsFrom": ["business_id"],
+          "columnsTo": ["business_id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -408,9 +393,7 @@
         "invoices_payment_intent_id_unique": {
           "name": "invoices_payment_intent_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "payment_intent_id"
-          ]
+          "columns": ["payment_intent_id"]
         }
       },
       "policies": {},
@@ -644,10 +627,7 @@
         "usage_leg_source_identity_unique": {
           "name": "usage_leg_source_identity_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "source",
-            "source_leg_id"
-          ]
+          "columns": ["source", "source_leg_id"]
         }
       },
       "policies": {},
@@ -659,28 +639,17 @@
     "billing.account_status": {
       "name": "account_status",
       "schema": "billing",
-      "values": [
-        "pending",
-        "active",
-        "past_due"
-      ]
+      "values": ["pending", "active", "past_due"]
     },
     "billing.invoice_kind": {
       "name": "invoice_kind",
       "schema": "billing",
-      "values": [
-        "signup",
-        "renewal"
-      ]
+      "values": ["signup", "renewal"]
     },
     "billing.invoice_status": {
       "name": "invoice_status",
       "schema": "billing",
-      "values": [
-        "open",
-        "paid",
-        "void"
-      ]
+      "values": ["open", "paid", "void"]
     }
   },
   "schemas": {},

@@ -1,21 +1,31 @@
 import { fileURLToPath } from "node:url";
-import { eq } from "drizzle-orm";
-import { implement, ORPCError } from "@orpc/server";
+import { implement } from "@orpc/server";
 import { billingApi } from "@pbx/contracts/api";
-import { actor } from "@pbx/runtime/auth";
+import { actor, identityClient } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
   databaseErrors,
   listen,
   mountApi,
+  requiredEnv,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, pricing, rateDecks } from "./catalog.ts";
-import { accounts } from "./schema.ts";
+import { Billing } from "./onboarding.ts";
+import { createGateway } from "./gateway.ts";
 
-const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
+const { sql } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
+const billing = new Billing(
+  sql,
+  createGateway(requiredEnv("STRIPE_API_URL"), requiredEnv("STRIPE_SECRET_KEY")),
+  requiredEnv("STRIPE_PUBLIC_KEY"),
+  (id) => identityClient().business({ id }),
+);
+const resume = () => billing.resume().catch(() => console.error("billing_resumer_failed"));
+setInterval(resume, 15_000).unref();
+void resume();
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
@@ -36,21 +46,23 @@ const base = implementer.use(databaseErrors);
 const authenticated = implementer.middleware(async ({ context, next }) =>
   next({ context: { actor: await actor(context.headers) } }),
 );
+const adminOnly = implementer.middleware(async ({ context, next }) =>
+  next({ context: { actor: await actor(context.headers, true) } }),
+);
 
 const router = implementer.router({
   catalog: base.catalog.handler(() => catalog),
-  account: base.account.use(authenticated).handler(async ({ context }) => {
-    const [row] = await db
-      .select({
-        businessId: accounts.businessId,
-        status: accounts.status,
-        timezone: accounts.timezone,
-      })
-      .from(accounts)
-      .where(eq(accounts.businessId, context.actor.businessId));
-    if (!row) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-    return row;
-  }),
+  account: base.account
+    .use(authenticated)
+    .handler(({ context }) => billing.account(context.actor.businessId)),
+  setupIntents: {
+    create: base.setupIntents.create
+      .use(adminOnly)
+      .handler(({ context, input }) => billing.setup(context.actor.businessId, input.replace)),
+    complete: base.setupIntents.complete
+      .use(adminOnly)
+      .handler(({ context, input }) => billing.complete(context.actor.businessId, input.id)),
+  },
 });
 
 const app = createApp(sql);

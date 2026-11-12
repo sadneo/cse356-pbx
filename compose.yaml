@@ -162,6 +162,9 @@ services:
     environment:
       <<: *api-env
       DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
+      STRIPE_API_URL: ${STRIPE_API_URL:-}
+      STRIPE_PUBLIC_KEY: ${STRIPE_PUBLIC_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
 
   web:
     <<: *node

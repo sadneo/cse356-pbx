@@ -161,6 +161,9 @@ beforeAll(async () => {
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       PUBLIC_ORIGIN: origin,
+      STRIPE_API_URL: "http://127.0.0.1:9",
+      STRIPE_SECRET_KEY: "sk_integration_only",
+      STRIPE_PUBLIC_KEY: "pk_integration_only",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
@@ -695,16 +698,20 @@ describe("deployed workspace slice", () => {
     );
   });
 
-  test("billing account route is mounted and unprovisioned accounts return 404", async () => {
+  test("missing billing accounts report pending without provisioning on GET", async () => {
     expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
     const admin = await signup("billing@example.test");
+    const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      businessId: admin.actor.businessId,
+      status: "pending",
+      timezone: "America/New_York",
+    });
     expect(
-      (
-        await request("billing", "/api/v1/billing/account", {
-          token: admin.token,
-        })
-      ).status,
-    ).toBe(404);
+      await sql`SELECT business_id FROM billing.accounts
+      WHERE business_id = ${admin.actor.businessId}`,
+    ).toEqual([]);
     expect(
       (
         await request("web", "/api/v1/billing/account", {
@@ -712,6 +719,44 @@ describe("deployed workspace slice", () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  test("billing setup mutations require administrator authentication", async () => {
+    const admin = await signup("billing-auth@example.test");
+    await request("identity", "/api/v1/users", {
+      token: admin.token,
+      data: {
+        name: "Member",
+        email: "billing-member@example.test",
+        password: "a-secure-test-password",
+      },
+    });
+    const login = await request("identity", "/api/v1/auth/login", {
+      data: { email: "billing-member@example.test", password: "a-secure-test-password" },
+    });
+    const member = (await login.json()) as { token: string };
+    for (const path of [
+      "/api/v1/billing/setup-intents",
+      "/api/v1/billing/setup-intents/seti_unknown/complete",
+    ]) {
+      expect((await request("billing", path, { data: {} })).status).toBe(401);
+      expect((await request("billing", path, { token: member.token, data: {} })).status).toBe(403);
+    }
+  });
+
+  test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
+    const admin = await signup("billing-pending@example.test");
+    await sql`INSERT INTO billing.accounts
+      (business_id, status, timezone, gateway_customer_id, setup_intent_id, payment_method_id)
+      VALUES (${admin.actor.businessId}, 'pending', 'America/New_York',
+        'cus_pending_test', 'seti_pending_test', 'pm_pending_test')`;
+    const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      businessId: admin.actor.businessId,
+      status: "pending",
+      timezone: "America/New_York",
+    });
   });
 
   test("database roles are restricted to their own schemas", async () => {

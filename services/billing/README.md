@@ -1,22 +1,52 @@
 # Billing
 
-Owns prices, usage rating, billing periods, and (later) accounts, payments, and invoices. Served at
+Owns prices, usage rating, billing periods, accounts, signup payments, and invoices. Served at
 `/api/v1/billing`.
 
 ## Status
 
-| Feature                                          | State                           |
-| ------------------------------------------------ | ------------------------------- |
-| Public price list (`GET /billing/catalog`)       | Implemented                     |
-| Intake of billable call legs (`billing.legs`)    | Implemented                     |
-| Call rating, billing periods, proration          | Implemented as pure functions   |
-| Accounts (`GET /billing/account`)                | Route only; returns 404 for all |
-| Cards, purchases, included minutes, invoices     | Not implemented                 |
-| Payment retries, past-due blocking, entitlements | Not implemented                 |
+| Feature                                           | State                         |
+| ------------------------------------------------- | ----------------------------- |
+| Public price list (`GET /billing/catalog`)        | Implemented                   |
+| Intake of billable call legs (`billing.legs`)     | Implemented                   |
+| Call rating, billing periods, proration           | Implemented as pure functions |
+| Accounts (`GET /billing/account`)                 | Read-only financial status    |
+| Card setup, signup invoices and payment recovery  | Implemented                   |
+| Purchases, recurring collection, included minutes | Not implemented               |
+| Calling restrictions and entitlement propagation  | Not implemented               |
 
-Accounts are blocked on how Billing learns about a new business (business ID, timezone, signup
-time): a `business.created` event from Identity, or an Identity internal RPC. This is still
-undecided with the Identity owner.
+Identity remains login-capable throughout onboarding. Billing provisions a pending account when
+an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
+account reads as pending without insertion. Only gateway-verified settlement activates Billing.
+
+## Onboarding and recovery
+
+- `POST /billing/setup-intents` creates or resumes a gateway customer and SetupIntent. Explicit
+  replacement preserves the saved card until verification. Mutations require an administrator.
+- `POST /billing/setup-intents/{id}/complete` verifies ownership, freezes a prorated base-plan
+  invoice, and reconciles its PaymentIntent. It returns financial status and optional browser
+  authentication or replacement-card work. Stale setup IDs disclose status only.
+- `src/onboarding.ts` owns settlement and background reconciliation. Gateway I/O stays outside
+  database transactions. Creation claims and gateway lookup recover lost responses without
+  blindly issuing another payment. An inconclusive lookup returns 503 and can require operations
+  review if a claimed create never reached the gateway.
+- Paid-through plus 24 elapsed hours determines grace expiry. Saving a replacement card preserves
+  that deadline and never charges signup again.
+
+The first invoice currently anchors its period to the pricing instant after the account lock is
+acquired. An authoritative business-signup anchor still needs resolution. Recurring collection and
+calling enforcement remain unfinished; financial status alone does not make customer traffic safe.
+
+## Configuration
+
+Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` at startup. The
+secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
+the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options. Existing deployments
+should add the gateway Secret without regenerating their database or internal credentials.
+
+Compose needs the gateway variables in a protected environment or ignored `.env`. The database
+bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
+schema provisioned deliberately, without deleting their data.
 
 ## Data
 
@@ -129,3 +159,5 @@ are validated before use, and errors exclude credentials and response internals.
 - `test/schema.integration.test.ts` checks fresh, populated-upgrade and repeated migrations,
   same-batch pending status, foreign keys, uniqueness, and amount constraints. The account-status
   migration takes an accounts-table lock; schedule upgrades accordingly.
+- `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
+  completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.

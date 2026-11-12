@@ -179,6 +179,14 @@ const trusted = internal.middleware(({ context, next }) => {
   return next();
 });
 const internalRouter = internal.use(trusted).router({
+  business: internal.business.handler(async ({ input }) => {
+    const [business] = await db
+      .select({ timezone: businesses.timezone })
+      .from(businesses)
+      .where(eq(businesses.id, input.id));
+    if (!business) throw new ORPCError("NOT_FOUND", { message: "Business not found" });
+    return business;
+  }),
   introspect: internal.introspect.handler(({ input }) => authenticate(input.token)),
   user: internal.user.handler(async ({ input }) => {
     const [user] = await db
