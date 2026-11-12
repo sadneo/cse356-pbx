@@ -165,6 +165,8 @@ services:
     environment:
       <<: *api-env
       DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
+      STRIPE_URL: https://stripe.cse356.compas.cs.stonybrook.edu
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
 
   provisioning:
     <<: *api

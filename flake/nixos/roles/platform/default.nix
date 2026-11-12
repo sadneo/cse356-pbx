@@ -90,6 +90,12 @@ in
       description = "Browser-facing Kamailio WSS URL.";
     };
 
+    stripeUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://stripe.cse356.compas.cs.stonybrook.edu";
+      description = "Payment gateway HTTPS origin; the secret key is in the pbx-stripe Secret.";
+    };
+
     didwwUrl = lib.mkOption {
       type = lib.types.str;
       default = "https://didww.cse356.compas.cs.stonybrook.edu/v3";
@@ -174,6 +180,7 @@ in
             SIP_REALM = cfg.sipRealm;
             SIP_WS_URL = cfg.sipWebSocketUrl;
             DIDWW_URL = cfg.didwwUrl;
+            STRIPE_URL = cfg.stripeUrl;
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };

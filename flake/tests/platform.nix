@@ -26,6 +26,15 @@ let
         apiVersion = "v1";
         kind = "Secret";
         metadata = {
+          name = "pbx-stripe";
+          namespace = "pbx";
+        };
+        stringData.secretKey = "vm-test-stripe-key";
+      }
+      {
+        apiVersion = "v1";
+        kind = "Secret";
+        metadata = {
           name = "pbx-internal";
           namespace = "pbx";
         };

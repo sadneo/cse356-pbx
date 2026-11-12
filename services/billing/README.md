@@ -101,6 +101,18 @@ Routing rules from the instructor on Piazza:
   2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next invoice; the
   customer must be told when this happens.
 
+## Gateway configuration
+
+The payment gateway uses the official Stripe SDK through `src/gateway.ts`. Set `STRIPE_URL`
+to the course gateway HTTPS origin and `STRIPE_SECRET_KEY` to its secret key. Compose passes the
+key only to Billing; Kubernetes uses the `pbx-stripe` Secret. The SDK initializes when the
+factory is called, so account and catalog routes can run without payment credentials.
+
+Customer creation uses a stable business-specific idempotency key. Callers must persist the
+returned customer ID before reusing it; provider idempotency retention is finite. SDK requests
+have a ten-second timeout per attempt and one network retry. Provider errors become sanitized
+502 responses. Card setup and charging use separate APIs added by their respective features.
+
 ## Payment gateway rules
 
 From the instructor's Piazza post on the payment gateway:
