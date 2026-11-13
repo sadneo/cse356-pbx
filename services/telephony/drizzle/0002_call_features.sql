@@ -5,6 +5,7 @@ CREATE TABLE "telephony"."call_features" (
 	"name" text NOT NULL,
 	"config" jsonb NOT NULL,
 	"revision" integer NOT NULL,
+	"deleted" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "call_feature_business_number_unique" UNIQUE("business_id","number")
 );
 --> statement-breakpoint
@@ -22,4 +23,4 @@ WHERE enabled
 UNION ALL
 SELECT business_id::varchar(36), number::varchar(8), ''::varchar(64), 0, 0, 0
 FROM telephony.call_features
-WHERE number IS NOT NULL;
+WHERE number IS NOT NULL AND NOT deleted;

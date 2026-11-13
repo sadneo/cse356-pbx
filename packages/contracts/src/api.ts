@@ -328,6 +328,10 @@ export const extensionSchema = z
   .describe("Extension configuration without SIP authentication secrets.");
 
 export const extensionSnapshotSchema = extensionSchema.extend({
+  // Snapshots published before forwarding existed omit these fields.
+  forwardAlways: extensionSchema.shape.forwardAlways.default(null),
+  forwardBusy: extensionSchema.shape.forwardBusy.default(null),
+  forwardNoAnswer: extensionSchema.shape.forwardNoAnswer.default(null),
   sipHa1: z
     .string()
     .regex(/^[0-9a-f]{32}$/)
@@ -505,18 +509,18 @@ export const pbxApi = {
               .optional()
               .describe("New assigned business user, or null to unassign."),
             enabled: z.boolean().optional().describe("Whether the extension should be enabled."),
-            forwardAlways: dialNumber
+            forwardAlways: destination
               .nullable()
               .optional()
-              .describe("New always-forward number, or null to clear."),
-            forwardBusy: dialNumber
+              .describe("New always-forward destination, or null to clear."),
+            forwardBusy: destination
               .nullable()
               .optional()
-              .describe("New busy-forward number, or null to clear."),
-            forwardNoAnswer: dialNumber
+              .describe("New busy-forward destination, or null to clear."),
+            forwardNoAnswer: destination
               .nullable()
               .optional()
-              .describe("New no-answer forward number, or null to clear."),
+              .describe("New no-answer forward destination, or null to clear."),
           })
           .strict(),
       )

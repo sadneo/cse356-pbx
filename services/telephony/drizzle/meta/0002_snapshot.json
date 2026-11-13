@@ -1,5 +1,5 @@
 {
-  "id": "7414aa15-d537-4a99-bf2d-615331104b8a",
+  "id": "68c24627-efae-4340-850a-ba9c5431d3c0",
   "prevId": "7e37d880-5822-4852-80df-591a7ee9b5ee",
   "version": "7",
   "dialect": "postgresql",
@@ -43,6 +43,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "deleted": {
+          "name": "deleted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {},

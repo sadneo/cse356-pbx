@@ -331,8 +331,15 @@ describe("deployed workspace slice", () => {
     expect((await post("/api/v1/extensions", { number: "300", displayName: "Taken" })).status).toBe(
       409,
     );
+    // Forward targets may be internal numbers or feature ids.
     expect(
-      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
+      (
+        await post(
+          `/api/v1/extensions/${ext101.id}`,
+          { forwardNoAnswer: "200", forwardBusy: menuId },
+          "PATCH",
+        )
+      ).status,
     ).toBe(200);
 
     const url = new URL(pg.getConnectionUri());
@@ -375,6 +382,9 @@ describe("deployed workspace slice", () => {
       "variable_sip_h_X-PBX-Reason": "noanswer",
     };
     expect(await dialplan(diverted)).toContain(`data="200 XML ${business}"`);
+    expect(await dialplan({ ...diverted, "variable_sip_h_X-PBX-Reason": "busy" })).toContain(
+      `data="feature_${menuId} XML ${business}"`,
+    );
     expect(
       await dialplan({ ...diverted, "variable_sip_h_X-PBX-Business": randomUUID() }),
     ).toContain("not found");
@@ -422,6 +432,23 @@ describe("deployed workspace slice", () => {
         await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
       ).toContain("not found"),
     );
+    // An older snapshot delivered after the deletion must not recreate the feature.
+    const replayId = randomUUID();
+    await sql`INSERT INTO pbx.outbox (id, type, aggregate_id, aggregate_version, payload)
+      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
+      FROM pbx.outbox WHERE aggregate_id = ${groupId} AND aggregate_version = 1 LIMIT 1`;
+    await eventually(async () =>
+      expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
+    );
+    expect(
+      await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
+    ).toContain("not found");
+    expect(
+      await dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": `feature_${groupId}`,
+      }),
+    ).toContain("not found");
   });
 
   test("restricts the SIP database adapter to enabled projected credentials", async () => {

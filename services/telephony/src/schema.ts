@@ -49,6 +49,8 @@ export const callFeatures = telephony.table(
     name: text("name").notNull(),
     config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
     revision: integer("revision").notNull(),
+    // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
+    deleted: boolean("deleted").notNull().default(false),
   },
   (table) => [unique("call_feature_business_number_unique").on(table.businessId, table.number)],
 );

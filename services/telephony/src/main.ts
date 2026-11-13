@@ -61,14 +61,12 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
 await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
   if (message.type !== "call_feature.upserted") return;
   const f = message.payload;
-  if (f.deleted) {
-    await tx`DELETE FROM telephony.call_features WHERE id = ${f.id} AND revision < ${f.revision}`;
-    return;
-  }
-  await tx`INSERT INTO telephony.call_features (id, business_id, number, name, config, revision)
-    VALUES (${f.id}, ${f.businessId}, ${f.number}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision})
+  // A tombstone releases its number for reuse.
+  const number = f.deleted ? null : f.number;
+  await tx`INSERT INTO telephony.call_features (id, business_id, number, name, config, revision, deleted)
+    VALUES (${f.id}, ${f.businessId}, ${number}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
     ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, name = EXCLUDED.name, config = EXCLUDED.config,
-      revision = EXCLUDED.revision
+      revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
     WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
 });
 startOutbox(sql, "telephony", channel);
@@ -130,6 +128,7 @@ async function dialplan(input: Record<string, unknown>): Promise<string> {
       .where(
         and(
           eq(callFeatures.businessId, businessId),
+          eq(callFeatures.deleted, false),
           number ? eq(callFeatures.number, number) : eq(callFeatures.id, featureId!),
         ),
       );
