@@ -8,11 +8,13 @@ const generate = (args: string[], keys: Record<string, string> = {}) =>
     env: { ...process.env, STRIPE_SECRET_KEY: "", DIDWW_API_KEY: "", ...keys },
   });
 
-test("Kamailio-only secrets preserve existing gateway and provider credentials", () => {
+test("SIP edge secrets preserve existing gateway and provider credentials", () => {
   const result = generate(["--kamailio"]);
   expect(result.status).toBe(0);
   const manifest = parse(result.stdout);
-  expect(manifest.items).toHaveLength(1);
+  expect(manifest.items).toHaveLength(2);
+  expect(manifest.items[1].metadata.name).toBe("pbx-freeswitch");
+  expect(manifest.items[1].stringData.eventSocketPassword).toMatch(/^[0-9a-f]{64}$/);
   expect(manifest.items[0].metadata.name).toBe("pbx-kamailio-database");
   expect(manifest.items[0].stringData.DATABASE_URL).toBe(
     "postgres://pbx_kamailio@postgres-rw.pbx.svc.cluster.local:5432/pbx",

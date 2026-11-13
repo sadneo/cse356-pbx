@@ -23,6 +23,11 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
   FS_RTP_IP=192.0.2.2 FS_EXTERNAL_SIP_IP=198.51.100.1 ${entrypoint} env > values
   grep -qx 'FS_EXTERNAL_SIP_IP=198.51.100.1' values
   grep -qx 'FS_EXTERNAL_RTP_IP=192.0.2.2' values
+  grep -qx 'FS_SIP_PORT=5060' values
+  if FS_SIP_PORT='5060;x' ${entrypoint} true > error 2>&1; then
+    echo "Invalid FS_SIP_PORT was accepted" >&2
+    exit 1
+  fi
 
   printf 'file-password\n' > password
   env -u FS_EVENT_SOCKET_PASSWORD FS_EVENT_SOCKET_PASSWORD_FILE="$PWD/password" ${entrypoint} env > values

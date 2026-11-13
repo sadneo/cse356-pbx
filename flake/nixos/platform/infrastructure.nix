@@ -130,10 +130,15 @@ in
       ]
       ++ lib.optional sipEdgeEnabled {
         from = [ { ipBlock.cidr = "${sipEdgeAddress}/32"; } ];
+        # Kamailio's directory database and FreeSWITCH's XML callbacks to Telephony.
         ports = [
           {
             protocol = "TCP";
             port = 5432;
+          }
+          {
+            protocol = "TCP";
+            port = 3000;
           }
         ];
       };

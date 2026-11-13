@@ -23,7 +23,7 @@ Startup requires `SIP_REALM`, `FS_SIP_IP`, `FS_XML_CURL_URL`, an event-socket pa
 callback password. Supply `FS_EVENT_SOCKET_PASSWORD` and `FS_XML_CURL_PASSWORD`, or their respective
 `_FILE` variants pointing to mounted Secrets. Set the XML password to Telephony's `INTERNAL_TOKEN`
 and the URL to its private `/internal/freeswitch/xml` endpoint.
-`FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
+`FS_SIP_PORT` defaults to 5060. `FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
 `FS_EXTERNAL_RTP_IP` default to their respective bind addresses. Set advertised addresses explicitly
 when they differ.
 
@@ -44,7 +44,9 @@ recordings or other state before deploying the media service.
 The [SIP profile](conf/sip_profiles/internal.xml) binds to the configured SIP address and advertises
 the configured external addresses. SIP and RTP routing must reach the instance handling the call.
 Ports and module settings are defined in [conf/](conf/).
-Allow the configured UDP RTP range between FreeSWITCH and its media peers. Plain PCMU RTP is
+Allow UDP 16384-19999 (RTP, set in [switch.conf.xml](conf/autoload_configs/switch.conf.xml))
+between FreeSWITCH and its media peers. Calls from loopback skip digest authentication, so only a
+colocated Kamailio may send them. Plain PCMU RTP is
 verified in the VM; public NAT, SRTP/WebRTC, and codec interoperability need separate tests.
 
 The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
@@ -52,12 +54,14 @@ the supplied password. `fs_cli` can use it inside the container or from a proces
 network namespace. Access from a separate pod requires explicit listener, ACL, and network-policy
 configuration.
 
-[mod_xml_curl](conf/autoload_configs/xml_curl.conf.xml) fetches directory XML using native HTTP Basic
+[mod_xml_curl](conf/autoload_configs/xml_curl.conf.xml) fetches directory and dialplan XML using native HTTP Basic
 authentication with username `freeswitch`. HTTPS callbacks verify the certificate and hostname;
 plain HTTP belongs on a trusted private network. Telephony's
 [XML endpoint](../../../services/telephony/src/main.ts) serves enabled projected SIP identities with
-HA1 credentials and tenant context. Directory failures reject authentication. Production dialplan
-features and HTTP CDR delivery require integration; the image loads `mod_cdr_csv` for local CDR output.
+HA1 credentials and tenant context, plus feature dialplans. Directory failures reject authentication;
+unknown dialplan requests fall back to the static `public` context, which rejects the call. HTTP CDR
+delivery requires integration; the image loads `mod_cdr_csv` for local CDR output.
 
-This image is a separately tested artifact. The k3s platform deploys the HTTP/event services;
-SIP/media workload discovery and replica lifecycle remain separate work.
+The platform runs one instance in the sip-edge pod
+([sip-edge.nix](../../nixos/platform/sip-edge.nix)). Replica discovery and draining remain separate
+work.

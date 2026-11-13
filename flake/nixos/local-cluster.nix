@@ -39,7 +39,9 @@ in
       (forward "tcp" 8443 8443)
       (forward "udp" 5060 5060)
     ]
-    ++ map (port: forward "udp" port port) (lib.range 30000 30199);
+    ++ map (port: forward "udp" port port) (
+      with config.services.pbx.platform.sipEdge.mediaPorts; lib.range from to
+    );
   };
 
   services.pbx.platform = {
@@ -54,6 +56,11 @@ in
       privateAddress = "10.0.2.15";
       publicAddress = "127.0.0.1";
       secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
+      # Every media port is a separate QEMU forward, so the local VM keeps a small range (50 calls).
+      mediaPorts = {
+        from = 20000;
+        to = 20199;
+      };
     };
   };
   services.k3s = {

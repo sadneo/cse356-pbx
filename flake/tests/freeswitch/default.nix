@@ -23,7 +23,7 @@ pkgs.testers.runNixOSTest (
       networking.firewall.allowedUDPPortRanges = [
         {
           from = 16384;
-          to = 32768;
+          to = 19999;
         }
       ];
       services.postgresql = {
@@ -136,12 +136,12 @@ pkgs.testers.runNixOSTest (
               with subtest("authenticated calls exchange verified PCMU RTP"):
                   echo = "sipp ${serverIP}:5060 -sf ${./echo.xml} -s 9196 -au phone_a -ap vm-phone-password -m 1 -l 1 -timeout 15s -nostdin -audiotolerance 0.1"
                   client.succeed(echo)
-                  server.succeed("iptables -I INPUT -p udp --dport 16384:32768 -j DROP")
+                  server.succeed("iptables -I INPUT -p udp --dport 16384:19999 -j DROP")
                   try:
                       status, output = client.execute(echo)
                       assert status == 253, (status, output)  # SIPp's RTP validation failure.
                   finally:
-                      server.succeed("iptables -D INPUT -p udp --dport 16384:32768 -j DROP")
+                      server.succeed("iptables -D INPUT -p udp --dport 16384:19999 -j DROP")
                   client.succeed(echo)
 
               with subtest("disabled users and unavailable directory fail closed"):

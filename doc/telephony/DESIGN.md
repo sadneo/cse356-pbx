@@ -48,7 +48,25 @@ the SIP directory projection from deduplicated accounting receipts. Extend these
 Reuse the [FreeSWITCH image](../../flake/images/freeswitch/README.md) and its runtime-secret,
 unprivileged execution, and writable-state conventions. Its VM suite verifies native directory
 callbacks against Telephony, digest registration, and plain PCMU RTP using an authenticated test-only
-echo call. Feature orchestration and integration through Kamailio/RTPEngine remain separate work.
+echo call.
+
+## Feature calls
+
+Extension forwarding (always, busy, no answer), ring groups, and IVR menus run in a FreeSWITCH
+container in the sip-edge pod, listening on `127.0.0.1:5080`.
+
+- Kamailio's `telephony.kamailio_dial` view resolves a dialed number to an extension or a feature.
+  Kamailio sends a call to FreeSWITCH only for a feature number, forward-always, or a busy,
+  offline, or unanswered (20 s) extension with a matching target. Plain extension calls stay direct.
+- Kamailio adds trusted `X-PBX-Business` and `X-PBX-Reason` headers. It trusts requests from
+  FreeSWITCH only on its loopback listener; FreeSWITCH skips digest auth only for loopback.
+- FreeSWITCH fetches each step's dialplan from Telephony
+  ([xml.ts](../../services/telephony/src/xml.ts)). Call state lives in channel variables, so any
+  Telephony replica can answer. Extension legs return through Kamailio.
+- Destinations are internal numbers or feature ids. Features may have no number (such as nested
+  submenus). Forwarded and ring group legs never forward again, and transfer chains stop after 20
+  hops.
+- IVR greetings are a placeholder tone; voicemail and external destinations are not implemented.
 
 ## Configuration and deployment
 

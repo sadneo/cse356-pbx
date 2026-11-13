@@ -32,7 +32,9 @@ and DB-only contact storage. Direct same-business calls select one registered co
 the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
-service. Its feature call path is unfinished. Voicemail, recordings, object storage, PSTN
+service. Extension forwarding, ring groups, and nested IVR menus run through FreeSWITCH in the
+sip-edge pod (see the telephony design); they have dialplan-level tests but no real-call coverage
+yet. Voicemail, IVR greeting upload, recordings, object storage, PSTN
 integration, number activation, recurring invoicing, and support remain product work.
 
 The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a

@@ -103,7 +103,7 @@ const session = z
   .describe("Successful login and session creation.");
 
 const operation = (
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: `/${string}`,
   description: string,
   successStatus = 200,
@@ -285,6 +285,16 @@ export const operatorApi = {
   },
 };
 
+const dialNumber = z
+  .string()
+  .regex(/^\d{2,8}$/)
+  .describe("Internal number of an extension, ring group, or IVR menu in the same business.");
+const destination = z
+  .union([dialNumber, id])
+  .describe(
+    "Where the call goes: an internal number, or the id of a ring group or IVR menu in the same business (which may have no number).",
+  );
+
 export const extensionSchema = z
   .object({
     id,
@@ -299,6 +309,15 @@ export const extensionSchema = z
     displayName: text.describe("Extension display name."),
     sipUsername: z.string().describe("Globally unique SIP authentication username."),
     enabled: z.boolean().describe("Whether this extension may authenticate."),
+    forwardAlways: destination
+      .nullable()
+      .describe("Destination that receives every call, or null to ring this extension."),
+    forwardBusy: destination
+      .nullable()
+      .describe("Destination that receives calls while every device is busy, or null."),
+    forwardNoAnswer: destination
+      .nullable()
+      .describe("Destination that receives unanswered or offline calls, or null."),
     revision: z
       .int()
       .positive()
@@ -329,7 +348,115 @@ export const softphoneSchema = z
   })
   .describe("Sensitive browser softphone bootstrap for the caller's assigned extension only.");
 
+const ringGroupConfig = z
+  .object({
+    kind: z.literal("ring_group").describe("Ring group: rings member extensions."),
+    strategy: z
+      .enum(["simultaneous", "sequential"])
+      .describe("Ring all members at once, or one after another in list order."),
+    members: z
+      .array(
+        z
+          .object({
+            number: dialNumber.describe("Extension number to ring."),
+            seconds: z.int().min(5).max(120).describe("How long this member rings."),
+          })
+          .describe("Ring group member."),
+      )
+      .min(1)
+      .max(20)
+      .describe("Members in ring order."),
+    noAnswerDestination: destination
+      .nullable()
+      .describe("Destination when no member answers, or null to hang up."),
+  })
+  .describe("Ring group settings.");
+
+const ivrMenuConfig = z
+  .object({
+    kind: z.literal("ivr_menu").describe("IVR menu: routes the caller by keypad digit."),
+    entries: z
+      .record(z.string().regex(/^[0-9*#]$/), destination)
+      .describe(
+        "Map from a single keypad digit (0-9, *, #) to its destination; a menu id nests that menu.",
+      ),
+    timeoutSeconds: z
+      .int()
+      .min(1)
+      .max(30)
+      .describe("Seconds to wait for a digit after the greeting."),
+    repeats: z
+      .int()
+      .min(0)
+      .max(5)
+      .describe(
+        "Times the menu replays after a timeout or invalid digit before taking the action.",
+      ),
+    timeoutDestination: destination
+      .nullable()
+      .describe("Destination when the caller never presses a digit, or null to hang up."),
+    invalidDestination: destination
+      .nullable()
+      .describe("Destination after repeated invalid digits, or null to hang up."),
+  })
+  .describe("IVR menu settings. The greeting is a placeholder tone until greeting upload exists.");
+
+export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
+  ringGroupConfig,
+  ivrMenuConfig,
+]);
+
+const callFeatureFields = {
+  number: dialNumber
+    .nullable()
+    .describe(
+      "Internal number that dials this feature, unique in the business, or null for a feature reached only from other destinations (such as a nested menu).",
+    ),
+  name: text.describe("Feature display name."),
+  config: callFeatureConfigSchema,
+};
+
+export const callFeatureSchema = z
+  .object({
+    id,
+    businessId: id.describe("Owning business identifier."),
+    ...callFeatureFields,
+    revision: z.int().positive().describe("Configuration revision."),
+  })
+  .describe("Ring group or IVR menu, reached by internal number or from other destinations.");
+
+export const callFeatureSnapshotSchema = callFeatureSchema.extend({
+  deleted: z.boolean().describe("Whether this snapshot removes the feature."),
+});
+
 export const pbxApi = {
+  callFeatures: {
+    list: operation("GET", "/call-features", "List the business's ring groups and IVR menus.")
+      .input(empty)
+      .output(z.array(callFeatureSchema).describe("Business call features.")),
+    create: operation(
+      "POST",
+      "/call-features",
+      "Create a ring group or IVR menu. Its number, if any, must be free among the business's extensions and features, and every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      201,
+    )
+      .input(z.object(callFeatureFields).strict())
+      .output(callFeatureSchema),
+    update: operation(
+      "PATCH",
+      "/call-features/{id}",
+      "Replace a ring group or IVR menu's number, name, and settings. Administrator only.",
+    )
+      .input(z.object({ id, ...callFeatureFields }).strict())
+      .output(callFeatureSchema),
+    delete: operation(
+      "DELETE",
+      "/call-features/{id}",
+      "Delete a ring group or IVR menu. Destinations that dialed its number stop connecting. Administrator only.",
+    )
+      .input(z.object({ id }).strict())
+      .output(ok),
+  },
   extensions: {
     list: operation(
       "GET",
@@ -366,7 +493,7 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/extensions/{id}",
-      "Change extension display name, assignment, or enabled state. Administrator only; changes reach telephony asynchronously.",
+      "Change extension display name, assignment, enabled state, or forwarding. Forward targets must exist in the business. Administrator only; changes reach telephony asynchronously.",
     )
       .input(
         extensionSchema
@@ -378,6 +505,18 @@ export const pbxApi = {
               .optional()
               .describe("New assigned business user, or null to unassign."),
             enabled: z.boolean().optional().describe("Whether the extension should be enabled."),
+            forwardAlways: dialNumber
+              .nullable()
+              .optional()
+              .describe("New always-forward number, or null to clear."),
+            forwardBusy: dialNumber
+              .nullable()
+              .optional()
+              .describe("New busy-forward number, or null to clear."),
+            forwardNoAnswer: dialNumber
+              .nullable()
+              .optional()
+              .describe("New no-answer forward number, or null to clear."),
           })
           .strict(),
       )

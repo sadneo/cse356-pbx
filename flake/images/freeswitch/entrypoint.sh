@@ -21,11 +21,16 @@ done
 : "${FS_SIP_IP:?FS_SIP_IP is required}"
 : "${FS_XML_CURL_URL:?FS_XML_CURL_URL is required}"
 
+FS_SIP_PORT=${FS_SIP_PORT:-5060}
+if [[ ! $FS_SIP_PORT =~ ^[0-9]{1,5}$ ]]; then
+  echo "FS_SIP_PORT must be a port number" >&2
+  exit 1
+fi
 FS_RTP_IP=${FS_RTP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_SIP_IP=${FS_EXTERNAL_SIP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_RTP_IP=${FS_EXTERNAL_RTP_IP:-$FS_RTP_IP}
 
-for name in SIP_REALM FS_SIP_IP FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
+for name in SIP_REALM FS_SIP_IP FS_SIP_PORT FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
   value=${!name}
   if [[ $value == *'$'* || $value == *[![:print:]]* ]]; then
     echo "$name must contain printable ASCII without dollar expressions" >&2

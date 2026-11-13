@@ -200,6 +200,7 @@ in
             (route "/api/v1/operator" "identity")
             (route "/api/v1/extensions" "pbx")
             (route "/api/v1/me/softphone" "pbx")
+            (route "/api/v1/call-features" "pbx")
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
             (route "/api/v1/billing" "billing")

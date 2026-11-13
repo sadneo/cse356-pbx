@@ -152,10 +152,12 @@ root README for its local VM workflow.
 
 Kamailio is pinned to the floating-IP owner configured in `flake/nixos/default.nix`. Only that host
 opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the same public ports in the
-OpenStack security group when activating the edge, along with UDP 30000-30199 for RTP/RTCP.
+OpenStack security group when activating the edge, along with the RTPEngine media range
+(`mediaPorts` in [sip-edge.nix](../../flake/nixos/platform/sip-edge.nix), UDP 20000-29999 by default).
 Keep database, Kubernetes, FreeSWITCH, and RTPEngine control ports private.
 
-Create only the new Kamailio database Secret on an existing cluster:
+Create only the SIP edge Secrets (Kamailio database and FreeSWITCH event socket) on an existing
+cluster:
 
 ```sh
 set -o pipefail

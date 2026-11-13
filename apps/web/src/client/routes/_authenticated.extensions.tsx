@@ -5,14 +5,22 @@ import { Alert, Button, Table, Tag, Typography } from "antd";
 import { z } from "zod";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Page } from "../components.tsx";
+import { ErrorNotice, Page, useDialTargets } from "../components.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/extensions")({ component: Extensions });
 
+type Extension = PublicApiOutputs["extensions"]["list"][number];
+const forwards = [
+  ["forwardAlways", "Forward always"],
+  ["forwardBusy", "Forward when busy"],
+  ["forwardNoAnswer", "Forward on no answer"],
+] as const;
+
 function Extensions() {
   const { actor } = Route.useRouteContext();
   const extensions = useQuery(orpc.extensions.list.queryOptions({ input: {} }));
+  const [editing, setEditing] = useState<Extension>();
   return (
     <Page>
       <Typography.Title level={2}>Extensions</Typography.Title>
@@ -34,8 +42,31 @@ function Extensions() {
             render: (enabled: boolean) =>
               enabled ? <Tag color="green">Enabled</Tag> : <Tag>Disabled</Tag>,
           },
+          {
+            title: "Forwarding",
+            key: "forwarding",
+            render: (_, extension: Extension) =>
+              forwards
+                .filter(([key]) => extension[key])
+                .map(([key, label]) => `${label}: ${extension[key]}`)
+                .join("; ") || "None",
+          },
+          ...(actor.role === "admin"
+            ? [
+                {
+                  title: "Actions",
+                  key: "actions",
+                  render: (_: unknown, extension: Extension) => (
+                    <Button onClick={() => setEditing(extension)}>Edit forwarding</Button>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
+      {editing && (
+        <EditForwarding key={editing.id} extension={editing} onDone={() => setEditing(undefined)} />
+      )}
       {actor.role === "admin" && <CreateExtension />}
     </Page>
   );
@@ -118,6 +149,50 @@ function CreateExtension() {
           action={<Button onClick={() => setCredentials(undefined)}>Dismiss credentials</Button>}
         />
       )}
+    </>
+  );
+}
+
+function EditForwarding({ extension, onDone }: { extension: Extension; onDone: () => void }) {
+  const queryClient = useQueryClient();
+  const targets = useDialTargets();
+  const { error, submit } = useSubmission();
+  const form = useAppForm({
+    defaultValues: {
+      forwardAlways: extension.forwardAlways ?? "",
+      forwardBusy: extension.forwardBusy ?? "",
+      forwardNoAnswer: extension.forwardNoAnswer ?? "",
+    },
+    onSubmit: ({ value }) =>
+      submit(async () => {
+        await api.extensions.update({
+          id: extension.id,
+          forwardAlways: value.forwardAlways || null,
+          forwardBusy: value.forwardBusy || null,
+          forwardNoAnswer: value.forwardNoAnswer || null,
+        });
+        await queryClient.invalidateQueries({ queryKey: orpc.extensions.key() });
+        onDone();
+      }),
+  });
+  const options = [
+    { value: "", label: "None" },
+    ...targets.options.filter((option) => option.value !== extension.number),
+  ];
+  return (
+    <>
+      <Typography.Title level={3}>Forwarding for {extension.number}</Typography.Title>
+      <ErrorNotice error={error ?? targets.error} />
+      <form.AppForm>
+        <form.Form submit="Save forwarding" pending="Saving...">
+          {forwards.map(([name, label]) => (
+            <form.AppField key={name} name={name}>
+              {(field) => <field.Select label={label} options={options} />}
+            </form.AppField>
+          ))}
+        </form.Form>
+      </form.AppForm>
+      <Button onClick={onDone}>Cancel</Button>
     </>
   );
 }

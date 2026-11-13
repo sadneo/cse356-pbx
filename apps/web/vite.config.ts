@@ -12,6 +12,7 @@ const routes = {
   "/api/v1/operator": "identity",
   "/api/v1/extensions": "pbx",
   "/api/v1/me/softphone": "pbx",
+  "/api/v1/call-features": "pbx",
   "/api/v1/runtime": "telephony",
   "/api/v1/calls": "calls-media",
   "/api/v1/billing": "billing",

@@ -57,6 +57,9 @@ test("directory XML escapes names and refuses disabled accounts", () => {
     sipUsername: "test",
     sipHa1: "a".repeat(32),
     enabled: true,
+    forwardAlways: null,
+    forwardBusy: null,
+    forwardNoAnswer: null,
     revision: 1,
   };
   expect(directoryXml(extension, "sip.example.com")).toContain("A &lt; B &amp; &quot;C&quot;");

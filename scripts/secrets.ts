@@ -74,6 +74,17 @@ process.stdout.write(
   stringify({
     apiVersion: "v1",
     kind: "List",
-    items: args[0] === "--kamailio" ? [databaseSecret("kamailio", "pbx_kamailio")] : items,
+    items:
+      args[0] === "--kamailio"
+        ? [
+            databaseSecret("kamailio", "pbx_kamailio"),
+            {
+              apiVersion: "v1",
+              kind: "Secret",
+              metadata: { name: "pbx-freeswitch", namespace: "pbx" },
+              stringData: { eventSocketPassword: secret() },
+            },
+          ]
+        : items,
   }),
 );

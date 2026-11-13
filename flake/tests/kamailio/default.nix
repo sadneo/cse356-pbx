@@ -23,8 +23,8 @@ pkgs.testers.runNixOSTest (
         allowedUDPPorts = [ 5060 ];
         allowedUDPPortRanges = [
           {
-            from = 30000;
-            to = 30199;
+            from = 20000;
+            to = 20199;
           }
         ];
         allowedTCPPorts = [
@@ -49,6 +49,8 @@ pkgs.testers.runNixOSTest (
       environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
       environment.etc."sip-test-view.sql".source =
         ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
+      environment.etc."sip-test-features.sql".source =
+        ../../../services/telephony/drizzle/0002_call_features.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl
@@ -67,7 +69,7 @@ pkgs.testers.runNixOSTest (
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("podman load < ${image}")
       server.succeed("podman load < ${media}")
-      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP}")
+      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
       for _ in range(2):
@@ -174,11 +176,11 @@ pkgs.testers.runNixOSTest (
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 
           with subtest("RTP traverses the relay and recovers after media packet loss"):
-              server.succeed("iptables -I INPUT -p udp --dport 30000:30199 -j DROP")
+              server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")
               try:
                   client.succeed(calls + "caller_a phone_a 6000 200 --rtp-failure")
               finally:
-                  server.succeed("iptables -D INPUT -p udp --dport 30000:30199 -j DROP")
+                  server.succeed("iptables -D INPUT -p udp --dport 20000:20199 -j DROP")
               client.succeed(calls + "caller_a phone_a 6000 200")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 

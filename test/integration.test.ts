@@ -202,7 +202,7 @@ beforeAll(async () => {
     const path = request.url ?? "/";
     const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
-      : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
+      : /^\/api\/v1\/(extensions|call-features|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
         : /^\/api\/v1\/calls(?:\/|\?|$)/.test(path)
           ? "calls-media"
@@ -254,6 +254,176 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("routes forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
+    const owner = await signup("call-features@example.test");
+    const businessId = owner.actor.businessId;
+    const post = (path: string, data: unknown, method = "POST") =>
+      request("pbx", path, { token: owner.token, method, data });
+    for (const number of ["101", "102"])
+      expect(
+        (await post("/api/v1/extensions", { number, displayName: `Ext ${number}` })).status,
+      ).toBe(201);
+    const extensions = (await (
+      await request("pbx", "/api/v1/extensions", { token: owner.token })
+    ).json()) as PublicApiOutputs["extensions"]["list"];
+    const ext101 = extensions.find((extension) => extension.number === "101")!;
+
+    // Destinations must exist; numbers are shared across extensions and features.
+    expect(
+      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
+    ).toBe(400);
+    const group = {
+      number: "200",
+      name: "Sales",
+      config: {
+        kind: "ring_group",
+        strategy: "simultaneous",
+        members: [
+          { number: "101", seconds: 15 },
+          { number: "102", seconds: 15 },
+        ],
+        noAnswerDestination: null,
+      },
+    };
+    expect((await post("/api/v1/call-features", { ...group, number: "101" })).status).toBe(409);
+    const createdGroup = await post("/api/v1/call-features", group);
+    expect(createdGroup.status).toBe(201);
+    const groupId = ((await createdGroup.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
+    // Nested menus: a digit routes to a numberless submenu by id.
+    const createdSubmenu = await post("/api/v1/call-features", {
+      number: null,
+      name: "Support menu",
+      config: {
+        kind: "ivr_menu",
+        entries: { "0": "101" },
+        timeoutSeconds: 5,
+        repeats: 1,
+        timeoutDestination: null,
+        invalidDestination: null,
+      },
+    });
+    expect(createdSubmenu.status).toBe(201);
+    const submenuId = ((await createdSubmenu.json()) as PublicApiOutputs["callFeatures"]["create"])
+      .id;
+    const menu = {
+      number: "300",
+      name: "Main menu",
+      config: {
+        kind: "ivr_menu",
+        entries: { "1": "200", "2": submenuId },
+        timeoutSeconds: 5,
+        repeats: 0,
+        timeoutDestination: "101",
+        invalidDestination: null,
+      },
+    };
+    expect(
+      (
+        await post("/api/v1/call-features", {
+          ...menu,
+          config: { ...menu.config, timeoutDestination: "300" },
+        })
+      ).status,
+    ).toBe(400);
+    const createdMenu = await post("/api/v1/call-features", menu);
+    expect(createdMenu.status).toBe(201);
+    const menuId = ((await createdMenu.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
+    expect((await post("/api/v1/extensions", { number: "300", displayName: "Taken" })).status).toBe(
+      409,
+    );
+    expect(
+      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
+    ).toBe(200);
+
+    const url = new URL(pg.getConnectionUri());
+    url.username = "pbx_kamailio";
+    url.password = "integration-only-password";
+    const adapter = postgres(url.toString(), { max: 1 });
+    try {
+      await eventually(async () => {
+        const rows =
+          await adapter`SELECT number, username, forward_no_answer FROM telephony.kamailio_dial WHERE business_id=${businessId} ORDER BY number`;
+        expect(rows.map((row) => [row.number, row.username === "", row.forward_no_answer])).toEqual(
+          [
+            ["101", false, 1],
+            ["102", false, 0],
+            ["200", true, 0],
+            ["300", true, 0],
+          ],
+        );
+      });
+    } finally {
+      await adapter.end();
+    }
+
+    const dialplan = async (params: Record<string, string>) =>
+      (
+        await fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ section: "dialplan", ...params }),
+        })
+      ).text();
+    const business = `business_${businessId}`;
+    const diverted = {
+      "Caller-Context": "public",
+      "Caller-Destination-Number": "101",
+      "variable_sip_h_X-PBX-Business": businessId,
+      "variable_sip_h_X-PBX-Reason": "noanswer",
+    };
+    expect(await dialplan(diverted)).toContain(`data="200 XML ${business}"`);
+    expect(
+      await dialplan({ ...diverted, "variable_sip_h_X-PBX-Business": randomUUID() }),
+    ).toContain("not found");
+    expect(await dialplan({ ...diverted, "variable_sip_h_X-PBX-Reason": "spoofed" })).toContain(
+      "not found",
+    );
+    const ringing = await dialplan({
+      "Caller-Context": business,
+      "Caller-Destination-Number": "200",
+    });
+    expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
+    expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
+    expect(
+      await dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": `ivr_${menuId}_result`,
+        variable_pbx_digit: "1",
+      }),
+    ).toContain(`data="200 XML ${business}"`);
+    expect(
+      await dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": `ivr_${menuId}_result`,
+      }),
+    ).toContain(`data="101 XML ${business}"`);
+    expect(
+      await dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": `ivr_${menuId}_result`,
+        variable_pbx_digit: "2",
+      }),
+    ).toContain(`data="feature_${submenuId} XML ${business}"`);
+    // Entering a submenu starts its own repeat count.
+    const submenu = await dialplan({
+      "Caller-Context": business,
+      "Caller-Destination-Number": `feature_${submenuId}`,
+      variable_pbx_ivr_tries: "3",
+    });
+    expect(submenu).toContain('data="pbx_ivr_tries=0"');
+    expect(submenu).toContain(`ivr_${submenuId}_result XML ${business}`);
+
+    expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
+    await eventually(async () =>
+      expect(
+        await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
+      ).toContain("not found"),
+    );
+  });
+
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signup("sip-adapter@example.test");
     const response = await request("pbx", "/api/v1/extensions", {
