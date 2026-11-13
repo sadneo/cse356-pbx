@@ -7,10 +7,13 @@ Host cluster-2
 Host cluster-3
 	HostName 10.0.3.224
 
-Host cluster-2 cluster-3
+Host cluster-4
+	HostName 10.0.0.78
+
+Host cluster-2 cluster-3 cluster-4
 	ProxyJump cluster-1
 
-Host cluster-1 cluster-2 cluster-3
+Host cluster-1 cluster-2 cluster-3 cluster-4
 	User root
 	ServerAliveInterval 15
 	ServerAliveCountMax 3
