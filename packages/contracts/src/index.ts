@@ -5,6 +5,16 @@ export type Actor = z.infer<typeof actorSchema>;
 export type Role = Actor["role"];
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshotSchema>;
 export type CallLegEnded = z.infer<typeof callLegSchema>;
+
+/**
+ * 30/6 increments on answered time: anything up to 30 seconds bills as 30, then every further
+ * started 6 seconds. Unanswered legs bill nothing.
+ */
+export function billableSeconds(answeredSeconds: CallLegEnded["answeredSeconds"]): number {
+  if (answeredSeconds === 0) return 0;
+  if (answeredSeconds <= 30) return 30;
+  return Math.ceil(answeredSeconds / 6) * 6;
+}
 export const callLegRatedSchema = z.object({
   usageId: z.uuid(),
   leg: callLegSchema,

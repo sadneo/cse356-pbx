@@ -2287,6 +2287,7 @@ describe("deployed workspace slice", () => {
       await request("calls-media", "/api/v1/calls?q=201555", { token: admin.token })
     ).json()) as PublicApiOutputs["calls"]["list"];
     expect(rated.items.find((item) => item.sourceLegId === legs[0])).toMatchObject({
+      billableSeconds: 30,
       costCents: "0.508",
       chargeCents: "6.6",
     });

@@ -421,10 +421,19 @@ export const callLegSchema = z
     direction: z
       .enum(["incoming", "outgoing", "internal"])
       .describe("Business-relative call direction."),
-    caller: text.describe("Calling number or SIP user."),
-    callee: text.describe("Called number or SIP user."),
+    caller: text.describe(
+      "Calling party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
+    ),
+    callee: text.describe(
+      "Called party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
+    ),
     extensionId: id.nullable().describe("Related extension, if known."),
-    did: z.string().nullable().describe("Related DID, if any."),
+    did: z
+      .string()
+      .nullable()
+      .describe(
+        "The business's phone number in E.164 with a leading + (e.g. +16315550100): the number dialed for incoming legs, the caller ID shown for outgoing legs, or null for internal legs.",
+      ),
     external: z
       .boolean()
       .describe(
@@ -450,6 +459,12 @@ export const centsAmount = decimalAmount.describe("Exact decimal amount of USD c
 
 export const callLegItemSchema = callLegSchema.extend({
   id,
+  billableSeconds: z
+    .int()
+    .nonnegative()
+    .describe(
+      "Answered time after 30/6 rounding: 0 if unanswered, at least 30, then whole 6-second increments. The charge also depends on the rate and included minutes.",
+    ),
   costCents: centsAmount
     .nullable()
     .describe(
@@ -529,7 +544,7 @@ export const internalVoicemailInput = z
   .strict();
 export const voicemailMessageSchema = z.object({
   id,
-  caller: z.string().describe("Calling number or SIP user."),
+  caller: callLegSchema.shape.caller,
   sessionId: id.nullable().describe("Related call session, if known."),
   receivedAt: z.iso.datetime().describe("Deposit time in UTC."),
   folder: voicemailFolder,

@@ -61,6 +61,11 @@ function Calls({ q }: { q: string }) {
             dataIndex: "answeredSeconds",
             render: (seconds: number) => `${seconds}s`,
           },
+          {
+            title: "Billable",
+            dataIndex: "billableSeconds",
+            render: (seconds: number) => `${seconds}s`,
+          },
         ]}
       />
     </Page>

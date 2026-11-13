@@ -1,4 +1,4 @@
-import type { CallLegEnded } from "@pbx/contracts";
+import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
 import { Decimal } from "./decimal.ts";
 
 export type Vendor = NonNullable<CallLegEnded["vendor"]>;
@@ -28,15 +28,7 @@ export interface Prices {
   intlMinimumPerMinute: string;
 }
 
-/**
- * 30/6 increments on answered time: anything up to 30 seconds bills as 30, then every further
- * started 6 seconds. Unanswered legs bill nothing.
- */
-export function billableSeconds(answeredSeconds: CallLegEnded["answeredSeconds"]): number {
-  if (answeredSeconds === 0) return 0;
-  if (answeredSeconds <= 30) return 30;
-  return Math.ceil(answeredSeconds / 6) * 6;
-}
+export { billableSeconds };
 
 /** Longest matching prefix across both vendor decks; null when no deck routes the number. */
 export function findRoute(decks: RateDecks, e164: string): Route | null {
