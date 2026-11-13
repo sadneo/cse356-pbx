@@ -18,9 +18,16 @@ import { Route as AuthenticatedCallFeaturesRouteImport } from "./routes/_authent
 import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.calls";
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
 import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticated.members";
+import { Route as AuthenticatedNumbersRouteImport } from "./routes/_authenticated.numbers";
 import { Route as AuthenticatedSupportRouteImport } from "./routes/_authenticated.support";
 import { Route as AuthenticatedVoicemailRouteImport } from "./routes/_authenticated.voicemail";
 import { Route as OperatorSupportRouteImport } from "./routes/operator.support";
+import { Route as AuthenticatedBillingInvoicesRouteImport } from "./routes/_authenticated.billing_.invoices";
+import { Route as AuthenticatedBillingSubscriptionsRouteImport } from "./routes/_authenticated.billing_.subscriptions";
+import { Route as AuthenticatedBillingUsageRouteImport } from "./routes/_authenticated.billing_.usage";
+import { Route as AuthenticatedNumbersBuyRouteImport } from "./routes/_authenticated.numbers_.buy";
+import { Route as AuthenticatedBillingInvoicesIdRouteImport } from "./routes/_authenticated.billing_.invoices_.$id";
+import { Route as AuthenticatedNumbersOrdersIdRouteImport } from "./routes/_authenticated.numbers_.orders_.$id";
 
 const AuthenticatedRoute = AuthenticatedRouteImport.update({
   id: "/_authenticated",
@@ -67,6 +74,11 @@ const AuthenticatedMembersRoute = AuthenticatedMembersRouteImport.update({
   path: "/members",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedNumbersRoute = AuthenticatedNumbersRouteImport.update({
+  id: "/numbers",
+  path: "/numbers",
+  getParentRoute: () => AuthenticatedRoute,
+} as any);
 const AuthenticatedSupportRoute = AuthenticatedSupportRouteImport.update({
   id: "/support",
   path: "/support",
@@ -82,6 +94,41 @@ const OperatorSupportRoute = OperatorSupportRouteImport.update({
   path: "/operator/support",
   getParentRoute: () => rootRouteImport,
 } as any);
+const AuthenticatedBillingInvoicesRoute =
+  AuthenticatedBillingInvoicesRouteImport.update({
+    id: "/billing_/invoices",
+    path: "/billing/invoices",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
+const AuthenticatedBillingSubscriptionsRoute =
+  AuthenticatedBillingSubscriptionsRouteImport.update({
+    id: "/billing_/subscriptions",
+    path: "/billing/subscriptions",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
+const AuthenticatedBillingUsageRoute =
+  AuthenticatedBillingUsageRouteImport.update({
+    id: "/billing_/usage",
+    path: "/billing/usage",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
+const AuthenticatedNumbersBuyRoute = AuthenticatedNumbersBuyRouteImport.update({
+  id: "/numbers_/buy",
+  path: "/numbers/buy",
+  getParentRoute: () => AuthenticatedRoute,
+} as any);
+const AuthenticatedBillingInvoicesIdRoute =
+  AuthenticatedBillingInvoicesIdRouteImport.update({
+    id: "/billing_/invoices_/$id",
+    path: "/billing/invoices/$id",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
+const AuthenticatedNumbersOrdersIdRoute =
+  AuthenticatedNumbersOrdersIdRouteImport.update({
+    id: "/numbers_/orders_/$id",
+    path: "/numbers/orders/$id",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
 
 export interface FileRoutesByFullPath {
   "/": typeof AuthenticatedIndexRoute;
@@ -92,9 +139,16 @@ export interface FileRoutesByFullPath {
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
+  "/numbers": typeof AuthenticatedNumbersRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
+  "/billing/invoices": typeof AuthenticatedBillingInvoicesRoute;
+  "/billing/subscriptions": typeof AuthenticatedBillingSubscriptionsRoute;
+  "/billing/usage": typeof AuthenticatedBillingUsageRoute;
+  "/numbers/buy": typeof AuthenticatedNumbersBuyRoute;
+  "/billing/invoices/$id": typeof AuthenticatedBillingInvoicesIdRoute;
+  "/numbers/orders/$id": typeof AuthenticatedNumbersOrdersIdRoute;
 }
 export interface FileRoutesByTo {
   "/login": typeof LoginRoute;
@@ -104,10 +158,17 @@ export interface FileRoutesByTo {
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
+  "/numbers": typeof AuthenticatedNumbersRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/": typeof AuthenticatedIndexRoute;
+  "/billing/invoices": typeof AuthenticatedBillingInvoicesRoute;
+  "/billing/subscriptions": typeof AuthenticatedBillingSubscriptionsRoute;
+  "/billing/usage": typeof AuthenticatedBillingUsageRoute;
+  "/numbers/buy": typeof AuthenticatedNumbersBuyRoute;
+  "/billing/invoices/$id": typeof AuthenticatedBillingInvoicesIdRoute;
+  "/numbers/orders/$id": typeof AuthenticatedNumbersOrdersIdRoute;
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport;
@@ -119,10 +180,17 @@ export interface FileRoutesById {
   "/_authenticated/calls": typeof AuthenticatedCallsRoute;
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
   "/_authenticated/members": typeof AuthenticatedMembersRoute;
+  "/_authenticated/numbers": typeof AuthenticatedNumbersRoute;
   "/_authenticated/support": typeof AuthenticatedSupportRoute;
   "/_authenticated/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/_authenticated/": typeof AuthenticatedIndexRoute;
+  "/_authenticated/billing_/invoices": typeof AuthenticatedBillingInvoicesRoute;
+  "/_authenticated/billing_/subscriptions": typeof AuthenticatedBillingSubscriptionsRoute;
+  "/_authenticated/billing_/usage": typeof AuthenticatedBillingUsageRoute;
+  "/_authenticated/numbers_/buy": typeof AuthenticatedNumbersBuyRoute;
+  "/_authenticated/billing_/invoices_/$id": typeof AuthenticatedBillingInvoicesIdRoute;
+  "/_authenticated/numbers_/orders_/$id": typeof AuthenticatedNumbersOrdersIdRoute;
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath;
@@ -135,9 +203,16 @@ export interface FileRouteTypes {
     | "/calls"
     | "/extensions"
     | "/members"
+    | "/numbers"
     | "/support"
     | "/voicemail"
-    | "/operator/support";
+    | "/operator/support"
+    | "/billing/invoices"
+    | "/billing/subscriptions"
+    | "/billing/usage"
+    | "/numbers/buy"
+    | "/billing/invoices/$id"
+    | "/numbers/orders/$id";
   fileRoutesByTo: FileRoutesByTo;
   to:
     | "/login"
@@ -147,10 +222,17 @@ export interface FileRouteTypes {
     | "/calls"
     | "/extensions"
     | "/members"
+    | "/numbers"
     | "/support"
     | "/voicemail"
     | "/operator/support"
-    | "/";
+    | "/"
+    | "/billing/invoices"
+    | "/billing/subscriptions"
+    | "/billing/usage"
+    | "/numbers/buy"
+    | "/billing/invoices/$id"
+    | "/numbers/orders/$id";
   id:
     | "__root__"
     | "/_authenticated"
@@ -161,10 +243,17 @@ export interface FileRouteTypes {
     | "/_authenticated/calls"
     | "/_authenticated/extensions"
     | "/_authenticated/members"
+    | "/_authenticated/numbers"
     | "/_authenticated/support"
     | "/_authenticated/voicemail"
     | "/operator/support"
-    | "/_authenticated/";
+    | "/_authenticated/"
+    | "/_authenticated/billing_/invoices"
+    | "/_authenticated/billing_/subscriptions"
+    | "/_authenticated/billing_/usage"
+    | "/_authenticated/numbers_/buy"
+    | "/_authenticated/billing_/invoices_/$id"
+    | "/_authenticated/numbers_/orders_/$id";
   fileRoutesById: FileRoutesById;
 }
 export interface RootRouteChildren {
@@ -239,6 +328,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedMembersRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
+    "/_authenticated/numbers": {
+      id: "/_authenticated/numbers";
+      path: "/numbers";
+      fullPath: "/numbers";
+      preLoaderRoute: typeof AuthenticatedNumbersRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
     "/_authenticated/support": {
       id: "/_authenticated/support";
       path: "/support";
@@ -260,6 +356,48 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof OperatorSupportRouteImport;
       parentRoute: typeof rootRouteImport;
     };
+    "/_authenticated/billing_/invoices": {
+      id: "/_authenticated/billing_/invoices";
+      path: "/billing/invoices";
+      fullPath: "/billing/invoices";
+      preLoaderRoute: typeof AuthenticatedBillingInvoicesRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/billing_/subscriptions": {
+      id: "/_authenticated/billing_/subscriptions";
+      path: "/billing/subscriptions";
+      fullPath: "/billing/subscriptions";
+      preLoaderRoute: typeof AuthenticatedBillingSubscriptionsRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/billing_/usage": {
+      id: "/_authenticated/billing_/usage";
+      path: "/billing/usage";
+      fullPath: "/billing/usage";
+      preLoaderRoute: typeof AuthenticatedBillingUsageRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/numbers_/buy": {
+      id: "/_authenticated/numbers_/buy";
+      path: "/numbers/buy";
+      fullPath: "/numbers/buy";
+      preLoaderRoute: typeof AuthenticatedNumbersBuyRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/billing_/invoices_/$id": {
+      id: "/_authenticated/billing_/invoices_/$id";
+      path: "/billing/invoices/$id";
+      fullPath: "/billing/invoices/$id";
+      preLoaderRoute: typeof AuthenticatedBillingInvoicesIdRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/numbers_/orders_/$id": {
+      id: "/_authenticated/numbers_/orders_/$id";
+      path: "/numbers/orders/$id";
+      fullPath: "/numbers/orders/$id";
+      preLoaderRoute: typeof AuthenticatedNumbersOrdersIdRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
   }
 }
 
@@ -269,9 +407,16 @@ interface AuthenticatedRouteChildren {
   AuthenticatedCallsRoute: typeof AuthenticatedCallsRoute;
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
   AuthenticatedMembersRoute: typeof AuthenticatedMembersRoute;
+  AuthenticatedNumbersRoute: typeof AuthenticatedNumbersRoute;
   AuthenticatedSupportRoute: typeof AuthenticatedSupportRoute;
   AuthenticatedVoicemailRoute: typeof AuthenticatedVoicemailRoute;
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute;
+  AuthenticatedBillingInvoicesRoute: typeof AuthenticatedBillingInvoicesRoute;
+  AuthenticatedBillingSubscriptionsRoute: typeof AuthenticatedBillingSubscriptionsRoute;
+  AuthenticatedBillingUsageRoute: typeof AuthenticatedBillingUsageRoute;
+  AuthenticatedNumbersBuyRoute: typeof AuthenticatedNumbersBuyRoute;
+  AuthenticatedBillingInvoicesIdRoute: typeof AuthenticatedBillingInvoicesIdRoute;
+  AuthenticatedNumbersOrdersIdRoute: typeof AuthenticatedNumbersOrdersIdRoute;
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
@@ -280,9 +425,17 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedCallsRoute: AuthenticatedCallsRoute,
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,
   AuthenticatedMembersRoute: AuthenticatedMembersRoute,
+  AuthenticatedNumbersRoute: AuthenticatedNumbersRoute,
   AuthenticatedSupportRoute: AuthenticatedSupportRoute,
   AuthenticatedVoicemailRoute: AuthenticatedVoicemailRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedBillingInvoicesRoute: AuthenticatedBillingInvoicesRoute,
+  AuthenticatedBillingSubscriptionsRoute:
+    AuthenticatedBillingSubscriptionsRoute,
+  AuthenticatedBillingUsageRoute: AuthenticatedBillingUsageRoute,
+  AuthenticatedNumbersBuyRoute: AuthenticatedNumbersBuyRoute,
+  AuthenticatedBillingInvoicesIdRoute: AuthenticatedBillingInvoicesIdRoute,
+  AuthenticatedNumbersOrdersIdRoute: AuthenticatedNumbersOrdersIdRoute,
 };
 
 const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
