@@ -55,7 +55,25 @@ let
         };
       }
     ]
-    ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ];
+    ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ]
+    # Audio routes return 503 until the pbx-garage Secret exists; call history keeps working.
+    ++ lib.optionals (name == "calls-media") (
+      lib.mapAttrsToList (name: value: { inherit name value; }) {
+        S3_ENDPOINT = "http://garage.${namespace}.svc.cluster.local:3900";
+        S3_REGION = "garage";
+        S3_BUCKET = "pbx-audio";
+      }
+      ++
+        lib.mapAttrsToList
+          (
+            name: key:
+            lib.recursiveUpdate (secretEnv name "pbx-garage" key) { valueFrom.secretKeyRef.optional = true; }
+          )
+          {
+            S3_ACCESS_KEY_ID = "accessKeyId";
+            S3_SECRET_ACCESS_KEY = "secretAccessKey";
+          }
+    );
 
   httpGet = path: {
     inherit path;
@@ -122,7 +140,16 @@ let
                   cpu = "50m";
                   memory = "96Mi";
                 };
-                limits.memory = if name == "identity" then "384Mi" else "256Mi";
+                limits.memory =
+                  if
+                    builtins.elem name [
+                      "identity"
+                      "calls-media"
+                    ]
+                  then
+                    "384Mi"
+                  else
+                    "256Mi";
               };
 
               startupProbe = {
@@ -203,6 +230,10 @@ in
             (route "/api/v1/call-features" "pbx")
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
+            (route "/api/v1/audio-assets" "calls-media")
+            (route "/api/v1/recordings" "calls-media")
+            (route "/api/v1/mailboxes" "calls-media")
+            (route "/api/v1/voicemail-messages" "calls-media")
             (route "/api/v1/billing" "billing")
             (route "/api/v1/numbers" "provisioning")
             (route "/" "web")

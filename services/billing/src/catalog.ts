@@ -1,6 +1,7 @@
 import { intlPricePerMinute, type Prices, type RateDecks } from "./rating.ts";
 import intl from "./rates/intl.json" with { type: "json" };
 import us from "./rates/us.json" with { type: "json" };
+import type { SubscriptionProduct } from "@pbx/contracts/api";
 
 /** Course PSTN vendor rate decks, in USD per minute. */
 export const rateDecks: RateDecks = { us, intl };
@@ -22,6 +23,18 @@ export const pricing = {
 };
 
 export type Pricing = typeof pricing;
+
+export const subscriptionCatalog = {
+  plan: { price: pricing.plan.price, description: "Base plan" },
+  extension: { price: pricing.extension, description: "Additional extension capacity" },
+  international_calling: {
+    price: pricing.internationalCalling,
+    description: "International calling",
+  },
+  call_recording: { price: pricing.callRecording, description: "Call recording" },
+  local_number: { price: pricing.localNumber, description: "Local phone number" },
+  toll_free_number: { price: pricing.tollFreeNumber, description: "Toll-free phone number" },
+} satisfies Record<SubscriptionProduct, { price: string; description: string }>;
 
 /** Course price ceilings, PROJECT.md section 2. */
 export const ceilings = {

@@ -11,11 +11,26 @@ export type Role = Actor["role"];
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshotSchema>;
 export type CallFeatureSnapshot = z.infer<typeof callFeatureSnapshotSchema>;
 export type CallLegEnded = z.infer<typeof callLegSchema>;
+export const callLegRatedSchema = z.object({
+  usageId: z.uuid(),
+  leg: callLegSchema,
+  costCents: z.string().regex(/^\d+(\.\d+)?$/),
+  chargeCents: z.string().regex(/^\d+(\.\d+)?$/),
+});
+
+export const billingAccountUpdatedSchema = z.object({
+  businessId: z.uuid(),
+  status: z.enum(["pending", "active", "past_due"]),
+  pastDueAt: z.iso.datetime().nullable(),
+  revision: z.int().positive(),
+});
 
 export interface EventPayloads {
   "extension.upserted": ExtensionSnapshot;
   "call.leg.ended": CallLegEnded;
   "call_feature.upserted": CallFeatureSnapshot;
+  "call.leg.rated": z.infer<typeof callLegRatedSchema>;
+  "billing.account.updated": z.infer<typeof billingAccountUpdatedSchema>;
 }
 
 export type EventType = keyof EventPayloads;
@@ -40,8 +55,20 @@ export const eventSchema = z
       type: z.literal("call_feature.upserted"),
       payload: callFeatureSnapshotSchema,
     }),
+    z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
+    z.object({
+      ...envelope,
+      type: z.literal("billing.account.updated"),
+      payload: billingAccountUpdatedSchema,
+    }),
   ])
   .superRefine((event, context) => {
+    if (
+      event.type === "billing.account.updated" &&
+      (event.aggregateId !== event.payload.businessId ||
+        event.aggregateVersion !== event.payload.revision)
+    )
+      context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
     if (
       (event.type === "extension.upserted" || event.type === "call_feature.upserted") &&
       (event.aggregateId !== event.payload.id || event.aggregateVersion !== event.payload.revision)
@@ -54,6 +81,11 @@ export const eventSchema = z
     if (event.type === "call.leg.ended" && event.aggregateId !== event.payload.sessionId) {
       context.addIssue({ code: "custom", message: "Call session does not match its envelope" });
     }
+    if (event.type === "call.leg.rated" && event.aggregateId !== event.payload.leg.sessionId)
+      context.addIssue({
+        code: "custom",
+        message: "Rated call session does not match its envelope",
+      });
   });
 
 export type Event = z.infer<typeof eventSchema>;
@@ -62,6 +94,9 @@ export type Event = z.infer<typeof eventSchema>;
 export const subscriptions = {
   "telephony.extensions": "extension.upserted",
   "telephony.call_features": "call_feature.upserted",
+  "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
+  "calls_media.extensions": "extension.upserted",
+  "calls_media.ratings": "call.leg.rated",
   "billing.legs": "call.leg.ended",
 } as const;

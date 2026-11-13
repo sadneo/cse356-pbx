@@ -1,0 +1,1 @@
+CREATE INDEX "accounts_next_billing_idx" ON "billing"."accounts" USING btree ("next_billing_at") WHERE "billing"."accounts"."next_billing_at" IS NOT NULL;

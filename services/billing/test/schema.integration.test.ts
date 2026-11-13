@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { callLegSchema } from "@pbx/contracts/api";
 
 const migrations = fileURLToPath(new URL("../drizzle/", import.meta.url));
 let legacyMigrations: string;
@@ -141,6 +142,51 @@ test("upgrading the original billing history preserves populated active and past
     ]),
   );
   await expect(account()).resolves.toEqual(expect.any(String));
+});
+
+test("upgrading main preserves paid invoices and initializes recurring coverage once", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "pbx-main-migrations-"));
+  try {
+    await cp(migrations, folder, { recursive: true });
+    const journalPath = join(folder, "meta/_journal.json");
+    const journal = JSON.parse(await readFile(journalPath, "utf8")) as {
+      entries: { idx: number }[];
+    };
+    journal.entries = journal.entries.filter(({ idx }) => idx <= 3);
+    await writeFile(journalPath, JSON.stringify(journal));
+    await migrateFrom(folder);
+    const businessId = await account();
+    const id = await invoice(businessId);
+    await sql`UPDATE billing.invoices SET status = 'paid', paid_at = created_at WHERE id = ${id}`;
+    await sql`INSERT INTO billing.invoice_lines (invoice_id, position, description, quantity, unit_price, amount_cents)
+      VALUES (${id}, 0, 'Base plan', '1', '9.99', '909')`;
+    await sql`UPDATE billing.accounts SET status = 'active', paid_through = '2026-11-18T05:00:00Z'
+      WHERE business_id = ${businessId}`;
+    await sql`INSERT INTO billing.usage_legs (business_id, session_id, source, source_leg_id,
+      direction, caller, callee, external, started_at, answered_at, ended_at, answered_seconds, outcome)
+      VALUES (${businessId}, ${randomUUID()}, 'freeswitch', 'historical-main-call', 'internal',
+        '101', '102', false, '2026-11-11T21:00:00Z', '2026-11-11T21:00:00Z', '2026-11-11T21:00:01Z', 1, 'answered')`;
+    await migrateFrom();
+    await migrateFrom();
+    expect(
+      await sql`SELECT total_cents, exact_amount_cents, status FROM billing.invoices WHERE id = ${id}`,
+    ).toEqual([{ total_cents: 909, exact_amount_cents: "909", status: "paid" }]);
+    expect(
+      await sql`SELECT signed_up_at IS NOT NULL AS anchored, next_billing_at = paid_through AS scheduled
+      FROM billing.accounts WHERE business_id = ${businessId}`,
+    ).toEqual([{ anchored: true, scheduled: true }]);
+    expect(
+      await sql`SELECT product, unit_price, initial_invoice_id FROM billing.subscription_items`,
+    ).toEqual([{ product: "plan", unit_price: "9.99", initial_invoice_id: id }]);
+    expect(await sql`SELECT invoice_id FROM billing.subscription_periods`).toEqual([
+      { invoice_id: id },
+    ]);
+    const [leg] =
+      await sql`SELECT payload FROM billing.usage_legs WHERE source_leg_id = 'historical-main-call'`;
+    expect(callLegSchema.safeParse(leg?.payload).success).toBe(true);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 test("nullable gateway references remain unique across businesses", async () => {

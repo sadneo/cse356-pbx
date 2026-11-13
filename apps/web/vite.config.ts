@@ -15,6 +15,10 @@ const routes = {
   "/api/v1/call-features": "pbx",
   "/api/v1/runtime": "telephony",
   "/api/v1/calls": "calls-media",
+  "/api/v1/audio-assets": "calls-media",
+  "/api/v1/recordings": "calls-media",
+  "/api/v1/mailboxes": "calls-media",
+  "/api/v1/voicemail-messages": "calls-media",
   "/api/v1/billing": "billing",
   "/api/v1/numbers": "provisioning",
 };

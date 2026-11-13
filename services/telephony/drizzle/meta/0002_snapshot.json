@@ -1,67 +1,42 @@
 {
-  "id": "68c24627-efae-4340-850a-ba9c5431d3c0",
+  "id": "a4914b65-4c02-41b4-8feb-7ef43d924e4d",
   "prevId": "7e37d880-5822-4852-80df-591a7ee9b5ee",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "telephony.call_features": {
-      "name": "call_features",
+    "telephony.billing_accounts": {
+      "name": "billing_accounts",
       "schema": "telephony",
       "columns": {
-        "id": {
-          "name": "id",
+        "business_id": {
+          "name": "business_id",
           "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
-        "business_id": {
-          "name": "business_id",
-          "type": "uuid",
+        "status": {
+          "name": "status",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "number": {
-          "name": "number",
-          "type": "text",
+        "past_due_at": {
+          "name": "past_due_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "config": {
-          "name": "config",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
         },
         "revision": {
           "name": "revision",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "deleted": {
-          "name": "deleted",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         }
       },
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "call_feature_business_number_unique": {
-          "name": "call_feature_business_number_unique",
-          "nullsNotDistinct": false,
-          "columns": ["business_id", "number"]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -267,24 +242,6 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
-        },
-        "forward_always": {
-          "name": "forward_always",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "forward_busy": {
-          "name": "forward_busy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "forward_no_answer": {
-          "name": "forward_no_answer",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "revision": {
           "name": "revision",

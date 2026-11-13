@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createGateway, GatewayError, type Gateway } from "../src/gateway.ts";
+import { createGateway, GatewayError, paymentGateway, type Gateway } from "../src/gateway.ts";
 
 type Request = { method: string; url: URL; headers: IncomingHttpHeaders; body: URLSearchParams };
 const customer = { id: "cus_1", metadata: { business_id: "business&one" } };
@@ -69,6 +69,73 @@ afterEach(async () => {
     server.close((error) => (error ? reject(error) : resolve())),
   );
 });
+
+test.each(["cus_1", { id: "cus_1", object: "customer" }])(
+  "collection normalizes the customer reference at the gateway boundary: %j",
+  async (reference) => {
+    respond = (_request, response) =>
+      json(response, { ...payment, customer: reference, amount_received: 0 });
+    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
+    expect(await adapter.retrievePaymentIntent("pi_1")).toEqual({
+      id: "pi_1",
+      customer: "cus_1",
+      amount: 909,
+      amount_received: 0,
+      currency: "usd",
+      status: "requires_confirmation",
+    });
+  },
+);
+
+test.each([null, "", {}, { id: 12 }, { id: "" }])(
+  "collection rejects malformed customer references without leaking upstream data: %j",
+  async (reference) => {
+    respond = (_request, response) =>
+      json(response, { ...payment, customer: reference, amount_received: 0 });
+    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
+    await expect(adapter.retrievePaymentIntent("pi_1")).rejects.toMatchObject({
+      code: "BAD_GATEWAY",
+      message: "Payment gateway request failed",
+    });
+  },
+);
+
+test.each(["pi_1", { id: "pi_1", object: "payment_intent" }])(
+  "refunds normalize their payment reference at the gateway boundary: %j",
+  async (reference) => {
+    const refund = {
+      id: "re_1",
+      payment_intent: reference,
+      amount: 100,
+      currency: "usd",
+      status: "succeeded",
+      metadata: { purchaseId: "purchase-1" },
+    };
+    respond = (request, response) =>
+      json(response, request.method === "GET" ? { data: [refund], has_more: false } : refund);
+    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
+    expect(await adapter.createRefund("pi_1", "purchase-1", "100")).toEqual({
+      ...refund,
+      payment_intent: "pi_1",
+    });
+    expect(await adapter.findRefund("pi_1", "purchase-1")).toEqual({
+      ...refund,
+      payment_intent: "pi_1",
+    });
+  },
+);
+
+test.each([{ currency: "eur" }, { amount: -1 }, { amount: 100.5 }, { amount_received: "909" }])(
+  "collection rejects invalid currency or amount fields: %j",
+  async (invalid) => {
+    respond = (_request, response) =>
+      json(response, { ...payment, amount_received: 0, ...invalid });
+    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
+    await expect(adapter.retrievePaymentIntent("pi_1")).rejects.toMatchObject({
+      code: "BAD_GATEWAY",
+    });
+  },
+);
 
 test("customer and setup creation encode business metadata and prepare only off-session cards", async () => {
   respond = (request, response) =>
