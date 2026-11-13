@@ -478,59 +478,40 @@ describe("deployed workspace slice", () => {
     ])
       expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
   });
-  test("mailbox backfill covers extensions published before queue creation and stale snapshots cannot undo assignment", async () => {
-    const a = await signup("vm-backfill@example.test");
-    const consumer = required(running, "calls-media"),
-      stopped = once(consumer, "exit");
-    consumer.kill("SIGTERM");
-    await stopped;
+  test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
+    const a = await signup("vm-replay@example.test");
+    const ext = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Replay" },
+      })
+    ).json()) as { id: string; revision: number };
+    let snapshot: unknown;
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
+      expect(row?.published).toBe(true);
+      snapshot = row!.payload;
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]);
+    });
+    await request("pbx", `/api/v1/extensions/${ext.id}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { assignedUserId: a.actor.userId },
+    });
+    const assigned = [{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }];
+    await eventually(async () =>
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject(assigned),
+    );
     vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
     const { connection, channel } = await broker();
     vi.unstubAllEnvs();
     connection.removeAllListeners("close");
     try {
-      await channel.deleteQueue("calls_media.extensions");
-      const ext = (await (
-        await request("pbx", "/api/v1/extensions", {
-          token: a.token,
-          data: { number: "101", displayName: "Backfill" },
-        })
-      ).json()) as { id: string; revision: number };
-      let snapshot: unknown;
-      await eventually(async () => {
-        const [row] =
-          await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
-        expect(row?.published).toBe(true);
-        snapshot = row!.payload;
-      });
-      await channel.assertQueue("calls_media.extensions", {
-        durable: true,
-        arguments: { "x-queue-type": "quorum" },
-      });
-      await channel.bindQueue("calls_media.extensions", "pbx.events", "extension.upserted");
-      expect(
-        await sql`SELECT id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
-      ).toHaveLength(0);
-      const pbx = required(commands, "pbx");
-      await run(process.execPath, [pbx.entry, "--backfill-mailboxes"], {
-        env: { DATABASE_URL: pbx.env.DATABASE_URL },
-      });
-      await startService("calls-media");
-      await eventually(async () =>
-        expect(
-          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
-        ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]),
-      );
-      await request("pbx", `/api/v1/extensions/${ext.id}`, {
-        token: a.token,
-        method: "PATCH",
-        data: { assignedUserId: a.actor.userId },
-      });
-      await eventually(async () =>
-        expect(
-          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
-        ).toMatchObject([{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }]),
-      );
       const replays = [randomUUID(), randomUUID(), randomUUID()];
       for (const [index, id] of replays.entries())
         await new Promise<void>((resolve, reject) =>
@@ -560,23 +541,15 @@ describe("deployed workspace slice", () => {
           await sql`SELECT id FROM calls_media.inbox WHERE id IN ${sql(replays)}`,
         ).toHaveLength(3),
       );
-      await run(process.execPath, [pbx.entry, "--backfill-mailboxes"], {
-        env: { DATABASE_URL: pbx.env.DATABASE_URL },
-      });
-      await eventually(async () =>
-        expect(
-          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
-        ).toMatchObject([{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }]),
-      );
-      expect(
-        await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'calls_media' AND column_name LIKE '%ha1%'`,
-      ).toHaveLength(0);
-      expect(await sql`SELECT revision FROM pbx.extensions WHERE id = ${ext.id}`).toMatchObject([
-        { revision: ext.revision + 1 },
-      ]);
     } finally {
       await connection.close();
     }
+    expect(
+      await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+    ).toMatchObject(assigned);
+    expect(
+      await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'calls_media' AND column_name LIKE '%ha1%'`,
+    ).toHaveLength(0);
   });
   test("voicemail mailbox permissions, greetings, deposits, and phone/web state stay consistent", async () => {
     const a = await signup("vm-a@example.test"),

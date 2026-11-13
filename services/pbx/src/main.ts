@@ -18,15 +18,6 @@ import { broker, event, startOutbox } from "@pbx/runtime/messaging";
 import { extensions, outbox } from "./schema.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
-if (process.argv.includes("--backfill-mailboxes")) {
-  await db.transaction(async (tx) => {
-    for (const row of await tx.select().from(extensions)) {
-      await tx.insert(outbox).values(event("extension.upserted", row.id, row.revision, row));
-    }
-  });
-  await sql.end();
-  process.exit(0);
-}
 const { channel } = await broker();
 startOutbox(sql, "pbx", channel);
 const realm = requiredEnv("SIP_REALM");
