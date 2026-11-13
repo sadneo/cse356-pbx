@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { stripeFixture } from "../../../test/stripe.ts";
+import { stripeFixture } from "./stripe.ts";
 import { Billing } from "../src/onboarding.ts";
 import { createGateway } from "../src/gateway.ts";
 import { invoiceService } from "../src/invoices.ts";

@@ -28,7 +28,7 @@ import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
 
 import type { CallLegEnded } from "../packages/contracts/src/index.ts";
-import { stripeFixture } from "./stripe.ts";
+import { stripeFixture } from "../services/billing/test/stripe.ts";
 import { didwwFixture } from "./didww.ts";
 const stripe = stripeFixture();
 const didww = didwwFixture();
