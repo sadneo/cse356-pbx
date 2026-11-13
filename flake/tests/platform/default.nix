@@ -97,6 +97,7 @@ pkgs.testers.runNixOSTest (
         cores = 4;
         memorySize = 4096;
         diskSize = 24576;
+        emptyDiskImages = [ 2048 ];
       };
       networking.extraHosts = "127.0.0.1 pbx.test";
       environment.systemPackages = [
@@ -114,6 +115,7 @@ pkgs.testers.runNixOSTest (
         stripePublicKey = "pk_vm_fixture_only";
         sipRealm = "pbx.test";
         tlsSecretName = "pbx-test-tls";
+        garageDisk = "/dev/vdb";
         sipEdge = {
           enable = true;
           nodeName = "server";
@@ -162,6 +164,15 @@ pkgs.testers.runNixOSTest (
               server.succeed("k3s kubectl wait --for=condition=Complete job -l app=garage-configure -n pbx --timeout=300s")
               server.succeed("k3s kubectl rollout status statefulset/garage -n pbx --timeout=120s")
               server.wait_until_succeeds("k3s kubectl get garagenodes -n pbx -o name | grep -q .", timeout=120)
+
+          with subtest("garage uses its dedicated disk"):
+              assert server.succeed("findmnt -no SOURCE,FSTYPE /srv/garage").split() == ["/dev/vdb", "ext4"]
+              for kind in ["meta", "data"]:
+                  volume = server.succeed(f"k3s kubectl get pvc {kind}-garage-0 -n pbx -o jsonpath={{.spec.volumeName}}")
+                  assert volume.strip() == f"garage-{kind}-0", volume
+              server.succeed("test -e /srv/garage/meta/db.sqlite")
+
+          with subtest("remaining services roll out"):
               for name in ${builtins.toJSON names}:
                   server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
               server.succeed("k3s kubectl rollout status deployment/kamailio-1 -n pbx --timeout=120s")

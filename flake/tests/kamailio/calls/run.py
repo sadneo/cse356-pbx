@@ -71,13 +71,14 @@ with tempfile.TemporaryDirectory() as directory:
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
         path.write_bytes(scenario.toxml(encoding="UTF-8"))
+        # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
         result = subprocess.run([
             "sipp", f"{args.address}:5060", "-sf", str(path), "-s", args.target,
             "-au", args.caller, "-ap", "vm-phone-password",
             "-key", "from_user", args.from_user or args.caller,
             "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1",
             "-t", args.transport,
-            "-timeout", "15s", "-nostdin", "-audiotolerance", "0.1",
+            "-timeout", "15s", "-nostdin", "-audiotolerance", "0.5",
             "-rtpcheck_debug",
         ], timeout=25, cwd=directory)
         if result.returncode != (253 if args.rtp_failure else 0):

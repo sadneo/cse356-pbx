@@ -14,6 +14,7 @@ let
 in
 {
   imports = [
+    ./garage-disk.nix
     ./k3s.nix
     ./sip-edge.nix
   ];
@@ -63,19 +64,24 @@ in
       description = "RabbitMQ members; use three for quorum queue availability.";
     };
 
-    garageReplicas = lib.mkOption {
-      type = lib.types.enum [
-        1
-        3
+    garageNodes = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        (
+          if config.services.k3s.nodeName == null then
+            config.networking.hostName
+          else
+            config.services.k3s.nodeName
+        )
       ];
-      default = 1;
-      description = "Garage object storage nodes and replication factor; use three on the three-node cluster.";
+      defaultText = lib.literalExpression "[ <this node's k3s name> ]";
+      description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
     storageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
-      description = "Persistent storage class for PostgreSQL, RabbitMQ, and Garage.";
+      description = "Persistent storage class for PostgreSQL and RabbitMQ.";
     };
 
     secretsFile = lib.mkOption {
@@ -155,6 +161,13 @@ in
         assertion = cfg.preloadImages || release.system == pkgs.stdenv.hostPlatform.system;
         message = "The promoted PBX release must support this node's architecture.";
       }
+      {
+        assertion = builtins.elem (builtins.length cfg.garageNodes) [
+          1
+          3
+        ];
+        message = "Garage needs one or three nodes.";
+      }
     ];
 
     networking.firewall = {
@@ -199,8 +212,7 @@ in
           sipEdgeAddress = cfg.sipEdge.privateAddress;
         };
         "25-pbx-garage".content = import ./garage.nix {
-          inherit (cfg) storageClass;
-          replicas = cfg.garageReplicas;
+          nodes = cfg.garageNodes;
           callsMediaImage = cfg.imageRefs.calls-media;
         };
         "30-pbx-config".content = {
