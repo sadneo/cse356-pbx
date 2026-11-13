@@ -56,7 +56,10 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
     };
   }
 
-  async function reconcile(row: NumberRow & { didwwOrderId: string | null }) {
+  /** Returns when this number next needs provider work, or nothing once it is released. */
+  async function reconcile(
+    row: NumberRow & { didwwOrderId: string | null },
+  ): Promise<Date | undefined> {
     if (!row.orderId)
       throw new ORPCError("CONFLICT", { message: "Phone number has no billing purchase" });
     const subscription =
@@ -100,7 +103,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
     } catch (error) {
       if (due && error instanceof DidwwRequestError && error.httpStatus === 404) {
         await finish();
-        return;
+        return undefined;
       }
       throw error;
     }
@@ -122,7 +125,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
         if (provider.attributes.terminated || provider.attributes.billing_cycles_count !== null)
           throw new ORPCError("BAD_GATEWAY", { message: "Provider did not enable number renewal" });
       }
-      return;
+      return releaseAt ?? coverageEnd;
     }
     if (provider.relationships.voice_in_trunk.data !== null) {
       provider = await didww.disconnectDid(row.didwwDidId);
@@ -138,7 +141,10 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
       if (!provider.attributes.terminated || provider.attributes.billing_cycles_count !== 0)
         throw new ORPCError("BAD_GATEWAY", { message: "Provider did not cancel number renewal" });
     }
-    if (Date.parse(provider.attributes.expires_at) <= Date.now()) await finish();
+    const expiresAt = new Date(Date.parse(provider.attributes.expires_at));
+    if (expiresAt.getTime() > Date.now()) return expiresAt;
+    await finish();
+    return undefined;
   }
 
   let running = false;
@@ -160,6 +166,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
         .limit(20);
       for (const row of due) {
         const owner = randomUUID();
+        let next = new Date(Date.now() + 5_000);
         const [claimed] = await db
           .update(numbers)
           .set({ leaseOwner: owner, leaseUntil: new Date(Date.now() + 300_000) })
@@ -184,7 +191,10 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
           const [order] = claimed.orderId
             ? await db.select().from(numberOrders).where(eq(numberOrders.id, claimed.orderId))
             : [];
-          await reconcile({ ...claimed, didwwOrderId: order?.didwwOrderId ?? null });
+          const wake = await reconcile({ ...claimed, didwwOrderId: order?.didwwOrderId ?? null });
+          // Billing does not notify plan cancellations, so recheck at least hourly.
+          if (wake && wake.getTime() > next.getTime())
+            next = new Date(Math.min(wake.getTime(), Date.now() + 3_600_000));
           await db.update(numbers).set({ lastError: null }).where(eq(numbers.id, row.id));
         } catch (error) {
           await db
@@ -207,7 +217,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
             .set({
               leaseOwner: null,
               leaseUntil: null,
-              nextAttemptAt: new Date(Date.now() + 5_000),
+              nextAttemptAt: next,
             })
             .where(and(eq(numbers.id, row.id), eq(numbers.leaseOwner, owner)));
         }

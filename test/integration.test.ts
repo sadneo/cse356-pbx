@@ -2857,7 +2857,7 @@ describe("billing and number lifecycle regression", () => {
     await vi.waitFor(
       async () => {
         const [row] =
-          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
+          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() + interval '1 day' AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
         expect(row).toMatchObject({
           status: "release_scheduled",
           last_error: null,
@@ -2940,6 +2940,8 @@ describe("billing and number lifecycle regression", () => {
       await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
       await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
       await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${purchaseId}, ${pendingId})`;
+      // Provisioning rechecks a number when its coverage ends, which this shift just moved to now.
+      await tx`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
     });
     await eventually(async () => {
       const [cycle] =
@@ -2962,6 +2964,10 @@ describe("billing and number lifecycle regression", () => {
         })
       ).status,
     ).toBe(200);
+    const [scheduled] =
+      await sql`SELECT next_attempt_at <= now() + interval '1 hour' AS within_an_hour FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+    expect(scheduled?.within_an_hour).toBe(true);
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
     await eventually(async () => {
       const [row] =
         await sql`SELECT status FROM provisioning.numbers WHERE order_id = ${purchaseId}`;

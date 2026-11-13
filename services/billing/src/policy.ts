@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, lte, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import {
@@ -91,7 +91,8 @@ export function billingPolicyService(db: Database) {
         .where(
           or(
             eq(accounts.policyPublished, false),
-            isNotNull(accounts.pastDueAt),
+            eq(accounts.status, "past_due"),
+            lte(accounts.pastDueAt, new Date()),
             eq(invoices.status, "open"),
           ),
         );
