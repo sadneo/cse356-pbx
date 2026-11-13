@@ -166,6 +166,10 @@ export function invoiceService(
             deferred.map((row) => row.id),
           ),
         );
+    await tx
+      .update(accounts)
+      .set({ policyPublished: false })
+      .where(eq(accounts.businessId, input.businessId));
   }
 
   async function create(input: CreateInvoiceInput) {
@@ -307,6 +311,9 @@ export function invoiceService(
         message: "Payment received amount does not match invoice",
       });
     await db.transaction(async (tx) => {
+      // Match compensation's account-before-invoice lock order.
+      if (status === "succeeded")
+        await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
       await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
       await tx
         .update(paymentAttempts)
@@ -320,11 +327,18 @@ export function invoiceService(
             inArray(paymentAttempts.status, ["pending", "requires_action"]),
           ),
         );
-      if (status === "succeeded")
-        await tx
+      if (status === "succeeded") {
+        const paid = await tx
           .update(invoices)
           .set({ status: "paid", paidAt: new Date() })
-          .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")));
+          .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")))
+          .returning({ id: invoices.id });
+        if (paid.length)
+          await tx
+            .update(accounts)
+            .set({ policyPublished: false })
+            .where(eq(accounts.businessId, businessId));
+      }
     });
     return get(businessId, invoiceId);
   }

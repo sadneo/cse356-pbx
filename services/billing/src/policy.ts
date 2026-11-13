@@ -1,4 +1,4 @@
-import { and, asc, eq, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, lte, ne, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import {
@@ -84,16 +84,12 @@ export function billingPolicyService(db: Database) {
     refresh,
     async recover() {
       const rows = await db
-        .selectDistinct({ businessId: accounts.businessId })
+        .select({ businessId: accounts.businessId })
         .from(accounts)
-        .leftJoin(billingCycles, eq(billingCycles.businessId, accounts.businessId))
-        .leftJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
         .where(
           or(
             eq(accounts.policyPublished, false),
-            eq(accounts.status, "past_due"),
-            lte(accounts.pastDueAt, new Date()),
-            eq(invoices.status, "open"),
+            and(ne(accounts.status, "past_due"), lte(accounts.pastDueAt, new Date())),
           ),
         );
       for (const row of rows) {

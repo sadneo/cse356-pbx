@@ -171,6 +171,8 @@ can still be reconciled.
 period end and does not refund the period. Stopping the plan stops all item renewals. Resuming the
 plan resumes only that item. Current coverage expires unless renewed by the scheduled billing
 feature. Prices and included plan allowances are snapshotted on each purchased item.
+Current subscriptions can stop renewal while their invoice is unpaid; the existing debt remains
+payable. Resuming renewal requires current accepted coverage.
 
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
@@ -223,7 +225,12 @@ gateway charge can recover without waiting for the full decline retry delay.
 a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
 a cycle deadline is preserved until an associated debt transition establishes the financial state.
 The policy, account revision, and `billing.account.updated` outbox event commit together. The
-periodic worker also initializes policy snapshots for existing accounts.
+periodic worker also initializes policy snapshots for existing accounts. Invoice creation, settlement,
+and compensation mark the account's policy unpublished in the same transaction. The worker reads
+those accounts and newly expired deadlines, so stable active and past-due accounts avoid repeated
+locking. An interrupted publication remains discoverable after a restart.
+Migration `0006_policy_recovery` marks existing accounts unpublished once so deployment recalculates
+their financial policy from stored invoices and coverage history.
 
 Telephony stores the latest snapshot per business and ignores older revisions. Its local policy
 checks the deadline directly, so the 24-hour cutoff also applies before the next status event.
@@ -237,8 +244,8 @@ must come from authenticated routing context. The FreeSWITCH XML handler also re
 dialplan for blocked authenticated business contexts, using the SIP authentication identity rather
 than a phone-supplied business ID. Public/incoming contexts retain their existing lookup behavior.
 
-Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change and starts a
-targeted collector. Registering the card alone does not restore permission. Successful collection updates
+Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change.
+Registering the card alone does not restore permission. Successful collection updates
 the invoice; policy reconciliation and outbox delivery restore permission afterward. Pending gateway
 results reuse their PaymentIntent, including after a restart. Telephony performs no per-leg Billing RPC.
 If the old card's intent requires additional authentication, replacement first cancels that intent

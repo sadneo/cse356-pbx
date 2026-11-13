@@ -210,6 +210,7 @@ export class Billing {
         .update(accounts)
         .set({
           status,
+          policyPublished: false,
           paidThrough: invoice.periodEnd,
           signedUpAt: sql`coalesce(${accounts.signedUpAt}, ${invoice.createdAt.toISOString()}::timestamptz)`,
           nextBillingAt: sql`coalesce(${accounts.nextBillingAt}, ${invoice.periodEnd.toISOString()}::timestamptz)`,
@@ -319,8 +320,10 @@ export class Billing {
     // Financial expiry must not depend on completion or availability of a replacement setup.
     await this.db
       .update(accounts)
-      .set({ status: "past_due" })
-      .where(and(eq(accounts.businessId, row.businessId), expired));
+      .set({ status: "past_due", policyPublished: false })
+      .where(
+        and(eq(accounts.businessId, row.businessId), expired, ne(accounts.status, "past_due")),
+      );
     if (row.setupIntentAt && row.setupIntentId) {
       const setup = await this.verified(row, true);
       if (!setup) return;

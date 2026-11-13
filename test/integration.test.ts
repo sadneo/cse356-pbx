@@ -2857,7 +2857,7 @@ describe("billing and number lifecycle regression", () => {
     await vi.waitFor(
       async () => {
         const [row] =
-          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() + interval '1 day' AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
+          await sql`SELECT status, last_error, lease_until, next_attempt_at BETWEEN now() + interval '59 minutes' AND now() + interval '1 hour' AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
         expect(row).toMatchObject({
           status: "release_scheduled",
           last_error: null,
@@ -2964,9 +2964,11 @@ describe("billing and number lifecycle regression", () => {
         })
       ).status,
     ).toBe(200);
-    const [scheduled] =
-      await sql`SELECT next_attempt_at <= now() + interval '1 hour' AS within_an_hour FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
-    expect(scheduled?.within_an_hour).toBe(true);
+    await eventually(async () => {
+      const [scheduled] =
+        await sql`SELECT lease_until IS NULL AND next_attempt_at BETWEEN now() + interval '59 minutes' AND now() + interval '1 hour' AS within_an_hour FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(scheduled?.within_an_hour).toBe(true);
+    });
     await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
     await eventually(async () => {
       const [row] =
@@ -3015,6 +3017,7 @@ describe("billing policy recovery regression", () => {
       ).toBe(200);
       await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at)
         VALUES (${invoiceId}, ${businessId}, now() - ${hoursAgo} * interval '1 hour', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+      await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
       return invoiceId;
     };
     const first = await createCycle("100", 23);
@@ -3165,6 +3168,7 @@ describe("billing policy recovery regression", () => {
       ).status,
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
     const authorize = () =>
       request("telephony", "/internal/calls/authorize", {
         headers: { authorization: `Bearer ${internalToken}` },
@@ -3228,6 +3232,7 @@ describe("billing policy recovery regression", () => {
       ).status,
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
     stripe.actionMethods.add(old.id);
     try {
       expect(

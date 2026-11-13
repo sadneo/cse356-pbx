@@ -84,6 +84,10 @@ export function compensationService(db: Database) {
         throw new ORPCError("INTERNAL_SERVER_ERROR");
       const path = await chain(tx, businessId, purchase.initialInvoiceId);
       const target = path.at(-1)!;
+      await tx
+        .update(accounts)
+        .set({ policyPublished: false })
+        .where(eq(accounts.businessId, businessId));
       await tx.insert(compensations).values({
         businessId,
         purchaseId,
@@ -107,6 +111,10 @@ export function compensationService(db: Database) {
         .for("update");
       if (!note || note.businessId !== businessId) throw new ORPCError("NOT_FOUND");
       if (note.status !== "pending" || !note.invoiceId) return { status: note.status };
+      await tx
+        .update(accounts)
+        .set({ policyPublished: false })
+        .where(eq(accounts.businessId, businessId));
       const path = await chain(tx, businessId, note.invoiceId);
       const target = path.at(-1)!;
       const [attempt] = await tx

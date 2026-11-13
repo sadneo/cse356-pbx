@@ -174,6 +174,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
             and(
               eq(numbers.id, row.id),
               ne(numbers.status, "released"),
+              lte(numbers.nextAttemptAt, new Date()),
               or(isNull(numbers.leaseUntil), lte(numbers.leaseUntil, new Date())),
             ),
           )

@@ -105,6 +105,10 @@ review rather than a guessed release deadline.
 workers and restarts. Provider renewal is enabled with `terminated: false` and
 `billing_cycles_count: null`. These are desired-state updates; no new number order is submitted.
 Stopping the base plan also stops number renewal in Billing and is reflected by this worker.
+Successful checks wait for the next lifecycle deadline, capped by a periodic check for Billing plan
+cancellations. Failures use a short retry; timing is defined in `src/lifecycle.ts`. Acquiring a lease
+rechecks the next attempt time so replicas skip work already rescheduled by another worker. A release
+request schedules an immediate check.
 
 At `releaseAt`, the worker disconnects the inbound trunk and disables provider renewal. DIDWW
 termination takes effect at the provider's billing boundary, which can differ from the customer's

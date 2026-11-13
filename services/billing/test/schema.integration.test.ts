@@ -111,6 +111,37 @@ test("fresh migrations require explicit account status and permit pending provis
   ]);
 });
 
+test("upgrading policy recovery invalidates existing snapshots once without changing invoices", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "pbx-policy-migrations-"));
+  try {
+    await cp(migrations, folder, { recursive: true });
+    const journalPath = join(folder, "meta/_journal.json");
+    const journal = JSON.parse(await readFile(journalPath, "utf8")) as {
+      entries: { idx: number }[];
+    };
+    journal.entries = journal.entries.filter(({ idx }) => idx < 6);
+    await writeFile(journalPath, JSON.stringify(journal));
+    await migrateFrom(folder);
+    const businessId = await account();
+    const id = await invoice(businessId);
+    await sql`UPDATE billing.accounts SET status = 'past_due', policy_published = true, revision = 7 WHERE business_id = ${businessId}`;
+    await sql`UPDATE billing.invoices SET status = 'paid', paid_at = now() WHERE id = ${id}`;
+    const before = await sql`SELECT * FROM billing.invoices WHERE id = ${id}`;
+    await migrateFrom();
+    expect(
+      await sql`SELECT status, policy_published, revision FROM billing.accounts WHERE business_id = ${businessId}`,
+    ).toEqual([{ status: "past_due", policy_published: false, revision: 7 }]);
+    expect(await sql`SELECT * FROM billing.invoices WHERE id = ${id}`).toEqual(before);
+    await sql`UPDATE billing.accounts SET policy_published = true WHERE business_id = ${businessId}`;
+    await migrateFrom();
+    expect(
+      await sql`SELECT policy_published FROM billing.accounts WHERE business_id = ${businessId}`,
+    ).toEqual([{ policy_published: true }]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 test("upgrading the original billing history preserves populated active and past-due accounts", async () => {
   await migrateFrom(legacyMigrations);
   const active = randomUUID();

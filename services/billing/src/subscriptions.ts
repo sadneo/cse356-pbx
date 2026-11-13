@@ -268,7 +268,9 @@ export function subscriptionService(
         });
       if (
         (renew || !providerManaged) &&
-        (item.retiredAt || item.periodEnd.getTime() <= Date.now() || row.invoices.status === "open")
+        (item.retiredAt ||
+          item.periodEnd.getTime() <= Date.now() ||
+          (renew && row.invoices.status === "open"))
       )
         throw new ORPCError("CONFLICT", {
           message: "Only current accepted subscriptions can change renewal",
