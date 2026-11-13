@@ -14,7 +14,7 @@ export type Setup = {
   payment_method: string | null;
   client_secret: string | null;
 };
-export type Method = { id: string; customer: string | null; fingerprint: string | null };
+export type Method = { id: string; customer: string | null };
 export type Payment = {
   id: string;
   customer: string;
@@ -99,12 +99,7 @@ function setup(value: unknown): Setup {
 
 function method(value: unknown): Method {
   const data = object(value);
-  const card = data.card === undefined || data.card === null ? {} : object(data.card);
-  return {
-    id: text(data.id),
-    customer: nullableText(data.customer),
-    fingerprint: card.fingerprint === undefined ? null : nullableText(card.fingerprint),
-  };
+  return { id: text(data.id), customer: nullableText(data.customer) };
 }
 
 function cents(value: unknown): number {
