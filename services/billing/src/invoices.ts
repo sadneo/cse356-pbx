@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
-import type { CreateInvoiceInput } from "@pbx/contracts/api";
+import { publicSubscriptionProducts, type CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodContaining } from "./period.ts";
 import { Temporal } from "temporal-polyfill";
@@ -348,6 +348,30 @@ export function invoiceService(
     finalize,
     create,
     collect,
+    async recoverPurchases() {
+      const pending = await db
+        .select({ businessId: invoices.businessId, invoiceId: invoices.id })
+        .from(paymentAttempts)
+        .innerJoin(invoices, eq(invoices.id, paymentAttempts.invoiceId))
+        .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
+        .where(
+          and(
+            eq(paymentAttempts.status, "pending"),
+            eq(invoices.kind, "purchase"),
+            eq(invoices.status, "open"),
+            eq(invoices.collectionBlocked, false),
+            inArray(subscriptionItems.product, publicSubscriptionProducts),
+          ),
+        )
+        .orderBy(asc(paymentAttempts.createdAt));
+      for (const row of pending) {
+        try {
+          await collect(row.businessId, row.invoiceId, false);
+        } catch {
+          console.error("Purchase payment recovery failed", row.invoiceId);
+        }
+      }
+    },
     list: async (businessId: string, limit: number, offset: number) => {
       const rows = await db
         .select()

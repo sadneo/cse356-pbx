@@ -342,3 +342,112 @@ test.each([false, true])(
     ).toEqual([{ n: 0 }]);
   },
 );
+
+test("purchase recovery reconciles a lost successful confirmation without another charge", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  stripe.faults.dropConfirmationResponses = true;
+  try {
+    await expect(
+      subscriptionService(db, invoiceService(db)).purchase({
+        businessId,
+        requestId,
+        product: "call_recording",
+        quantity: 1,
+        resourceRef: null,
+      }),
+    ).rejects.toBeDefined();
+  } finally {
+    stripe.faults.dropConfirmationResponses = false;
+  }
+  const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+  expect(intent.status).toBe("succeeded");
+  expect(stripe.charged.has(intent.id)).toBe(true);
+  const charges = stripe.charged.size;
+  const restarted = invoiceService(db);
+  const cycles = cycleService(db, restarted);
+  await cycles.recover();
+  await cycles.recover();
+  expect((await restarted.get(businessId, requestId)).invoice.status).toBe("paid");
+  expect((await subscriptionService(db, restarted).get(businessId, requestId)).status).toBe(
+    "active",
+  );
+  expect(stripe.charged.size).toBe(charges);
+});
+
+test("purchase recovery observes an asynchronous payment completing", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.processingMethods.add(account!.payment_method_id);
+  try {
+    const result = await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product: "extension",
+      quantity: 1,
+      resourceRef: null,
+    });
+    expect(result.subscription.status).toBe("pending_payment");
+    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    stripe.charged.add(intent.id);
+    const charges = stripe.charged.size;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
+    expect(stripe.charged.size).toBe(charges);
+  } finally {
+    stripe.processingMethods.clear();
+  }
+});
+
+test.each(["extension", "local_number"] as const)(
+  "purchase recovery leaves declined %s payments alone",
+  async (product) => {
+    const db = drizzle(sql);
+    const requestId = randomUUID();
+    const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+    stripe.declinedMethods.add(account!.payment_method_id);
+    const result = await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product,
+      quantity: 1,
+      resourceRef: product === "local_number" ? "+16315550999" : null,
+    });
+    expect(result.billing.attempts[0]?.status).toBe("failed");
+    stripe.declinedMethods.clear();
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).attempts).toEqual(
+      result.billing.attempts,
+    );
+  },
+);
+
+test("purchase recovery leaves pending number payments to provisioning", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.processingMethods.add(account!.payment_method_id);
+  try {
+    await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product: "local_number",
+      quantity: 1,
+      resourceRef: "+16315550999",
+    });
+    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
+    expect(
+      (await subscriptionService(db, invoiceService(db)).resume(businessId, requestId)).billing
+        .invoice.status,
+    ).toBe("paid");
+  } finally {
+    stripe.processingMethods.clear();
+  }
+});

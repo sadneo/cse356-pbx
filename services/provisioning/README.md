@@ -49,6 +49,9 @@ expiring database leases shared by HTTP requests and background workers.
 `numbers`: one row per DID bought for a business, linked to its originating order when available.
 Coverage, release time, recovery lease, next attempt, and last error support durable lifecycle work.
 
+Lifecycle work verifies lease ownership under a row lock and holds that lock through provider calls.
+Release requests invalidate older leases and schedule an immediate check.
+
 - `status`: `active` -> `release_scheduled` -> `released`. A number the customer releases keeps
   working until its paid billing period ends, and only then is it released at the provider.
 - `e164` is unique among unreleased rows only, because the provider may sell a released number

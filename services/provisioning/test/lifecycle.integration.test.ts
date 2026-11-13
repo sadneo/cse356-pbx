@@ -153,3 +153,105 @@ test("a release request wakes a number while its next hourly check is still in t
   expect(getDid).toHaveBeenCalledTimes(2);
   expect(billing.numberSubscription).toHaveBeenCalledTimes(1);
 });
+test("synchronization preserves a successful concurrent release request", async () => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const stale = {
+    resourceRef: "+16315550999",
+    product: "local_number",
+    renew: true,
+    periodEnd: coverageEnd.toISOString(),
+  };
+  billing.activateNumberSubscription.mockImplementationOnce(async () => {
+    entered.resolve();
+    await resume.promise;
+    return stale;
+  });
+  const service = numberLifecycleService(drizzle(sql), provider);
+  const syncing = service.recover();
+  await entered.promise;
+  expect(await service.release(businessId, id)).toMatchObject({
+    number: { status: "release_scheduled" },
+  });
+  resume.resolve();
+  await syncing;
+  const [row] = await drizzle(sql).select().from(numbers);
+  expect(row).toMatchObject({ status: "release_scheduled", releaseAt: coverageEnd });
+});
+
+test("an expired worker cannot revive a released DID", async () => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const expired = new Date(Date.now() - 1000);
+  const stale = {
+    resourceRef: "+16315550999",
+    product: "local_number",
+    renew: true,
+    periodEnd: expired.toISOString(),
+  };
+  billing.activateNumberSubscription.mockResolvedValue({ ...stale, renew: false });
+  billing.activateNumberSubscription.mockImplementationOnce(async () => {
+    entered.resolve();
+    await resume.promise;
+    return stale;
+  });
+  const state = structuredClone(await getDid("did-fixture"));
+  state.attributes.expires_at = expired.toISOString();
+  const remote = {
+    ...provider,
+    getDid: vi.fn(async () => structuredClone(state)),
+    disconnectDid: vi.fn(async () => {
+      state.relationships.voice_in_trunk.data = null;
+      return structuredClone(state);
+    }),
+    setRenewal: vi.fn(async (_did: string, renew: boolean) => {
+      state.attributes.terminated = !renew;
+      state.attributes.billing_cycles_count = renew ? null : 0;
+      return structuredClone(state);
+    }),
+  };
+  const oldWorker = numberLifecycleService(drizzle(sql), remote).recover();
+  await entered.promise;
+  // Model a suspended worker whose lease expires while another replica remains live.
+  await sql`UPDATE provisioning.numbers SET lease_until = now() - interval '1 second' WHERE id = ${id}`;
+  await numberLifecycleService(drizzle(sql), remote).recover();
+  expect((await drizzle(sql).select().from(numbers))[0]?.status).toBe("released");
+  resume.resolve();
+  await oldWorker;
+  const [after] = await drizzle(sql).select().from(numbers);
+  expect(after?.status).toBe("released");
+  expect(state.attributes.terminated).toBe(true);
+});
+
+test("a release waits for provider work and preserves its immediate wakeup", async () => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const did = await getDid("did-fixture");
+  getDid.mockImplementationOnce(async () => {
+    entered.resolve();
+    await resume.promise;
+    return did;
+  });
+  const service = numberLifecycleService(drizzle(sql), provider);
+  const syncing = service.recover();
+  await entered.promise;
+  const releasing = service.release(businessId, id);
+  try {
+    await vi.waitFor(async () => {
+      const [blocked] =
+        await sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"provisioning"."numbers"%'`;
+      expect(blocked!.n).toBeGreaterThan(0);
+    });
+  } finally {
+    resume.resolve();
+    await Promise.all([syncing, releasing]);
+  }
+  const [row] = await drizzle(sql).select().from(numbers);
+  expect(row).toMatchObject({
+    status: "release_scheduled",
+    releaseAt: coverageEnd,
+    leaseOwner: null,
+    leaseUntil: null,
+  });
+  expect(row!.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now());
+});

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import type { database } from "@pbx/runtime/database";
@@ -47,6 +47,8 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
         releaseAt,
         coverageEnd: releaseAt,
         nextAttemptAt: new Date(),
+        leaseOwner: null,
+        leaseUntil: null,
       })
       .where(and(eq(numbers.id, id), eq(numbers.status, "active")))
       .returning();
@@ -59,6 +61,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
   /** Returns when this number next needs provider work, or nothing once it is released. */
   async function reconcile(
     row: NumberRow & { didwwOrderId: string | null },
+    owner: string,
   ): Promise<Date | undefined> {
     if (!row.orderId)
       throw new ORPCError("CONFLICT", { message: "Phone number has no billing purchase" });
@@ -79,15 +82,29 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
     )
       throw new ORPCError("CONFLICT", { message: "Number billing resource does not match" });
     const coverageEnd = new Date(subscription.periodEnd);
-    // Billing owns cancellation, including changes made by stopping the account's plan.
-    const releaseAt = subscription.renew ? null : (row.releaseAt ?? coverageEnd);
-    await db
-      .update(numbers)
-      .set({ coverageEnd, releaseAt, status: releaseAt ? "release_scheduled" : "active" })
-      .where(eq(numbers.id, row.id));
-    const due = releaseAt !== null && releaseAt.getTime() <= Date.now();
-    const finish = async () =>
-      db.transaction(async (tx) => {
+    return db.transaction(async (tx) => {
+      // Keep the row locked through provider I/O so an expired worker cannot undo a new owner.
+      const [current] = await tx
+        .select()
+        .from(numbers)
+        .where(
+          and(
+            eq(numbers.id, row.id),
+            eq(numbers.leaseOwner, owner),
+            gt(numbers.leaseUntil, new Date()),
+            ne(numbers.status, "released"),
+          ),
+        )
+        .for("update");
+      if (!current) return undefined;
+      // Billing owns cancellation, including changes made by stopping the account's plan.
+      const releaseAt = current.releaseAt ?? (subscription.renew ? null : coverageEnd);
+      await tx
+        .update(numbers)
+        .set({ coverageEnd, releaseAt, status: releaseAt ? "release_scheduled" : "active" })
+        .where(eq(numbers.id, row.id));
+      const due = releaseAt !== null && releaseAt.getTime() <= Date.now();
+      const finish = async () => {
         await tx
           .update(numbers)
           .set({ status: "released", lastError: null })
@@ -96,55 +113,60 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
           .update(numberOrders)
           .set({ closedAt: new Date() })
           .where(eq(numberOrders.id, row.orderId!));
-      });
-    let provider: Awaited<ReturnType<typeof didww.getDid>>;
-    try {
-      provider = await didww.getDid(row.didwwDidId);
-    } catch (error) {
-      if (due && error instanceof DidwwRequestError && error.httpStatus === 404) {
-        await finish();
-        return undefined;
+      };
+      let provider: Awaited<ReturnType<typeof didww.getDid>>;
+      try {
+        provider = await didww.getDid(row.didwwDidId);
+      } catch (error) {
+        if (due && error instanceof DidwwRequestError && error.httpStatus === 404) {
+          await finish();
+          return undefined;
+        }
+        throw error;
       }
-      throw error;
-    }
-    const verify = (did: typeof provider) => {
-      if (
-        did.id !== row.didwwDidId ||
-        did.attributes.number !== row.e164 ||
-        did.relationships.order.data.id !== row.didwwOrderId
-      )
-        throw new ORPCError("BAD_GATEWAY", { message: "Provider DID does not match owned number" });
-    };
-    verify(provider);
-    if (!due) {
-      if (provider.attributes.blocked || provider.attributes.awaiting_registration)
-        throw new ORPCError("BAD_GATEWAY", { message: "Owned DID requires provider attention" });
-      if (provider.attributes.terminated || provider.attributes.billing_cycles_count !== null) {
-        provider = await didww.setRenewal(row.didwwDidId, true);
+      const verify = (did: typeof provider) => {
+        if (
+          did.id !== row.didwwDidId ||
+          did.attributes.number !== row.e164 ||
+          did.relationships.order.data.id !== row.didwwOrderId
+        )
+          throw new ORPCError("BAD_GATEWAY", {
+            message: "Provider DID does not match owned number",
+          });
+      };
+      verify(provider);
+      if (!due) {
+        if (provider.attributes.blocked || provider.attributes.awaiting_registration)
+          throw new ORPCError("BAD_GATEWAY", { message: "Owned DID requires provider attention" });
+        if (provider.attributes.terminated || provider.attributes.billing_cycles_count !== null) {
+          provider = await didww.setRenewal(row.didwwDidId, true);
+          verify(provider);
+          if (provider.attributes.terminated || provider.attributes.billing_cycles_count !== null)
+            throw new ORPCError("BAD_GATEWAY", {
+              message: "Provider did not enable number renewal",
+            });
+        }
+        return releaseAt ?? coverageEnd;
+      }
+      if (provider.relationships.voice_in_trunk.data !== null) {
+        provider = await didww.disconnectDid(row.didwwDidId);
         verify(provider);
-        if (provider.attributes.terminated || provider.attributes.billing_cycles_count !== null)
-          throw new ORPCError("BAD_GATEWAY", { message: "Provider did not enable number renewal" });
+        if (provider.relationships.voice_in_trunk.data !== null)
+          throw new ORPCError("BAD_GATEWAY", {
+            message: "Provider did not disconnect released number",
+          });
       }
-      return releaseAt ?? coverageEnd;
-    }
-    if (provider.relationships.voice_in_trunk.data !== null) {
-      provider = await didww.disconnectDid(row.didwwDidId);
-      verify(provider);
-      if (provider.relationships.voice_in_trunk.data !== null)
-        throw new ORPCError("BAD_GATEWAY", {
-          message: "Provider did not disconnect released number",
-        });
-    }
-    if (!provider.attributes.terminated || provider.attributes.billing_cycles_count !== 0) {
-      provider = await didww.setRenewal(row.didwwDidId, false);
-      verify(provider);
-      if (!provider.attributes.terminated || provider.attributes.billing_cycles_count !== 0)
-        throw new ORPCError("BAD_GATEWAY", { message: "Provider did not cancel number renewal" });
-    }
-    const expiresAt = new Date(Date.parse(provider.attributes.expires_at));
-    if (expiresAt.getTime() > Date.now()) return expiresAt;
-    await finish();
-    return undefined;
+      if (!provider.attributes.terminated || provider.attributes.billing_cycles_count !== 0) {
+        provider = await didww.setRenewal(row.didwwDidId, false);
+        verify(provider);
+        if (!provider.attributes.terminated || provider.attributes.billing_cycles_count !== 0)
+          throw new ORPCError("BAD_GATEWAY", { message: "Provider did not cancel number renewal" });
+      }
+      const expiresAt = new Date(Date.parse(provider.attributes.expires_at));
+      if (expiresAt.getTime() > Date.now()) return expiresAt;
+      await finish();
+      return undefined;
+    });
   }
 
   let running = false;
@@ -180,28 +202,26 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
           )
           .returning();
         if (!claimed) continue;
-        const heartbeat = setInterval(() => {
-          void db
-            .update(numbers)
-            .set({ leaseUntil: new Date(Date.now() + 300_000) })
-            .where(and(eq(numbers.id, row.id), eq(numbers.leaseOwner, owner)))
-            .catch(() => console.error("Number lifecycle lease renewal failed", row.id));
-        }, 30_000);
-        heartbeat.unref();
         try {
           const [order] = claimed.orderId
             ? await db.select().from(numberOrders).where(eq(numberOrders.id, claimed.orderId))
             : [];
-          const wake = await reconcile({ ...claimed, didwwOrderId: order?.didwwOrderId ?? null });
+          const wake = await reconcile(
+            { ...claimed, didwwOrderId: order?.didwwOrderId ?? null },
+            owner,
+          );
           // Billing does not notify plan cancellations, so recheck at least hourly.
           if (wake && wake.getTime() > next.getTime())
             next = new Date(Math.min(wake.getTime(), Date.now() + 3_600_000));
-          await db.update(numbers).set({ lastError: null }).where(eq(numbers.id, row.id));
+          await db
+            .update(numbers)
+            .set({ lastError: null })
+            .where(and(eq(numbers.id, row.id), eq(numbers.leaseOwner, owner)));
         } catch (error) {
           await db
             .update(numbers)
             .set({ lastError: "Number lifecycle reconciliation failed; retry scheduled" })
-            .where(eq(numbers.id, row.id));
+            .where(and(eq(numbers.id, row.id), eq(numbers.leaseOwner, owner)));
           console.error(
             "Number lifecycle reconciliation failed",
             row.id,
@@ -212,7 +232,6 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
                 : "Unknown error",
           );
         } finally {
-          clearInterval(heartbeat);
           await db
             .update(numbers)
             .set({

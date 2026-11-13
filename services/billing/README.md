@@ -207,6 +207,9 @@ lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
+Scheduled recovery also reconciles pending payment attempts for public subscription purchases.
+Declined purchase attempts require an explicit retry. Number purchase recovery belongs to Provisioning.
+
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
 An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
 holds the invoice lock so compensation can safely block collection and cancel or refund the intent.

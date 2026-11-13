@@ -235,6 +235,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         }
       }
       await collectDue();
+      await billing.recoverPurchases();
     },
   };
 }
