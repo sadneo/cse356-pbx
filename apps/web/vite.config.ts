@@ -1,7 +1,33 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import { gatewayConfig } from "./src/config.ts";
+
+// Dev server only (compose.yaml): mirrors the platform Ingress routes in flake/nixos/platform/services.nix.
+const routes = {
+  "/api/v1/auth": "identity",
+  "/api/v1/users": "identity",
+  "/api/v1/support": "identity",
+  "/api/v1/operator": "identity",
+  "/api/v1/extensions": "pbx",
+  "/api/v1/me/softphone": "pbx",
+  "/api/v1/runtime": "telephony",
+  "/api/v1/calls": "calls-media",
+  "/api/v1/billing": "billing",
+  "/api/v1/numbers": "provisioning",
+};
+
+// The web server's /config.json, served by Vite so the dev stack needs no built client.
+const devConfig: Plugin = {
+  name: "pbx-dev-config",
+  configureServer(server) {
+    server.middlewares.use("/config.json", (_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify(gatewayConfig(process.env).publicConfig));
+    });
+  },
+};
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
@@ -15,24 +41,14 @@ export default defineConfig({
       autoCodeSplitting: true,
     }),
     react(),
+    devConfig,
   ],
   // apps/web/src/main.ts replaces this placeholder with a per-response nonce.
   html: { cspNonce: "__CSP_NONCE__" },
   build: { outDir: "dist/public", emptyOutDir: true },
   server: {
-    proxy: {
-      "/api/v1/auth": process.env.IDENTITY_URL ?? "http://localhost:3001",
-      "/api/v1/users": process.env.IDENTITY_URL ?? "http://localhost:3001",
-      "/api/v1/support": process.env.IDENTITY_URL ?? "http://localhost:3001",
-      "/api/v1/operator": process.env.IDENTITY_URL ?? "http://localhost:3001",
-      "/api/v1/extensions": process.env.PBX_URL ?? "http://localhost:3002",
-      "/api/v1/me/softphone": process.env.PBX_URL ?? "http://localhost:3002",
-      "/api/v1/runtime": process.env.TELEPHONY_URL ?? "http://localhost:3003",
-      "/api/v1/calls": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
-      "/api/v1/billing": process.env.BILLING_URL ?? "http://localhost:3005",
-      "/api/v1/numbers": process.env.PROVISIONING_URL ?? "http://localhost:3006",
-      "/openapi.json": process.env.WEB_URL ?? "http://localhost:3000",
-      "/config.json": process.env.WEB_URL ?? "http://localhost:3000",
-    },
+    proxy: Object.fromEntries(
+      Object.entries(routes).map(([path, service]) => [path, `http://${service}:3000`]),
+    ),
   },
 });

@@ -10,3 +10,12 @@ This directory contains the required project specification published on the cour
 - A single SIP domain is used for AORs across all tenants. SIP usernames are globally unique. The
   tenant context for a given SIP address is injected from the database.
 - Calls between users in the same tenant are routed directly, with no dialplan features.
+
+## Endpoint information
+
+- US PSTN: `sip:us-vendor.cse356.compas.cs.stonybrook.edu:5060;transport=udp`, username/password
+  required.
+- Intl. PSTN: `sip:intl-vendor.cse356.compas.cs.stonybrook.edu:5060;transport=udp`,
+  username/password required.
+- DID provider: `https://didww.cse356.compas.cs.stonybrook.edu/v3`.
+- DID SIP inbound: `130.245.136.142`.

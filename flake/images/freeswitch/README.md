@@ -1,0 +1,63 @@
+# FreeSWITCH image
+
+[default.nix](default.nix) bundles the custom FreeSWITCH package and static XML from [conf/](conf/)
+at `/etc/pbx-freeswitch`. Configuration changes produce a new image tag and take effect when the
+container is replaced.
+
+Run these commands from the repository root:
+
+```sh
+nix build .#freeswitch-image --no-link
+nix build .#checks.x86_64-linux.freeswitch-entrypoint --no-link
+nix build .#checks.x86_64-linux.freeswitch-vm --no-link -L
+```
+
+The VM test requires KVM. It runs the real Telephony service with PostgreSQL/RabbitMQ and remote
+SIPp clients. It checks directory authentication, disabled/unknown users, backend failure, and PCMU
+RTP payloads through a test-only echo dialplan. Blocking RTP must fail media validation while SIP
+remains reachable. Startup, read-only execution, event-socket authentication, and shutdown are covered.
+
+## Runtime settings
+
+Startup requires `SIP_REALM`, `FS_SIP_IP`, `FS_XML_CURL_URL`, an event-socket password, and an XML
+callback password. Supply `FS_EVENT_SOCKET_PASSWORD` and `FS_XML_CURL_PASSWORD`, or their respective
+`_FILE` variants pointing to mounted Secrets. Set the XML password to Telephony's `INTERNAL_TOKEN`
+and the URL to its private `/internal/freeswitch/xml` endpoint.
+`FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
+`FS_EXTERNAL_RTP_IP` default to their respective bind addresses. Set advertised addresses explicitly
+when they differ.
+
+[vars.xml](conf/vars.xml) uses FreeSWITCH's native `env-set` preprocessor to read environment
+variables. The [shell entrypoint](entrypoint.sh) validates and XML-escapes values, applies address
+defaults, and reads password files. Runtime values must be printable ASCII without
+dollar expressions because FreeSWITCH preprocesses XML before parsing it.
+
+## Storage
+
+The image runs as UID/GID 1000 and supports a read-only root filesystem. Supply writable mounts
+owned by that user at `/run/freeswitch`, `/var/lib/freeswitch`, and `/var/log/freeswitch`, plus
+`/tmp`. Treat FreeSWITCH's preprocessed XML and logs as sensitive. Choose persistent storage for
+recordings or other state before deploying the media service.
+
+## Connections
+
+The [SIP profile](conf/sip_profiles/internal.xml) binds to the configured SIP address and advertises
+the configured external addresses. SIP and RTP routing must reach the instance handling the call.
+Ports and module settings are defined in [conf/](conf/).
+Allow the configured UDP RTP range between FreeSWITCH and its media peers. Plain PCMU RTP is
+verified in the VM; public NAT, SRTP/WebRTC, and codec interoperability need separate tests.
+
+The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
+the supplied password. `fs_cli` can use it inside the container or from a process sharing its
+network namespace. Access from a separate pod requires explicit listener, ACL, and network-policy
+configuration.
+
+[mod_xml_curl](conf/autoload_configs/xml_curl.conf.xml) fetches directory XML using native HTTP Basic
+authentication with username `freeswitch`. HTTPS callbacks verify the certificate and hostname;
+plain HTTP belongs on a trusted private network. Telephony's
+[XML endpoint](../../../services/telephony/src/main.ts) serves enabled projected SIP identities with
+HA1 credentials and tenant context. Directory failures reject authentication. Production dialplan
+features and HTTP CDR delivery require integration; the image loads `mod_cdr_csv` for local CDR output.
+
+This image is a separately tested artifact. The k3s platform deploys the HTTP/event services;
+SIP/media workload discovery and replica lifecycle remain separate work.

@@ -66,6 +66,7 @@ export async function broker() {
       username: requiredEnv("AMQP_USERNAME"),
       password: requiredEnv("AMQP_PASSWORD"),
     },
+    { timeout: 5000 },
   );
   connection.on("error", () => console.error("broker_connection_failed"));
   connection.on("close", () => process.exit(1));
