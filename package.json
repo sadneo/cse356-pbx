@@ -8,6 +8,10 @@
     "dev:down": "nix run .#local-cluster -- ssh systemctl poweroff",
     "dev:logs": "nix run .#local-cluster -- ssh k3s kubectl logs -n pbx -l app --all-containers --prefix --follow --max-log-requests=16",
     "dev:ca": "nix run .#local-cluster -- ca",
+    "docker": "docker compose up --wait",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs --follow",
+    "docker:reset": "docker compose down --volumes",
     "build": "pnpm -r --if-present build",
     "lint": "oxlint --deny-warnings apps services packages scripts test vitest.config.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.client.json",
@@ -15,7 +19,8 @@
     "test:integration": "vitest run --project integration",
     "test:cluster": "PBX_CLUSTER_E2E=1 vitest run --project integration --reporter=verbose --disableConsoleIntercept test/local-cluster.test.ts",
     "db:generate": "pnpm -r --if-present db:generate",
-    "secrets:generate": "tsx scripts/secrets.ts"
+    "secrets:generate": "tsx scripts/secrets.ts",
+    "operator:hash-password": "tsx -e 'import(\"./packages/runtime/src/auth.ts\").then(m => m.hashPassword(process.argv[1] || process.exit(1))).then(console.log)'"
   },
   "devDependencies": {
     "@testcontainers/postgresql": "12.2.1",
