@@ -147,7 +147,7 @@ Routing rules from the instructor on Piazza:
   are 167 or 169 hours long.
 - Proration is linear over real elapsed time, rounded down to whole cents.
 - The course payment gateway rejects charges below $0.50 with `amount_too_small` (verified
-  2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next invoice; the
+  2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next renewal invoice; the
   customer must be told when this happens.
 
 ## Subscriptions
@@ -198,7 +198,7 @@ All public invoice operations require an administrator. Clients cannot supply ch
 
 Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
 returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive
-balances below the gateway minimum remain deferred. The next invoice incorporates those exact
+balances below the gateway minimum remain deferred. The next renewal invoice incorporates those exact
 balances and links the original invoices to it; original invoices are no longer independently
 payable. Zero-total invoices are paid without a gateway request.
 

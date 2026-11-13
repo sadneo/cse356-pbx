@@ -1503,10 +1503,15 @@ describe("billing and number lifecycle regression", () => {
         headers: { authorization: `Bearer ${token}` },
         data: { json: input },
       });
-    const create = async (amountCents: string, requestId: string = randomUUID()) => {
+    const create = async (
+      amountCents: string,
+      requestId: string = randomUUID(),
+      kind: "purchase" | "renewal" = "purchase",
+    ) => {
       const response = await rpc({
         businessId: admin.actor.businessId,
         requestId,
+        kind,
         items: [{ description: "Test charge", amountCents }],
       });
       expect(response.status).toBe(200);
@@ -1629,7 +1634,10 @@ describe("billing and number lifecycle regression", () => {
       attempts: [],
     });
     expect(stripe.charged.size).toBe(beforeSmall);
-    const next = await create("0.2");
+    const purchase = await create("100");
+    expect(purchase.items).toHaveLength(1);
+    expect((await pay(purchase.invoice.id)).status).toBe(200);
+    const next = await create("0.2", randomUUID(), "renewal");
     expect(next.invoice).toMatchObject({
       exactAmountCents: "50.1",
       amountCents: "50",
@@ -1981,13 +1989,16 @@ describe("billing and number lifecycle regression", () => {
         headers: { authorization: `Bearer ${internalToken}` },
         data: { json: input },
       });
-    const create = async (amountCents: string) => {
+    let renewals = 0;
+    const create = async (amountCents: string, kind: "purchase" | "renewal" = "renewal") => {
       const id = randomUUID();
       expect(
         (
           await rpc("createInvoice", {
             businessId,
             requestId: id,
+            kind,
+            periodStart: new Date(Date.now() - ++renewals * 60_000).toISOString(),
             items: [{ description: "Test charge", amountCents, sourceRef: id }],
           })
         ).status,
@@ -1995,7 +2006,7 @@ describe("billing and number lifecycle regression", () => {
       return id;
     };
     const numberPurchase = async (amountCents: string) => {
-      const id = await create(amountCents);
+      const id = await create(amountCents, "purchase");
       await sql`INSERT INTO billing.subscription_items
         (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
         VALUES (${id}, ${businessId}, 'local_number', ${id}, 1, '2.29', ${id}, now(), now(), now() + interval '1 day')`;

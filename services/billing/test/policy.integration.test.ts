@@ -506,14 +506,27 @@ test.each(["deferred", "carried_forward"] as const)(
       expect(result.billing.invoice.status).toBe("deferred");
       expect(result.subscription.status).toBe("active");
       if (invoiceStatus === "carried_forward") {
-        const nextId = randomUUID();
-        await collection.create({
+        const purchaseId = randomUUID();
+        const purchase = await collection.create({
           businessId,
-          requestId: nextId,
+          requestId: purchaseId,
           kind: "purchase",
           items: [{ description: "Another purchase", amountCents: "100", sourceRef: null }],
         });
-        expect((await collection.collect(businessId, nextId)).invoice.status).toBe("paid");
+        expect(purchase.items).toHaveLength(1);
+        expect((await collection.collect(businessId, purchaseId)).invoice.status).toBe("paid");
+        const renewalId = randomUUID();
+        const renewal = await collection.create({
+          businessId,
+          requestId: renewalId,
+          kind: "renewal",
+          periodStart: new Date().toISOString(),
+          items: [{ description: "Renewal", amountCents: "100", sourceRef: null }],
+        });
+        expect(renewal.items).toContainEqual(
+          expect.objectContaining({ sourceInvoiceId: result.subscription.invoiceId }),
+        );
+        expect((await collection.collect(businessId, renewalId)).invoice.status).toBe("paid");
       }
       expect((await collection.get(businessId, result.subscription.invoiceId)).invoice.status).toBe(
         invoiceStatus,

@@ -223,7 +223,7 @@ export function usageService(db: Database) {
       .select({ id: usageLegs.id })
       .from(usageLegs)
       .where(and(eq(usageLegs.ratingStatus, "pending"), lte(usageLegs.nextRatingAt, new Date())))
-      .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
+      .orderBy(asc(usageLegs.nextRatingAt), asc(usageLegs.id))
       .limit(100);
     for (const row of due) {
       try {

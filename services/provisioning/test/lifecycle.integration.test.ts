@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { ORPCError } from "@orpc/server";
 import { numberLifecycleService } from "../src/lifecycle.ts";
+import { numberOrderService } from "../src/orders.ts";
 import { didwwClient } from "../src/didww.ts";
 import { numbers } from "../src/schema.ts";
 
@@ -13,6 +15,8 @@ const billing = vi.hoisted(() => ({
   activateNumberSubscription: vi.fn(),
   numberSubscription: vi.fn(),
   updateSubscriptionRenewal: vi.fn(),
+  purchaseSubscription: vi.fn(),
+  compensateNumberPurchase: vi.fn(),
 }));
 vi.mock("@pbx/runtime/auth", () => ({ billingClient: () => billing }));
 
@@ -254,4 +258,39 @@ test("a release waits for provider work and preserves its immediate wakeup", asy
     leaseUntil: null,
   });
   expect(row!.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now());
+});
+
+test("a purchase billing rejects is closed so the number can be ordered again", async () => {
+  vi.stubEnv("DIDWW_TRUNK_ID", "trunk-fixture");
+  try {
+    billing.purchaseSubscription.mockRejectedValue(
+      new ORPCError("CONFLICT", { message: "An active renewing base plan is required" }),
+    );
+    billing.compensateNumberPurchase.mockResolvedValue({ status: "completed" });
+    const orders = numberOrderService(drizzle(sql), {
+      ...provider,
+      resolveOffer: vi.fn(async () => ({
+        number: "+16315550100",
+        kind: "local" as const,
+        skuId: "sku-local",
+      })),
+      verifyTrunk: vi.fn(async () => {}),
+    } as Provider);
+    const requestId = randomUUID();
+    await expect(orders.purchase(businessId, requestId, "offer-new")).rejects.toThrow(
+      "An active renewing base plan is required",
+    );
+    await sql`UPDATE provisioning.number_orders SET next_attempt_at = now() WHERE id = ${requestId}`;
+    await orders.recover();
+    expect(billing.compensateNumberPurchase).toHaveBeenCalledWith({
+      businessId,
+      purchaseId: requestId,
+    });
+    const [order] =
+      await sql`SELECT status, closed_at FROM provisioning.number_orders WHERE id = ${requestId}`;
+    expect(order?.status).toBe("compensated");
+    expect(order?.closed_at).toBeTruthy();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

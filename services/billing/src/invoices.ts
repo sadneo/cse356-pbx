@@ -102,17 +102,20 @@ export function invoiceService(
         throw new ORPCError("CONFLICT", { message: "Invoice request ID has different input" });
       return;
     }
-    const deferred = await tx
-      .select()
-      .from(invoices)
-      .where(
-        and(
-          eq(invoices.businessId, input.businessId),
-          eq(invoices.status, "deferred"),
-          eq(invoices.collectionBlocked, false),
-        ),
-      )
-      .orderBy(asc(invoices.createdAt), asc(invoices.id));
+    const deferred =
+      input.kind === "renewal"
+        ? await tx
+            .select()
+            .from(invoices)
+            .where(
+              and(
+                eq(invoices.businessId, input.businessId),
+                eq(invoices.status, "deferred"),
+                eq(invoices.collectionBlocked, false),
+              ),
+            )
+            .orderBy(asc(invoices.createdAt), asc(invoices.id))
+        : [];
     const items = [
       ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
       ...deferred.map((invoice) => ({

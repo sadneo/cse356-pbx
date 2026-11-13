@@ -250,15 +250,22 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         return get(businessId, requestId);
       }
       if (order.status === "pending_payment") {
+        const pending = order;
         const billed = recovery
           ? await billingClient().resumeSubscription({ businessId, purchaseId: requestId })
-          : await billingClient().purchaseSubscription({
-              businessId,
-              requestId,
-              product: order.kind === "local" ? "local_number" : "toll_free_number",
-              quantity: 1,
-              resourceRef: order.e164,
-            });
+          : await billingClient()
+              .purchaseSubscription({
+                businessId,
+                requestId,
+                product: order.kind === "local" ? "local_number" : "toll_free_number",
+                quantity: 1,
+                resourceRef: order.e164,
+              })
+              .catch(async (error: unknown) => {
+                if (error instanceof ORPCError && [402, 404, 409].includes(error.status))
+                  await fail(pending, error.message);
+                throw error;
+              });
         const coverageEnd = new Date(billed.subscription.periodEnd);
         const accepted =
           billed.subscription.status === "active" ||
