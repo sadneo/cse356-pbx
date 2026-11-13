@@ -552,3 +552,40 @@ test.each(["deferred", "carried_forward"] as const)(
     }
   },
 );
+
+test("an unpaid purchase invoice does not block a past-due plan repurchase", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const unpaid = randomUUID();
+  await collection.create({
+    businessId,
+    requestId: unpaid,
+    kind: "purchase",
+    items: [{ description: "Declined purchase", amountCents: "100", sourceRef: null }],
+  });
+  const [account] =
+    await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(7);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(new Date(account!.next_billing_at).getTime() - 30 * 60_000));
+  try {
+    await cycleService(db, collection).recover();
+    await billingPolicyService(db).recover();
+    expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+    expect((await collection.get(businessId, unpaid)).invoice.status).toBe("open");
+    const result = await subscriptions.purchase({
+      businessId,
+      requestId: randomUUID(),
+      product: "plan",
+      quantity: 1,
+      resourceRef: null,
+    });
+    expect(result.subscription.status).toBe("active");
+  } finally {
+    vi.useRealTimers();
+  }
+});

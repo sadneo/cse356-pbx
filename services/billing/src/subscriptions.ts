@@ -152,7 +152,13 @@ export function subscriptionService(
         const [debt] = await tx
           .select({ id: invoices.id })
           .from(invoices)
-          .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "open")))
+          .where(
+            and(
+              eq(invoices.businessId, input.businessId),
+              eq(invoices.kind, "renewal"),
+              eq(invoices.status, "open"),
+            ),
+          )
           .limit(1);
         if (input.product !== "plan" || debt)
           throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
