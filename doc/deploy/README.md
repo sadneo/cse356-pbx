@@ -181,10 +181,6 @@ root README for its local VM workflow.
 
 ## SIP activation and manual registration
 
-On the live cluster, public WSS and authenticated SIP registration have been verified, and browser
-audio has been checked by hand. Desk-phone interworking, public hold/resume, and failover still
-need verification.
-
 Kamailio is pinned to the floating-IP owner configured in `flake/nixos/default.nix`. Only that host
 opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the same public ports in the
 OpenStack security group when activating the edge, along with the RTPEngine media range
@@ -197,8 +193,8 @@ On the SIP host, inspect `ip -4 address show dev flannel.1` and `ip route get <d
 checking connectivity. Keep the configured extra addresses aligned with the host's Flannel address
 if the node or its PodCIDR allocation changes.
 
-Provision the SIP edge Secrets (Kamailio database and FreeSWITCH event socket) only when its credential file and Kubernetes Secret are
-absent:
+Provision the SIP edge Secrets (Kamailio database and FreeSWITCH event socket) only when their
+credential file and Kubernetes Secrets are absent:
 
 ```sh
 set -o pipefail
