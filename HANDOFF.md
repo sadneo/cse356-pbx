@@ -26,7 +26,7 @@ The following do **not** exist in that new deployment:
 - A deployed Kamailio/RTPEngine/FreeSWITCH call path, SIP registrations, or verified real browser/desk-phone calls.
 - Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
 - Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
-- Voicemail, recordings, audio uploads/downloads, or deployed object storage.
+- Deployed object storage, voicemail/recording producers, or web pages for voicemail, recordings, and greetings.
 - Tested multi-node failover, backups, or load-test evidence.
 
 The HTTP/event slice has been deployed on three OpenStack NixOS k3s servers. Trusted public HTTPS and application Deployment readiness were verified. A single-node NixOS/k3s VM test also passes; real calls and multi-node failover remain unverified. Deployment commands and operational details live in [doc/deploy/README.md](doc/deploy/README.md).
@@ -109,7 +109,7 @@ The proposed target split was accepted as a reasonable direction. The first four
 | Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Number search and listing in `services/provisioning/`                             |
 | Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Price list, usage-leg intake, pure rating/period functions in `services/billing/` |
 | Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/`                 |
-| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | Call history only in `services/calls-media/`                                      |
+| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | History, greetings, recordings, voicemail APIs in `services/calls-media/`         |
 | Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                                   |
 
 Number provisioning could be folded into PBX configuration if that materially simplifies the MVP. The reason to separate it is its carrier-operation/retry lifecycle, not a desire to maximize process count. Discuss a significant ownership change with the user rather than mechanically creating seven empty services.
@@ -234,20 +234,13 @@ Integration blockers: actual FreeSWITCH scripts/config do not yet supply these v
 
 ### 6.4 Calls and media
 
-Schema: `services/calls-media/src/schema.ts`.
+See [services/calls-media/HANDOFF.md](services/calls-media/HANDOFF.md) for schema, API, object storage, and remaining work.
 
-- `call_sessions`: stable correlation ID, business attribution, earliest start and latest end seen across legs.
-- `call_legs`: local ID, local session FK, external business/extension references, unique producer/source-leg identity, direction/parties/DID/vendor, timestamps, answered seconds, outcome, and nullable cost/charge cents.
-- Inbox transaction deduplicates events. Session span updates and insertion of a unique leg occur in that same transaction; duplicate legs are ignored.
-- API history currently returns **legs**, not an aggregate call-session detail view. Do not silently sum A/B legs when implementing invoices or a future session-oriented UI.
-- Cost/charge are null because rating is not wired yet. Null means pending/unknown, not free.
-- `cost_cents`/`charge_cents` are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`). Never convert them with `Number()`.
-- Search supports literal partial caller/callee matches (escaping SQL wildcard characters), direction, outcome, extension ID, and start-time bounds.
-- Pagination is keyset-based using descending `(ended_at, id)`, default 50/max 100, with an opaque continuation cursor.
-- B-tree indexes support business/newest-first access; caller/callee GIN trigram indexes support substring search. `pg_trgm` must be installed by bootstrap.
-- There are no voicemail, recording, audio-asset, object-storage, or media-download tables/endpoints yet despite the service's intended name.
+- API history returns **legs**; session detail is a separate route. Do not silently sum A/B legs when implementing invoices.
+- Cost/charge are null because rating is not wired yet. Null means pending/unknown, not free. They are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`). Never convert them with `Number()`.
+- Audio lives in S3-compatible object storage (Garage), which is only run by the integration tests today. Without `S3_*` settings, audio routes return 503 and call history keeps working.
 
-Review additional accounting consistency as real producers arrive: duplicated business IDs on sessions/legs are not enforced by a composite FK, and answered-second/timestamp consistency is only partially validated. Stable correlation/source-leg identities and tenant attribution must come from trusted producers, not arbitrary public SIP headers.
+Answered-second/timestamp consistency is only partially validated. Stable correlation/source-leg identities and tenant attribution must come from trusted producers, not arbitrary public SIP headers.
 
 ### 6.5 Billing
 
