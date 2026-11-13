@@ -1,626 +1,140 @@
 # PBX implementation handoff
 
-Last updated: 2026-11-10.
+## Start here
+
+The root pnpm workspace is the active implementation. Read:
+
+- `AGENTS.md` and `doc/requirements/AGENTS.md` for working rules and specification addenda.
+- `doc/requirements/PROJECT.md` for authoritative product requirements and UI test IDs.
+- `README.md` for workspace entry points and local commands.
+- `doc/deploy/README.md` for release promotion, existing cluster access, and secrets.
+- `doc/telephony/DESIGN.md` for telephony ownership, placement, verification, and remaining work.
+- `doc/add-service.md` for application packaging and release-catalog registration.
+- `services/billing/README.md` and `services/billing/ONBOARDING.md` for financial behavior and access.
+- `services/provisioning/README.md` for number search and provider integration.
+- `services/calls-media/HANDOFF.md` for call history, audio storage, recordings, and voicemail.
+
+## Implementation state
+
+Identity implements business/admin signup, member creation, opaque sessions, and current-user
+authorization. PBX implements extensions, assignments, enabled state, creation-only SIP passwords,
+and browser softphone bootstrap. The React/TanStack/Ant Design website uses their public REST interfaces.
+
+Telephony consumes revisioned extension snapshots into its own directory. It exposes FreeSWITCH
+directory XML, deduplicated CDR intake, runtime revision status, and an enabled-only SQL credential
+view for Kamailio. Calls/media persists completed call legs and searchable keyset-paginated history,
+and serves greeting, recording, and voicemail APIs backed by Garage object storage.
+Billing implements accounts, card onboarding, invoices, exact usage rating, shared included
+minutes, recurring billing, payment retries, and overdue policy. Provisioning implements number
+search, provider-verified purchases, trunk assignment, order recovery, compensation, scheduled
+release, and renewal reconciliation; purchases stay disabled until an inbound DIDWW trunk is
+configured. Their service guides define the remaining work.
+
+The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
+and DB-only contact storage. Direct same-business calls select one registered contact and use
+the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
+protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
+test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
+service. Its feature call path is unfinished. Voicemail/recording producers and their web pages,
+PSTN integration, number activation, and support remain product work.
+
+The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
+separate deployment; local VM verification does not establish public SIP reachability or audio.
+Preserve existing deployed data and secrets. Confirm destructive changes and live deployment scope
+with the user. The floating IP belongs to `cluster-1`; use the deployment runbook rather than
+repeating first-time setup.
+
+## Decisions to preserve
+
+- Each user belongs to one business. Signup creates its administrator; administrators create members.
+- All businesses share one immutable SIP realm and globally unique SIP usernames. Resolve short
+  extension numbers inside the authenticated business. Same-business calls use Kamailio's direct
+  registered-contact routing without FreeSWITCH feature dialplans.
+- PBX owns credentials/configuration. Telephony owns its call-time projections. Each service owns
+  its schema and migrations; external UUIDs are references. Keep cross-service reads on explicit
+  interfaces and normal call-time rendering on local runtime data.
+- Use standard SIP digest for browsers and desk phones. Generate a strong plaintext SIP password
+  once, retain HA1, and return plaintext only in the creation response. SIP.js may receive HA1 only
+  for the session user's own assigned enabled extension. Treat HA1 as a password-equivalent secret.
+  Keep it out of logs, ordinary listings, browser storage, and persisted query caches.
+- HTTP clients use the same opaque session through a browser HttpOnly cookie or Bearer header.
+  There is no customer API-key or password-recovery product to build preemptively. Website sessions
+  and SIP credentials have distinct lifetimes; website logout alone does not revoke a disclosed HA1.
+- The website calls public REST, with SIP/WebRTC and browser Stripe.js as expected exceptions.
+  Keep backend/database implementations out of the web package. Use the contracts in
+  `packages/contracts/src/api.ts` to generate OpenAPI rather than maintaining a second API document.
+- Keep ownership of current financial policy in Billing and live mailbox state in Calls/media.
+  Check financial permission for every new external leg, including forwarding/ringing/transfer.
+  Preserve separate billable leg identities; a logical call summary must not double-charge usage.
+- Prefer integration/domain/protocol tests for observable behavior. Avoid configuration-count and
+  implementation-shape assertions. Add concurrency machinery and optimization when requirements
+  or reproduced failures justify them.
+
+## Important implementation constraints
+
+- `packages/runtime/src/messaging.ts` provides transactional outbox/inbox delivery over RabbitMQ.
+  Delivery is at least once. Keep transaction boundaries, domain deduplication, and snapshot revision
+  checks intact. Broker failure currently restarts broker-using processes; replay/rebuild tooling,
+  retention, per-service broker identities, and backlog monitoring remain gaps.
+- `extension.upserted` contains full snapshots and HA1. Superseded snapshots may be skipped safely;
+  delta streams would need explicit ordering/gap handling. Broker access is security-sensitive.
+- CDR attribution comes from trusted producers. Preserve B-legs and stable session/source-leg IDs.
+  External legs require vendor attribution. Durable producer spooling/retry and Kamailio accounting
+  must be completed before claiming durable real-call history. Existing intake tests use submitted
+  CDR documents.
+- Call-history responses contain legs. Pending cost/charge values are null; monetary values are
+  exact decimal strings. Keep decimal arithmetic and finalized minor-unit rounding consistent with
+  the billing guide and specification.
+- Published feature releases should be immutable validated snapshots, with the release revision
+  carried through call execution. Preserve fresh financial authorization for later external legs.
+  Live voicemail save/delete goes to its authoritative owner.
+- Browser bootstrap and creation-only credentials bypass persistent/query mutation caches. Clear
+  session-specific Query/router caches on authentication changes. The softphone owns its transport
+  independently of navigation. Transfer, DTMF, and browser/desk-phone interworking still need
+  protocol coverage.
+- SQL changes need checked-in generated/custom Drizzle migrations. Preserve applied migration
+  history and per-owner advisory locks. Kamailio's operational schema uses its upstream SQL and
+  table versions, separate from application Drizzle tables.
+- Application access uses Billing's status RPC through `paidActor`/`requirePaid`. Pending accounts
+  receive HTTP 402; past-due accounts retain application access. Outbound-call authorization must
+  separately reject past-due accounts: Telephony's `POST /internal/calls/authorize` (internal
+  token; `businessId`, `external`) answers from a revisioned Billing policy projection, and every
+  new external B-leg must honor its `allowed` result. Preserve server-verified first-payment
+  activation.
 
-This document is for a developer or agent with no access to the design conversation. Paths are relative to the repository root unless stated otherwise. Read this document together with the referenced source files; schemas, contracts, and the course specification remain their respective sources of truth.
+## Build and verification
 
-## 1. Start here: what state is this project actually in?
-
-**The new implementation is a working HTTP/event vertical slice, not a working end-to-end telephone system and not a course-complete PBX.**
-
-The following exist in the new root pnpm workspace:
-
-- A lightweight website with signup/login, administrator member creation, extension creation/assignment, browser softphone setup code, extension listing, and call-history display/search.
-- An Identity service implementing opaque sessions and single-business users.
-- A PBX configuration service implementing extensions and administrator assignments.
-- A Telephony runtime service with a local SIP-directory projection, FreeSWITCH directory XML rendering, and durable receipt of FreeSWITCH-style CDRs.
-- A Calls/media service implementing asynchronous call-session/leg persistence and searchable, paginated call history. Its media/voicemail responsibilities are **not implemented yet**.
-- A Billing service with a public price list, intake of potentially billable call legs, and pure rating, billing-period and proration functions (`services/billing/README.md`). Accounts, payments, invoices and delinquency are **not implemented yet**.
-- A Number provisioning service that searches the course DID provider for available numbers and lists a business's numbers (`services/provisioning/README.md`). Purchase, release, and trunk routing are **not implemented yet**.
-- RabbitMQ outbox/inbox delivery between those services.
-- Separate Drizzle schemas/migrations, application derivations, and OCI images for each deployable.
-- A NixOS `platform` role that declares k3s, PostgreSQL and RabbitMQ operators/resources, secrets references, images, deployments, Services, ingress, and an ingress NetworkPolicy.
-
-The following do **not** exist in that new deployment:
-
-- A deployed Kamailio/RTPEngine/FreeSWITCH call path, SIP registrations, or verified real browser/desk-phone calls.
-- Feature dialplans, IVRs, ring groups, business hours, forwarding, caller blocklist, PSTN routing, or vendor integrations.
-- Number purchasing/releasing, billing accounts, card onboarding, payments, invoices, included-minute allocation, financial restrictions, or support tickets.
-- Deployed object storage, voicemail/recording producers, or web pages for voicemail, recordings, and greetings.
-- Tested multi-node failover, backups, or load-test evidence.
-
-The HTTP/event slice has been deployed on three OpenStack NixOS k3s servers. Trusted public HTTPS and application Deployment readiness were verified. A single-node NixOS/k3s VM test also passes; real calls and multi-node failover remain unverified. Deployment commands and operational details live in [doc/deploy/README.md](doc/deploy/README.md).
-
-The immediate objective is to get a genuinely usable end-to-end system on the VM infrastructure soon, by extending this slice rather than building more infrastructure frameworks.
-
-## 2. Requirements and working instructions
-
-Read these first:
-
-1. `AGENTS.md`: project instructions, including pure Nix evaluation, `nix fmt`, `nix flake check`, Rust dependency/version/module conventions, and documentation policy.
-2. `doc/requirements/PROJECT.md`: authoritative course requirements, including prices, billing rules, API discovery, telephony behavior, and exact UI test IDs.
-3. `doc/requirements/AGENTS.md`: corrections/addenda that override incompatible assumptions in the original code.
-4. `doc/requirements/DOCUMENTATION.md`: final documentation requirements.
-
-Important addenda:
-
-- Each website user belongs to exactly one business. Signup creates that business's administrator; administrators create members. Members do not sign up independently.
-- All tenants share **one SIP domain/realm**, with globally unique SIP usernames. The authenticated SIP identity is mapped to its tenant using database-backed information.
-- Calls between users in the same tenant are routed directly, without feature dialplans. In the intended architecture that means through Kamailio's registered-contact routing, not through FreeSWITCH feature handling.
-
-Do not confuse a user's business membership with the shared SIP realm: one realm serves many separate businesses.
-
-Repository/process constraints:
-
-- Do not introduce emojis in code.
-- Use existing libraries and idiomatic framework/Nix features instead of hand-built infrastructure glue.
-- Do not create additional documentation files unless the user asks. This handoff was explicitly requested. The main README still needs updating when the new path is usable.
-- Preserve unrelated user work.
-- Inspect `git status` and the staged diff rather than assuming a clean repository.
-- The user authorized deleting replaced/obsolete code because an older branch preserves it. Delete code as a replacement becomes usable; do not retain duplicate active deployment paths merely for sentimentality. Do not delete remaining legacy functionality before porting or deliberately replacing it.
-
-## 3. User decisions to preserve
-
-### 3.1 Scope and simplicity
-
-The user wants the simplest implementation that satisfies the course specification. Specifically:
-
-- No client API keys: virtual customers can use REST or Playwright and authenticate with their website session token.
-- No password-recovery/reset-email system unless a requirement emerges. Do not add mail delivery, recovery-token tables, account switching, or a general identity platform preemptively.
-- Members are assigned an extension by an administrator. Current implementation permits at most one extension per user and permits unassigned extensions. An administrator can assign themselves an extension too.
-- The frontend should call the public REST interface for approximately all operations. Do not import database schemas, backend service implementations, or server actions into the website.
-- Browser Stripe.js and SIP/WebRTC signaling/media are expected exceptions to ordinary REST operations.
-- Use Hono for HTTP routing, oRPC for typed contracts/internal RPC, tsdown for Node bundles, Vite for browser builds/development, Vitest for tests, and Oxlint for diagnostics.
-- The frontend uses React with TanStack Router (file-based routes, not TanStack Start), Query, and Form/Zod. Keep the frontend thin rather than adding a second application backend or server actions.
-- Keep TypeScript strictness and the separate browser/Node type environments described in section 10.1. Fix diagnostics with validation/narrowing rather than blanket assertions or disabling checks.
-- Prefer meaningful integration/domain tests. The user explicitly rejected brittle tests that just reassert a generated configuration's constant field values or resource counts.
-- Regression tests should cover observed/reproduced bugs, not assert the absence of removed behavior. Keep useful user-flow/security coverage; speculative race cases, duplicate execution modes without a concrete failure to reproduce, and implementation-shape checks added solely to protect a refactor are unnecessary.
-
-### 3.2 Authentication and credentials
-
-- Website passwords use Argon2id.
-- HTTP authentication uses one opaque session token: an HttpOnly cookie in browsers or the same token in an `Authorization: Bearer` header for REST clients.
-- SIP authentication remains standard SIP digest for browser and physical softphones alike.
-- Generate a strong SIP password on extension creation, return plaintext **only in that creation response**, and retain its digest HA1 rather than plaintext.
-- A SIP digest verifier cannot be replaced with an ordinary Argon2id password hash. The current compatibility choice is `MD5(username:shared-realm:password)`; validate digest settings with actual clients when integrating Kamailio.
-- Linphone's normal password field takes the original generated password, not the HA1 string.
-- SIP.js supports `authorizationHa1`. The user accepted returning HA1 from a session-authenticated bootstrap operation **only for the caller's assigned enabled extension**, so the browser can register after a reload without knowing the original password.
-- HA1 is a usable authentication secret. Do not log it, expose it in ordinary extension listings, cache its HTTP response, or persist it in browser storage.
-- Do **not** bypass browser SIP authentication based on ingress/source IP. A proxy IP authenticates infrastructure, not the user behind it; NAT and changing addresses also make that approach fragile. This would create impersonation/toll-fraud risks.
-- SIP signaling authentication and the negotiated media path are separate concerns. Standard digest does not prevent direct media where compatible, although RTPEngine anchoring/transcoding is intended for the required codec interoperability.
-
-### 3.3 Deployment
-
-- The platform supports a single-node deployment/test without a dedicated operations machine.
-- The deployed infrastructure is three 2-vCPU/4-GB machines running k3s in HA server mode. No resizing has been performed.
-- One replicated PostgreSQL cluster is acceptable, using schema/role ownership to isolate modules.
-- RabbitMQ was selected for durable events. k3s itself is discovery/networking/scheduling, **not** durable messaging.
-- The earlier permission to discard legacy prototype data is not permission to reset the deployed database or regenerate its credentials. It may still be fine to discard deployed data; confirm with the user first.
-- There is no authorization here to reset arbitrary VM disks, delete unrelated data, reveal secrets, or deploy to an inferred host.
-
-## 4. Intended service split versus what has been implemented
-
-The proposed target split was accepted as a reasonable direction. The first four backend services and initial Billing and Number provisioning slices have been implemented; do not confuse the target table below with existing directories or migrations.
-
-| Target module       | Intended authoritative ownership                                                                                                                     | Current state                                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Identity            | Business identity/timezone, users, website passwords, sessions                                                                                       | Implemented initial slice in `services/identity/`                                 |
-| PBX configuration   | Extensions/SIP credentials, assignments, forwarding, ring groups, IVR versions, schedules, number destinations, blocklist, configuration publication | Extensions/assignments only in `services/pbx/`                                    |
-| Number provisioning | DID inventory, provider orders/operations, activation/release lifecycle, fulfillment of billing authorizations                                       | Number search and listing in `services/provisioning/`                             |
-| Billing             | Catalog/prices/rate versions, subscriptions, periods, purchases, usage rating/allowances, invoices, payment attempts, financial entitlements         | Price list, usage-leg intake, pure rating/period functions in `services/billing/` |
-| Telephony runtime   | Runtime configuration activation and consumer-owned projections used by Kamailio/FreeSWITCH                                                          | Directory projection/XML/CDR intake only in `services/telephony/`                 |
-| Calls and media     | Call sessions/legs/history, mailboxes/messages, recordings, audio assets/object metadata                                                             | History, greetings, recordings, voicemail APIs in `services/calls-media/`         |
-| Support             | Tickets, opening user, business attribution, open/closed state                                                                                       | Not implemented                                                                   |
-
-Number provisioning could be folded into PBX configuration if that materially simplifies the MVP. The reason to separate it is its carrier-operation/retry lifecycle, not a desire to maximize process count. Discuss a significant ownership change with the user rather than mechanically creating seven empty services.
-
-Ownership rules:
-
-- One authoritative owner per fact. For example, Identity owns business timezone; Billing must own delinquency/financial outbound permission; PBX owns forwarding configuration.
-- No cross-module SQL joins or foreign keys. An external UUID is a reference, not a license to query its owner's schema. Local relationships can and should use local foreign keys.
-- Consumers own their projections and their Drizzle definitions. Do not reintroduce a shared `@pbx/db` exporting everybody's tables.
-- Share contracts, pure domain libraries, and small infrastructure helpers. Do not share backend implementations through the web package.
-- Normal call-time XML rendering must not synchronously assemble data from Identity, Billing, PBX, and Numbers. It should consume local runtime projections.
-- Live mailbox commands such as `*98` save/delete must go to the mailbox owner; they must not mutate a stale rendering projection.
-
-## 5. Repository map and entry points
-
-The **repository root** is the new pnpm workspace. `frontend/` and `demo/` are legacy/reference implementations, not members of this new workspace.
-
-| Path                                            | Purpose                                                                                       |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `apps/web/`                                     | React/TanStack/SIP.js website with a thin Hono static/OpenAPI host                            |
-| `services/identity/src/main.ts`                 | Identity HTTP/oRPC handlers and startup                                                       |
-| `services/pbx/src/main.ts`                      | Extension commands, assignment validation, softphone bootstrap                                |
-| `services/telephony/src/main.ts`                | Directory projection consumer, runtime status, XML and CDR HTTP adapters                      |
-| `services/telephony/src/xml.ts`                 | Pure directory XML rendering and not-found response                                           |
-| `services/telephony/src/cdr.ts`                 | FreeSWITCH CDR normalization/validation                                                       |
-| `services/calls-media/src/main.ts`              | Accounting-event consumer and history search                                                  |
-| `services/provisioning/`                        | Number provisioning service; see its `README.md`                                              |
-| Each `services/*/src/schema.ts`                 | That service's own Drizzle schema, including local projections/messaging tables               |
-| Each `services/*/drizzle/`                      | Generated, checked-in SQL migrations and Drizzle metadata                                     |
-| `packages/contracts/src/api.ts`                 | Zod schemas and public/internal oRPC contracts, REST routes/descriptions                      |
-| `packages/contracts/src/index.ts`               | Shared domain types, validated event envelope/payloads, subscriptions                         |
-| `packages/runtime/src/http.ts`                  | Hono setup, oRPC mounting, request context, internal-token guard, safe database-error mapping |
-| `packages/runtime/src/auth.ts`                  | Session extraction, Argon2id helpers, SIP HA1, typed Identity RPC client                      |
-| `packages/runtime/src/messaging.ts`             | Per-owner messaging-table factory and RabbitMQ/outbox/inbox behavior                          |
-| `packages/build/src/index.ts`                   | Shared declarative tsdown server configuration, including migration copying                   |
-| `apps/web/src/client/main.tsx`, `router.ts`     | React StrictMode entrypoint, Query provider, and typed TanStack Router setup                  |
-| `apps/web/src/client/routes/`                   | Auth pages and persistent authenticated layout with dashboard/members/extensions/calls        |
-| `apps/web/src/client/api.ts`                    | Same-origin typed REST client, oRPC Query utilities, and non-persisted query cache            |
-| `apps/web/src/client/forms.tsx`                 | Shared TanStack field bindings, validation display, pending-submit UI, and submission errors  |
-| `apps/web/src/client/authentication.ts`         | Shared login/signup completion: discard tokens, reset forms, clear caches, and navigate       |
-| `apps/web/src/client/phone.ts`, `softphone.tsx` | SIP transport/media lifecycle and React softphone controls                                    |
-| `apps/web/src/client/routeTree.gen.ts`          | Checked-in generated routing types/tree; regenerated by the Vite Router plugin                |
-| `apps/web/vite.config.ts`                       | Browser-only build and local API-development proxy configuration                              |
-| `flake/platform.nix`                            | Exposes separate applications/images as flake packages                                        |
-| `doc/deploy/README.md`                          | Deployment, verification, troubleshooting, and first-time secrets commands                    |
-| `flake/tests/platform.nix`                      | Single-node offline NixOS/k3s platform deployment and HTTP/event smoke test                   |
-| `scripts/secrets.ts`                            | Explicit first-time generation of a Kubernetes Secret manifest; never automatic rotation      |
-| `test/integration.test.ts`                      | Real PostgreSQL/RabbitMQ integration suite and application-process lifecycle                  |
-
-Service `main.ts` files currently combine startup and handlers. There is no elaborate framework of injected repositories or independently running workers. Introduce additional seams only when they make the next real feature/test simpler.
-
-## 6. What the current services do
-
-### 6.1 Identity
-
-Schema: `services/identity/src/schema.ts`.
-
-- `businesses`: ID, name, immutable-at-the-interface timezone, creation timestamp. There is no billing status here.
-- `users`: globally unique normalized email, one required local business FK, name, Argon2id hash, `admin`/`member` role, optional disabled timestamp.
-- `sessions`: hashed token primary key, local user FK, expiry; indexed for expiry lookup/maintenance.
-
-Behavior:
-
-- Signup transactionally creates business + administrator, then creates a login session. It **does not collect a card, select/charge a plan, or orchestrate financial onboarding**. The API/UI identify it as a development slice.
-- Administrators can create members, not arbitrary extra administrators through the member-creation endpoint.
-- Sessions last seven days. Raw 32-byte random tokens are returned for REST clients and sent as browser cookies; only SHA-256 hashes are stored in PostgreSQL.
-- Each lookup checks the session expiry and current user's disabled state/role.
-- Logout deletes the session and expires the cookie. There is no refresh endpoint, account switcher, client API-key table, or password recovery.
-- Password derivation uses Node's native Argon2id with 64 MiB memory, three passes, one lane, a 16-byte random salt, and a 32-byte tag. Two concurrent password operations per process are permitted; excess work gets 429. This is a memory-concurrency guard, not a distributed brute-force limiter.
-- User/session disabling exists in schema/lookup behavior, but administrative user-disable/delete endpoints are not implemented.
-
-### 6.2 PBX configuration
-
-Schema: `services/pbx/src/schema.ts`.
-
-`extensions` contains authoritative IDs/business IDs, a nullable globally unique assigned-user ID, tenant-local extension number, display name, globally unique SIP username, secret HA1, enabled state, and monotonically increasing revision.
-
-- `(business_id, number)` is unique.
-- `assigned_user_id` uniqueness implements at most one extension per user; null permits unassigned extensions.
-- Cross-service user IDs have no SQL FK. Assignment calls Identity's typed internal RPC and verifies same-business membership.
-- Extension numbers are currently 2–8 digits. Username is generated from a UUID (`e_...`), independent of the short extension number or business name.
-- Creation generates a random SIP password, persists only HA1, and writes an `extension.upserted` outbox row **in the same transaction**.
-- Creation returns plaintext password once, realm, and `provisioningStatus: pending`. This is not a claim that Kamailio is running or that the directory projection has caught up.
-- List responses omit HA1 and never return the original password.
-- PATCH can change display name, assignment, and enabled state, increments the revision, and emits a new full snapshot atomically.
-- There is no delete/renumber/credential-rotation interface or extension-capacity billing enforcement yet.
-- Members may list business extensions; only admins create/update them. Softphone bootstrap only returns the caller's own enabled assigned extension.
-
-Softphone bootstrap returns extension identity, SIP username/domain, WSS URL, and `authorizationHa1`. It is served with no-store caching. It currently reads PBX's authoritative row, **not** telephony activation state; a newly created browser extension can attempt registration before its projection is ready. Handle that provisioning race when real SIP registration is added.
-
-### 6.3 Telephony runtime
-
-Schema: `services/telephony/src/schema.ts`.
-
-- `sip_directory` is a consumer-owned copy of extension snapshots, not a view joining PBX/Identity tables.
-- `cdr_receipts` stores normalized accounting payloads, deduplicated by `(source, source_leg_id)`.
-- Local messaging tables hold inbox deduplication and outbox delivery state.
-
-Directory behavior:
-
-- `extension.upserted` consumers apply a full snapshot only if its revision is newer and its existing business attribution agrees.
-- Older snapshots cannot re-enable a disabled extension.
-- Runtime REST status returns applied revision/enabled state for an extension in the caller's business. A missing/unapplied extension returns 404.
-- FreeSWITCH directory XML is rendered only for an enabled known SIP username and matching shared realm.
-- The XML includes digest HA1 and business/extension channel variables. Display fields are escaped.
-- **Dialplan rendering is not implemented**: unknown sections/destinations return FreeSWITCH not-found, not a generic permissive bridge.
-
-CDR behavior:
-
-- An authenticated HTTP adapter accepts JSON, or a form body containing a serialized `cdr` JSON value.
-- It validates/normalizes FreeSWITCH `variables`, then atomically persists a unique receipt and `call.leg.ended` outbox event.
-- HTTP 202 means the normalized receipt/event were committed. It does not mean the event was published, history updated, or the leg rated.
-- Duplicate delivery returns `stored: false`; first delivery returns `stored: true`.
-- B-leg records are **not discarded**. External legs from forwarding, simultaneous ringing, and transfer will need distinct billable accounting.
-- Required attribution includes a valid call UUID, business UUID, business-relative direction, valid start/end times, and a coherent answer-time ordering. `billsec` must be a nonnegative safe integer.
-- Correlation uses `pbx_session_id` when supplied, otherwise the channel UUID. Caller/callee, extension, DID, external-leg marker, and vendor come from the documented `pbx_*` variables/fallbacks in `src/cdr.ts`.
-- `pbx_vendor` must be `us` or `intl`, and is required when `pbx_external` is true; otherwise the CDR is rejected with a 400. FreeSWITCH must retry rejected CDR deliveries.
-- `pbx_external` is true only for the literal string `"true"`; outgoing SIP B-leg status alone does not identify an external PSTN leg.
-- The schema permits `kamailio` accounting events, but **there is no Kamailio accounting intake/producer yet**.
-
-Integration blockers: actual FreeSWITCH scripts/config do not yet supply these variables to this new adapter; native XML-curl/CDR authentication needs to be reconciled with the current internal Bearer-token guard. Do not assume old Basic-auth or unauthenticated XML configuration already works.
-
-### 6.4 Calls and media
-
-See [services/calls-media/HANDOFF.md](services/calls-media/HANDOFF.md) for schema, API, object storage, and remaining work.
-
-- API history returns **legs**; session detail is a separate route. Do not silently sum A/B legs when implementing invoices.
-- Cost/charge are null because rating is not wired yet. Null means pending/unknown, not free. They are SQL `numeric` and appear in the API as exact decimal strings (for example `"6.6"`). Never convert them with `Number()`.
-- Audio lives in S3-compatible object storage (Garage), which is only run by the integration tests today. Without `S3_*` settings, audio routes return 503 and call history keeps working.
-
-Answered-second/timestamp consistency is only partially validated. Stable correlation/source-leg identities and tenant attribution must come from trusted producers, not arbitrary public SIP headers.
-
-### 6.5 Billing
-
-See `services/billing/README.md`.
-
-### 6.6 Number provisioning
-
-See `services/provisioning/README.md`.
-
-## 7. Interfaces, request handling, and browser behavior
-
-The canonical contracts and descriptions are `packages/contracts/src/api.ts`; do not maintain a second handwritten OpenAPI document.
-
-OpenAPI represents cookie authentication using its standard `apiKey` security-scheme type. That describes the opaque session cookie; it is not a customer API-key product, table, or separate authentication mechanism.
-
-Implemented public REST paths (prefix `/api/v1`):
-
-| Method    | Path                       | Behavior                                                 |
-| --------- | -------------------------- | -------------------------------------------------------- |
-| POST      | `/auth/signup`             | Development business/admin creation + session            |
-| POST      | `/auth/login`              | Session creation from email/password                     |
-| POST      | `/auth/logout`             | Session revocation/cookie expiration                     |
-| GET       | `/auth/me`                 | Current actor/business/role                              |
-| GET, POST | `/users`                   | Admin list/create members                                |
-| GET, POST | `/extensions`              | Business list/admin creation                             |
-| PATCH     | `/extensions/{id}`         | Admin update                                             |
-| GET       | `/me/softphone`            | Secret bootstrap for assigned enabled extension          |
-| GET       | `/runtime/extensions/{id}` | Applied runtime revision                                 |
-| GET       | `/calls`                   | Search/paginate completed call legs                      |
-| GET       | `/billing/catalog`         | Public price list; no authentication                     |
-| GET       | `/billing/account`         | Read-only financial status; missing accounts are pending |
-| GET       | `/numbers`                 | Business phone numbers                                   |
-| GET       | `/numbers/available`       | Search numbers available from the DID provider           |
-
-Internal interfaces:
-
-- Identity oRPC under `/internal/rpc`: `introspect` a session and look up a user for assignment validation. These are typed RPC procedures, not the public REST paths.
-- Telephony Hono adapters: POST `/internal/freeswitch/xml` and POST `/internal/freeswitch/cdr`.
-- Shared `INTERNAL_TOKEN` protects internal operations; this is an infrastructure credential, **not** a resurrected customer API-key mechanism.
-
-HTTP characteristics:
-
-- Hono provides the server/router; oRPC `OpenAPIHandler` exposes REST and `RPCHandler` exposes internal RPC.
-- Request context carries inbound `Headers` and mutable response headers, used for setting the login cookie.
-- Control-plane services ask Identity over typed oRPC for current session authorization. Identity is therefore a synchronous dependency of those APIs; directory XML itself does not call it.
-- Mutating requests with an Origin must match `PUBLIC_ORIGIN`; public API mutations require application/json to reject browser form-based CSRF. Browser cookies are SameSite=Lax as another protection. Nonbrowser REST clients may omit Origin.
-- Body limit is 1 MiB. Responses are no-store. PostgreSQL unique violations become 409 through the shared middleware.
-- `/healthz` checks the process; `/readyz` checks SQL where applicable. Broker loss currently terminates broker-using processes rather than leaving a separate independently healthy worker.
-
-Website details:
-
-- `apps/web/src/main.ts` serves static built assets and generates OpenAPI 3.1 at `/openapi.json` from all public contracts.
-- It has **no database credentials or backend implementations**.
-- It is not a general reverse proxy. Production API routing is supplied by Traefik; local development routing is supplied by Vite's proxy config. Running the web server alone does not create `/api/v1` implementations.
-- `apps/web/src/client/api.ts` uses an oRPC OpenAPI client over the actual public REST interface, with an absolute same-origin API URL, not private in-process backend calls. The real-browser tests caught and fixed the earlier relative-base-URL failure.
-- The UI is React with file-based TanStack Router routes: `/login`, `/signup`, `/`, `/members`, `/extensions`, and `/calls`. The `_authenticated` layout loads the current actor, redirects unauthenticated visitors, confines businesses without a confirmed first payment to `/billing`, gates the member page for administrators, and owns the persistent softphone. Backend authorization remains authoritative.
-- TanStack Query owns server-data caching/invalidation; its oRPC integration uses the existing REST client. TanStack Form/Zod owns input state/validation. Call-history search is stored in typed URL search parameters and survives reloads. Styling remains ordinary CSS and small presentational components, suitable for later replacement with a Mantine-like library.
-- Session tokens are discarded from API results and remain in HttpOnly cookies. Password-bearing submissions, softphone HA1 bootstrap, and creation-only SIP passwords bypass Query's query/mutation caches. New-extension credentials live only in their mounted creation component and disappear on dismissal/navigation/logout. Cache data is not persisted to browser storage; logout/account changes cancel outstanding queries and clear Query/router caches.
-- SIP.js is configured with assigned identity/HA1, disabled built-in/config logging, WSS transport, and audio-only WebRTC. It keeps authentication material in memory.
-- `phone.ts` owns SIP/media independently of route/query changes. The React wrapper starts/stops it in an effect, aborts pending bootstrap on disposal, suppresses late startup, and avoids transport I/O during StrictMode's trial mount. Navigating between authenticated pages or refetching server data does not recreate the phone; reconnect is explicit. Registration state comes from SIP.js, not merely sending REGISTER.
-- Dial/answer/hangup, hold, transfer and DTMF controls/test IDs remain. Browser tests exercise registration and logout against a **simulated SIP registrar** in the production browser build, but real digest negotiation, calls, RTP/media, transfer, and DTMF have **not** been verified. SIP continuity across navigation, development-mode StrictMode behavior, and bootstrap cancellation are not covered by the current trimmed suite.
-- The Hono host serves SPA deep links while returning 404 for missing assets and unimplemented `/api`/`internal` routes instead of hiding those failures behind HTML.
-- UI feature coverage is incomplete even for some REST updates: for example, assignment/enabled-state PATCH exists but there is no complete management UI for all changes.
-
-Use the exact required test IDs from `doc/requirements/PROJECT.md` when completing the frontend. Playwright now covers real HTTP user flows, but do not mistake registration with a simulated registrar or presence of buttons/IDs for a real SIP/media end-to-end call test. The existing CSP deliberately does not allow inline styles; review a future UI framework's styling requirements rather than silently weakening it.
-
-## 8. Messaging and consistency model
-
-Implementation: `packages/runtime/src/messaging.ts`; wire schema: `packages/contracts/src/index.ts`.
-
-Current exchange is durable topic exchange `pbx.events`. Current durable quorum queues/bindings:
-
-| Queue                  | Routing key          | Producer             | Consumer    |
-| ---------------------- | -------------------- | -------------------- | ----------- |
-| `telephony.extensions` | `extension.upserted` | PBX                  | Telephony   |
-| `calls_media.legs`     | `call.leg.ended`     | Telephony CDR intake | Calls/media |
-| `billing.legs`         | `call.leg.ended`     | Telephony CDR intake | Billing     |
-
-Each has a durable sibling `.failed` queue. Queue topology is declared before publishers proceed, including when another service has not started yet, so an early event is not lost merely because its consumer was deployed later.
-
-Event envelopes carry UUID event ID, contract version 1, aggregate ID, positive aggregate version, occurrence timestamp, discriminated event type, and validated payload. Extension ID/revision must agree with its envelope; accounting session ID must agree with the aggregate ID.
-
-Delivery flow:
-
-1. A service commits its own authoritative change and local outbox row together.
-2. Outbox polling claims a row with `FOR UPDATE SKIP LOCKED`, publishes persistently, waits for publisher confirmation, and then marks it published in the SQL transaction.
-3. Consumers validate the event, insert an inbox ID and apply their local change in one SQL transaction.
-4. They acknowledge RabbitMQ only after commit.
-
-This is **at least once**, not exactly once. A crash after publish confirmation but before SQL commit can republish an event. Inbox IDs and domain uniqueness/revision checks provide idempotence.
-
-Full extension snapshots permit safe skipping of superseded revisions. Do not copy that rule to delta streams: a delta consumer must detect missing versions/rebuild rather than discard intermediate changes blindly. Call-leg aggregate version is currently 1 and is not a completed ordered call-session event stream.
-
-Important current limitations:
-
-- Broker connect/disconnect/channel failures and outbox/consumer processing failures generally exit the process; Kubernetes restarts it. There is no independently supervised worker with reconnect/backoff yet.
-- CDR receipt is transactionally separate from publication/rating, but the Telephony process currently requires the broker to start and exits if the connection closes. Tests prove intake while the **history consumer** is down, not broker-independent intake through a total RabbitMQ outage.
-- Schema-invalid events are confirmed into `.failed` and then acknowledged. Database/business-handler failures do not have that same explicit quarantine path; consider RabbitMQ quorum delivery-limit/dead-letter behavior before claiming poison events can never disappear.
-- There is no supported projection rebuild/resynchronization tool, outbox/inbox retention policy, dead-letter replay UI, or backlog/freshness monitoring yet.
-- Current RabbitMQ connections share the operator-generated default-user credentials. They are not per-service broker identities with restricted bindings. This matters especially because extension snapshots contain HA1. Scope credentials/access as part of production hardening; never broadcast credential events into customer-visible channels.
-- Runtime policy projections for paid status, numbers, media, or published IVR releases do not exist yet.
-
-## 9. Database bootstrap and migrations
-
-Database deployment is a single PostgreSQL cluster (`pbx`) with isolated schemas/roles:
-
-| Service             | Schema         | SQL role            |
-| ------------------- | -------------- | ------------------- |
-| Identity            | `identity`     | `pbx_identity`      |
-| PBX configuration   | `pbx`          | `pbx_configuration` |
-| Telephony           | `telephony`    | `pbx_telephony`     |
-| Calls/media         | `calls_media`  | `pbx_calls_media`   |
-| Billing             | `billing`      | `pbx_billing`       |
-| Number provisioning | `provisioning` | `pbx_provisioning`  |
-
-Every backend has `drizzle.config.ts`, `src/schema.ts`, and checked-in `drizzle/` SQL/metadata. A shared messaging-table factory constructs tables **inside the owning schema**, not global shared tables.
-
-Migration entry point is the normal compiled service entry plus `--migrate`. It runs before startup requires broker/public-origin/etc. Thus migration init containers need only `DATABASE_URL`.
-
-- Migration metadata is stored inside the same owner's schema, not one shared `drizzle` schema.
-- A per-module PostgreSQL advisory lock and single-connection migration client prevent concurrent replicas/init containers from racing that module's migrations.
-- Initial generated SQL was adjusted to `CREATE SCHEMA IF NOT EXISTS`, since bootstrap/migrator already create the schema. Preserve this requirement for future new module initialization.
-- Pending-outbox partial indexes were generated as subsequent migrations. The existing migration order matters; do not drop metadata or casually regenerate applied history.
-- Generate changes with `pnpm db:generate` or the individual package's script, review SQL, and test against real PostgreSQL. Merely changing TypeScript schema declarations does not update a deployed database.
-
-## 10. Build, lint, test, and packaging workflow
-
-### 10.1 Tools
-
-Pinned versions are in the root/member manifests and lockfile; use them rather than old frontend/demo instructions. The workspace's Node engine range is `^24.11.0 || >=26.0.0`, accommodating native Argon2 and tsdown's runtime requirements. The Nix package/dev environment currently provides Node 24.21. Root `@types/node` is pinned to 24.19.2 to match the deployed Node major rather than permitting Node-26-only APIs. pnpm is pinned to 12.9.0; tsdown is pinned to 0.23.7.
-
-Common commands from the repository root:
+Use package manifests and source configuration for exact versions and commands. Standard checks:
 
 ```sh
-nix develop
-pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
 pnpm test
-pnpm build
 pnpm test:integration
+pnpm test:cluster
 nix fmt
 nix flake check
+nix build .#platform-vm --no-link -L
 ```
 
-`pnpm test` selects Vitest's unit project. `pnpm test:integration` selects the integration project and requires Docker. The Nix dev shell provides matching Playwright Chromium browsers through `PLAYWRIGHT_BROWSERS_PATH`; the root Playwright dependency must match Nixpkgs' `playwright-driver` version. The integration fixture builds the workspace itself, copies each deployable's `dist` into a temporary directory outside the checkout, starts real temporary PostgreSQL/RabbitMQ containers and those isolated application processes, and cleans them up. This checks that deployment artifacts work without workspace `node_modules`, including migration assets and browser files. A test-only HTTP ingress routes same-origin browser requests to the real owning services; it is not a production proxy. Browser cases use the production frontend artifact. It does not need course credentials or contact the course services.
-
-Compiler configuration is split deliberately:
-
-- Root `tsconfig.json` uses NodeNext modules/resolution, ES2024 libraries, and Node types. It covers active workspace Node code, build/database configs, scripts, and tests, excluding generated outputs and `apps/web/src/client/**`.
-- `apps/web/tsconfig.client.json` uses ESNext/Bundler, React's automatic JSX runtime, DOM/DOM.Iterable/ES2024 libraries, and `types: []`; browser code must not depend on ambient Node globals. It covers client `.ts` and `.tsx` files. `pnpm typecheck` checks both projects.
-- Keep `skipLibCheck: true` for now. A trial without it exposed upstream declaration errors and optional-dependency references, particularly in Drizzle and oRPC; application code is still checked strictly. Do not add unused database drivers merely to silence those declarations.
-- The stricter checks prompted explicit guards for database insert results and password-hash fields, validated string access to browser form fields, explicit test-fixture lookups, and typed JSON responses derived from the contracts' `PublicApiOutputs`. These changes did not relax checks in tests. The legacy `frontend/` and `demo/` configurations were not changed.
-
-Oxlint is a workspace dependency. `pnpm lint` denies warnings. This is not a type-aware lint setup; TypeScript checks remain a separate command. The config explicitly ignores dependencies/generated `dist` files and the generated route tree; include it in Nix sources, because a filtered Nix source need not contain `.gitignore`. Otherwise the lint invocation can accidentally descend through pnpm's dependency symlinks and report third-party code.
-
-### 10.2 Builds
-
-Each deployable has a normal tsdown build script/config; web runs `tsdown && vite build` to produce its Node server and browser assets respectively. Root `pnpm build` uses pnpm recursive scripts. The shared runtime/contracts packages remain source-exported workspace dependencies bundled into their consumers; they do not need separate deployable artifacts.
-
-Examples:
-
-```sh
-pnpm --filter @pbx/identity build
-pnpm --filter @pbx/configuration build
-pnpm --filter @pbx/web-client build
-```
-
-Build outputs are package-local:
-
-- Backend: `services/<name>/dist/main.mjs`, its source map, and `dist/drizzle/`.
-- Web: `apps/web/dist/main.mjs`, its source map, and `dist/public/` with Vite-hashed browser assets.
-
-**tsdown externalizes package dependencies by default, which is unsuitable for these dist-only deployments.** The shared config uses `deps.alwaysBundle: [/./]` and `deps.onlyImport: []` to bundle packages and reject emitted package imports while allowing Node built-ins. `onlyBundle: false` explicitly permits bundling transitive dependencies. Preserve self-contained artifacts; neither Nix installation nor the images provide runtime `node_modules`. Bundling does not replace `pnpm typecheck`.
-
-The emitted entrypoint is now at the output root. Service migration URLs resolve `./drizzle` relative to the bundle; web resolves `./public`. Container commands, Kubernetes migration commands, and integration fixtures were updated together. Web's Vite build cleans only `dist/public`, not the tsdown server output. If changing output layout again, update every consumer and rerun the isolated-artifact integration suite.
-
-### 10.3 Separate Nix packages/images
-
-Each of the six backend services and web has its own adjacent `package.nix`. Shared helpers under `flake/packages/` implement the mechanics once.
-
-| Deployable          | Application package | Image package           |
-| ------------------- | ------------------- | ----------------------- |
-| Identity            | `.#identity`        | `.#identity-image`      |
-| PBX configuration   | `.#configuration`   | `.#configuration-image` |
-| Telephony           | `.#telephony`       | `.#telephony-image`     |
-| Calls/media         | `.#calls-media`     | `.#calls-media-image`   |
-| Billing             | `.#billing`         | `.#billing-image`       |
-| Number provisioning | `.#provisioning`    | `.#provisioning-image`  |
-| Web                 | `.#web`             | `.#web-image`           |
-
-An image contains one deployable's built application and, for a backend, its own migrations. All images run `/app/main.mjs`, use UID/GID 1000, and share a Node/CA runtime. Kubernetes migration init containers use the same entrypoint with `--migrate`. Their tags derive from the individual application's Nix output path rather than a mutable `latest` tag.
-
-`node-workspace.nix` shares the pnpm dependency fetch/cache. It includes all workspace manifests to validate the frozen lockfile, but an individual application build includes only its own implementation plus shared packages. Another service's implementation is not bundled into it. A whole-workspace check separately runs lint/typecheck/unit tests across all sources.
-
-The source filter explicitly includes `tsdown.config.ts`, the shared `tsconfig.base.json`, and `tsconfig.client.json` when present. An individual application's check phase always checks the root Node project and checks that application's browser config only if present; a service-only source intentionally lacks the web implementation, so it must not invoke the root two-project `pnpm typecheck` script. The whole-workspace check does invoke that script.
-
-When adding a deployable, update the explicit member list in `node-workspace.nix`, application/image exports in `flake/platform.nix`, overlay exports, NixOS image options, k3s deployment/route list, bootstrap roles/secrets if needed, and integration fixtures. Root pnpm glob membership alone is not sufficient to update deployment packaging.
-
-On dependency changes, update the lockfile and the fixed-output `fetchPnpmDeps` hash in `node-workspace.nix`. Code-only changes do not inherently require a new dependency hash. Use pure Nix evaluation; do not solve a missing new file by turning on impure mode. Git-backed flakes require new files to be tracked/intent-to-add.
-
-### 10.4 Tests and what they actually prove
-
-The integration suite currently has 10 tests, covering:
-
-1. A built frontend serving its assets and generated OpenAPI 3.1 contract.
-2. Signup/session/member workflows, assignment validation, secret access controls, tenant isolation, RabbitMQ directory projection, XML escaping, disabling propagation, stale snapshot replay, and logout revocation. Replay waits for inbox receipt, so it is not merely checking a snapshot before the replay was processed.
-3. Two independent external B-legs for one session, duplicate receipt handling, 202 ingestion while the history consumer is stopped, consumer restart/recovery, unrated amounts, substring search, and keyset pagination.
-4. An actual PostgreSQL permission failure when one service's role tries to read another's schema.
-5. Rejection of cross-site and form-based public mutations.
-6. SPA deep links without masking missing assets or API/internal routes.
-7. Real-browser login errors, protected routes, navigation/reload, and logout.
-8. Browser signup, member creation, extension assignment, ephemeral creation-only credentials, URL-backed history search, and member-page access control.
-9. SIP.js registering and unregistering on logout against a simulated registrar in the production browser build.
-10. Switching business sessions in one browser and displaying the current business's extensions.
-
-The 12 unit tests cover password-hash behavior, CDR domain validation/B-leg retention, and XML escaping/disabled-account behavior. They are not a substitute for real calls.
-
-Limits of that verification:
-
-- Integration services run as Node processes from built artifacts against real Docker dependencies, not as a complete Kubernetes deployment.
-- The image smoke test covers the real web image; building other images alone is not a SIP/media test.
-- The existing flake FreeSWITCH VM check exercises the **legacy Rust-backed directory**, not the new Telephony service.
-- The `platform-vm` flake check boots the real platform module offline and verifies PostgreSQL/RabbitMQ, all six application deployments, HTTPS ingress, signup/login, members/extensions, and broker-driven telephony projection. It passed on x86_64 in about four minutes. It does not prove trusted public TLS issuance or multi-node failover; ARM64 evaluation passes but runtime is untested.
-- New-workspace browser HTTP flows and simulated SIP-registration lifecycle tests pass. No SIPp call test, real-phone test, codec matrix, multi-node failover test, or millions-of-rows performance measurement has passed yet.
-- Checks were performed on x86_64 Linux. `nix flake check` reports that aarch64 checks were omitted unless explicitly run on a suitable system.
-
-Avoid adding tests that simply assert a literal generated deployment count or echo the configuration just written. Test observable authorization, durability/recovery, protocol behavior, money correctness, or actual deployment behavior instead.
-
-## 11. Deployment references and runtime configuration
-
-Use [doc/deploy/README.md](doc/deploy/README.md) for commands, SSH setup, health checks, troubleshooting, and first-time secrets installation. Do not use the standalone `platform` configuration to replace a configured cluster node; Colmena selects its per-host configuration.
-
-`flake/nixos/default.nix` owns node topology, Colmena, SSH keys, and public certificate resources. The exported `nixosModules.k3s-cluster` owns reusable cluster settings; `nixosModules.platform` owns the PBX options and native k3s manifests/charts/images. Keep this native integration rather than reintroducing a custom deployment/reconciliation framework.
-
-Application containers remain non-root/read-only and do not mount service-account tokens. Each backend receives only its own SQL secret; migration init containers receive only their database URL. Traefik exposes the public routes, not `/internal` adapters. NetworkPolicies are ingress restrictions, not full per-service zero-trust or egress controls. Local-path storage is not a backup system.
-
-Real secrets stay outside Git and the Nix store. The initial server's runtime secrets already exist; do not regenerate them during deployment. sops-nix is not configured. RabbitMQ credentials come from its operator's `rabbitmq-default-user` Secret.
-
-### 11.3 Credentials and environment
-
-Never put real secrets in Nix expressions, committed YAML, this handoff, terminal transcripts, or browser storage.
-
-The initial server expects a Kubernetes Secret manifest at `/var/lib/pbx-platform/secrets.yaml` by default. Supply it outside the Nix store; `secretsFile` can point to a secret-management runtime path. sops-nix is **not** installed/configured merely because the option supports such a path.
-
-`pnpm --silent secrets:generate` prints a new YAML List containing:
-
-Supply `STRIPE_SECRET_KEY` through a protected environment first. Billing configuration, card
-setup endpoints, recovery behavior, and outstanding financial-policy gaps are documented in
-[`services/billing/README.md`](services/billing/README.md).
-
-- `pbx-internal`: the shared internal token.
-- `pbx-billing-gateway`: the gateway secret key, exposed only to Billing.
-- `pbx-didww`: the course DID provider api-key, read from `DIDWW_API_KEY`.
-- `pbx-identity-database`, `pbx-pbx-database`, `pbx-telephony-database`, `pbx-calls-media-database`, `pbx-billing-database`, `pbx-provisioning-database`: role username/password and DATABASE_URL. The repeated `pbx` in the configuration service's secret name is intentional in the current naming scheme.
-
-Generate this **once**, into a protected destination or encrypted workflow. Do not rerun it as an ordinary deployment step: it would replace credentials, not harmlessly regenerate configuration. Do not overwrite an existing secret file without a deliberate rotation plan. The RabbitMQ operator separately creates `rabbitmq-default-user`; those credentials are not generated by the script.
-
-For a confirmed **first-time** host setup, an example that keeps secret contents out of the repository and refuses to overwrite an existing file is:
-
-```sh
-pnpm --silent secrets:generate |
-  ssh root@CONFIRMED_HOST \
-    'umask 077; install -d -m 0700 /var/lib/pbx-platform; set -C; cat > /var/lib/pbx-platform/secrets.yaml'
-```
-
-This is an example, not an operation that was performed. Confirm the host and authorization first, do not print the generated YAML into a transcript, and arrange a secure backup/recovery strategy for the secret material. A secret-management system is also appropriate; preserve the runtime-path interface rather than embedding plaintext secrets in Nix.
-
-Runtime configuration:
-
-| Variable                                      | Use                                                                                    |
-| --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                | Per-owner Postgres credential/DSN; never given to web                                  |
-| `PUBLIC_ORIGIN`                               | Exact browser origin, cookie security and mutation-Origin checks                       |
-| `INTERNAL_TOKEN`                              | Private RPC/telephony adapter authentication                                           |
-| `IDENTITY_URL`                                | Other services' typed authorization/assignment RPC target                              |
-| `BILLING_URL`                                 | Other services' paid-access (`status`) RPC target                                      |
-| `SIP_REALM`                                   | Shared realm, fixed before credentials are created                                     |
-| `SIP_WS_URL`                                  | Browser-facing SIP WebSocket URL returned by bootstrap                                 |
-| `AMQP_URL`                                    | Optional full broker URL, used by integration tests/local development                  |
-| `AMQP_HOST`, `AMQP_USERNAME`, `AMQP_PASSWORD` | Otherwise used to build broker connection options; k3s uses operator secret references |
-| `PORT`                                        | Listener port, default 3000                                                            |
-
-The k3s ConfigMap uses internal Service DNS for Identity/Billing/RabbitMQ. Each backend gets only its own database secret; web gets no database/internal-token/broker secret. The migration init container only gets the database URL.
-
-## 14. Recommended continuation: ordered milestones with acceptance criteria
-
-This is a recommendation, not permission to silently change the agreed architecture or deploy to an unknown VM. Keep each step runnable and synchronize NixOS/k3s configuration with application changes.
-
-### Milestone A: extend the deployed platform to prove one real call
-
-1. Use the existing cluster and [deployment runbook](doc/deploy/README.md); do not restart first-time setup or regenerate secrets.
-2. Keep HTTP/event readiness and the platform VM test passing while adding the call path. Exercise restart persistence and fix real bootstrap problems using native NixOS/k3s facilities where possible.
-3. Add Kamailio, RTPEngine, and FreeSWITCH deployment/wiring. Choose deliberately whether SIP/media workloads are host services or Kubernetes workloads; k3s HTTP Services alone do not solve public UDP, NAT/advertised addresses, RTP port ranges, registration/dialog affinity, or media-server selection.
-4. Supply a runtime-owned SIP auth/directory interface suitable for Kamailio, including authenticated user-to-business attribution. Preserve independent registration/contact operational state as needed; vendor-managed tables may need vendor SQL rather than pretending they are ordinary application Drizzle entities.
-5. Implement same-business short-number resolution and direct Kamailio registered-contact routing, with no FreeSWITCH feature dialplan on those calls. Bind tenant context to the authenticated identity and sanitize any externally supplied internal-routing headers.
-6. Connect browser SIP.js HA1 registration over WSS and a physical client such as Linphone to the same realm. Do not add ingress-IP bypass.
-7. Implement Kamailio accounting for direct calls, since FreeSWITCH does not see them. Establish stable call/session/leg correlation and durable retry/spooling on the actual producers.
-8. Wire FreeSWITCH XML/CDR adapters with supported authentication and correct channel variables. Export correlation/business/external-leg/vendor attribution onto every relevant bridged leg rather than trusting a caller's arbitrary headers.
-
-Acceptance: automated SIPp/real-protocol tests prove two tenants may each have extension 101 without cross-tenant routing; registered devices authenticate correctly; a same-tenant call reaches the other device without feature handling; browser/desk-phone audio works through the intended media path; a just-ended call appears via the public history API; restarts/retries do not lose or duplicate accounting. Do not call button rendering or an XML fetch an end-to-end call test.
-
-### Milestone B: publish PBX configuration into runtime projections
-
-Port pure IVR behavior and create the owning PBX tables for forwarding/ring targets, ring groups/members, IVR flows/immutable versions, schedules, DID destinations and caller blocklist. Keep customer-facing CRUD and validation in PBX; keep the hot XML path on local runtime data.
-
-Use explicit publication/activation of an immutable validated configuration release. Draft editing can use normalized tables; a published self-contained document makes a useful rendering projection. Validate external extension/asset/number references and tenant attribution before publication. Do not include SIP secrets, mutable mailbox messages, or frozen financial permission in a general routing document.
-
-Choose and document behavior for changes during a call. The old graph version UUIDs preserve graph identity, but old code reloads other settings mid-call; copying that behavior is not the same as a fully immutable call snapshot.
-
-Acceptance: publish/update/replay/restart produces the intended XML and audible behavior; invalid graph references and cross-business destinations are rejected; old events cannot undo a newer activation; normal rendering does not synchronously fan out across services.
-
-### Milestone C: numbers, purchases, billing, and financial restrictions
-
-Implement actual owning schemas instead of adding more columns to Identity/PBX to get a shared transaction:
-
-- Numbers: DID records, provider orders/references, pending/succeeded/failed operations, retry/idempotency state, paid service terms and delayed release.
-- Billing: accounts/anchors, versioned plans/prices/rates, subscription items/effective dates, purchase operations, periods, unique usage by external source leg, transactional included-minute allocations, invoices/immutable lines, gateway payment references and attempts.
-- Runtime projections: DID ownership/routing availability and current outbound policy/entitlements; history projection: rated cost/charge updates.
-
-Use explicit operation state/idempotency for card charges and DIDWW provisioning; an external carrier/payment request cannot participate in a PostgreSQL transaction. The thin frontend must not be the orchestrator of distributed purchase steps. Do not report success/enable service before the defined payment/fulfillment conditions are met.
-
-Important billing correctness requirements are in `doc/requirements/PROJECT.md` sections 2 and 5. In particular:
-
-- Shared included US minutes need serialized transactional consumption, not concurrent sums from existing call logs.
-- Every placed external leg is billable, including forwarding/ringing/transfer. Incoming toll-free usage is also billable under its own rules, even though it is not a placed external leg.
-- Preserve source-leg economic identity across retries and transfers. Do not charge both a logical A-leg summary and its corresponding external B-leg for the same usage.
-- Do not classify all `+1` destinations as US. Use the required US/non-US distinction and longest-prefix matching.
-- Customer rounding is 30/6; vendor cost is based on the vendor's answered-time rules. Rates need fixed-precision arithmetic; finalized money uses integer minor units.
-- Seven-day, business-timezone/weekday anchors and mid-period proration must be correct; subscription removal remains effective through the paid period.
-- Period closing/invoice generation/payment retries need concurrency-safe claims and stable idempotency keys. Decide explicitly how late accounting near a period boundary is handled.
-- Delinquency must block newly placed outbound legs after the required grace period and unblock within a minute of payment. Check current financial policy for each new external leg; do not freeze an old active flag into a routing release.
-- Signup needs real plan/card onboarding through the course Stripe clone. Card numbers must never reach the server. Browser Stripe.js must use the course gateway, not a hardcoded real Stripe deployment.
-
-Acceptance: replayed CDRs/payment/provider responses do not double-charge; concurrent calls do not reuse the same included allowance; invoices match exact spec cases including DST/timezones/proration; financial policy reaches runtime within required bounds; released DIDs still work until paid-through and are then released idempotently.
-
-### Milestone D: authoritative media/voicemail and the remaining required UI
-
-Implement deployed object storage and Calls/media tables/interfaces for mailboxes, messages, recordings, and audio assets. A minimal web message list with play/delete **is required by the spec**; transcription or a sophisticated visual voicemail product is not.
-
-- Validate required WAV encoding (16-bit PCM, mono, 8 kHz), enforce upload limits, and track asset readiness before publishing references.
-- Preserve stable call/session/leg IDs in recordings and voicemail even if the CDR has not arrived yet.
-- Make uploads idempotent and producer retry/spooling durable; use explicit deletion/reconciliation semantics across metadata and object storage.
-- Web commands and the exact Cisco Unity `*98` conversation must use the same authoritative message/folder state. Live save/delete must not be written into an eventually consistent XML-only projection.
-- Enforce mailbox/recording authorization deliberately; having an assigned phone does not automatically settle who may read every mailbox.
-
-Complete REST-backed UI management for every required operation, not just backend endpoints. Verify hold/transfer/DTMF, registration state, media attachment and cleanup with real SIP behavior. Address provisioning races, failed consultation/hold recovery, browser reloads, multiple devices and first-answer-wins behavior. Extend the existing Playwright coverage to the remaining required test IDs and real protocol/user flows.
-
-### Milestone E: support, HA, recovery, and course readiness
-
-- Support needs business-scoped tickets with opener/subject/description/status/timestamps, public create/list/close operations, and a securely authorized provider view of all open tickets. A business admin is not automatically a platform operator. Keep this minimal; there is no requirement for a full helpdesk platform.
-- Validate the configured three-node PostgreSQL/RabbitMQ layout under node loss, primary promotion, quorum availability, image scheduling and persistent recovery. Provide backup/restore, credential rotation, and projection rebuild/replay procedures.
-- Add metrics/logging useful for decisions: XML latency, SIP/media failures, event backlog/freshness, CDR-to-history delay, invoice/payment outcomes, database/search timings and resource use. Avoid logging tokens/HA1/CDR secrets or making unmeasured scaling claims.
-- Load-test history at millions of rows and telephony under realistic codec/media constraints; choose optimizations from evidence. Separate reporting read replicas may be useful later, but latency-sensitive authorization/routing should not accidentally read stale replicas.
-- Finish provider keys/base URLs, public SRV/TLS/SRTP requirements, international routing, recording entitlements and public WAV serving.
-- Submit the generated OpenAPI to the course tooling, check whether it understands creation-only SIP password responses and all required operations, and iterate on descriptions/contracts rather than assuming adaptation works.
-- Update the root README and developer/deployment documentation to the new workspace, system diagram and verified operating procedures. Do not invent throughput results or team-process history.
-
-## 15. Additional hardening and open decisions, not excuses to postpone the core call path
-
-Prioritize actual VM/SIP behavior and course requirements. The following are real gaps, but not a request to build a generic platform before making the first call:
-
-- Session expiry cleanup, coordinated login-abuse controls, timing differences for unknown-user login, authorization/timeouts under Identity failures, and safe origin/TLS configuration.
-- Expiring/revoking a website session does not automatically unregister a browser's already authenticated SIP connection or revoke a previously disclosed HA1. Decide appropriate device/extension disable semantics rather than assuming logout revokes digest credentials.
-- HA1 and event payload retention/permissions; least-privilege broker identities; retry/backoff, poison-message handling, dead-letter durability and backlog monitoring.
-- Outbox/inbox/receipt retention and supported replay/rebuild tooling. Do not delete unpublished outbox records or dedupe history blindly.
-- Additional call attribution/invariant checks, source authenticity, and cross-tenant session/leg constraints.
-- Public API idempotency for provisioning and lost creation responses. There is intentionally no password-recovery feature, but creation-only SIP passwords have an operational lost-response/lost-password case; do not silently add a large reset system without discussing the minimum necessary behavior.
-- Multiple response cookies, if ever introduced, need correct repeated Set-Cookie handling in the oRPC/Hono adapter. Current login emits one cookie; generic header iteration/set should not be assumed to preserve multiple cookies correctly.
-- Future schema/event versioning, runtime publication acknowledgements, and invalid-reference cleanup when users/extensions/resources are disabled or removed.
-
-## 16. Library/version pitfalls and extension checklist
-
-Installed oRPC is 1.16.2, and current website examples on the internet may describe a newer API. The working code uses:
-
-- `ContractRouterClient`, not the differently named alias shown in some newer documentation.
-- Contract `.route(...)` metadata and an OpenAPI spec callback that preserves the generated operation. Replacing it with a security-only object erased operation descriptions earlier.
-- `ZodToJsonSchemaConverter` from `@orpc/zod/zod4` for the new Zod 4 contracts, and `schemaConverters` in this version's generator options. Using the default Zod-3 converter produced invalid/empty schemas and broke dynamic path parameters.
-- Actual installed TypeScript definitions as the version-specific authority. Avoid silencing mismatches with `any` just to imitate a newer documentation sample.
-
-## 17. Suggested next interaction
-
-Deployment targets and commands are recorded in [doc/deploy/README.md](doc/deploy/README.md). Continue the user's active task; the durable next product milestone is a real isolated same-tenant call with accounting on the deployed platform. Keep the remaining course-feature backlog visible, but do not restart completed cluster setup or build another deployment wrapper instead of advancing that vertical slice.
+Application integration tests require Docker and Playwright Chromium. They build isolated deployment
+artifacts, start real PostgreSQL/RabbitMQ, and exercise HTTP/browser flows. The browser registrar
+fixture is simulated; real SIP verification belongs to the Kamailio/platform and local-cluster
+tests. VM checks require KVM. Runtime evidence is x86_64; ARM evaluation alone does not establish
+ARM runtime behavior.
+
+Preserve self-contained tsdown artifacts and migration/static-asset copying. Server and browser
+TypeScript environments are separate; use validation/narrowing rather than disabling checks. Nix
+source filters and the release catalog have explicit membership; new workspace files must be tracked
+for Git-backed flakes. Dependency changes also require the pnpm fetch hash to be updated.
+
+## Next telephony milestone
+
+Deploy and verify internal calls with real clients behind NAT, prove browser/desk-phone
+interworking, and connect durable Kamailio accounting to public call history. Keep deployment
+and HTTP/event tests passing. Test instance failure and client reconnect separately from active-call
+survival.
+
+The remaining implementation sequence and transport/codec requirements live in the telephony design.
+Preserve the course backlog in the requirements rather than expanding this handoff into a duplicate
+specification or deployment manual.

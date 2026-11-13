@@ -13,8 +13,8 @@ Owns prices, usage rating, billing periods, accounts, signup payments, and invoi
 | Accounts (`GET /billing/account`)                 | Read-only financial status    |
 | Card setup, signup invoices and payment recovery  | Implemented                   |
 | Paid-access check for pending businesses (402)    | Implemented                   |
-| Purchases, recurring collection, included minutes | Not implemented               |
-| Calling restrictions for past-due accounts        | Not implemented               |
+| Purchases, recurring collection, included minutes | Implemented                   |
+| Calling restrictions for past-due accounts        | Implemented                   |
 
 Identity remains login-capable throughout onboarding. Billing provisions a pending account when
 an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
@@ -39,8 +39,8 @@ The full design, including decisions, completion rules, and observed gateway beh
   that deadline and never charges signup again.
 
 The first invoice currently anchors its period to the pricing instant after the account lock is
-acquired. An authoritative business-signup anchor still needs resolution. Recurring collection and
-calling enforcement remain unfinished; financial status alone does not make customer traffic safe.
+acquired. An authoritative business-signup anchor still needs resolution. The signup payment creates
+the base-plan subscription. Recurring collection uses its price and allowance snapshots.
 
 ## Configuration
 
@@ -69,13 +69,15 @@ Schema `billing`, role `pbx_billing`.
 - `invoices`/`invoice_lines`: frozen periods, whole-cent totals and exact line amounts. Partial
   uniqueness permits one non-void signup invoice and one non-void renewal per business/period.
   The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
-- `usage_legs`: potentially billable legs from `call.leg.ended` (queue `billing.legs`): placed
-  external legs and incoming legs to a DID. Internal legs are always free and are skipped. Unique
-  on `(source, source_leg_id)`, so redelivered accounting is stored once.
-  New events retain caller and start time; historical rows keep NULL for those fields.
+- `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
+- `payment_attempts` and `compensations`: durable subsequent collection attempts and failed-number purchase credits/refunds.
+- `usage_legs`, `usage_periods`, and `usage_charges`: all completed legs, shared included seconds, and immutable rated charges.
+- `billing_cycles`: closed periods and durable collection schedules.
 
 ## Money
 
+- All API monetary amounts use USD. Invoice responses omit a currency field; the API description
+  defines the currency and the units of fields ending in `Cents`.
 - Amounts are decimal strings, stored as SQL `numeric`, and computed with big.js in strict mode
   (`src/decimal.ts`). Oxlint forbids `Number`, `parseFloat`, `parseInt`, and implicit number
   coercion under `services/billing`.
@@ -146,6 +148,120 @@ Routing rules from the instructor on Piazza:
   2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next invoice; the
   customer must be told when this happens.
 
+## Subscriptions
+
+`POST /billing/subscriptions` purchases the base plan, extension capacity, or an international
+calling/recording add-on. A registered card is required. Other products require a current accepted
+base plan with renewal enabled. Prices come from the catalog. Quantity applies to additional
+extensions; other products have one unit. Reuse `requestId` and the original input to retry.
+`GET /billing/subscriptions` lists the business's items. Public operations require an administrator.
+An account is validated as settled when read for purchasing or collection, giving those operations
+required payment references and a signup anchor. Additional purchases require accepted current
+base-plan coverage: a scheduled cancellation, unpaid renewal, or expired plan requires resolution first.
+
+Purchase time is recorded by the server. Proration uses the current seven-day account-local period
+and real elapsed time across DST changes, multiplying unit price by quantity before rounding.
+The subscription and initial invoice are finalized in the same transaction. Failed payments leave
+coverage pending; paying the invoice activates coverage without a separate status update. Small
+balances explicitly deferred by Billing grant credit through period end and remain distinguishable
+from paid invoices. Expired purchase quotes cannot start a new charge; existing payment results
+can still be reconciled.
+
+`PATCH /billing/subscriptions/{id}` changes `renew`. Stopping renewal preserves coverage through
+period end and does not refund the period. Stopping the plan stops all item renewals. Resuming the
+plan resumes only that item. Current coverage expires unless renewed by the scheduled billing
+feature. Prices and included plan allowances are snapshotted on each purchased item.
+
+Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
+subscription purchases exclude numbers. Provisioning owns number activation and release, while
+Billing owns the financial subscription. Number renewal changes use
+`billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering, trunk assignment,
+and recovery; it requests failed-purchase compensation from Billing. Billing schedules recurring charges;
+provider number renewal is coordinated by Provisioning.
+Provisioning confirms `number_fulfilled_at` after validating the DID and trunk. Number purchases
+that have not been fulfilled are excluded from recurring renewal charges.
+
+## Invoices and collection
+
+Trusted services finalize invoices through `billingRpc.createInvoice` and collect them through
+`billingRpc.collectInvoice`, authenticated with the internal token. Public clients can list and
+read their business's invoices and request collection through `POST /billing/invoices/{id}/pay`.
+All public invoice operations require an administrator. Clients cannot supply charge amounts.
+
+Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
+returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive
+balances below the gateway minimum remain deferred. The next invoice incorporates those exact
+balances and links the original invoices to it; original invoices are no longer independently
+payable. Zero-total invoices are paid without a gateway request.
+
+`src/cycles.ts` closes elapsed account-local periods and invoices the new period's renewing items
+plus available uninvoiced usage ending before the boundary. Call lines identify the session, leg,
+destination, billed seconds, and included seconds. Late accounting goes onto a later invoice.
+Pending accounting gets a settlement window within the one-hour invoicing deadline; accounting
+requiring review stays unbilled. Subscription period history preserves earlier coverage and invoices.
+
+The account cursor, coverage changes, invoice, and usage references commit together under an account
+lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
+calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
+is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
+
+Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
+An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
+holds the invoice lock so compensation can safely block collection and cancel or refund the intent.
+Retries retrieve that intent first, including after a process restart. Concurrent requests share
+the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
+and customer must match before the invoice is marked paid. Processing or additional-authentication
+results remain unresolved rather than starting another charge. Provider errors leave the attempt
+available for reconciliation. Unknown payment results are reconciled promptly; definitive declines
+use the regular retry delay. Collection claims expire quickly so a restart after a successful
+gateway charge can recover without waiting for the full decline retry delay.
+
+## Past-due policy and recovery
+
+`src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary plus
+24 elapsed hours. Explicitly deferred balances and invoices blocked for compensation do not create
+a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
+a cycle deadline is preserved until an associated debt transition establishes the financial state.
+The policy, account revision, and `billing.account.updated` outbox event commit together. The
+periodic worker also initializes policy snapshots for existing accounts.
+
+Telephony stores the latest snapshot per business and ignores older revisions. Its local policy
+checks the deadline directly, so the 24-hour cutoff also applies before the next status event.
+Internal and incoming legs remain permitted; every newly placed external leg requires authorization,
+including forwarding, transfers, and simultaneous external ringing. Unknown billing state denies
+external legs. Registration, directory lookup, and established calls are unaffected.
+
+Trusted routing code calls `POST /internal/calls/authorize` on Telephony with `businessId` and
+`external`, using the internal token. The response contains `allowed` and `reason`. The business
+must come from authenticated routing context. The FreeSWITCH XML handler also returns a rejecting
+dialplan for blocked authenticated business contexts, using the SIP authentication identity rather
+than a phone-supplied business ID. Public/incoming contexts retain their existing lookup behavior.
+
+Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change and starts a
+targeted collector. Registering the card alone does not restore permission. Successful collection updates
+the invoice; policy reconciliation and outbox delivery restore permission afterward. Pending gateway
+results reuse their PaymentIntent, including after a restart. Telephony performs no per-leg Billing RPC.
+If the old card's intent requires additional authentication, replacement first cancels that intent
+and verifies cancellation before retrying with the saved card. Processing payments remain under
+reconciliation so an uncertain charge cannot be duplicated on the replacement card.
+
+The external PSTN routing/bridge path is a separate integration point in this repository. Every such
+path must honor the authorization decision before creating an external leg. Tests cover the HTTP
+policy and FreeSWITCH XML response; live SIP/PSTN call enforcement requires that routing integration.
+
+`billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
+of its invoice's remaining balance. A credit removes only that purchase's charge, following carried
+balances to the collecting invoice. Paid charges receive a partial refund; unpaid charges receive
+a credit. Original invoice items and totals stay fixed. `creditedAmountCents` reports the adjustment;
+`payment_attempts.amount_cents` records each collection's actual amount.
+
+Compensation holds the account and invoice locks while settling the gateway result. Pending
+payments and refunds keep collection blocked for a later recovery pass. Refunds use a purchase-specific
+idempotency key and are looked up by payment intent and purchase metadata after an uncertain response.
+Unresolved operations beyond the safe idempotency window or failed refunds require review. A
+cancellation without a subscription creates a tombstone that prevents a late purchase from charging.
+`billingRpc.resumeSubscription` reconciles existing collection without retrying a declined card.
+
 ## Payment gateway rules
 
 From the instructor's Piazza post on the payment gateway:
@@ -156,11 +272,25 @@ From the instructor's Piazza post on the payment gateway:
 Verified against the course gateway: refunds do not return gateway fees, and there is no separate
 authorize/capture step.
 
-`src/gateway.ts` uses the Stripe SDK with a four-second timeout and two concurrent operations.
+`src/gateway.ts` uses the Stripe SDK with a four-second timeout. Signup gateway operations share two concurrent slots.
 Payment creation is unconfirmed; confirmation follows persistence of its identifier. Uncertain
 creates are recovered through paginated metadata lookup. Only explicit idempotency-in-use
 conflicts retry automatically; ambiguous outcomes require reconciliation. Gateway responses
 are validated before use, and errors exclude credentials and response internals.
+Collection and refund responses use Zod schemas at the gateway boundary. Expandable Stripe
+references become IDs there; invoice and compensation logic still verifies ownership and amounts.
+
+## Scheduled recovery
+
+`src/main.ts` schedules policy, cycle, usage, and onboarding recovery. Each tick reserves a PostgreSQL
+connection and takes a session advisory lock through `src/scans.ts`. Replicas skip a tick while
+another session owns that scan, and overlapping ticks within one process also skip. Different scans
+can run concurrently. Billing's connection pool leaves capacity for domain transactions while all
+four scans hold their coordination connections.
+
+Completion or failure releases the lock; ending the database session also releases it. A lost lock
+session can overlap with work already in progress, so row locks, durable claims, unique constraints,
+and gateway idempotency remain necessary. Compose and Kubernetes use the same scheduling entrypoint.
 
 ## Tests
 
@@ -173,6 +303,8 @@ are validated before use, and errors exclude credentials and response internals.
   migration takes an accounts-table lock; schedule upgrades accordingly.
 - `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
   completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.
+- `test/scans.integration.test.ts` checks replica exclusion, failure recovery, independent scans,
+  and lock release after session termination against PostgreSQL.
 - `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
   Ordinary integration tests use local fixtures and never contact the course gateway.
 

@@ -1,27 +1,51 @@
 import { fileURLToPath } from "node:url";
 import { and, eq } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
-import { telephonyApi } from "@pbx/contracts/api";
+import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
   listen,
   mountApi,
+  equalSecrets,
   requiredEnv,
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
-import { cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import { billingAccounts, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
 import { directoryXml, notFound } from "./xml.ts";
 import { parseFreeSwitchCdr } from "./cdr.ts";
+import { authorizeExternalLeg } from "./policy.ts";
+import { deniedDialplanXml } from "./xml.ts";
 
 const { sql, db } = await database(
   "telephony",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
+// Run after migrations, using only the projection owner's database credential.
+// Kamailio receives SELECT on its adapter view and owns its separate location schema.
+if (process.argv.includes("--configure-kamailio")) {
+  try {
+    await sql.begin(async (tx) => {
+      await tx`GRANT USAGE ON SCHEMA telephony TO pbx_kamailio`;
+      await tx`GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio`;
+    });
+  } finally {
+    await sql.end();
+  }
+  process.exit(0);
+}
 const { channel, connection } = await broker();
+await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
+  if (message.type !== "billing.account.updated") return;
+  const b = message.payload;
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.revision})
+    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at, revision = EXCLUDED.revision
+    WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
+});
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
   if (message.type !== "extension.upserted") return;
   const e = message.payload;
@@ -57,10 +81,49 @@ const router = base.router({
 
 const app = createApp(sql);
 mountApi(app, router);
-app.post("/internal/freeswitch/xml", async (c) => {
+app.post("/internal/calls/authorize", async (c) => {
   requireInternal(c.req.raw.headers);
+  const parsed = callAuthorizationSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid call authorization request" });
+  const [policy] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, parsed.data.businessId));
+  return c.json(authorizeExternalLeg(parsed.data.external, policy));
+});
+app.post("/internal/freeswitch/xml", async (c) => {
+  const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
+  if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
+    requireInternal(c.req.raw.headers);
+  }
   const input = await c.req.parseBody();
   let xml = notFound;
+  if (input.section === "dialplan") {
+    // The authenticated SIP identity is authoritative; tenant variables supplied by a phone are not.
+    const username = input["variable_sip_auth_username"];
+    const [extension] =
+      typeof username === "string"
+        ? await db
+            .select()
+            .from(sipDirectory)
+            .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
+        : [];
+    const context =
+      typeof input["Caller-Context"] === "string" ? input["Caller-Context"] : "public";
+    if (
+      context.startsWith("business_") &&
+      (!extension || context !== `business_${extension.businessId}`)
+    )
+      xml = deniedDialplanXml(context);
+    else if (extension && context === `business_${extension.businessId}`) {
+      const [policy] = await db
+        .select()
+        .from(billingAccounts)
+        .where(eq(billingAccounts.businessId, extension.businessId));
+      if (!authorizeExternalLeg(true, policy).allowed) xml = deniedDialplanXml(context);
+    }
+  }
   if (
     input.section === "directory" &&
     input.domain === requiredEnv("SIP_REALM") &&

@@ -1,93 +1,26 @@
 name: pbx-local
 
-x-node: &node
-  image: pbx-local-node
-  build:
-    context: .
-    dockerfile: dev/Dockerfile
+# Services run from the bind-mounted checkout using the host's `pnpm install`.
+x-service: &service
+  image: docker.io/library/node:24.22.3-bookworm-slim
   init: true
-  # Mount source only: container dependencies and build outputs stay in the image.
-  # Vite writes the generated route tree back to the source checkout.
+  # The image's uid 1000; Vite writes the generated route tree into the checkout.
+  user: node
   volumes:
-    - ./apps/web/src:/workspace/apps/web/src
-    - ./apps/web/public:/workspace/apps/web/public:ro
-    - ./apps/web/index.html:/workspace/apps/web/index.html:ro
-    - ./apps/web/vite.config.ts:/workspace/apps/web/vite.config.ts:ro
-    - ./apps/web/tsdown.config.ts:/workspace/apps/web/tsdown.config.ts:ro
-    - ./apps/web/tsconfig.client.json:/workspace/apps/web/tsconfig.client.json:ro
-    - ./packages/build/src:/workspace/packages/build/src:ro
-    - ./packages/contracts/src:/workspace/packages/contracts/src:ro
-    - ./packages/runtime/src:/workspace/packages/runtime/src:ro
-    - ./services/identity/src:/workspace/services/identity/src:ro
-    - ./services/identity/drizzle:/workspace/services/identity/drizzle:ro
-    - ./services/identity/tsdown.config.ts:/workspace/services/identity/tsdown.config.ts:ro
-    - ./services/pbx/src:/workspace/services/pbx/src:ro
-    - ./services/pbx/drizzle:/workspace/services/pbx/drizzle:ro
-    - ./services/pbx/tsdown.config.ts:/workspace/services/pbx/tsdown.config.ts:ro
-    - ./services/telephony/src:/workspace/services/telephony/src:ro
-    - ./services/telephony/drizzle:/workspace/services/telephony/drizzle:ro
-    - ./services/telephony/tsdown.config.ts:/workspace/services/telephony/tsdown.config.ts:ro
-    - ./services/calls-media/src:/workspace/services/calls-media/src:ro
-    - ./services/calls-media/drizzle:/workspace/services/calls-media/drizzle:ro
-    - ./services/calls-media/tsdown.config.ts:/workspace/services/calls-media/tsdown.config.ts:ro
-    - ./services/billing/src:/workspace/services/billing/src:ro
-    - ./services/billing/drizzle:/workspace/services/billing/drizzle:ro
-    - ./services/billing/tsdown.config.ts:/workspace/services/billing/tsdown.config.ts:ro
-    - ./services/provisioning/src:/workspace/services/provisioning/src:ro
-    - ./services/provisioning/drizzle:/workspace/services/provisioning/drizzle:ro
-    - ./services/provisioning/tsdown.config.ts:/workspace/services/provisioning/tsdown.config.ts:ro
-    - ./tsconfig.json:/workspace/tsconfig.json:ro
-    - ./tsconfig.base.json:/workspace/tsconfig.base.json:ro
-  healthcheck:
-    test:
-      - CMD
-      - node
-      - -e
-      - >-
-        fetch('http://127.0.0.1:3000/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
-    interval: 2s
-    timeout: 3s
-    start_period: 60s
-    retries: 30
-  develop:
-    watch:
-      - path: .
-        action: rebuild
-        include:
-          - package.json
-          - pnpm-lock.yaml
-          - pnpm-workspace.yaml
-          - patches/**
-          - apps/*/package.json
-          - services/*/package.json
-          - packages/*/package.json
-          - apps/web/*.config.ts
-          - apps/web/tsconfig.client.json
-          - apps/web/index.html
-          - services/*/tsdown.config.ts
-          - tsconfig.json
-          - tsconfig.base.json
-          - dev/Dockerfile
-          - .dockerignore
-
-x-api: &api
-  <<: *node
+    - .:/workspace
+  restart: unless-stopped
   command:
-    - pnpm
-    - exec
-    - tsdown
-    - --watch
-    - --on-success
-    # Retry dependency failures; tsdown terminates this whole tree on rebuild.
-    - while true; do node dist/main.mjs --migrate && node dist/main.mjs; sleep 1; done
-  environment: &api-env
-    PUBLIC_ORIGIN: http://localhost:${PBX_DEV_PORT:-5173}
+    - sh
+    - -c
+    - node /workspace/node_modules/drizzle-kit/bin.cjs migrate && exec node /workspace/node_modules/tsx/dist/cli.mjs watch --clear-screen=false src/main.ts
+  environment: &env
+    PUBLIC_ORIGIN: http://localhost:5173
     IDENTITY_URL: http://identity:3000
     BILLING_URL: http://billing:3000
-    INTERNAL_TOKEN: pbx-local-dev-internal-token
-    AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq:5672
+    INTERNAL_TOKEN: pbx-local-dev
+    AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq
+    # Compose has no SIP edge; these only fill the softphone settings.
     SIP_REALM: sip.example.test
-    # There is no SIP/media edge in the current workspace yet.
     SIP_WS_URL: wss://sip.example.test:8443
   depends_on:
     postgres:
@@ -97,24 +30,20 @@ x-api: &api
 
 services:
   postgres:
-    image: docker.io/library/postgres:18.6-alpine
+    image: docker.io/library/postgres:18.7-alpine
     environment:
       POSTGRES_DB: pbx
       POSTGRES_PASSWORD: pbx-local-dev
     volumes:
       - postgres-data:/var/lib/postgresql
-      - ./dev/bootstrap.sql:/docker-entrypoint-initdb.d/10-bootstrap.sql:ro
-      - ./dev/postgres-passwords.sql:/docker-entrypoint-initdb.d/20-passwords.sql:ro
+      - ./dev/postgres.sql:/docker-entrypoint-initdb.d/postgres.sql:ro
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, pbx]
       interval: 2s
-      timeout: 3s
       retries: 30
 
   rabbitmq:
-    # Stay on the integration-tested 4.2 release series.
     image: docker.io/library/rabbitmq:4.2.9-alpine
-    user: rabbitmq
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: pbx
@@ -122,13 +51,8 @@ services:
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
-      test:
-        [
-          CMD-SHELL,
-          rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_port_connectivity,
-        ]
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
       interval: 5s
-      timeout: 10s
       start_period: 30s
       retries: 12
 
@@ -149,33 +73,33 @@ services:
       retries: 30
 
   identity:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/identity
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_identity:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_identity:pbx-local-dev@postgres/pbx
       OPERATOR_PASSWORD_HASH: ${OPERATOR_PASSWORD_HASH:-}
 
   pbx:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/pbx
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_configuration:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_configuration:pbx-local-dev@postgres/pbx
 
   telephony:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/telephony
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_telephony:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_telephony:pbx-local-dev@postgres/pbx
 
   calls-media:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/calls-media
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_calls_media:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_calls_media:pbx-local-dev@postgres/pbx
       S3_ENDPOINT: ${S3_ENDPOINT:-http://garage:3900}
       S3_REGION: garage
       S3_BUCKET: pbx-audio
@@ -183,78 +107,36 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
 
   billing:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/billing
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres/pbx
       STRIPE_API_URL: ${STRIPE_API_URL:-}
       STRIPE_PUBLIC_KEY: ${STRIPE_PUBLIC_KEY:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
 
   provisioning:
-    <<: *api
+    <<: *service
     working_dir: /workspace/services/provisioning
     environment:
-      <<: *api-env
-      DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres:5432/pbx
+      <<: *env
+      DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres/pbx
       DIDWW_URL: https://didww.cse356.compas.cs.stonybrook.edu/v3
       DIDWW_API_KEY: ${DIDWW_API_KEY:-}
+      DIDWW_TRUNK_ID: ${DIDWW_TRUNK_ID:-}
 
+  # The Vite dev server serves the client and proxies the API (see apps/web/vite.config.ts).
   web:
-    <<: *node
+    <<: *service
     working_dir: /workspace/apps/web
+    command: [node, /workspace/node_modules/vite/bin/vite.js, --host, 0.0.0.0, --strictPort]
+    ports:
+      - 127.0.0.1:5173:5173
     environment:
       STRIPE_API_URL: ${STRIPE_API_URL:-}
       STRIPE_JS_URL: ${STRIPE_JS_URL:-}
-    # Vite serves the client in development; the server only needs an index.html to exist.
-    command:
-      - pnpm
-      - exec
-      - tsdown
-      - --watch
-      - --on-success
-      - mkdir -p dist/public && touch dist/public/index.html && node dist/main.mjs
-
-  vite:
-    <<: *node
-    working_dir: /workspace/apps/web
-    command: [pnpm, exec, vite, --host, 0.0.0.0, --port, "5173", --strictPort]
-    ports:
-      - "127.0.0.1:${PBX_DEV_PORT:-5173}:5173"
-    environment:
-      IDENTITY_URL: http://identity:3000
-      PBX_URL: http://pbx:3000
-      TELEPHONY_URL: http://telephony:3000
-      CALLS_MEDIA_URL: http://calls-media:3000
-      BILLING_URL: http://billing:3000
-      PROVISIONING_URL: http://provisioning:3000
-      WEB_URL: http://web:3000
-      # Keep atomic route-tree writes on the same filesystem as the source mount.
-      TSR_TMP_DIR: /workspace/apps/web/src/.tanstack/tmp
-    depends_on:
-      identity:
-        condition: service_healthy
-      pbx:
-        condition: service_healthy
-      telephony:
-        condition: service_healthy
-      calls-media:
-        condition: service_healthy
-      billing:
-        condition: service_healthy
-      web:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - >-
-          fetch('http://127.0.0.1:5173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))
-      interval: 2s
-      timeout: 3s
-      retries: 30
+    depends_on: !reset []
 
 volumes:
   garage-data:

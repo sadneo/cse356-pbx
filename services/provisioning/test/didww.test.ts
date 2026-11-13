@@ -56,6 +56,7 @@ test("searches matching groups, then their available numbers, returning E.164 nu
   const result = await client.searchAvailable({ country: "US", kind: "local", limit: 3 });
   expect(result).toEqual([
     {
+      availableDidId: "offer-0",
       number: "+16318981125",
       kind: "local",
       country: "US",
@@ -63,13 +64,21 @@ test("searches matching groups, then their available numbers, returning E.164 nu
       areaName: "Stony Brook",
     },
     {
+      availableDidId: "offer-1",
       number: "+16313885899",
       kind: "local",
       country: "US",
       areaCode: "631",
       areaName: "Stony Brook",
     },
-    { number: "+12125550100", kind: "local", country: "US", areaCode: "212", areaName: "New York" },
+    {
+      availableDidId: "offer-0",
+      number: "+12125550100",
+      kind: "local",
+      country: "US",
+      areaCode: "212",
+      areaName: "New York",
+    },
   ]);
   await client.searchAvailable({ country: "US", kind: "local", limit: 1 });
   expect(requests.filter((path) => path === "did_group_types")).toHaveLength(1);
@@ -88,6 +97,7 @@ test("area code and toll-free searches filter the provider's groups", async () =
     await client.searchAvailable({ country: "US", kind: "toll_free", areaCode: "800", limit: 20 }),
   ).toEqual([
     {
+      availableDidId: "offer-0",
       number: "+18005550100",
       kind: "toll_free",
       country: "US",
@@ -108,7 +118,14 @@ test("city search matches part of the area name regardless of case", async () =>
   expect(
     await client.searchAvailable({ country: "US", kind: "local", city: "york", limit: 20 }),
   ).toEqual([
-    { number: "+12125550100", kind: "local", country: "US", areaCode: "212", areaName: "New York" },
+    {
+      availableDidId: "offer-0",
+      number: "+12125550100",
+      kind: "local",
+      country: "US",
+      areaCode: "212",
+      areaName: "New York",
+    },
   ]);
   expect(requests).not.toContain("available_dids?filter[did_group.id]=g631");
 });
@@ -178,7 +195,7 @@ test("city search continues onto the next group page", async () => {
   });
   expect(
     await client.searchAvailable({ country: "US", kind: "local", city: "york", limit: 1 }),
-  ).toMatchObject([{ number: "+12125550100" }]);
+  ).toMatchObject([{ availableDidId: "offer-0", number: "+12125550100" }]);
   expect(requests).not.toContain("available_dids?filter[did_group.id]=g631");
 });
 

@@ -59,7 +59,10 @@
             ];
           };
 
-        treefmt.settings.global.excludes = [ "apps/web/src/client/routeTree.gen.ts" ];
+        treefmt.settings.global.excludes = [
+          "apps/web/src/client/routeTree.gen.ts"
+          "pnpm-lock.yaml"
+        ];
 
         treefmt.programs = {
           actionlint.enable = true;

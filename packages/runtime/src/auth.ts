@@ -53,9 +53,12 @@ export function sessionToken(headers: Headers): string {
 export const identityClient = (): ContractRouterClient<typeof identityRpc> =>
   internalClient("IDENTITY_URL");
 export const billingClient = (): ContractRouterClient<typeof billingRpc> =>
-  internalClient("BILLING_URL");
+  internalClient("BILLING_URL", 30_000);
 
-function internalClient<T extends NestedClient<Record<never, never>>>(urlVariable: string): T {
+function internalClient<T extends NestedClient<Record<never, never>>>(
+  urlVariable: string,
+  timeout = 3000,
+): T {
   return createORPCClient<T>(
     new RPCLink({
       url: `${requiredEnv(urlVariable)}/internal/rpc`,
@@ -63,7 +66,7 @@ function internalClient<T extends NestedClient<Record<never, never>>>(urlVariabl
       fetch: (request, init) =>
         fetch(request, {
           ...init,
-          signal: AbortSignal.any([request.signal, AbortSignal.timeout(3000)]),
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]),
         }),
     }),
   );

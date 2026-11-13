@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -13,6 +13,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
+import type { CallLegEnded } from "@pbx/contracts";
 import { callLegs, callSessions } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
@@ -38,10 +39,7 @@ const { connection } = await broker();
 // drizzle() configures parsers on client.options, which postgres.js transactions lack; share the pool's.
 const inTransaction = (tx: Transaction) =>
   drizzle(Object.assign(tx, { options: sql.options }) as unknown as Sql);
-await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
-  if (message.type !== "call.leg.ended") return;
-  const c = message.payload,
-    txDb = inTransaction(tx);
+async function storeLeg(txDb: ReturnType<typeof inTransaction>, c: CallLegEnded) {
   const startedAt = new Date(c.startedAt),
     endedAt = new Date(c.endedAt);
   await txDb
@@ -63,6 +61,27 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
       endedAt,
     })
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
+}
+await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
+  if (message.type === "call.leg.ended") await storeLeg(inTransaction(tx), message.payload);
+});
+await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, message) => {
+  if (message.type !== "call.leg.rated") return;
+  const c = message.payload,
+    txDb = inTransaction(tx);
+  await storeLeg(txDb, c.leg);
+  await txDb
+    .update(callLegs)
+    .set({ costCents: c.costCents, chargeCents: c.chargeCents })
+    .where(
+      and(
+        eq(callLegs.source, c.leg.source),
+        eq(callLegs.sourceLegId, c.leg.sourceLegId),
+        eq(callLegs.businessId, c.leg.businessId),
+        eq(callLegs.sessionId, c.leg.sessionId),
+        isNull(callLegs.chargeCents),
+      ),
+    );
 });
 
 const base = implement(callsApi).$context<RequestContext>();

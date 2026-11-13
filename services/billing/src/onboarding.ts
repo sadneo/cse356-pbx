@@ -7,7 +7,14 @@ import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
 import { periodContaining, proratedCents } from "./period.ts";
 import { pricing } from "./catalog.ts";
-import { accounts, invoiceLines, invoices } from "./schema.ts";
+import {
+  accounts,
+  billingCycles,
+  invoiceLines,
+  invoices,
+  subscriptionItems,
+  subscriptionPeriods,
+} from "./schema.ts";
 
 type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
@@ -31,6 +38,7 @@ export class Billing {
     private publishableKey: string,
     private business: (id: string) => Promise<{ timezone: string }>,
     private now = () => new Date(),
+    private changed?: (businessId: string) => Promise<void>,
   ) {}
 
   private async stored(businessId: string): Promise<Account | undefined> {
@@ -203,12 +211,41 @@ export class Billing {
         .set({
           status,
           paidThrough: invoice.periodEnd,
+          signedUpAt: sql`coalesce(${accounts.signedUpAt}, ${invoice.createdAt.toISOString()}::timestamptz)`,
+          nextBillingAt: sql`coalesce(${accounts.nextBillingAt}, ${invoice.periodEnd.toISOString()}::timestamptz)`,
           // Decided in the UPDATE so a concurrently started setup is never left unscheduled.
           nextCheckAt: sql`CASE WHEN ${accounts.setupIntentAt} IS NOT NULL
             THEN ${this.now().toISOString()}::timestamptz ELSE ${later}::timestamptz END`,
         })
         .where(eq(accounts.businessId, invoice.businessId));
+      await tx
+        .insert(subscriptionItems)
+        .values({
+          id: invoice.id,
+          businessId: invoice.businessId,
+          product: "plan",
+          resourceRef: "plan",
+          quantity: 1,
+          unitPrice: pricing.plan.price,
+          initialInvoiceId: invoice.id,
+          effectiveAt: invoice.createdAt,
+          periodStart: invoice.periodStart,
+          periodEnd: invoice.periodEnd,
+          includedExtensions: pricing.plan.includedExtensions,
+          includedUsMinutes: pricing.plan.includedUsMinutes,
+        })
+        .onConflictDoNothing();
+      await tx
+        .insert(subscriptionPeriods)
+        .values({
+          subscriptionId: invoice.id,
+          periodStart: invoice.periodStart,
+          periodEnd: invoice.periodEnd,
+          invoiceId: invoice.id,
+        })
+        .onConflictDoNothing();
     });
+    await this.changed?.(invoice.businessId);
   }
   private async void(invoice: Invoice, declined: boolean) {
     await this.db.transaction(async (tx) => {
@@ -256,6 +293,7 @@ export class Billing {
         periodEnd: new Date(period.end.epochMilliseconds),
         createdAt: new Date(at.epochMilliseconds),
         totalCents: sql`${total}`,
+        exactAmountCents: total,
         status: "open",
         gatewayCustomerId: row.gatewayCustomerId!,
         setupIntentId: setup.id,
@@ -286,10 +324,19 @@ export class Billing {
     if (row.setupIntentAt && row.setupIntentId) {
       const setup = await this.verified(row, true);
       if (!setup) return;
-      await this.db
-        .update(accounts)
-        .set({ paymentMethodId: setup.payment_method, setupIntentAt: null })
-        .where(and(eq(accounts.businessId, row.businessId), eq(accounts.setupIntentId, setup.id)));
+      await this.db.transaction(async (tx) => {
+        const changed = await tx
+          .update(accounts)
+          .set({ paymentMethodId: setup.payment_method, setupIntentAt: null })
+          .where(and(eq(accounts.businessId, row.businessId), eq(accounts.setupIntentId, setup.id)))
+          .returning({ id: accounts.businessId });
+        if (changed.length)
+          await tx
+            .update(billingCycles)
+            .set({ nextAttemptAt: this.now() })
+            .where(eq(billingCycles.businessId, row.businessId));
+      });
+      await this.changed?.(row.businessId);
     }
     await this.db
       .update(accounts)

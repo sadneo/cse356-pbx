@@ -30,7 +30,7 @@ The key names the Kubernetes service and GHCR image suffix. `package` names the 
 its image package is `example-image`. The catalog drives packaging, publishing, deployments,
 database roles, secret generation, and test inventories. Set `databaseRole` to `null` for a
 service without a database; configure any additional environment variables in
-[services.nix](../flake/nixos/roles/platform/services.nix).
+[services.nix](../flake/nixos/platform/services.nix).
 
 ## 3. Add storage and API behavior
 
@@ -42,7 +42,7 @@ service without a database; configure any additional environment variables in
 - Define public endpoints in [packages/contracts/src/api.ts](../packages/contracts/src/api.ts),
   include them in `publicApi`, and implement them in the service.
 - Add public path prefixes to the ingress in
-  [services.nix](../flake/nixos/roles/platform/services.nix) and the test ingress in
+  [services.nix](../flake/nixos/platform/services.nix) and the test ingress in
   [test/integration.test.ts](../test/integration.test.ts). Add integration cases for the new API.
   Shared event contracts belong in `packages/contracts`.
 

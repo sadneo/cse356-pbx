@@ -1,8 +1,24 @@
-import { boolean, index, integer, jsonb, pgSchema, text, unique, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgSchema,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const telephony = pgSchema("telephony");
 export const { outbox, inbox } = messagingTables(telephony);
+export const billingAccounts = telephony.table("billing_accounts", {
+  businessId: uuid("business_id").primaryKey(),
+  status: text("status").$type<"pending" | "active" | "past_due">().notNull(),
+  pastDueAt: timestamp("past_due_at", { withTimezone: true }),
+  revision: integer("revision").notNull(),
+});
 
 // Consumer-owned projection: never import the PBX module's tables.
 export const sipDirectory = telephony.table(

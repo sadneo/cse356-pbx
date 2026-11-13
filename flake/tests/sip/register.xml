@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<scenario name="Digest registration">
+  <send retrans="500"><![CDATA[
+    REGISTER sip:pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:[from_user]@pbx.test>;tag=[call_number]
+    To: <sip:[aor_user]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 1 REGISTER
+    Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>
+    Expires: 300
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="401" auth="true" timeout="5000"/>
+  <send retrans="500"><![CDATA[
+    REGISTER sip:pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:[from_user]@pbx.test>;tag=[call_number]
+    To: <sip:[aor_user]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 2 REGISTER
+    Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>
+    Expires: 300
+    Max-Forwards: 10
+    [authentication]
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200" timeout="5000"/>
+</scenario>

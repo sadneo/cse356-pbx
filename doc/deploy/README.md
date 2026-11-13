@@ -1,7 +1,8 @@
 # Deployment
 
-Run these commands from the repository root. This deploys the development HTTP/event slice, not a
-working SIP/media call path.
+Run these commands from the repository root. The platform includes the HTTP/event slice and a
+fixed-host Kamailio/RTPEngine edge for internal calls. Carrier routing and durable real-call
+accounting remain unfinished.
 
 ## Setup
 
@@ -30,6 +31,11 @@ ssh cluster-3 hostname
 authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. All three
 nodes are k3s servers; only `cluster-1` bootstraps etcd and installs the shared manifests.
 
+`flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
+`nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
+their own settings. To build an OpenStack image, use `just build-image cluster-1`. Deployments
+use Colmena through `deploy-services` and `test-services`.
+
 ## Publish, promote, and deploy
 
 After main-branch checks pass, [CI](../../.github/workflows/ci.yaml) streams the catalog's
@@ -39,8 +45,8 @@ buffers each image on temporary disk; publishing uses DockerTools streams rather
 full archives in Nix. New GHCR packages must be public; set their visibility and rerun CI if
 anonymous verification fails.
 
-Source checks and the standalone platform image use locally built images. Production nodes live
-under `colmenaHive.nodes` and use registry digests. Promotion validates the candidate against the
+Source checks use locally built images. Production nodes live
+under `colmenaHive.nodes` and `nixosConfigurations` and use registry digests. Promotion validates the candidate against the
 current catalog and evaluates every production node before updating `flake/release.json`.
 
 With `gh` authenticated, select a successful main-branch release:
@@ -59,7 +65,14 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. Local image archives are preloaded in standalone platform images and offline VM tests.
+GHCR digests. Kamailio and RTPEngine images are built and preloaded on their selected fixed host;
+it is separate from the application release catalog. Local application images are also preloaded
+in offline VM tests.
+
+For SIP activation, promote a release containing Telephony's directory-view migration and
+`--configure-kamailio` command before deploying the corresponding Nix configuration. Provision the
+additional credential described below. Existing promoted application images may predate that
+interface; changing only the node configuration does not update registry-backed applications.
 
 For changes that restart k3s, deploy one node at a time and verify recovery before continuing.
 `--parallel 1` serializes activation but does not wait for Kubernetes readiness:
@@ -118,13 +131,72 @@ nix build .#platform-vm --no-link -L
 ```
 
 This boots one 4-vCPU/4-GB NixOS VM using preloaded images, then tests PostgreSQL, RabbitMQ,
-application readiness, HTTPS ingress, authentication, extensions, and event delivery. It requires
+application readiness, HTTPS ingress, authentication, extensions, event delivery, and real SIP
+registration against the projected extension. It also checks disabling, private SIP discovery,
+UDP/TCP/TLS listeners, and WSS certificate/origin behavior. It requires
 KVM and does not test multi-node failover, public Let's Encrypt issuance, or real calls. The
 [Platform VM workflow](../../.github/workflows/platform-vm.yaml) runs it nightly and supports
 manual runs from GitHub Actions. PR and main-branch CI run `nix flake check` and the application
 integration suite; the full platform VM test runs separately. External image pins for both supported
-architectures are in `flake/tests/platform-images.json`; update them when production image versions
-change. ARM64 has been evaluated but not runtime-tested.
+architectures are in `flake/tests/platform/images.json`; update them when production image versions
+change.
+
+The smaller `nix build .#checks.x86_64-linux.kamailio-vm --no-link -L` test exercises the SIP image
+with PostgreSQL and remote SIPp clients, including identity binding and contact persistence. Normal
+`nix flake check` includes it. These tests provide all disposable fixtures and need no live-cluster
+secrets or course credentials. `pnpm test:cluster` separately verifies real browser audio over
+trusted WSS, hold/resume, hangup, relay cleanup, and local-cluster restart persistence. See the
+root README for its local VM workflow.
+
+## SIP activation and manual registration
+
+Kamailio is pinned to the floating-IP owner configured in `flake/nixos/default.nix`. Only that host
+opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the same public ports in the
+OpenStack security group when activating the edge, along with UDP 30000-30199 for RTP/RTCP.
+Keep database, Kubernetes, FreeSWITCH, and RTPEngine control ports private.
+
+Create only the new Kamailio database Secret on an existing cluster:
+
+```sh
+set -o pipefail
+pnpm --silent secrets:generate --kamailio |
+  ssh cluster-1 'umask 077; set -C; cat > /var/lib/pbx-platform/kamailio-secret.yaml'
+```
+
+This refuses to overwrite the file. Preserve `/var/lib/pbx-platform/secrets.yaml` and its existing
+credentials. The normal first-time secrets command below generates application secrets; this separate
+Kamailio file is also required by the named cluster configuration. Back up both securely. The module
+supports supplying the Secret through an existing secret-management workflow instead.
+
+After release promotion and an explicitly authorized deployment:
+
+```sh
+ssh cluster-1 'k3s kubectl rollout status deployment/telephony -n pbx --timeout=5m'
+ssh cluster-1 'k3s kubectl rollout status deployment/kamailio-1 -n pbx --timeout=5m'
+ssh cluster-1 'k3s kubectl logs -n pbx deployment/telephony -c configure-kamailio --tail=30'
+ssh cluster-1 'k3s kubectl logs -n pbx deployment/kamailio-1 -c kamailio --tail=30'
+```
+
+Create an extension through the website/API and keep its creation-only SIP password securely. Wait
+until `/api/v1/runtime/extensions/{id}` reports the applied revision, then configure Linphone or
+another SIP client with the returned globally unique SIP username, original password, and shared
+realm. Use the public hostname as registrar/proxy with UDP/TCP 5060 or TLS 5061 and normal certificate
+verification. The short extension number is a business-local dial target; registration uses the
+generated SIP username. Dial another enabled extension's short number within the same business.
+For the first deployment, verify public registration, two-way audio, hold/resume, hangup from either
+side, and relay cleanup with controlled internal calls. Local VM coverage does not establish public
+SIP/RTP reachability through the cloud firewall and NAT.
+
+Kamailio reads the existing certificate Secret at startup. After certificate renewal, restart only
+its deployment to load the updated certificate:
+
+```sh
+ssh cluster-1 'k3s kubectl rollout restart deployment/kamailio-1 -n pbx'
+```
+
+This interrupts SIP connections and requires client reconnect/re-registration. Automatic certificate
+reload and call-aware draining remain follow-up work. The single pinned edge has no host/public-IP
+failover yet. See [the telephony design](../telephony/DESIGN.md) for protocol coverage and next steps.
 
 ## First-time secrets only
 
@@ -134,8 +206,9 @@ change. ARM64 has been evaluated but not runtime-tested.
 
 On a confirmed fresh `cluster-1`:
 
-Supply `STRIPE_SECRET_KEY` through the protected environment before generating secrets. Billing
-alone receives it from `pbx-billing-gateway`. Configure the platform role's `stripePublicKey`,
+Supply `STRIPE_SECRET_KEY` and `DIDWW_API_KEY` through the protected environment before generating
+secrets. Billing alone receives the Stripe key from `pbx-billing-gateway`; Provisioning receives
+the DID provider key from `pbx-didww`. Configure the platform role's `stripePublicKey`,
 `stripeApiUrl`, and `stripeJsUrl` public options as described in
 [Billing configuration](../../services/billing/README.md#configuration). Existing clusters need
 the gateway Secret added deliberately while preserving their database and internal credentials.
