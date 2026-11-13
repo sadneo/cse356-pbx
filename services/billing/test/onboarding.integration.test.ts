@@ -100,11 +100,15 @@ class GatewayFixture implements Gateway {
       payment.status = "canceled";
     if (this.failure === "cancel_lost") throw new Error("Cancel response lost");
   }
-  verify(id: string) {
+  verify(id: string, fingerprint: string | null = null) {
     const setup = this.required(this.setups, id);
     setup.status = "succeeded";
     setup.payment_method = `pm_${id}`;
-    this.methods.set(setup.payment_method, { id: setup.payment_method, customer: setup.customer });
+    this.methods.set(setup.payment_method, {
+      id: setup.payment_method,
+      customer: setup.customer,
+      fingerprint,
+    });
   }
   required<T>(map: Map<string, T>, id: string): T {
     const value = map.get(id);
@@ -353,6 +357,34 @@ test("decline is canceled and verified before requesting another card", async ()
   const replacement = await verified();
   gateway.outcome = "succeeded";
   expect(await billing.complete(businessId, replacement)).toEqual({ status: "active" });
+  expect(gateway.charges).toBe(1);
+});
+test("a blocked test card is rejected before any signup charge and a new card can follow", async () => {
+  billing = new Billing(
+    drizzle(sql),
+    gateway,
+    "pk_test",
+    async () => ({ timezone: "America/New_York" }),
+    () => now,
+    undefined,
+    new Set(["fp_test_card"]),
+  );
+  const setup = await billing.setup(businessId);
+  gateway.verify(setup.setupIntentId, "fp_test_card");
+  await expect(billing.complete(businessId, setup.setupIntentId)).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+  });
+  expect(
+    await sql`SELECT status, setup_intent_id, payment_method_id FROM billing.accounts`,
+  ).toEqual([{ status: "pending", setup_intent_id: null, payment_method_id: null }]);
+  expect(await sql`SELECT id FROM billing.invoices`).toEqual([]);
+  expect(gateway.charges).toBe(0);
+  const replacement = await billing.setup(businessId);
+  expect(replacement.setupIntentId).not.toBe(setup.setupIntentId);
+  gateway.verify(replacement.setupIntentId, "fp_course_customer");
+  expect(await billing.complete(businessId, replacement.setupIntentId)).toEqual({
+    status: "active",
+  });
   expect(gateway.charges).toBe(1);
 });
 test("processing remains open even beyond expiry", async () => {

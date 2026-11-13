@@ -63,11 +63,12 @@ export function createApp(
     }
     const upload = c.req.method === "POST" && Object.hasOwn(uploads, c.req.path);
     const type = c.req.header("content-type")?.split(";")[0]?.trim();
+    const jsonMutation =
+      c.req.path.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
     // audio/wav forces a CORS preflight; cross-site HTML forms cannot send it.
     if (
-      (c.req.path.startsWith("/api/") || upload) &&
-      !["GET", "HEAD", "OPTIONS"].includes(c.req.method) &&
-      (upload ? type !== "audio/wav" : type !== "application/json")
+      (jsonMutation || upload) &&
+      (upload ? type !== "audio/wav" : type !== undefined && type !== "application/json")
     ) {
       return c.json({ message: upload ? "Use audio/wav" : "Use application/json" }, 415);
     }
@@ -76,7 +77,18 @@ export function createApp(
       maxSize: limit,
       onError: (c) => c.json({ message: "Payload too large" }, 413),
     });
-    if (!upload) return enforceLimit(c, next);
+    if (!upload)
+      return enforceLimit(c, async () => {
+        if (
+          jsonMutation &&
+          type === undefined &&
+          (await c.req.raw.clone().arrayBuffer()).byteLength > 0
+        ) {
+          c.res = c.json({ message: "Use application/json" }, 415);
+          return;
+        }
+        await next();
+      });
     if (!authorizeUpload)
       throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Upload authorization unavailable" });
     await authorizeUpload(c.req.path, c.req.raw.headers);

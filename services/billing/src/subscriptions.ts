@@ -1,17 +1,15 @@
-import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import {
-  publicSubscriptionProducts,
   type PurchaseSubscriptionInput,
   type SubscriptionProduct,
   type SubscriptionView,
 } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { pricing, subscriptionCatalog } from "./catalog.ts";
-import { periodContaining, proratedCents } from "./period.ts";
-import { settledAccount } from "./account.ts";
+import { numberProduct, pricing, subscriptionCatalog } from "./catalog.ts";
+import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
+import { coveredBy, settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import {
   accounts,
@@ -19,13 +17,27 @@ import {
   invoices,
   subscriptionItems,
   subscriptionPeriods,
+  currentSubscriptions,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const numberProduct = (product: SubscriptionProduct) =>
-  !publicSubscriptionProducts.some((value) => value === product);
+
+async function planRenews(reader: Database | Transaction, businessId: string) {
+  const [plan] = await reader
+    .select({ renew: subscriptionItems.renew })
+    .from(subscriptionItems)
+    .where(
+      and(
+        eq(subscriptionItems.businessId, businessId),
+        eq(subscriptionItems.product, "plan"),
+        isNull(subscriptionItems.retiredAt),
+      ),
+    );
+  return plan?.renew ?? false;
+}
 
 export function subscriptionQuote(
   product: SubscriptionProduct,
@@ -49,13 +61,13 @@ export function subscriptionQuote(
   };
 }
 
-function view(item: Item, invoice: Invoice): SubscriptionView {
+function view(item: Item, invoice: Invoice, planRenews: boolean): SubscriptionView {
   const ended = item.retiredAt !== null || item.periodEnd.getTime() <= Date.now();
   const status = ended
     ? "ended"
     : invoice.status === "open"
       ? "pending_payment"
-      : item.renew
+      : item.renew && planRenews
         ? "active"
         : "cancel_scheduled";
   return {
@@ -81,23 +93,11 @@ export function subscriptionService(
   billingInvoices: ReturnType<typeof invoiceService>,
 ) {
   async function get(businessId: string, id: string) {
-    const [row] = await db
-      .select()
-      .from(subscriptionItems)
-      .leftJoin(
-        subscriptionPeriods,
-        and(
-          eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-          eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-        ),
-      )
-      .innerJoin(
-        invoices,
-        sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-      )
-      .where(and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)));
+    const [row] = await currentSubscriptions(db).where(
+      and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)),
+    );
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
-    return view(row.subscription_items, row.invoices);
+    return view(row.subscription_items, row.invoices, await planRenews(db, businessId));
   }
 
   async function purchase(input: PurchaseSubscriptionInput) {
@@ -134,10 +134,24 @@ export function subscriptionService(
           throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
         return;
       }
-      if (account.status === "past_due")
-        throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      if (account.status === "past_due") {
+        const [debt] = await tx
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.businessId, input.businessId),
+              eq(invoices.kind, "renewal"),
+              eq(invoices.status, "open"),
+              eq(invoices.collectionBlocked, false),
+            ),
+          )
+          .limit(1);
+        if (input.product !== "plan" || debt)
+          throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      }
       if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
-        throw new ORPCError("CONFLICT", {
+        throw new ORPCError("SERVICE_UNAVAILABLE", {
           message: "Billing period renewal is pending; retry shortly",
         });
       const at = new Date();
@@ -151,26 +165,12 @@ export function subscriptionService(
             lte(subscriptionItems.periodEnd, at),
           ),
         );
-      const live = await tx
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
-        .where(
-          and(
-            eq(subscriptionItems.businessId, input.businessId),
-            isNull(subscriptionItems.retiredAt),
-          ),
-        );
+      const live = await currentSubscriptions(tx).where(
+        and(
+          eq(subscriptionItems.businessId, input.businessId),
+          isNull(subscriptionItems.retiredAt),
+        ),
+      );
       if (
         live.some(
           (row) =>
@@ -245,21 +245,9 @@ export function subscriptionService(
   async function update(businessId: string, id: string, renew: boolean, providerManaged = false) {
     await db.transaction(async (tx) => {
       await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
-      const [row] = await tx
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
-        .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
+      const [row] = await currentSubscriptions(tx).where(
+        and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)),
+      );
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
       const item = row.subscription_items;
       if (numberProduct(item.product) && !providerManaged)
@@ -268,7 +256,9 @@ export function subscriptionService(
         });
       if (
         (renew || !providerManaged) &&
-        (item.retiredAt || item.periodEnd.getTime() <= Date.now() || row.invoices.status === "open")
+        (item.retiredAt ||
+          item.periodEnd.getTime() <= Date.now() ||
+          (renew && row.invoices.status === "open"))
       )
         throw new ORPCError("CONFLICT", {
           message: "Only current accepted subscriptions can change renewal",
@@ -287,19 +277,43 @@ export function subscriptionService(
         if (!base?.renew || base.periodEnd.getTime() <= Date.now())
           throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
       }
-      await tx
-        .update(subscriptionItems)
-        .set({ renew })
-        .where(
-          item.product === "plan" && !renew
-            ? and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt))
-            : eq(subscriptionItems.id, id),
-        );
+      await tx.update(subscriptionItems).set({ renew }).where(eq(subscriptionItems.id, id));
     });
     return get(businessId, id);
   }
 
   return {
+    entitlements: async (businessId: string) => {
+      const at = new Date();
+      const rows = await currentSubscriptions(db).where(
+        and(
+          eq(subscriptionItems.businessId, businessId),
+          isNull(subscriptionItems.retiredAt),
+          lte(subscriptionItems.effectiveAt, at),
+          gt(subscriptionItems.periodEnd, new Date(at.getTime() - pastDueGrace)),
+        ),
+      );
+      const covered = rows
+        .filter(({ subscription_items: item, invoices: invoice }) =>
+          item.periodEnd > at
+            ? coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open")
+            : item.renew && coveredBy(invoice.status),
+        )
+        .map((row) => row.subscription_items);
+      const plan = covered.find((item) => item.product === "plan");
+      return {
+        extensionLimit: plan
+          ? (plan.includedExtensions ?? 0) +
+            covered.reduce(
+              (total, item) => total + (item.product === "extension" ? item.quantity : 0),
+              0,
+            )
+          : 0,
+        internationalCalling:
+          !!plan && covered.some((item) => item.product === "international_calling"),
+        callRecording: !!plan && covered.some((item) => item.product === "call_recording"),
+      };
+    },
     activateNumber: async (businessId: string, id: string, number: string) => {
       await db.transaction(async (tx) => {
         await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
@@ -338,23 +352,11 @@ export function subscriptionService(
     purchase,
     update,
     list: async (businessId: string) => {
-      const rows = await db
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
+      const rows = await currentSubscriptions(db)
         .where(eq(subscriptionItems.businessId, businessId))
         .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
-      return { items: rows.map((row) => view(row.subscription_items, row.invoices)) };
+      const renews = await planRenews(db, businessId);
+      return { items: rows.map((row) => view(row.subscription_items, row.invoices, renews)) };
     },
   };
 }

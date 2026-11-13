@@ -43,6 +43,20 @@
       "when": 1794517346690,
       "tag": "0005_careful_patriot",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794551866718,
+      "tag": "0006_policy_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794560655993,
+      "tag": "0007_accepted_plan_coverage",
+      "breakpoints": true
     }
   ]
 }

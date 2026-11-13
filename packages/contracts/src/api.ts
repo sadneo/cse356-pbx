@@ -846,6 +846,8 @@ export const invoiceSchema = z
     amountCents: centsAmount.describe(
       "Total payable cents, rounded down once at invoice finalization.",
     ),
+    periodStart: z.iso.datetime().describe("Inclusive start of the billing period."),
+    periodEnd: z.iso.datetime().describe("Exclusive end of the billing period."),
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
     creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
     collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
@@ -910,10 +912,10 @@ export const publicSubscriptionProducts = [
   "international_calling",
   "call_recording",
 ] as const;
+export const numberSubscriptionProducts = ["local_number", "toll_free_number"] as const;
 export const subscriptionProducts = [
   ...publicSubscriptionProducts,
-  "local_number",
-  "toll_free_number",
+  ...numberSubscriptionProducts,
 ] as const;
 export type SubscriptionProduct = (typeof subscriptionProducts)[number];
 const purchaseFields = {
@@ -940,7 +942,8 @@ export const purchaseSubscriptionSchema = z
   .refine(singleUnit, "Only extensions allow multiple units")
   .refine(
     (input) =>
-      !["local_number", "toll_free_number"].includes(input.product) || input.resourceRef !== null,
+      !numberSubscriptionProducts.some((product) => product === input.product) ||
+      input.resourceRef !== null,
     "Number purchases require a resource reference",
   );
 export type PurchaseSubscriptionInput = z.infer<typeof purchaseSubscriptionSchema>;
@@ -975,7 +978,11 @@ export const subscriptionSchema = z
       .datetime()
       .describe("Account-local midnight beginning the seven-day period."),
     periodEnd: z.iso.datetime().describe("Coverage ends here unless successfully renewed."),
-    renew: z.boolean().describe("Whether to renew at the next period boundary."),
+    renew: z
+      .boolean()
+      .describe(
+        "This item's renewal preference; non-plan items renew only while the base plan also renews.",
+      ),
     includedExtensions: z
       .int()
       .nullable()
@@ -992,6 +999,15 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  entitlements: oc.input(z.object({ businessId: id })).output(
+    z.object({
+      extensionLimit: z.int().nonnegative().describe("Included and purchased extension capacity."),
+      internationalCalling: z
+        .boolean()
+        .describe("Whether current coverage includes international calling."),
+      callRecording: z.boolean().describe("Whether current coverage includes call recording."),
+    }),
+  ),
   status: oc
     .input(z.object({ businessId: id }))
     .output(billingAccountSchema.pick({ status: true })),
@@ -1129,12 +1145,16 @@ export const billingApi = {
     update: operation(
       "PATCH",
       "/billing/subscriptions/{id}",
-      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan stops renewal of all items; resuming it resumes only the plan. Administrator only.",
+      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan pauses renewal of its items without changing their individual renew settings. Resuming the plan before period end restores renewal for items whose own renew setting is enabled. Administrator only.",
     )
       .input(
         z.object({
           id,
-          renew: z.boolean().describe("Whether this item should renew at period end."),
+          renew: z
+            .boolean()
+            .describe(
+              "Set this item's renewal preference. Non-plan items also require the base plan to renew.",
+            ),
         }),
       )
       .output(subscriptionSchema),
@@ -1184,7 +1204,7 @@ export const billingApi = {
   catalog: operation(
     "GET",
     "/billing/catalog",
-    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. No authentication required.",
+    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. Recurring items are paid in advance; call usage is postpaid and invoiced after each billing period. No authentication required.",
   )
     .input(empty)
     .output(catalogSchema),
@@ -1298,6 +1318,18 @@ export const phoneNumberSchema = z
     createdAt: z.iso.datetime().describe("When the number was bought, in UTC."),
   })
   .describe("A phone number owned by the business.");
+
+const numberLookupSchema = z.object({
+  numberId: id.describe("Provisioning phone number identifier."),
+  businessId: id.describe("Business that owns the number."),
+  number: e164,
+  status: numberStatus,
+});
+
+export const provisioningRpc = {
+  ownedNumber: oc.input(z.object({ businessId: id, numberId: id })).output(numberLookupSchema),
+  lookupNumber: oc.input(z.object({ number: e164 })).output(numberLookupSchema.nullable()),
+};
 
 export const availableNumberSchema = z
   .object({

@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   index,
@@ -14,10 +15,14 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { database } from "@pbx/runtime/database";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 import type { CallLegEnded } from "@pbx/contracts";
 import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
+
+export type Database = Awaited<ReturnType<typeof database>>["db"];
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
@@ -310,3 +315,24 @@ export const usageCharges = billing.table(
   },
   (table) => [index("usage_charges_period_idx").on(table.businessId, table.periodStart)],
 );
+
+/** Join condition for the invoice that paid a subscription's current period. */
+export const isDue = (column: AnyPgColumn) =>
+  sql`${column} <= greatest(now(), ${new Date().toISOString()}::timestamptz)`;
+
+export const periodInvoice = sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`;
+
+/** Subscription items joined to their current period and that period's invoice. */
+export function currentSubscriptions(reader: Database | Transaction) {
+  return reader
+    .select()
+    .from(subscriptionItems)
+    .leftJoin(
+      subscriptionPeriods,
+      and(
+        eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+        eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+      ),
+    )
+    .innerJoin(invoices, periodInvoice);
+}

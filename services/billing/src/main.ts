@@ -38,6 +38,7 @@ const billing = new Billing(
   (id) => identityClient().business({ id }),
   undefined,
   (businessId) => policy.refresh(businessId),
+  new Set(process.env.BLOCKED_CARD_FINGERPRINTS?.split(",").filter(Boolean)),
 );
 const billingInvoices = invoiceService(db, (businessId, id) => billing.complete(businessId, id));
 const subscriptions = subscriptionService(db, billingInvoices);
@@ -145,6 +146,9 @@ const internalRouter = internal
   .use(databaseErrors)
   .use(trusted)
   .router({
+    entitlements: internal.entitlements.handler(({ input }) =>
+      subscriptions.entitlements(input.businessId),
+    ),
     activateNumberSubscription: internal.activateNumberSubscription.handler(({ input }) =>
       subscriptions.activateNumber(input.businessId, input.subscriptionId, input.number),
     ),

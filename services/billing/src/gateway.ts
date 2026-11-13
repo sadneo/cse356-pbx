@@ -14,7 +14,7 @@ export type Setup = {
   payment_method: string | null;
   client_secret: string | null;
 };
-export type Method = { id: string; customer: string | null };
+export type Method = { id: string; customer: string | null; fingerprint: string | null };
 export type Payment = {
   id: string;
   customer: string;
@@ -99,7 +99,12 @@ function setup(value: unknown): Setup {
 
 function method(value: unknown): Method {
   const data = object(value);
-  return { id: text(data.id), customer: nullableText(data.customer) };
+  const card = data.card === undefined || data.card === null ? {} : object(data.card);
+  return {
+    id: text(data.id),
+    customer: nullableText(data.customer),
+    fingerprint: card.fingerprint === undefined ? null : nullableText(card.fingerprint),
+  };
 }
 
 function cents(value: unknown): number {
@@ -365,6 +370,20 @@ const refundResult = z.object({
   metadata: z.record(z.string(), z.string()),
 });
 
+/** Rejects a PaymentIntent that is not the one this payment attempt created. */
+export function checkIntent(
+  intent: { id: string; customer: string; amount: number },
+  intentId: string | null,
+  attempt: { customerId: string; amountCents: string },
+) {
+  if (
+    intent.id !== intentId ||
+    intent.customer !== attempt.customerId ||
+    !new Decimal(String(intent.amount)).eq(attempt.amountCents)
+  )
+    throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
+}
+
 export function paymentGateway({
   baseUrl = requiredEnv("STRIPE_API_URL"),
   secretKey = requiredEnv("STRIPE_SECRET_KEY"),
@@ -375,7 +394,11 @@ export function paymentGateway({
     try {
       return await work();
     } catch (error) {
-      if (error instanceof Stripe.errors.StripeError || error instanceof z.ZodError)
+      if (
+        error instanceof Stripe.errors.StripeError ||
+        error instanceof z.ZodError ||
+        error instanceof GatewayError
+      )
         throw new ORPCError("BAD_GATEWAY", { message: "Payment gateway request failed" });
       throw error;
     }
@@ -445,12 +468,17 @@ export function paymentGateway({
         ),
       ),
     findRefund: (id: string, purchaseId: string) =>
-      request(async () => {
-        for await (const value of stripe.refunds.list({ payment_intent: id, limit: 100 })) {
-          const refund = refundResult.parse(value);
-          if (refund.metadata.purchaseId === purchaseId) return refund;
-        }
-        return null;
-      }),
+      request(() =>
+        find(
+          (cursor) =>
+            stripe.refunds.list({
+              payment_intent: id,
+              limit: 100,
+              ...(cursor ? { starting_after: cursor } : {}),
+            }),
+          (value) => refundResult.parse(value),
+          (value) => value.metadata.purchaseId === purchaseId,
+        ),
+      ),
   };
 }

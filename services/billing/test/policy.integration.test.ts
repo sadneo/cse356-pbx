@@ -1,0 +1,937 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { stripeFixture } from "../../../test/stripe.ts";
+import { Billing } from "../src/onboarding.ts";
+import { createGateway } from "../src/gateway.ts";
+import { invoiceService } from "../src/invoices.ts";
+import { subscriptionService } from "../src/subscriptions.ts";
+import { compensationService } from "../src/compensations.ts";
+import { cycleService } from "../src/cycles.ts";
+import { billingPolicyService } from "../src/policy.ts";
+import { usageService } from "../src/usage.ts";
+import { usageLegs } from "../src/schema.ts";
+
+const stripe = stripeFixture();
+let pg: StartedPostgreSqlContainer;
+let sql: ReturnType<typeof postgres>;
+let businessId: string;
+let origin: string;
+
+beforeAll(async () => {
+  pg = await new PostgreSqlContainer("postgres:18-alpine").start();
+  sql = postgres(pg.getConnectionUri(), { max: 5, onnotice: () => {} });
+  await migrate(drizzle(sql), {
+    migrationsFolder: fileURLToPath(new URL("../drizzle", import.meta.url)),
+    migrationsSchema: "billing",
+  });
+  stripe.server.listen(0, "127.0.0.1");
+  await once(stripe.server, "listening");
+  const address = stripe.server.address();
+  if (!address || typeof address === "string") throw new Error("Missing fixture address");
+  origin = `http://127.0.0.1:${address.port}`;
+});
+
+beforeEach(async () => {
+  await sql`TRUNCATE billing.accounts CASCADE`;
+  businessId = randomUUID();
+  vi.stubEnv("STRIPE_API_URL", origin);
+  vi.stubEnv("STRIPE_SECRET_KEY", "integration-only-stripe-key");
+  const billing = new Billing(
+    drizzle(sql),
+    createGateway(origin, "integration-only-stripe-key"),
+    "pk_fixture",
+    async () => ({ timezone: "America/New_York" }),
+  );
+  const setup = await billing.setup(businessId);
+  await billingPolicyService(drizzle(sql)).refresh(businessId);
+  stripe.confirm(setup.setupIntentId);
+  expect(await billing.complete(businessId, setup.setupIntentId)).toMatchObject({
+    status: "active",
+  });
+  expect(await sql`SELECT policy_published FROM billing.accounts`).toEqual([
+    { policy_published: false },
+  ]);
+  await billingPolicyService(drizzle(sql)).recover();
+});
+
+afterEach(() => {
+  stripe.declinedMethods.clear();
+  vi.unstubAllEnvs();
+});
+
+afterAll(async () => {
+  stripe.server.closeAllConnections();
+  await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
+  await sql?.end();
+  await pg?.stop();
+});
+
+async function unpaidRenewal() {
+  const [plan] =
+    await sql`SELECT id, period_start FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  if (!plan) throw new Error("Missing base plan");
+  await sql.begin(async (tx) => {
+    const [period] =
+      await tx`SELECT ${plan.period_start}::timestamptz AS boundary, ((${plan.period_start}::timestamptz AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous`;
+    await tx`UPDATE billing.accounts SET signed_up_at = ${period!.previous}, next_billing_at = ${period!.boundary}, paid_through = ${period!.boundary} WHERE business_id = ${businessId}`;
+    await tx`UPDATE billing.subscription_items SET effective_at = ${period!.previous}, period_start = ${period!.previous}, period_end = ${period!.boundary} WHERE business_id = ${businessId}`;
+    await tx`UPDATE billing.subscription_periods SET period_start = ${period!.previous}, period_end = ${period!.boundary} WHERE subscription_id = ${plan.id}`;
+    await tx`UPDATE billing.invoices SET created_at = ${period!.previous}, period_start = ${period!.previous}, period_end = ${period!.boundary} WHERE business_id = ${businessId}`;
+  });
+  const [account] =
+    await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+  stripe.declinedMethods.add(account!.payment_method_id);
+  await cycleService(drizzle(sql), invoiceService(drizzle(sql))).recover();
+  const [cycle] =
+    await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+  if (!cycle) throw new Error("Missing renewal invoice");
+  return { planId: plan.id as string, invoiceId: cycle.invoice_id as string };
+}
+
+test("an unpaid renewal can stop future charges while its debt and reactivation checks remain", async () => {
+  const { planId, invoiceId } = await unpaidRenewal();
+  const collection = invoiceService(drizzle(sql));
+  const subscriptions = subscriptionService(drizzle(sql), collection);
+  const before = await collection.get(businessId, invoiceId);
+  expect(before.invoice).toMatchObject({ status: "open", amountCents: "999" });
+  await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE business_id = ${businessId}`;
+  await billingPolicyService(drizzle(sql)).refresh(businessId);
+  expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+  await expect(
+    subscriptions.purchase({
+      businessId,
+      requestId: randomUUID(),
+      product: "plan",
+      quantity: 1,
+      resourceRef: null,
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await subscriptions.update(businessId, planId, false)).toMatchObject({ renew: false });
+  expect(await subscriptions.update(businessId, planId, false)).toMatchObject({ renew: false });
+  await expect(subscriptions.update(businessId, planId, true)).rejects.toMatchObject({
+    code: "CONFLICT",
+  });
+  expect((await collection.get(businessId, invoiceId)).invoice).toEqual(before.invoice);
+});
+
+test("unchanged overdue accounts with open invoices are not locked on each policy scan", async () => {
+  await unpaidRenewal();
+  await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE business_id = ${businessId}`;
+  await billingPolicyService(drizzle(sql)).refresh(businessId);
+  expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+  let locks = 0;
+  const probe = postgres(pg.getConnectionUri(), {
+    max: 1,
+    debug: (_connection, query) => {
+      if (query.toLowerCase().includes("for update")) locks++;
+    },
+  });
+  try {
+    const policy = billingPolicyService(drizzle(probe));
+    await policy.recover();
+    await policy.recover();
+    expect(locks).toBe(0);
+  } finally {
+    await probe.end();
+  }
+});
+
+test("payment durably schedules policy recovery and an idempotent replay leaves it published", async () => {
+  const { invoiceId } = await unpaidRenewal();
+  await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE business_id = ${businessId}`;
+  await billingPolicyService(drizzle(sql)).refresh(businessId);
+  stripe.declinedMethods.clear();
+  const collection = invoiceService(drizzle(sql));
+  expect((await collection.collect(businessId, invoiceId)).invoice.status).toBe("paid");
+  expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
+    { status: "past_due", policy_published: false },
+  ]);
+  await billingPolicyService(drizzle(sql)).recover();
+  expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
+    { status: "active", policy_published: true },
+  ]);
+  await collection.collect(businessId, invoiceId);
+  expect(await sql`SELECT policy_published FROM billing.accounts`).toEqual([
+    { policy_published: true },
+  ]);
+});
+
+test("a newly expired deadline is published once", async () => {
+  await sql`UPDATE billing.accounts SET paid_through = now() - interval '2 days', past_due_at = now() - interval '1 day' WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_periods SET period_start = now() - interval '9 days', period_end = now() - interval '2 days'`;
+  const policy = billingPolicyService(drizzle(sql));
+  await policy.recover();
+  const [first] = await sql`SELECT status, revision FROM billing.accounts`;
+  expect(first?.status).toBe("past_due");
+  await policy.recover();
+  expect(await sql`SELECT status, revision FROM billing.accounts`).toEqual([first]);
+});
+
+test("number compensation durably schedules policy recovery", async () => {
+  const id = randomUUID();
+  const db = drizzle(sql);
+  await subscriptionService(db, invoiceService(db)).purchase({
+    businessId,
+    requestId: id,
+    product: "local_number",
+    quantity: 1,
+    resourceRef: "+16315550999",
+  });
+  await billingPolicyService(db).recover();
+  expect(await compensationService(db)(businessId, id)).toEqual({ status: "completed" });
+  expect(await sql`SELECT policy_published FROM billing.accounts`).toEqual([
+    { policy_published: false },
+  ]);
+  await billingPolicyService(db).recover();
+  expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
+    { status: "active", policy_published: true },
+  ]);
+});
+async function shiftPeriod(days: number) {
+  await sql`UPDATE billing.accounts SET signed_up_at = signed_up_at - ${days} * interval '1 day', next_billing_at = next_billing_at - ${days} * interval '1 day', paid_through = paid_through - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_items SET effective_at = effective_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_periods SET period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE subscription_id IN (SELECT id FROM billing.subscription_items WHERE business_id = ${businessId})`;
+  await sql`UPDATE billing.invoices SET created_at = created_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+}
+
+async function insertUsageLeg(incoming = false, answeredSeconds = 30) {
+  const id = randomUUID();
+  const endedAt = new Date();
+  const leg = {
+    source: "freeswitch" as const,
+    sourceLegId: id,
+    sessionId: id,
+    businessId,
+    direction: incoming ? ("incoming" as const) : ("outgoing" as const),
+    caller: "+12015550100",
+    callee: "+12015550101",
+    extensionId: null,
+    did: incoming ? "+18005550999" : null,
+    external: !incoming,
+    vendor: incoming ? null : ("us" as const),
+    startedAt: new Date(endedAt.getTime() - (answeredSeconds + 1) * 1000).toISOString(),
+    answeredAt: new Date(endedAt.getTime() - answeredSeconds * 1000).toISOString(),
+    endedAt: endedAt.toISOString(),
+    answeredSeconds,
+    outcome: "answered" as const,
+  };
+  await drizzle(sql)
+    .insert(usageLegs)
+    .values({
+      ...leg,
+      id,
+      endedAt,
+      startedAt: new Date(leg.startedAt),
+      answeredAt: new Date(leg.answeredAt),
+      payload: leg,
+    });
+  return id;
+}
+
+test("undoing a plan cancellation keeps phone numbers renewing", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const numberId = randomUUID();
+  await subscriptions.purchase({
+    businessId,
+    requestId: numberId,
+    product: "local_number",
+    quantity: 1,
+    resourceRef: "+16315550998",
+  });
+  await subscriptions.activateNumber(businessId, numberId, "+16315550998");
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  expect((await subscriptions.get(businessId, numberId)).status).toBe("cancel_scheduled");
+  await subscriptions.update(businessId, plan!.id, true);
+  expect((await subscriptions.get(businessId, numberId)).status).toBe("active");
+  await shiftPeriod(7);
+  await cycleService(db, invoiceService(db)).recover();
+  expect(
+    await sql`SELECT renew, retired_at FROM billing.subscription_items WHERE id = ${numberId}`,
+  ).toEqual([{ renew: true, retired_at: null }]);
+});
+
+test("a blocked renewal does not prevent replacing an expired plan", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(9);
+  await cycleService(db, collection).recover();
+  const requestId = randomUUID();
+  await collection.create({
+    businessId,
+    requestId,
+    kind: "renewal",
+    periodStart: new Date().toISOString(),
+    items: [{ description: "Renewal awaiting compensation", amountCents: "100", sourceRef: null }],
+  });
+  await sql`UPDATE billing.invoices SET collection_blocked = true WHERE id = ${requestId}`;
+  await billingPolicyService(db).refresh(businessId);
+  expect(
+    (await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`)[0]!.status,
+  ).toBe("past_due");
+  expect((await collection.collect(businessId, requestId)).attempts).toHaveLength(0);
+  const result = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "plan",
+    quantity: 1,
+    resourceRef: null,
+  });
+  expect(result.subscription.status).toBe("active");
+  expect((await collection.get(businessId, requestId)).invoice).toMatchObject({
+    status: "open",
+    collectionBlocked: true,
+  });
+});
+
+test.each(["paid", "unpaid"] as const)(
+  "only a %s current renewal can extend plan and number coverage again",
+  async (payment) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const requestId = randomUUID();
+    await subscriptions.purchase({
+      businessId,
+      requestId,
+      product: "local_number",
+      quantity: 1,
+      resourceRef: "+16315550999",
+    });
+    await subscriptions.activateNumber(businessId, requestId, "+16315550999");
+    await shiftPeriod(7);
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    stripe.declinedMethods.add(account!.payment_method_id);
+    const cycles = cycleService(db, collection);
+    await cycles.recover();
+    const first = await subscriptions.get(businessId, requestId);
+    expect(first.invoiceStatus).toBe("open");
+    if (payment === "paid") {
+      stripe.declinedMethods.clear();
+      await collection.collect(businessId, first.invoiceId);
+    }
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(new Date(first.periodEnd).getTime() + 3_600_000));
+      await cycles.recover();
+      const items = (await subscriptions.list(businessId)).items;
+      for (const item of items) {
+        expect(item.renew).toBe(payment === "paid");
+        expect(item.status).toBe(payment === "paid" ? "active" : "ended");
+      }
+      const [count] =
+        await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND kind = 'renewal' AND total_cents > 0`;
+      expect(count!.n).toBe(payment === "paid" ? 2 : 1);
+      if (payment === "unpaid") {
+        stripe.declinedMethods.clear();
+        expect((await collection.collect(businessId, first.invoiceId)).invoice.status).toBe("paid");
+        expect((await subscriptions.get(businessId, requestId)).status).toBe("ended");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("entitlements require accepted current coverage and survive scheduled cancellation", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const none = { extensionLimit: 0, internationalCalling: false, callRecording: false };
+  expect(await subscriptions.entitlements(randomUUID())).toEqual(none);
+  expect(await subscriptions.entitlements(businessId)).toEqual({ ...none, extensionLimit: 2 });
+  const [account] =
+    await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+  stripe.declinedMethods.add(account!.payment_method_id);
+  const international = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "international_calling",
+    quantity: 1,
+    resourceRef: null,
+  });
+  stripe.declinedMethods.clear();
+  expect((await subscriptions.entitlements(businessId)).internationalCalling).toBe(false);
+  await collection.collect(businessId, international.subscription.invoiceId);
+  await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "extension",
+    quantity: 3,
+    resourceRef: null,
+  });
+  const recording = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "call_recording",
+    quantity: 1,
+    resourceRef: null,
+  });
+  const expected = { extensionLimit: 5, internationalCalling: true, callRecording: true };
+  expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+  const [plan] =
+    await sql`SELECT id, period_end FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await subscriptions.update(businessId, recording.subscription.id, false);
+  expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(plan!.period_end));
+    expect(await subscriptions.entitlements(businessId)).toEqual(none);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(["declined", "processing"] as const)(
+  "renewing entitlements survive period close while payment is %s",
+  async (payment) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    for (const product of ["extension", "international_calling", "call_recording"] as const)
+      await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product,
+        quantity: product === "extension" ? 3 : 1,
+        resourceRef: null,
+      });
+    const expected = { extensionLimit: 5, internationalCalling: true, callRecording: true };
+    expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+    await shiftPeriod(7);
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    const [plan] =
+      await sql`SELECT id, period_end FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+    const methods = payment === "declined" ? stripe.declinedMethods : stripe.processingMethods;
+    methods.add(account!.payment_method_id);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const boundary = new Date(plan!.period_end);
+      vi.setSystemTime(boundary);
+      expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+      await cycleService(db, collection).recover();
+      const renewed = await subscriptions.get(businessId, plan!.id);
+      expect(renewed.invoiceStatus).toBe("open");
+      await billingPolicyService(db).recover();
+      expect(
+        (await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`)[0]!
+          .status,
+      ).toBe("active");
+      expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+      await collection.collect(businessId, renewed.invoiceId);
+      if (payment === "processing") {
+        const intent = [...stripe.payments.values()].find(
+          (row) => row.metadata.invoice_id === renewed.invoiceId,
+        )!;
+        intent.status = "succeeded";
+        intent.amount_received = intent.amount;
+        await collection.collect(businessId, renewed.invoiceId);
+        expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+      } else {
+        vi.setSystemTime(new Date(new Date(renewed.periodEnd).getTime() + 1));
+        const none = { extensionLimit: 0, internationalCalling: false, callRecording: false };
+        expect(await subscriptions.entitlements(businessId)).toEqual(none);
+        await cycleService(db, collection).recover();
+        expect(await subscriptions.entitlements(businessId)).toEqual(none);
+      }
+    } finally {
+      methods.clear();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("restarting a cancelled account without any debt", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(9);
+  await cycleService(db, invoiceService(db)).recover();
+  await billingPolicyService(db).recover();
+  expect(
+    await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND status = 'open'`,
+  ).toEqual([{ n: 0 }]);
+  const result = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "plan",
+    quantity: 1,
+    resourceRef: null,
+  });
+  expect(result.billing.invoice.status).toBe("paid");
+  await billingPolicyService(db).recover();
+  expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "active" }]);
+});
+
+test("included US minutes survive rating before the renewal scan", async () => {
+  const db = drizzle(sql);
+  await shiftPeriod(7);
+  const id = await insertUsageLeg();
+  await usageService(db).recover();
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "pending" },
+  ]);
+  await cycleService(db, invoiceService(db)).recover();
+  await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+  await usageService(db).recover();
+  const actual =
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`;
+  expect(actual).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+});
+
+test.each(["current", "retired"] as const)(
+  "an unpaid %s renewal grants 500 US minutes and bills only excess usage",
+  async (state) => {
+    const db = drizzle(sql);
+    const { invoiceId, planId } = await unpaidRenewal();
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const plan = await subscriptions.get(businessId, planId);
+    const usage = usageService(db);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(new Date(plan.periodStart).getTime() + 12 * 3_600_000));
+      const first = await insertUsageLeg(false, 499 * 60);
+      const second = await insertUsageLeg(false, 2 * 60);
+      if (state === "retired") {
+        vi.setSystemTime(new Date(new Date(plan.periodEnd).getTime() + 3_600_000));
+        await cycleService(db, collection).recover();
+        expect((await subscriptions.get(businessId, planId)).status).toBe("ended");
+      }
+      await usage.recover();
+      expect(
+        await sql`SELECT rating_status FROM billing.usage_legs WHERE id IN (${first}, ${second})`,
+      ).toEqual([{ rating_status: "rated" }, { rating_status: "rated" }]);
+      expect(
+        await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged, sum(charge_cents)::text AS charge FROM billing.usage_charges WHERE business_id = ${businessId}`,
+      ).toEqual([{ included: 30_000, charged: 60, charge: "2" }]);
+      expect((await collection.get(businessId, invoiceId)).invoice.status).toBe("open");
+      const before =
+        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_charges WHERE business_id = ${businessId} ORDER BY id`;
+      if (state === "current") {
+        vi.setSystemTime(new Date(plan.periodEnd));
+        await cycleService(db, collection).recover();
+        const [account] =
+          await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+        expect(new Date(account!.next_billing_at).getTime()).toBeGreaterThan(Date.now());
+        expect(
+          await sql`SELECT count(*)::int AS n FROM billing.usage_charges WHERE business_id = ${businessId} AND invoice_id IS NOT NULL`,
+        ).toEqual([{ n: 2 }]);
+      }
+      stripe.declinedMethods.clear();
+      expect((await collection.collect(businessId, invoiceId)).invoice.status).toBe("paid");
+      await usage.recover();
+      expect(
+        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_charges WHERE business_id = ${businessId} ORDER BY id`,
+      ).toEqual(before);
+      expect(
+        await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${businessId}`,
+      ).toEqual([{ included_seconds: 30_000, used_seconds: 30_000 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("incoming toll-free usage survives an unpaid renewal", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const purchaseId = randomUUID();
+  await subscriptions.purchase({
+    businessId,
+    requestId: purchaseId,
+    product: "toll_free_number",
+    quantity: 1,
+    resourceRef: "+18005550999",
+  });
+  await subscriptions.activateNumber(businessId, purchaseId, "+18005550999");
+  await shiftPeriod(7);
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.declinedMethods.add(account!.payment_method_id);
+  await cycleService(db, collection).recover();
+  const id = await insertUsageLeg(true);
+  await usageService(db).recover();
+  expect(await sql`SELECT charge_cents FROM billing.usage_charges WHERE id = ${id}`).toEqual([
+    { charge_cents: "2" },
+  ]);
+  stripe.declinedMethods.clear();
+  const [cycle] =
+    await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+  expect((await collection.collect(businessId, cycle!.invoice_id)).invoice.status).toBe("paid");
+  await usageService(db).recover();
+  const actual =
+    await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE id = ${id}`;
+  expect(actual[0]?.rating_status).toBe("rated");
+});
+
+test("included minutes work when renewal runs first", async () => {
+  const db = drizzle(sql);
+  await shiftPeriod(7);
+  await cycleService(db, invoiceService(db)).recover();
+  expect(
+    await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND status = 'open'`,
+  ).toEqual([{ n: 0 }]);
+  const id = await insertUsageLeg();
+  await usageService(db).recover();
+  expect(
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+  ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+});
+
+test.each([false, true])(
+  "incoming usage requires a fulfilled number: purchased=%s",
+  async (purchased) => {
+    const db = drizzle(sql);
+    if (purchased)
+      await subscriptionService(db, invoiceService(db)).purchase({
+        businessId,
+        requestId: randomUUID(),
+        product: "toll_free_number",
+        quantity: 1,
+        resourceRef: "+18005550999",
+      });
+    const id = await insertUsageLeg(true);
+    await usageService(db).recover();
+    expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+      { rating_status: "needs_review" },
+    ]);
+    expect(
+      await sql`SELECT count(*)::int AS n FROM billing.usage_charges WHERE id = ${id}`,
+    ).toEqual([{ n: 0 }]);
+  },
+);
+
+test("purchase recovery reconciles a lost successful confirmation without another charge", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  stripe.faults.dropConfirmationResponses = true;
+  try {
+    await expect(
+      subscriptionService(db, invoiceService(db)).purchase({
+        businessId,
+        requestId,
+        product: "call_recording",
+        quantity: 1,
+        resourceRef: null,
+      }),
+    ).rejects.toBeDefined();
+  } finally {
+    stripe.faults.dropConfirmationResponses = false;
+  }
+  const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+  expect(intent.status).toBe("succeeded");
+  expect(stripe.charged.has(intent.id)).toBe(true);
+  const charges = stripe.charged.size;
+  const restarted = invoiceService(db);
+  const cycles = cycleService(db, restarted);
+  await cycles.recover();
+  await cycles.recover();
+  expect((await restarted.get(businessId, requestId)).invoice.status).toBe("paid");
+  expect((await subscriptionService(db, restarted).get(businessId, requestId)).status).toBe(
+    "active",
+  );
+  expect(stripe.charged.size).toBe(charges);
+});
+
+test("purchase recovery observes an asynchronous payment completing", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.processingMethods.add(account!.payment_method_id);
+  try {
+    const result = await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product: "extension",
+      quantity: 1,
+      resourceRef: null,
+    });
+    expect(result.subscription.status).toBe("pending_payment");
+    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    stripe.charged.add(intent.id);
+    const charges = stripe.charged.size;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
+    expect(stripe.charged.size).toBe(charges);
+  } finally {
+    stripe.processingMethods.clear();
+  }
+});
+
+test.each(["extension", "local_number"] as const)(
+  "purchase recovery leaves declined %s payments alone",
+  async (product) => {
+    const db = drizzle(sql);
+    const requestId = randomUUID();
+    const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+    stripe.declinedMethods.add(account!.payment_method_id);
+    const result = await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product,
+      quantity: 1,
+      resourceRef: product === "local_number" ? "+16315550999" : null,
+    });
+    expect(result.billing.attempts[0]?.status).toBe("failed");
+    stripe.declinedMethods.clear();
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).attempts).toEqual(
+      result.billing.attempts,
+    );
+  },
+);
+
+test("purchase recovery leaves pending number payments to provisioning", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.processingMethods.add(account!.payment_method_id);
+  try {
+    await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product: "local_number",
+      quantity: 1,
+      resourceRef: "+16315550999",
+    });
+    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
+    expect(
+      (await subscriptionService(db, invoiceService(db)).resume(businessId, requestId)).billing
+        .invoice.status,
+    ).toBe("paid");
+  } finally {
+    stripe.processingMethods.clear();
+  }
+});
+
+test.each(["deferred", "carried_forward"] as const)(
+  "a %s plan reactivation restores account coverage",
+  async (invoiceStatus) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const [account] =
+      await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+    const [plan] =
+      await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+    await subscriptions.update(businessId, plan!.id, false);
+    await shiftPeriod(7);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(new Date(account!.next_billing_at).getTime() - 30 * 60_000));
+    try {
+      await cycleService(db, collection).recover();
+      const policy = billingPolicyService(db);
+      await policy.recover();
+      expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+      const result = await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product: "plan",
+        quantity: 1,
+        resourceRef: null,
+      });
+      expect(result.billing.invoice.status).toBe("deferred");
+      expect(result.subscription.status).toBe("active");
+      if (invoiceStatus === "carried_forward") {
+        const purchaseId = randomUUID();
+        const purchase = await collection.create({
+          businessId,
+          requestId: purchaseId,
+          kind: "purchase",
+          items: [{ description: "Another purchase", amountCents: "100", sourceRef: null }],
+        });
+        expect(purchase.items).toHaveLength(1);
+        expect((await collection.collect(businessId, purchaseId)).invoice.status).toBe("paid");
+        const renewalId = randomUUID();
+        const renewal = await collection.create({
+          businessId,
+          requestId: renewalId,
+          kind: "renewal",
+          periodStart: new Date().toISOString(),
+          items: [{ description: "Renewal", amountCents: "100", sourceRef: null }],
+        });
+        expect(renewal.items).toContainEqual(
+          expect.objectContaining({ sourceInvoiceId: result.subscription.invoiceId }),
+        );
+        expect((await collection.collect(businessId, renewalId)).invoice.status).toBe("paid");
+      }
+      expect((await collection.get(businessId, result.subscription.invoiceId)).invoice.status).toBe(
+        invoiceStatus,
+      );
+      await policy.recover();
+      const billing = new Billing(
+        db,
+        createGateway(origin, "integration-only-stripe-key"),
+        "pk_fixture",
+        async () => ({ timezone: "America/New_York" }),
+      );
+      expect(await billing.accountStatus(businessId)).toBe("active");
+      expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
+        { status: "active", policy_published: true },
+      ]);
+      const id = await insertUsageLeg();
+      await usageService(db).recover();
+      expect(
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+      ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["failed", "processing"] as const)(
+  "expired plan purchases stop blocking usage only after a definitive %s payment result",
+  async (payment) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const [plan] =
+      await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+    await subscriptions.update(businessId, plan!.id, false);
+    await shiftPeriod(7);
+    await cycleService(db, collection).recover();
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    const methods = payment === "failed" ? stripe.declinedMethods : stripe.processingMethods;
+    methods.add(account!.payment_method_id);
+    try {
+      const requestId = randomUUID();
+      const purchase = await subscriptions.purchase({
+        businessId,
+        requestId,
+        product: "plan",
+        quantity: 1,
+        resourceRef: null,
+      });
+      const id = await insertUsageLeg();
+      const usage = usageService(db);
+      await usage.recover();
+      expect(
+        await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE id = ${id}`,
+      ).toEqual([{ rating_status: "pending", rating_error: "Waiting for plan payment" }]);
+      methods.clear();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(new Date(purchase.subscription.periodEnd).getTime() + 7_200_000));
+      await cycleService(db, collection).recover();
+      await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+      await usage.recover();
+      if (payment === "processing") {
+        expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+          { rating_status: "pending" },
+        ]);
+        const intent = [...stripe.payments.values()].find(
+          (p) => p.metadata.invoice_id === requestId,
+        )!;
+        intent.status = "succeeded";
+        intent.amount_received = intent.amount;
+        await collection.collect(businessId, requestId);
+        await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+        await usage.recover();
+      } else {
+        await expect(collection.collect(businessId, requestId)).rejects.toMatchObject({
+          code: "CONFLICT",
+        });
+        const next = await subscriptions.purchase({
+          businessId,
+          requestId: randomUUID(),
+          product: "plan",
+          quantity: 1,
+          resourceRef: null,
+        });
+        expect(next.subscription.status).toBe("active");
+      }
+      expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+        { rating_status: "rated" },
+      ]);
+      expect(
+        await sql`SELECT included_seconds, charged_seconds FROM billing.usage_charges WHERE id = ${id}`,
+      ).toEqual([
+        {
+          included_seconds: payment === "failed" ? 0 : 30,
+          charged_seconds: payment === "failed" ? 30 : 0,
+        },
+      ]);
+    } finally {
+      methods.clear();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("an unpaid purchase invoice does not block a past-due plan repurchase", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const unpaid = randomUUID();
+  await collection.create({
+    businessId,
+    requestId: unpaid,
+    kind: "purchase",
+    items: [{ description: "Declined purchase", amountCents: "100", sourceRef: null }],
+  });
+  const [account] =
+    await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(7);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(new Date(account!.next_billing_at).getTime() - 30 * 60_000));
+  try {
+    await cycleService(db, collection).recover();
+    await billingPolicyService(db).recover();
+    expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+    expect((await collection.get(businessId, unpaid)).invoice.status).toBe("open");
+    const result = await subscriptions.purchase({
+      businessId,
+      requestId: randomUUID(),
+      product: "plan",
+      quantity: 1,
+      resourceRef: null,
+    });
+    expect(result.subscription.status).toBe("active");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a usage leg due by the database clock is rated within the same millisecond", async () => {
+  const id = await insertUsageLeg();
+  const at = new Date();
+  await sql`UPDATE billing.usage_legs SET next_rating_at = ${at.toISOString()}::timestamptz + interval '500 microseconds' WHERE id = ${id}`;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(at);
+  try {
+    await usageService(drizzle(sql)).recover();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "rated" },
+  ]);
+});
