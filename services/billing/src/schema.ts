@@ -14,10 +14,14 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { database } from "@pbx/runtime/database";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 import type { CallLegEnded } from "@pbx/contracts";
 import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
+
+export type Database = Awaited<ReturnType<typeof database>>["db"];
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);

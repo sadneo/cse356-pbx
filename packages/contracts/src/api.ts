@@ -714,7 +714,8 @@ export const purchaseSubscriptionSchema = z
   .refine(singleUnit, "Only extensions allow multiple units")
   .refine(
     (input) =>
-      !["local_number", "toll_free_number"].includes(input.product) || input.resourceRef !== null,
+      !numberSubscriptionProducts.some((product) => product === input.product) ||
+      input.resourceRef !== null,
     "Number purchases require a resource reference",
   );
 export type PurchaseSubscriptionInput = z.infer<typeof purchaseSubscriptionSchema>;
@@ -749,7 +750,11 @@ export const subscriptionSchema = z
       .datetime()
       .describe("Account-local midnight beginning the seven-day period."),
     periodEnd: z.iso.datetime().describe("Coverage ends here unless successfully renewed."),
-    renew: z.boolean().describe("Whether to renew at the next period boundary."),
+    renew: z
+      .boolean()
+      .describe(
+        "This item's renewal preference; non-plan items renew only while the base plan also renews.",
+      ),
     includedExtensions: z
       .int()
       .nullable()
@@ -903,12 +908,16 @@ export const billingApi = {
     update: operation(
       "PATCH",
       "/billing/subscriptions/{id}",
-      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan stops renewal of all items; resuming it resumes only the plan. Administrator only.",
+      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan pauses renewal of its items without changing their individual renew settings. Resuming the plan before period end restores renewal for items whose own renew setting is enabled. Administrator only.",
     )
       .input(
         z.object({
           id,
-          renew: z.boolean().describe("Whether this item should renew at period end."),
+          renew: z
+            .boolean()
+            .describe(
+              "Set this item's renewal preference. Non-plan items also require the base plan to renew.",
+            ),
         }),
       )
       .output(subscriptionSchema),

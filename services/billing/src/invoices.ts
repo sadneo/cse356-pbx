@@ -1,17 +1,20 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { database } from "@pbx/runtime/database";
 import { publicSubscriptionProducts, type CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { chargeableNow, periodContaining } from "./period.ts";
-import { Temporal } from "temporal-polyfill";
+import { chargeableNow, periodDates } from "./period.ts";
 import { checkIntent, paymentGateway } from "./gateway.ts";
-import { accounts, invoices, invoiceLines, paymentAttempts, subscriptionItems } from "./schema.ts";
+import {
+  accounts,
+  invoices,
+  invoiceLines,
+  paymentAttempts,
+  subscriptionItems,
+  type Database,
+  type Transaction,
+} from "./schema.ts";
 import { settledAccount } from "./account.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
@@ -124,11 +127,7 @@ export function invoiceService(
     const totals = invoiceTotal(items.map((item) => item.amountCents));
     const zero = new Decimal(totals.exactAmountCents).eq("0");
     const now = new Date();
-    const period = periodContaining(
-      Temporal.Instant.from(account.signedUpAt.toISOString()),
-      account.timezone,
-      Temporal.Instant.from(now.toISOString()),
-    );
+    const period = periodDates(account.signedUpAt, account.timezone, now);
     await tx.insert(invoices).values({
       id: input.requestId,
       businessId: input.businessId,
@@ -136,10 +135,8 @@ export function invoiceService(
       exactAmountCents: totals.exactAmountCents,
       totalCents: new Decimal(totals.amountCents).toNumber(),
       kind: input.kind ?? "purchase",
-      periodStart: input.periodStart
-        ? new Date(input.periodStart)
-        : new Date(period.start.toString()),
-      periodEnd: input.periodEnd ? new Date(input.periodEnd) : new Date(period.end.toString()),
+      periodStart: input.periodStart ? new Date(input.periodStart) : period.periodStart,
+      periodEnd: input.periodEnd ? new Date(input.periodEnd) : period.periodEnd,
       createdAt: now,
       gatewayCustomerId: account.gatewayCustomerId,
       setupIntentId: account.setupIntentId,

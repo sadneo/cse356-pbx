@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
-import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
-import { periodContaining } from "./period.ts";
+import { periodDates } from "./period.ts";
 import type { invoiceService } from "./invoices.ts";
 import { numberProduct, subscriptionCatalog } from "./catalog.ts";
 import {
@@ -15,9 +13,8 @@ import {
   subscriptionPeriods,
   usageCharges,
   usageLegs,
+  type Database,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
 
 export function cycleService(db: Database, billing: ReturnType<typeof invoiceService>) {
   async function close(businessId: string) {
@@ -46,12 +43,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         );
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
-      const period = periodContaining(
-        Temporal.Instant.from(account.signedUpAt.toISOString()),
-        account.timezone,
-        Temporal.Instant.from(boundary.toISOString()),
-      );
-      const end = new Date(period.end.toString());
+      const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
       const items = await tx
         .select()
         .from(subscriptionItems)

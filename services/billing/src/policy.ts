@@ -1,7 +1,7 @@
-import { and, asc, eq, lte, ne, or, sql } from "drizzle-orm";
-import type { database } from "@pbx/runtime/database";
+import { and, asc, eq, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { event } from "@pbx/runtime/messaging";
 import { pastDueGrace } from "./period.ts";
+import { coverageInvoiceStatuses } from "./account.ts";
 import {
   accounts,
   billingCycles,
@@ -9,9 +9,8 @@ import {
   outbox,
   subscriptionItems,
   subscriptionPeriods,
+  type Database,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
 
 export function billingPolicyService(db: Database) {
   async function refresh(businessId: string) {
@@ -44,7 +43,7 @@ export function billingPolicyService(db: Database) {
           and(
             eq(subscriptionItems.businessId, businessId),
             eq(subscriptionItems.product, "plan"),
-            eq(invoices.status, "paid"),
+            inArray(invoices.status, coverageInvoiceStatuses),
           ),
         );
       const paidThrough =

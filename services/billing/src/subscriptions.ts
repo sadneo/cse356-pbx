@@ -1,7 +1,6 @@
 import { and, asc, eq, isNull, lte } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import {
   type PurchaseSubscriptionInput,
   type SubscriptionProduct,
@@ -19,10 +18,10 @@ import {
   subscriptionItems,
   subscriptionPeriods,
   periodInvoice,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
 

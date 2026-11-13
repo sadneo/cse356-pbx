@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
-import type { database } from "@pbx/runtime/database";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { numberOrders, numbers } from "./schema.ts";
+import { numberOrders, numbers, type Database } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
 type Order = typeof numberOrders.$inferSelect;
 
 export function numberOrderService(db: Database, didww: ReturnType<typeof didwwClient>) {

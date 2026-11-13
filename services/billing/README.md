@@ -38,9 +38,9 @@ The full design, including decisions, completion rules, and observed gateway beh
 - Paid-through plus 24 elapsed hours determines grace expiry. Saving a replacement card preserves
   that deadline and never charges signup again.
 
-The first invoice currently anchors its period to the pricing instant after the account lock is
-acquired. An authoritative business-signup anchor still needs resolution. The signup payment creates
-the base-plan subscription. Recurring collection uses its price and allowance snapshots.
+An account remains pending until its first payment is verified. The first invoice fixes the signup
+billing period; verified settlement activates the account and creates its base-plan subscription.
+Recurring collection uses the subscription's price and allowance snapshots.
 
 ## Configuration
 
@@ -166,12 +166,16 @@ and real elapsed time across DST changes, multiplying unit price by quantity bef
 The subscription and initial invoice are finalized in the same transaction. Failed payments leave
 coverage pending; paying the invoice activates coverage without a separate status update. Small
 balances explicitly deferred by Billing grant credit through period end and remain distinguishable
-from paid invoices. Expired purchase quotes cannot start a new charge; existing payment results
+from paid invoices. Accepted plan coverage includes deferred balances and balances carried to another
+invoice; unpaid overdue renewal invoices still determine past-due status.
+Expired purchase quotes cannot start a new charge; existing payment results
 can still be reconciled.
 
 `PATCH /billing/subscriptions/{id}` changes `renew`. Stopping renewal preserves coverage through
-period end and does not refund the period. Stopping the plan stops all item renewals. Resuming the
-plan resumes only that item. Current coverage expires unless renewed by the scheduled billing
+period end and does not refund the period. Stopping the plan pauses its items' renewals without
+changing their individual `renew` settings. Resuming the plan before period end restores renewal for
+items whose own `renew` setting is enabled. Individually stopped items remain stopped.
+Current coverage expires unless renewed by the scheduled billing
 feature. Prices and included plan allowances are snapshotted on each purchased item.
 Current subscriptions can stop renewal while their invoice is unpaid; the existing debt remains
 payable. Resuming renewal requires current accepted coverage.

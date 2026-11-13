@@ -476,3 +476,66 @@ test("purchase recovery leaves pending number payments to provisioning", async (
     stripe.processingMethods.clear();
   }
 });
+
+test.each(["deferred", "carried_forward"] as const)(
+  "a %s plan reactivation restores account coverage",
+  async (invoiceStatus) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const [account] =
+      await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+    const [plan] =
+      await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+    await subscriptions.update(businessId, plan!.id, false);
+    await shiftPeriod(7);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(new Date(account!.next_billing_at).getTime() - 30 * 60_000));
+    try {
+      await cycleService(db, collection).recover();
+      const policy = billingPolicyService(db);
+      await policy.recover();
+      expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+      const result = await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product: "plan",
+        quantity: 1,
+        resourceRef: null,
+      });
+      expect(result.billing.invoice.status).toBe("deferred");
+      expect(result.subscription.status).toBe("active");
+      if (invoiceStatus === "carried_forward") {
+        const nextId = randomUUID();
+        await collection.create({
+          businessId,
+          requestId: nextId,
+          kind: "purchase",
+          items: [{ description: "Another purchase", amountCents: "100", sourceRef: null }],
+        });
+        expect((await collection.collect(businessId, nextId)).invoice.status).toBe("paid");
+      }
+      expect((await collection.get(businessId, result.subscription.invoiceId)).invoice.status).toBe(
+        invoiceStatus,
+      );
+      await policy.recover();
+      const billing = new Billing(
+        db,
+        createGateway(origin, "integration-only-stripe-key"),
+        "pk_fixture",
+        async () => ({ timezone: "America/New_York" }),
+      );
+      expect(await billing.accountStatus(businessId)).toBe("active");
+      expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
+        { status: "active", policy_published: true },
+      ]);
+      const id = await insertUsageLeg();
+      await usageService(db).recover();
+      expect(
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+      ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

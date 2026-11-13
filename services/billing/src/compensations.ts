@@ -1,6 +1,5 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
 import { checkIntent, paymentGateway } from "./gateway.ts";
 import { numberProduct } from "./catalog.ts";
@@ -12,10 +11,10 @@ import {
   invoices,
   paymentAttempts,
   subscriptionItems,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 const retentionMs = 23 * 60 * 60 * 1000;
 
 async function chain(tx: Transaction, businessId: string, invoiceId: string) {

@@ -1,12 +1,11 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
-import { periodContaining } from "./period.ts";
+import { periodDates } from "./period.ts";
+import { coverageInvoiceStatuses } from "./account.ts";
 import { rateLeg } from "./rating.ts";
 import {
   accounts,
@@ -18,10 +17,9 @@ import {
   usageLegs,
   usagePeriods,
   periodInvoice,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 async function plans(tx: Database | Transaction, businessId: string, at: Date) {
   return tx
@@ -50,22 +48,9 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
 }
 
 function accepted(rows: Awaited<ReturnType<typeof plans>>) {
-  return rows.find((row) => ["paid", "deferred", "carried_forward"].includes(row.invoices.status))
-    ?.subscription_items;
-}
-
-function periodFor(account: typeof accounts.$inferSelect, at: Date) {
-  if (!account.signedUpAt)
-    throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-  const period = periodContaining(
-    Temporal.Instant.from(account.signedUpAt.toISOString()),
-    account.timezone,
-    Temporal.Instant.from(at.toISOString()),
-  );
-  return {
-    periodStart: new Date(period.start.toString()),
-    periodEnd: new Date(period.end.toString()),
-  };
+  return rows.find((row) =>
+    coverageInvoiceStatuses.some((status) => status === row.invoices.status),
+  )?.subscription_items;
 }
 
 export function usageService(db: Database) {
@@ -108,7 +93,7 @@ export function usageService(db: Database) {
         return review("Accounting payload does not match its stored identity");
       if (row.endedAt.getTime() < account.signedUpAt.getTime())
         return review("Call ended before account signup");
-      const period = periodFor(account, row.endedAt);
+      const period = periodDates(account.signedUpAt, account.timezone, row.endedAt);
       const planRows = await plans(tx, row.businessId, row.endedAt);
       const plan = accepted(planRows);
       const renewalPending = account.nextBillingAt !== null && row.endedAt >= account.nextBillingAt;
@@ -267,7 +252,7 @@ export function usageService(db: Database) {
         if (!account?.signedUpAt)
           throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
         const at = new Date();
-        const period = periodFor(account, at);
+        const period = periodDates(account.signedUpAt, account.timezone, at);
         const [balance] = await tx
           .select()
           .from(usagePeriods)
