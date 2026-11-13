@@ -958,7 +958,7 @@ export const billingApi = {
   catalog: operation(
     "GET",
     "/billing/catalog",
-    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. No authentication required.",
+    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. Recurring items are paid in advance; call usage is postpaid and invoiced after each billing period. No authentication required.",
   )
     .input(empty)
     .output(catalogSchema),

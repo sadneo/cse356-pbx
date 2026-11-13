@@ -98,6 +98,8 @@ Why big.js over decimal.js (same author):
 
 `pricing` in `src/catalog.ts`, per seven-day period unless noted:
 
+Recurring items are paid in advance. Call usage is postpaid and billed after each period.
+
 | Item                            | Price                              | Course ceiling                     |
 | ------------------------------- | ---------------------------------- | ---------------------------------- |
 | Plan (2 extensions, 500 US min) | $9.99                              | $11.50 per included extension      |
