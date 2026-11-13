@@ -51,7 +51,7 @@ export const voicemailMessages = callsMedia.table(
     uploadSha256: text("upload_sha256").notNull(),
     caller: text("caller").notNull(),
     sessionId: uuid("session_id"),
-    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true, mode: "string" }).notNull(),
     folder: text("folder", { enum: ["new", "saved", "deleted"] })
       .notNull()
       .default("new"),
@@ -91,7 +91,10 @@ export const audioAssets = callsMedia.table(
     sha256: text("sha256").notNull(),
     status: text("status", { enum: ["pending", "ready", "deleted"] }).notNull(),
     createdByUserId: uuid("created_by_user_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // Keyset cursor columns use string mode to keep Postgres microsecond precision.
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -114,7 +117,7 @@ export const callRecordings = callsMedia.table(
     sourceLegId: text("source_leg_id"),
     producerRecordingId: text("producer_recording_id").notNull().unique(),
     uploadSha256: text("upload_sha256").notNull(),
-    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },

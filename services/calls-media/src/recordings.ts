@@ -1,61 +1,72 @@
 import { createHash } from "node:crypto";
+import { and, asc, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callsApi, id as uuid, internalRecordingInput } from "@pbx/contracts/api";
 import { paidActor } from "@pbx/runtime/auth";
-import type { Sql, Transaction } from "@pbx/runtime/database";
 import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
 import {
+  afterCursor,
   assetResponse,
   discardAsset,
   mediaCursor,
   nextCursor,
   storeAsset,
+  type Db,
   type Deps,
 } from "./assets.ts";
+import { audioAssets, callRecordings } from "./schema.ts";
 
-type Recording = {
-  id: string;
-  session_id: string;
-  source_leg_id: string | null;
-  started_at: string;
-  duration_ms: number;
-  byte_size: number;
-};
-const item = (r: Recording) => ({
-  id: r.id,
-  sessionId: r.session_id,
-  sourceLegId: r.source_leg_id,
-  startedAt: new Date(r.started_at).toISOString(),
-  durationMs: r.duration_ms,
-  byteSize: r.byte_size,
+const live = (business: string) =>
+  and(
+    eq(callRecordings.businessId, business),
+    isNull(callRecordings.deletedAt),
+    eq(audioAssets.status, "ready"),
+  );
+const recordings = (db: Db) =>
+  db
+    .select({
+      id: callRecordings.id,
+      sessionId: callRecordings.sessionId,
+      sourceLegId: callRecordings.sourceLegId,
+      startedAt: callRecordings.startedAt,
+      durationMs: audioAssets.durationMs,
+      byteSize: audioAssets.byteSize,
+    })
+    .from(callRecordings)
+    .innerJoin(audioAssets, eq(audioAssets.id, callRecordings.assetId));
+const item = <T extends { startedAt: string }>(r: T) => ({
+  ...r,
+  startedAt: new Date(r.startedAt).toISOString(),
 });
 export async function listRecordings(
   deps: Deps,
   business: string,
   input: { sessionId?: string | undefined; limit: number; cursor?: string | undefined },
 ) {
-  const cursor = mediaCursor(input.cursor),
-    sql = deps.sql;
-  const rows = await sql<
-    Recording[]
-  >`SELECT r.*, a.duration_ms, a.byte_size FROM calls_media.call_recordings r JOIN calls_media.audio_assets a ON a.id = r.asset_id
-    WHERE r.business_id = ${business} AND r.deleted_at IS NULL AND a.status = 'ready'
-    ${input.sessionId ? sql`AND r.session_id = ${input.sessionId}` : sql``}
-    ${cursor ? sql`AND (r.started_at, r.id) < (${cursor[0]}::timestamptz, ${cursor[1]}::uuid)` : sql``}
-    ORDER BY r.started_at DESC, r.id DESC LIMIT ${input.limit + 1}`;
+  const cursor = mediaCursor(input.cursor);
+  const rows = await recordings(deps.db)
+    .where(
+      and(
+        live(business),
+        input.sessionId ? eq(callRecordings.sessionId, input.sessionId) : undefined,
+        afterCursor(callRecordings.startedAt, callRecordings.id, cursor),
+      ),
+    )
+    .orderBy(desc(callRecordings.startedAt), desc(callRecordings.id))
+    .limit(input.limit + 1);
   return {
     items: rows.slice(0, input.limit).map(item),
     nextCursor: nextCursor(
       rows,
       input.limit,
-      rows[Math.min(rows.length, input.limit) - 1]?.started_at ?? "",
+      rows[Math.min(rows.length, input.limit) - 1]?.startedAt ?? "",
     ),
   };
 }
 export async function sessionRecordings(deps: Deps, business: string, sessionId: string) {
-  const rows = await deps.sql<
-    Recording[]
-  >`SELECT r.*, a.duration_ms, a.byte_size FROM calls_media.call_recordings r JOIN calls_media.audio_assets a ON a.id = r.asset_id WHERE r.business_id = ${business} AND r.session_id = ${sessionId} AND r.deleted_at IS NULL AND a.status = 'ready' ORDER BY r.started_at, r.id`;
+  const rows = await recordings(deps.db)
+    .where(and(live(business), eq(callRecordings.sessionId, sessionId)))
+    .orderBy(asc(callRecordings.startedAt), asc(callRecordings.id));
   return rows.map(item);
 }
 export function recordingHandlers(deps: Deps) {
@@ -69,32 +80,50 @@ export function recordingHandlers(deps: Deps) {
     }),
     delete: base.delete.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers, true);
-      await deps.sql.begin(async (tx) => {
-        const [row] =
-          await tx`SELECT asset_id FROM calls_media.call_recordings WHERE id = ${input.id} AND business_id = ${who.businessId} AND deleted_at IS NULL FOR UPDATE`;
+      await deps.db.transaction(async (tx) => {
+        const [row] = await tx
+          .select({ assetId: callRecordings.assetId })
+          .from(callRecordings)
+          .where(
+            and(
+              eq(callRecordings.id, input.id),
+              eq(callRecordings.businessId, who.businessId),
+              isNull(callRecordings.deletedAt),
+            ),
+          )
+          .for("update");
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Recording not found" });
-        await tx`UPDATE calls_media.call_recordings SET asset_id = NULL, deleted_at = now() WHERE id = ${input.id}`;
-        await discardAsset(tx, row.asset_id);
+        await tx
+          .update(callRecordings)
+          .set({ assetId: null, deletedAt: sql`now()` })
+          .where(eq(callRecordings.id, input.id));
+        // recordings_live_asset guarantees an asset while deleted_at is null.
+        await discardAsset(tx, row.assetId!);
       });
       return { ok: true };
     }),
   };
 }
 type Upload = ReturnType<typeof internalRecordingInput.parse>;
-async function existing(sql: Sql | Transaction, input: Upload, sha: string) {
-  const [row] =
-    await sql`SELECT *, started_at = ${input.startedAt}::timestamptz AS same_time FROM calls_media.call_recordings WHERE producer_recording_id = ${input.producerRecordingId}`;
+async function existing(db: Db, input: Upload, sha: string) {
+  const [row] = await db
+    .select({
+      ...getTableColumns(callRecordings),
+      sameTime: sql<boolean>`${callRecordings.startedAt} = ${input.startedAt}::timestamptz`,
+    })
+    .from(callRecordings)
+    .where(eq(callRecordings.producerRecordingId, input.producerRecordingId));
   if (!row) return null;
   if (
-    row.business_id !== input.businessId ||
-    row.session_id !== input.sessionId ||
+    row.businessId !== input.businessId ||
+    row.sessionId !== input.sessionId ||
     row.source !== (input.source ?? null) ||
-    row.source_leg_id !== (input.sourceLegId ?? null) ||
-    !row.same_time ||
-    row.upload_sha256 !== sha
+    row.sourceLegId !== (input.sourceLegId ?? null) ||
+    !row.sameTime ||
+    row.uploadSha256 !== sha
   )
     throw new ORPCError("CONFLICT", { message: "Producer recording identity conflicts" });
-  return { id: row.id as string, created: false };
+  return { id: row.id, created: false };
 }
 export function registerRecordingRoutes(app: ReturnType<typeof createApp>, deps: Deps) {
   app.post("/internal/recordings", async (c) => {
@@ -105,19 +134,31 @@ export function registerRecordingRoutes(app: ReturnType<typeof createApp>, deps:
     const input = parsed.data,
       bytes = new Uint8Array(await c.req.arrayBuffer());
     const sha = createHash("sha256").update(bytes).digest("hex");
-    const prior = await existing(deps.sql, input, sha);
+    const prior = await existing(deps.db, input, sha);
     if (prior) return c.json({ id: prior.id }, 200);
     const result = await storeAsset(
       deps,
       { businessId: input.businessId, kind: "recording", name: null, bytes, createdByUserId: null },
       async (tx, asset) => {
-        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`recording:${input.producerRecordingId}`}, 0))`;
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`recording:${input.producerRecordingId}`}, 0))`,
+        );
         const prior = await existing(tx, input, sha);
         if (prior) return prior;
-        const [row] =
-          await tx`INSERT INTO calls_media.call_recordings (business_id, asset_id, session_id, source, source_leg_id, producer_recording_id, upload_sha256, started_at)
-        VALUES (${input.businessId}, ${asset}, ${input.sessionId}, ${input.source ?? null}, ${input.sourceLegId ?? null}, ${input.producerRecordingId}, ${sha}, ${input.startedAt}) RETURNING id`;
-        return { id: row!.id as string, created: true };
+        const [row] = await tx
+          .insert(callRecordings)
+          .values({
+            businessId: input.businessId,
+            assetId: asset,
+            sessionId: input.sessionId,
+            source: input.source ?? null,
+            sourceLegId: input.sourceLegId ?? null,
+            producerRecordingId: input.producerRecordingId,
+            uploadSha256: sha,
+            startedAt: input.startedAt,
+          })
+          .returning({ id: callRecordings.id });
+        return { id: row!.id, created: true };
       },
     );
     return c.json({ id: result.id }, result.created ? 201 : 200);
@@ -126,9 +167,12 @@ export function registerRecordingRoutes(app: ReturnType<typeof createApp>, deps:
     const who = await paidActor(c.req.raw.headers, true);
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new ORPCError("BAD_REQUEST");
-    const [row] =
-      await deps.sql`SELECT a.id, a.object_key FROM calls_media.call_recordings r JOIN calls_media.audio_assets a ON a.id = r.asset_id WHERE r.id = ${id.data} AND r.business_id = ${who.businessId} AND r.deleted_at IS NULL AND a.status = 'ready'`;
+    const [row] = await deps.db
+      .select({ id: audioAssets.id, objectKey: audioAssets.objectKey })
+      .from(callRecordings)
+      .innerJoin(audioAssets, eq(audioAssets.id, callRecordings.assetId))
+      .where(and(eq(callRecordings.id, id.data), live(who.businessId)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Recording not found" });
-    return assetResponse(deps.store, { id: row.id, objectKey: row.object_key }, c.req.raw.signal);
+    return assetResponse(deps.store, row, c.req.raw.signal);
   });
 }

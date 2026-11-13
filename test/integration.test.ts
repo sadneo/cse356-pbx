@@ -17,7 +17,7 @@ import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 import { wav } from "../services/calls-media/test/wav-fixture.ts";
-import { database, type Transaction } from "../packages/runtime/src/database.ts";
+import { database } from "../packages/runtime/src/database.ts";
 import { broker } from "../packages/runtime/src/messaging.ts";
 import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
@@ -999,17 +999,17 @@ describe("deployed workspace slice", () => {
       createdByUserId: null,
     };
     try {
-      const paused = new Proxy(client, {
+      const paused = new Proxy(db, {
         get(target, property, receiver) {
-          if (property === "begin")
-            return async (fn: (tx: Transaction) => Promise<unknown>) => {
+          if (property === "transaction")
+            return async (fn: Parameters<typeof db.transaction>[0]) => {
               await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
-              return client.begin(fn);
+              return db.transaction(fn);
             };
           return Reflect.get(target, property, receiver);
         },
       });
-      await expect(storeAsset({ ...deps, sql: paused }, input)).rejects.toMatchObject({
+      await expect(storeAsset({ ...deps, db: paused }, input)).rejects.toMatchObject({
         status: 503,
       });
       expect(objects.size).toBe(0);

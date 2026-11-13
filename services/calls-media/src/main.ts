@@ -2,7 +2,8 @@ import { fileURLToPath } from "node:url";
 import { and, asc, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
-import { database } from "@pbx/runtime/database";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { database, type Sql, type Transaction } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
@@ -17,7 +18,7 @@ import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
 import { recordingHandlers, registerRecordingRoutes, sessionRecordings } from "./recordings.ts";
-import { registerVoicemailRoutes, upsertMailbox, voicemailHandlers } from "./voicemail.ts";
+import { mailboxUpsert, registerVoicemailRoutes, voicemailHandlers } from "./voicemail.ts";
 
 if (process.argv.includes("--configure-storage")) {
   try {
@@ -34,25 +35,41 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { connection } = await broker();
+// drizzle() configures parsers on client.options, which postgres.js transactions lack; share the pool's.
+const inTransaction = (tx: Transaction) =>
+  drizzle(Object.assign(tx, { options: sql.options }) as unknown as Sql);
 await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
   if (message.type !== "call.leg.ended") return;
-  const c = message.payload;
-  await tx`INSERT INTO calls_media.call_sessions (id, business_id, started_at, ended_at)
-    VALUES (${c.sessionId}, ${c.businessId}, ${c.startedAt}, ${c.endedAt})
-    ON CONFLICT (business_id, id) DO UPDATE SET started_at = LEAST(calls_media.call_sessions.started_at, EXCLUDED.started_at),
-      ended_at = GREATEST(calls_media.call_sessions.ended_at, EXCLUDED.ended_at)`;
-  await tx`INSERT INTO calls_media.call_legs
-    (session_id, business_id, source, source_leg_id, direction, caller, callee, extension_id, did,
-     external, vendor, started_at, answered_at, ended_at, answered_seconds, outcome)
-    VALUES (${c.sessionId}, ${c.businessId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
-      ${c.extensionId}, ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
-    ON CONFLICT (source, source_leg_id) DO NOTHING`;
+  const c = message.payload,
+    txDb = inTransaction(tx);
+  const startedAt = new Date(c.startedAt),
+    endedAt = new Date(c.endedAt);
+  await txDb
+    .insert(callSessions)
+    .values({ id: c.sessionId, businessId: c.businessId, startedAt, endedAt })
+    .onConflictDoUpdate({
+      target: [callSessions.businessId, callSessions.id],
+      set: {
+        startedAt: expression`least(${callSessions.startedAt}, excluded.started_at)`,
+        endedAt: expression`greatest(${callSessions.endedAt}, excluded.ended_at)`,
+      },
+    });
+  await txDb
+    .insert(callLegs)
+    .values({
+      ...c,
+      startedAt,
+      answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
+      endedAt,
+    })
+    .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
 });
 
 const base = implement(callsApi).$context<RequestContext>();
 const deps = { sql, db, store: objectStore() };
 await consume(sql, "calls_media", connection, "calls_media.extensions", async (tx, message) => {
-  if (message.type === "extension.upserted") await upsertMailbox(tx, message.payload);
+  if (message.type === "extension.upserted")
+    await mailboxUpsert(inTransaction(tx), message.payload);
 });
 const router = base.router({
   ...voicemailHandlers(deps),
