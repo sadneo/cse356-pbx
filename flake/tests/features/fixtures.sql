@@ -25,3 +25,4 @@ VALUES
      1);
 GRANT USAGE ON SCHEMA telephony TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_subscriber, telephony.kamailio_dial TO pbx_kamailio;
+GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio;

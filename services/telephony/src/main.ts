@@ -13,7 +13,14 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
-import { billingAccounts, callFeatures, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import {
+  billingAccounts,
+  callFeatures,
+  cdrReceipts,
+  kamailioCdrs,
+  outbox,
+  sipDirectory,
+} from "./schema.ts";
 import {
   type CallContext,
   type DialTarget,
@@ -27,7 +34,7 @@ import {
 import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
-import { parseFreeSwitchCdr } from "./cdr.ts";
+import { kamailioLeg, parseFreeSwitchCdr } from "./cdr.ts";
 import { authorizeExternalLeg } from "./policy.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
@@ -56,6 +63,7 @@ if (process.argv.includes("--configure-kamailio")) {
       await tx`GRANT USAGE ON SCHEMA telephony TO pbx_kamailio`;
       await tx`GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio`;
       await tx`GRANT SELECT ON telephony.kamailio_dial TO pbx_kamailio`;
+      await tx`GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio`;
     });
   } finally {
     await sql.end();
@@ -98,6 +106,37 @@ await consume(sql, "telephony", connection, "telephony.call_features", async (tx
     WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
 });
 startOutbox(sql, "telephony", channel);
+
+// Kamailio writes direct-call records to a table; turn them into the same receipts and events.
+async function importKamailioCdrs() {
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select()
+      .from(kamailioCdrs)
+      .limit(100)
+      .for("update", { skipLocked: true });
+    for (const row of rows) {
+      const leg = kamailioLeg(row);
+      const [receipt] = await tx
+        .insert(cdrReceipts)
+        .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })
+        .onConflictDoNothing()
+        .returning();
+      if (receipt) await tx.insert(outbox).values(event("call.leg.ended", leg.sessionId, 1, leg));
+      await tx.delete(kamailioCdrs).where(eq(kamailioCdrs.id, row.id));
+    }
+  });
+}
+let importing = false;
+setInterval(() => {
+  if (importing) return;
+  importing = true;
+  importKamailioCdrs()
+    .catch((error: unknown) => console.error("Kamailio call record import failed", error))
+    .finally(() => {
+      importing = false;
+    });
+}, 1_000).unref();
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -222,7 +261,9 @@ async function deniedBusinessCall(input: Record<string, unknown>): Promise<strin
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, extension.businessId));
-  return authorizeExternalLeg({ external: true }, policy).allowed ? undefined : deniedDialplanXml(context);
+  return authorizeExternalLeg({ external: true }, policy).allowed
+    ? undefined
+    : deniedDialplanXml(context);
 }
 
 const base = implement(telephonyApi).$context<RequestContext>();
