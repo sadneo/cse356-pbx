@@ -233,3 +233,42 @@ test("the search shares one deadline across provider requests", async () => {
     timeout.mockRestore();
   }
 });
+
+test("purchase checks reuse cached group types and refetch only an unknown type", async () => {
+  const offer = (id: string, groupId: string) => ({
+    data: {
+      id,
+      type: "available_dids",
+      attributes: { number: "16315550100" },
+      relationships: { did_group: { data: { type: "did_groups", id: groupId } } },
+    },
+  });
+  const groupDetail = (id: string, typeId: string) => ({
+    data: {
+      id,
+      type: "did_groups",
+      attributes: { features: ["voice_in"] },
+      meta: { needs_registration: false },
+      relationships: {
+        did_group_type: { data: { type: "did_group_types", id: typeId } },
+        stock_keeping_units: { data: [{ type: "stock_keeping_units", id: `sku-${id}` }] },
+      },
+    },
+  });
+  const routes: Record<string, unknown> = {
+    ...metadata,
+    "available_dids/offer-a": offer("offer-a", "g631"),
+    "did_groups/g631": groupDetail("g631", "local"),
+    "available_dids/offer-b": offer("offer-b", "g800"),
+    "did_groups/g800": groupDetail("g800", "tf-new"),
+  };
+  const { client, requests } = fakeDidww(routes);
+  expect(await client.resolveOffer("offer-a")).toMatchObject({ kind: "local", skuId: "sku-g631" });
+  expect(await client.resolveOffer("offer-a")).toMatchObject({ kind: "local" });
+  expect(requests.filter((path) => path === "did_group_types")).toHaveLength(1);
+  routes["did_group_types"] = {
+    data: [{ id: "tf-new", type: "did_group_types", attributes: { name: "Toll-free" } }],
+  };
+  expect(await client.resolveOffer("offer-b")).toMatchObject({ kind: "toll_free" });
+  expect(requests.filter((path) => path === "did_group_types")).toHaveLength(2);
+});
