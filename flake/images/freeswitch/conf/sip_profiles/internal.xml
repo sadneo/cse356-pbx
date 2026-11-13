@@ -4,8 +4,7 @@
   </aliases>
   <settings>
     <param name="auth-calls" value="true" />
-    <!-- Kamailio shares the host and hands calls over on loopback; everyone else authenticates. -->
-    <param name="apply-inbound-acl" value="loopback.auto" />
+    <param name="apply-inbound-acl" value="kamailio" />
     <!-- Force subscription requests to require authentication -->
     <param name="auth-subscriptions" value="true" />
     <param name="inbound-reg-force-matching-username" value="true" />
@@ -19,7 +18,7 @@
 
     <!-- Every request FreeSWITCH starts goes through Kamailio, including the INVITE that completes
          an attended transfer to a party FreeSWITCH is not bridged to. -->
-    <param name="outbound-proxy" value="sip:127.0.0.1:5060" />
+    <param name="outbound-proxy" value="sip:$${pbx_kamailio}" />
     <param name="dialplan" value="XML" />
     <param name="context" value="public" />
     <!-- The web phone sends INFO digits even when SDP advertises RTP DTMF. -->

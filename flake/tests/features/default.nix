@@ -234,13 +234,14 @@ pkgs.testers.runNixOSTest (
       )
       server.succeed(
           container + "--name rtpengine ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} "
-          "--interface=${serverIP} --port-min=20000 --port-max=20199"
+          "--interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199"
       )
       server.succeed(
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} "
+          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
           "-e PSTN_INTL_HOST=${clientIP}:6001 ${kamailio.imageRef}"
@@ -256,7 +257,8 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           "-v /etc/freeswitch-test-password:/secrets/esl-password:ro "
           "-e FS_EVENT_SOCKET_PASSWORD_FILE=/secrets/esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
-          "-e SIP_REALM=pbx.test -e FS_SIP_IP=127.0.0.1 -e FS_SIP_PORT=5080 -e FS_RTP_IP=${serverIP} "
+          "-e SIP_REALM=pbx.test -e FS_SIP_IP=${serverIP} -e FS_SIP_PORT=5080 "
+          "-e FS_KAMAILIO_IP=${serverIP} -e FS_TRUNK_TOKEN=vm-trunk-token "
           "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml ${freeswitch.imageRef}"
       )
       server.wait_for_open_port(9900, addr="127.0.0.1")

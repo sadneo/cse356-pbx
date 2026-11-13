@@ -133,9 +133,17 @@ let
             didwwTrunkId = "8f5a7bf5-4135-4b2d-9d0e-9622fc73985b";
             sipEdge = {
               enable = true;
-              nodeName = "cluster-1";
-              privateAddress = nodes.cluster-1.config.services.k3s.nodeIP;
-              extraSourceAddresses = [ "10.42.0.0" ];
+              nodes = lib.genAttrs [ "cluster-1" "cluster-4" ] (node: nodes.${node}.config.services.k3s.nodeIP);
+              # The OpenStack port "kube-vip-ingress" reserves this address; the floating IP
+              # points at it, and every host port lists it as an allowed address pair.
+              virtualAddress = "10.0.0.100";
+              interface = "ens3";
+              freeswitchNode = "cluster-4";
+              # Flannel interface addresses of the edge and FreeSWITCH nodes.
+              extraSourceAddresses = [
+                "10.42.0.0"
+                "10.42.3.0"
+              ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
             };

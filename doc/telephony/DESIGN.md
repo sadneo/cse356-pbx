@@ -20,21 +20,31 @@ through Kamailio without FreeSWITCH, as required by the
 
 ## SIP edge
 
-The SIP edge is one k3s `hostNetwork` pod pinned to `cluster-1`, the floating-IP owner, holding
-Kamailio, RTPEngine, FreeSWITCH, and Telephony's spool uploader. Its headless Service is
-`kamailio-1.pbx.svc.cluster.local`; pod DNS uses `ClusterFirstWithHostNet`. Recovery depends on
-restoring that host: there is no public-IP failover or redundant call processing.
-[The platform module](../../flake/nixos/platform/sip-edge.nix) sets placement, addresses, resource
-limits, Secret mounts, and host firewall ports.
+The SIP edge is a k3s `hostNetwork` DaemonSet (`sip-edge`) on two nodes, each running Kamailio,
+RTPEngine, and Telephony's spool uploader. Both bind a virtual address that keepalived moves with
+VRRP; the floating IP points at it, so only the node holding it receives traffic. keepalived moves
+the address when Kamailio's health listener or RTPEngine's CLI port stops answering, and no node
+takes it back after recovering. The DaemonSet restarts one node at a time, so deploys and
+single-node failures interrupt new calls and registrations for seconds. Calls in progress through
+the failed node lose their media.
+[The platform module](../../flake/nixos/platform/sip-edge.nix) sets placement, addresses, keepalived,
+resource limits, Secret mounts, and host firewall ports.
+
+- **Replication.** Kamailio nodes replicate registrations (`dmq_usrloc`) and dialogs (`dialog`
+  `enable_dmq`) over DMQ on UDP 5090 from their node addresses. The headless Service `sip-edge-dmq`
+  publishes every edge node, ready or not, so a starting node finds its peer and copies its state
+  before it is ready. Either node can then ring the other's registered phones, route in-dialog
+  requests for calls the other set up, and record those calls when they end.
 
 - **Authentication.** Kamailio's digest auth reads `telephony.kamailio_subscriber`, a view of
   enabled extensions that casts fields to `varchar` for the native module. Disabled extensions
   disappear from it. Contacts live in shared memory with `usrloc db_mode=2` and reach Kamailio's own
-  schema from a 10-second timer, so registering and ringing a phone never wait on PostgreSQL. A
-  restart reloads them from the table, losing at most one interval of changes, which phones replace
-  when they re-register; live TCP/TLS/WSS connections do not survive, and clients reconnect. Only
-  one Kamailio may serve the location table, which the single SIP edge pod guarantees. REGISTER
-  binds both From and To usernames; caller-supplied `X-PBX-*` headers are stripped.
+  schema from a 60-second timer, so registering and ringing a phone never wait on PostgreSQL. Both
+  nodes write the replicated contacts, upserting on the contact's unique `ruid`. The table only
+  matters when every edge node restarts at once: they reload it, losing at most one interval of
+  changes, which phones replace when they re-register. Live TCP/TLS/WSS connections stay on the
+  node that accepted them, and clients reconnect after a failover. REGISTER binds both From and To
+  usernames; caller-supplied `X-PBX-*` headers are stripped.
 - **Direct calls.** `telephony.kamailio_dial` resolves a dialed short number to an extension.
   Kamailio rings every registered contact at once, each branch with its own RTPEngine offer for its
   transport; the first to answer wins and the others are canceled.
@@ -65,17 +75,23 @@ limits, Secret mounts, and host firewall ports.
 
 ## Feature calls
 
-FreeSWITCH listens on `127.0.0.1:5080` in the sip-edge pod. Kamailio sends it a call only for an
+FreeSWITCH is its own Deployment, pinned to one edge node on the host network, so edge restarts
+leave its calls alone. It listens on that node's address, port 5080. Pod networking would not work:
+pod traffic to the virtual address is masqueraded to arbitrary ports, which breaks Kamailio's
+per-dialog source checks. Kamailio sends it a call only for an
 incoming DID call, `*98`, an external destination, forward-always, a business with the recording
 add-on, or a busy, offline, or unanswered (20 s) extension. Other extension calls stay direct. If
 FreeSWITCH does not answer within 2 s, a diverted call gets its original busy or offline reply.
 
-- **Trust.** Kamailio adds trusted `X-PBX-Business`, `X-PBX-Reason`, and (for `*98`)
-  `X-PBX-Caller` headers. It trusts requests from FreeSWITCH only on its loopback listener;
-  FreeSWITCH skips digest auth only for loopback.
+- **Trust.** Kamailio and FreeSWITCH exchange calls over Kamailio's unadvertised UDP 5070 listener
+  on the virtual address; the host firewalls admit only each other. Kamailio adds trusted
+  `X-PBX-Business`, `X-PBX-Reason`, and (for `*98`) `X-PBX-Caller` headers. It accepts business
+  context from FreeSWITCH only on that listener, from FreeSWITCH's address and port, with an
+  `X-PBX-Trunk` header matching a shared token (the `pbx-freeswitch` event socket password).
+  FreeSWITCH skips digest auth only for the virtual address (its `kamailio` ACL).
 - **Dialplan.** FreeSWITCH fetches each step from Telephony ([xml.ts](../../services/telephony/src/xml.ts)).
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
-  through Kamailio. Unknown routes fall back to the static `public` context, which rejects them.
+  through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
 - **Incoming DID calls.** The DID provider sends INVITEs from `KAM_DID_IP` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
@@ -103,8 +119,10 @@ FreeSWITCH does not answer within 2 s, a diverted call gets its original busy or
   message state, so the phone and the website always agree.
 - **Recording.** A recording business's calls pass through FreeSWITCH, which bridges back to the
   extension and records the whole call; busy and no-answer outcomes divert like Kamailio's.
-- **Spool.** Messages, recordings, and undelivered CDRs are written to `/var/spool/pbx` on the SIP
-  host. Telephony's `--upload-spool` sidecar delivers them and deletes each file once accepted
+- **Spool.** Messages, recordings, and undelivered CDRs are written to `/var/spool/pbx`, a host
+  directory: `/var/lib/pbx-freeswitch/spool` on the FreeSWITCH node and `/var/lib/pbx-sip-edge/spool`
+  on each edge node for Kamailio's call records. A Telephony `--upload-spool` sidecar beside each
+  writer delivers them and deletes each file once accepted
   ([spool.ts](../../services/telephony/src/spool.ts)). File names carry the upload metadata and must
   fit in 255 bytes, so recordings omit their source leg and voicemail omits its session.
 
@@ -114,8 +132,10 @@ Kamailio routing and FreeSWITCH's static XML are baked into their Nix-built imag
 ([flake/images/](../../flake/images/README.md)); deployment addresses, service URLs, and secrets
 arrive at runtime. Replacing a container activates baked configuration.
 
-Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP`, `KAM_PUBLIC_IP`, `KAM_DID_IP`, a
-password-free `KAM_DATABASE_URL`, and PSTN vendor hosts. Its `PGPASSWORD` comes from
+Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP` (the virtual address), `KAM_PUBLIC_IP`,
+`KAM_DID_IP`, `KAM_FREESWITCH_IP`, `KAM_NODE_IP` (for health checks and DMQ), `KAM_DMQ_NOTIFY`, a
+password-free `KAM_DATABASE_URL`, and PSTN vendor hosts. A single node without `KAM_NODE_IP` and
+`KAM_DMQ_NOTIFY` uses `KAM_SIP_IP` and replicates to no one. Its `PGPASSWORD` comes from
 `pbx-kamailio-database` and vendor credentials from `pbx-pstn`. TLS files are mounted at
 `/secrets/tls/`. Keep debug and config dumps disabled because the directory contains HA1 values.
 The image's `--migrate` command initializes Kamailio's tables from upstream SQL under an advisory
@@ -123,18 +143,21 @@ lock; Kamailio checks their versions at startup. Telephony's `--configure-kamail
 schema usage, SELECT on its two views, and INSERT on `kamailio_cdrs`. A missing view, grant, or
 credential fails closed.
 
-RTPEngine shares Kamailio's network namespace. Its control listeners bind to loopback; media binds
-to the private address and advertises the public one, over the UDP range in the platform module.
-Forwarding and transcoding run in userspace. FreeSWITCH uses plain RTP toward RTPEngine on loopback.
+RTPEngine shares Kamailio's network namespace. Its control listeners bind to loopback. It has two
+interfaces: `pub` on the virtual address, advertising the public one over the UDP range in the
+platform module, and `priv` on the node's address for legs to FreeSWITCH. Kamailio picks them with
+`direction=` flags in `route[MEDIA_POLICY]`. Forwarding and transcoding run in userspace.
+FreeSWITCH uses plain RTP toward RTPEngine on 16384-19999, open only to the edge nodes.
 
-The `Recreate` rollout releases fixed host ports before starting a replacement and interrupts SIP
-connections. Kamailio loads its certificate at startup, so a renewed certificate needs a restart.
+The standby binds the virtual address before holding it (`net.ipv4.ip_nonlocal_bind`). FreeSWITCH
+uses `Recreate`, which interrupts its calls. Kamailio loads its certificate at startup, so a
+renewed certificate needs an edge restart.
 
 ## Verification
 
 - [Kamailio VM suite](../../flake/tests/kamailio/default.nix): registration (multiple contacts,
   invalid credentials, identity mismatch, disable propagation, restricted grants, contacts retained
-  across process replacement), tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
+  across process replacement, contacts shared between two edge nodes over DMQ), tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
   destinations, spoofing, forged hangups, relay failure, two-way PCMU audio, a G.723.1-only
   caller reaching a PCMU-only callee, a G.723.1 `annexa=no` callee, and two-way audio with a TLS
   callee that answers SRTP with tag 1.
@@ -151,9 +174,12 @@ connections. Kamailio loads its certificate at startup, so a renewed certificate
   decoded audio and RFC 4733 DTMF for each ordered pair of PCMU, PCMA, G.729, G.723.1, and Opus,
   direct and through FreeSWITCH.
 - Public SIP/RTP reachability through the cloud firewall and NAT needs live verification.
-- Failover: public entry-point failover, multiple Kamailio and FreeSWITCH instances with dispatcher
-  health checks and dialog affinity, call-aware draining, and tests of node, database, and relay
-  loss. Shared database contacts do not move live TCP/TLS/WSS connections.
+- Failover: a second FreeSWITCH behind Kamailio's dispatcher, drained before each restart so
+  feature and outbound PSTN calls survive its deploys; and tests of node, database, and relay loss.
+  Live TCP/TLS/WSS connections do not move between edge nodes.
+- Calls through an edge node that restarts lose their media, because RTPEngine sessions live only
+  on that node. Keeping them requires RTPEngine's Redis replication to the standby, plus a Redis or
+  Valkey instance for it.
 - Feature execution reads current configuration at each step; pinning a call to the configuration
   revision it started with is not implemented.
 - Automatic certificate reload, RTPEngine kernel forwarding, and capacity sizing from load tests, including
@@ -161,5 +187,7 @@ connections. Kamailio loads its certificate at startup, so a renewed certificate
 
 ## References
 
+- [Kamailio DMQ](https://www.kamailio.org/docs/modules/stable/modules/dmq.html) and
+  [dmq_usrloc](https://www.kamailio.org/docs/modules/stable/modules/dmq_usrloc.html)
 - [Kamailio usrloc database modes](https://www.kamailio.org/docs/modules/stable/modules/usrloc.html#usrloc.p.db_mode)
 - [Kamailio dispatcher](https://www.kamailio.org/docs/modules/stable/modules/dispatcher.html)

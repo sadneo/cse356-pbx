@@ -28,7 +28,7 @@ the `/cdr` endpoint next to the XML one. `FS_SOUND_PREFIX` is set by the image t
 prompts, and `FS_MUSIC_DIR` is set to the bundled music files.
 `FS_SIP_PORT` defaults to 5060. `FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
 `FS_EXTERNAL_RTP_IP` default to their respective bind addresses. Set advertised addresses explicitly
-when they differ.
+when they differ. `FS_KAMAILIO_IP` defaults to `127.0.0.1` and `FS_TRUNK_TOKEN` to empty.
 
 [vars.xml](conf/vars.xml) uses FreeSWITCH's native `env-set` preprocessor to read environment
 variables. The [shell entrypoint](entrypoint.sh) validates and XML-escapes values, applies address
@@ -51,10 +51,12 @@ The [SIP profile](conf/sip_profiles/internal.xml) binds to the configured SIP ad
 the configured external addresses. SIP and RTP routing must reach the instance handling the call.
 Ports and module settings are defined in [conf/](conf/).
 Allow UDP 16384-19999 (RTP, set in [switch.conf.xml](conf/autoload_configs/switch.conf.xml))
-between FreeSWITCH and its media peers. Calls from loopback skip digest authentication, so only a
-colocated Kamailio may send them. Plain PCMU RTP is
-verified in the VM; public NAT needs separate tests. FreeSWITCH negotiates only PCMU/PCMA: the
-colocated RTPEngine converts other codecs before media reaches it.
+between FreeSWITCH and its media peers. Calls from `FS_KAMAILIO_IP` skip digest authentication (the
+`kamailio` ACL in [acl.conf.xml](conf/autoload_configs/acl.conf.xml)), and dialplans place legs
+through Kamailio at `FS_KAMAILIO_IP:5070` with the `FS_TRUNK_TOKEN` header Kamailio requires before
+trusting their business context. Plain PCMU RTP is verified in the VM; public NAT needs separate
+tests. FreeSWITCH negotiates only PCMU/PCMA: RTPEngine converts other codecs before media reaches
+it.
 
 The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
 the supplied password. `fs_cli` can use it inside the container or from a process sharing its
@@ -69,5 +71,5 @@ HA1 credentials and tenant context, plus feature dialplans. Directory failures r
 unknown dialplan requests fall back to the static `public` context, which rejects the call.
 `mod_json_cdr` posts each leg's CDR to `FS_CDR_URL`, spooling it when the post fails.
 
-The platform runs one instance in the sip-edge pod
+The platform runs one instance as the `freeswitch` Deployment on an edge node's host network
 ([sip-edge.nix](../../nixos/platform/sip-edge.nix)).

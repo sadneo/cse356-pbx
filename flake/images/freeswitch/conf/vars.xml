@@ -4,6 +4,10 @@
   <X-PRE-PROCESS cmd="env-set" data="fs_rtp_ip=$FS_RTP_IP"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_external_sip_ip=$FS_EXTERNAL_SIP_IP"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_external_rtp_ip=$FS_EXTERNAL_RTP_IP"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_kamailio_ip=$FS_KAMAILIO_IP"/>
+  <!-- Telephony's dialplans place legs through Kamailio's internal listener. -->
+  <X-PRE-PROCESS cmd="set" data="pbx_kamailio=$${fs_kamailio_ip}:5070"/>
+  <X-PRE-PROCESS cmd="env-set" data="pbx_trunk_token=$FS_TRUNK_TOKEN"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_xml_curl_url=$FS_XML_CURL_URL"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_cdr_url=$FS_CDR_URL"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_sound_prefix=$FS_SOUND_PREFIX"/>

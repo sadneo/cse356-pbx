@@ -140,7 +140,8 @@ test("bridged calls ring in FreeSWITCH and divert on the bridge outcome", () => 
 test("extension legs go back through Kamailio with trusted business context", () => {
   const xml = dialplanXml({ ...base, forwarded: true }, { extension });
   expect(actions(xml)).toContain(
-    `bridge {sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Session=\${pbx_session_id},sip_h_X-PBX-Forwarded=1}[pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@127.0.0.1:5060`,
+    "bridge {sip_h_X-PBX-Trunk=${pbx_trunk_token}," +
+      `sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Session=\${pbx_session_id},sip_h_X-PBX-Forwarded=1}[pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@\${pbx_kamailio}`,
   );
 });
 
@@ -149,7 +150,7 @@ test("external numbers bridge through Kamailio, which routes them to a vendor", 
     dialplanXml({ ...base, destination: "+12125550199" }, { external: "+12125550199" }),
   );
   expect(xml.at(-1)).toMatch(
-    /^bridge \{sip_h_X-PBX-Business=.*\}\[pbx_callee=\+12125550199\]sofia\/internal\/\+12125550199@127\.0\.0\.1:5060$/,
+    /^bridge \{sip_h_X-PBX-Trunk=\$\{pbx_trunk_token\},sip_h_X-PBX-Business=.*\}\[pbx_callee=\+12125550199\]sofia\/internal\/\+12125550199@\$\{pbx_kamailio\}$/,
   );
   // Forwards and menu entries reach them by transfer.
   const forwarded = { ...extension, forwardAlways: "+12125550199" };
@@ -172,14 +173,14 @@ test("an extension's external call is outgoing, shows its number, and can be tra
   expect(xml).toContain(`export force_transfer_context=business_${businessId}`);
   expect(xml).toContain("set effective_caller_id_number=102");
   expect(xml.at(-1)).toContain(`sip_h_X-PBX-Extension=${menuId}`);
-  expect(xml.at(-1)).toMatch(/sofia\/internal\/2125550199@127\.0\.0\.1:5060$/);
+  expect(xml.at(-1)).toMatch(/sofia\/internal\/2125550199@\$\{pbx_kamailio\}$/);
 });
 
 test("an extension with external numbers rings them with its devices, then diverts", () => {
   const ringing = { ...extension, simultaneousNumbers: ["+12125550199"] };
   const xml = actions(dialplanXml(base, { extension: ringing }));
   expect(xml.find((a) => a.startsWith("bridge"))).toMatch(
-    /sofia\/internal\/101@127\.0\.0\.1:5060,\[pbx_callee=\+12125550199\]sofia\/internal\/\+12125550199@127\.0\.0\.1:5060$/,
+    /sofia\/internal\/101@\$\{pbx_kamailio\},\[pbx_callee=\+12125550199\]sofia\/internal\/\+12125550199@\$\{pbx_kamailio\}$/,
   );
   expect(xml.at(-1)).toBe(`transfer 101 XML business_${businessId}`);
   // The diverted step forwards instead of ringing again.
@@ -209,12 +210,12 @@ test("ring groups ring members in parallel or in order, then take the no-answer 
   const simultaneous = actions(dialplanXml({ ...base, destination: "200" }, group("simultaneous")));
   // Each member's leg records whom it rang; 102 is not an enabled extension.
   expect(simultaneous.find((a) => a.startsWith("bridge"))).toContain(
-    `[leg_timeout=10,pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@127.0.0.1:5060,[leg_timeout=15,pbx_callee=102]sofia/internal/102@`,
+    `[leg_timeout=10,pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@\${pbx_kamailio},[leg_timeout=15,pbx_callee=102]sofia/internal/102@`,
   );
   expect(simultaneous.at(-1)).toBe(`transfer 300 XML business_${businessId}`);
   const sequential = actions(dialplanXml({ ...base, destination: "200" }, group("sequential")));
   expect(sequential.find((a) => a.startsWith("bridge"))).toContain(
-    "101@127.0.0.1:5060|[leg_timeout=15,pbx_callee=102]",
+    "101@${pbx_kamailio}|[leg_timeout=15,pbx_callee=102]",
   );
 });
 

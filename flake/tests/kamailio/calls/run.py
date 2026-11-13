@@ -16,6 +16,9 @@ parser.add_argument("callee")
 parser.add_argument("port")
 parser.add_argument("expected")
 parser.add_argument("--target", default="101")
+parser.add_argument("--register-address", help="the callee registers through this edge node instead")
+parser.add_argument("--registered", action="store_true",
+                    help="the callee already registered from its port, so only answers")
 parser.add_argument("--from-user")
 parser.add_argument("--rtp-failure", action="store_true")
 parser.add_argument("--transport", default="u1")
@@ -165,10 +168,11 @@ with tempfile.TemporaryDirectory() as directory:
                 time.sleep(0.1)
             assert registered.exists(), "SRTP callee did not register"
         elif args.expected in ["200", "486", "487"]:
-            subprocess.run([
-                "python3", args.register_script, args.address, args.register_scenario,
-                args.callee, "vm-phone-password", "--local-port", args.port,
-            ], check=True, timeout=20)
+            if not args.registered:
+                subprocess.run([
+                    "python3", args.register_script, args.register_address or args.address,
+                    args.register_scenario, args.callee, "vm-phone-password", "--local-port", args.port,
+                ], check=True, timeout=20)
             endpoint = {"200": scenarios / "callee.xml", "486": args.busy_scenario,
                         "487": scenarios / "cancel.xml"}[args.expected]
             if args.callee_g723:

@@ -240,7 +240,7 @@ async function numberRoute(number: string) {
 }
 
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
-// FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address. Calls from the
+// FreeSWITCH accepts unauthenticated calls only from Kamailio (the `kamailio` ACL). Calls from the
 // DID provider carry no business; their E.164 destination identifies it.
 async function dialplan(input: Record<string, unknown>, origin: string): Promise<string> {
   const request = dialplanRequest.parse(input);
