@@ -12,7 +12,7 @@ import {
   paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
-  periodInvoice,
+  currentSubscriptions,
   usageCharges,
   usageLegs,
   type Database,
@@ -46,24 +46,13 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
       const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
-      const items = await tx
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(invoices, periodInvoice)
-        .where(
-          and(
-            eq(subscriptionItems.businessId, businessId),
-            isNull(subscriptionItems.retiredAt),
-            lte(subscriptionItems.periodEnd, boundary),
-          ),
-        );
+      const items = await currentSubscriptions(tx).where(
+        and(
+          eq(subscriptionItems.businessId, businessId),
+          isNull(subscriptionItems.retiredAt),
+          lte(subscriptionItems.periodEnd, boundary),
+        ),
+      );
       const renewPlan = items.some(
         (row) =>
           row.subscription_items.product === "plan" &&

@@ -17,27 +17,13 @@ import {
   invoices,
   subscriptionItems,
   subscriptionPeriods,
-  periodInvoice,
+  currentSubscriptions,
   type Database,
   type Transaction,
 } from "./schema.ts";
 
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-
-function current(reader: Database | Transaction) {
-  return reader
-    .select()
-    .from(subscriptionItems)
-    .leftJoin(
-      subscriptionPeriods,
-      and(
-        eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-        eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-      ),
-    )
-    .innerJoin(invoices, periodInvoice);
-}
 
 async function planRenews(reader: Database | Transaction, businessId: string) {
   const [plan] = await reader
@@ -107,7 +93,7 @@ export function subscriptionService(
   billingInvoices: ReturnType<typeof invoiceService>,
 ) {
   async function get(businessId: string, id: string) {
-    const [row] = await current(db).where(
+    const [row] = await currentSubscriptions(db).where(
       and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)),
     );
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
@@ -179,7 +165,7 @@ export function subscriptionService(
             lte(subscriptionItems.periodEnd, at),
           ),
         );
-      const live = await current(tx).where(
+      const live = await currentSubscriptions(tx).where(
         and(
           eq(subscriptionItems.businessId, input.businessId),
           isNull(subscriptionItems.retiredAt),
@@ -259,7 +245,7 @@ export function subscriptionService(
   async function update(businessId: string, id: string, renew: boolean, providerManaged = false) {
     await db.transaction(async (tx) => {
       await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
-      const [row] = await current(tx).where(
+      const [row] = await currentSubscriptions(tx).where(
         and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)),
       );
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
@@ -299,7 +285,7 @@ export function subscriptionService(
   return {
     entitlements: async (businessId: string) => {
       const at = new Date();
-      const rows = await current(db).where(
+      const rows = await currentSubscriptions(db).where(
         and(
           eq(subscriptionItems.businessId, businessId),
           isNull(subscriptionItems.retiredAt),
@@ -366,7 +352,7 @@ export function subscriptionService(
     purchase,
     update,
     list: async (businessId: string) => {
-      const rows = await current(db)
+      const rows = await currentSubscriptions(db)
         .where(eq(subscriptionItems.businessId, businessId))
         .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
       const renews = await planRenews(db, businessId);

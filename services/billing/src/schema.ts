@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   boolean,
   check,
@@ -317,3 +317,18 @@ export const usageCharges = billing.table(
 
 /** Join condition for the invoice that paid a subscription's current period. */
 export const periodInvoice = sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`;
+
+/** Subscription items joined to their current period and that period's invoice. */
+export function currentSubscriptions(reader: Database | Transaction) {
+  return reader
+    .select()
+    .from(subscriptionItems)
+    .leftJoin(
+      subscriptionPeriods,
+      and(
+        eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+        eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+      ),
+    )
+    .innerJoin(invoices, periodInvoice);
+}
