@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { ORPCError } from "@orpc/server";
-import { createApp } from "../src/http.ts";
+import { ORPCError, os } from "@orpc/server";
+import { z } from "zod";
+import { createApp, mountApi } from "../src/http.ts";
 
 afterEach(() => vi.unstubAllEnvs());
 test("oversized streaming uploads cancel their source before releasing admission", async () => {
@@ -46,6 +47,25 @@ test("listed WAV POST accepts its cap and MIME parameters without Origin for Bea
       })
     ).status,
   ).toBe(201);
+});
+test("WAV uploads with MIME parameters pass oRPC file validation", async () => {
+  vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
+  const app = createApp(undefined, { [path]: 1024 }, async () => {});
+  mountApi(
+    app,
+    os.router({
+      upload: os
+        .route({ method: "POST", path: "/audio-assets", inputStructure: "detailed" })
+        .input(z.object({ body: z.file().mime("audio/wav") }))
+        .handler(() => ({ ok: true })),
+    }),
+  );
+  const response = await app.request(path, {
+    method: "POST",
+    headers: { "content-type": "audio/wav; charset=binary" },
+    body: "wav",
+  });
+  expect(response.status).toBe(200);
 });
 test("listed upload rejects known and chunked oversize and releases admission", async () => {
   const app = fixture();

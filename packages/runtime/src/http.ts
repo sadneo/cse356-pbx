@@ -91,6 +91,8 @@ export function createApp(
       // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
       const headers = new Headers(c.req.raw.headers);
       headers.delete("content-length");
+      // oRPC file validation compares the exact type, so drop accepted MIME parameters.
+      headers.set("content-type", "audio/wav");
       const reader = c.req.raw.body?.getReader();
       if (reader) {
         const chunks: Uint8Array[] = [];
