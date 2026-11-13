@@ -1,9 +1,10 @@
 import { beforeAll, afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
+import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -15,6 +16,11 @@ import { chromium } from "playwright";
 import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
+import { wav } from "../services/calls-media/test/wav-fixture.ts";
+import { database } from "../packages/runtime/src/database.ts";
+import { broker } from "../packages/runtime/src/messaging.ts";
+import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
+import { objectStore } from "../services/calls-media/src/storage.ts";
 
 import type { CallLegEnded } from "../packages/contracts/src/index.ts";
 import { stripeFixture } from "./stripe.ts";
@@ -40,6 +46,15 @@ const databases = new Map<Service, string>();
 let deployed: string | undefined;
 let pg: StartedPostgreSqlContainer;
 let rabbit: StartedRabbitMQContainer;
+let garage: StartedTestContainer;
+let garageAdmin: string;
+const garageToken = "integration-only-garage-admin-token";
+const storageEnv = {
+  S3_REGION: "garage",
+  S3_BUCKET: "pbx-audio",
+  S3_ACCESS_KEY_ID: "GK" + "a".repeat(24),
+  S3_SECRET_ACCESS_KEY: "b".repeat(64),
+};
 let sql: ReturnType<typeof postgres>;
 let ingress: ReturnType<typeof createHttpServer> | undefined;
 let origin: string;
@@ -105,7 +120,9 @@ async function request(
   return fetch(`${required(urls, service)}${path}`, {
     method: options.method ?? (options.data ? "POST" : "GET"),
     headers: {
-      ...(options.data ? { "content-type": "application/json" } : {}),
+      ...(options.data || options.method === "DELETE"
+        ? { "content-type": "application/json" }
+        : {}),
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       ...options.headers,
     },
@@ -134,6 +151,57 @@ async function signup(email: string, paid = true) {
   const session = (await response.json()) as PublicApiOutputs["auth"]["signup"];
   if (paid) await activate(session.actor.businessId);
   return session;
+}
+
+async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
+  return fetch(`${required(urls, "calls-media")}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: bytes,
+  });
+}
+
+async function restartService(name: Application) {
+  const child = required(running, name);
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+  await startService(name);
+}
+
+async function producerUpload(
+  path: string,
+  bytes = wav(),
+  endpoint = required(urls, "calls-media"),
+) {
+  return fetch(`${endpoint}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${internalToken}`, "content-type": "audio/wav" },
+    body: bytes,
+  });
+}
+async function postCall(businessId: string, sessionId: string) {
+  expect(
+    (
+      await request("telephony", "/internal/freeswitch/cdr", {
+        token: internalToken,
+        data: {
+          variables: {
+            uuid: randomUUID(),
+            pbx_session_id: sessionId,
+            pbx_business_id: businessId,
+            pbx_direction: "internal",
+            pbx_external: "false",
+            sip_from_user: "101",
+            destination_number: "102",
+            start_epoch: "1700000000",
+            end_epoch: "1700000020",
+            billsec: "0",
+          },
+        },
+      })
+    ).status,
+  ).toBe(202);
 }
 
 async function registerTestCard(token: string) {
@@ -173,6 +241,43 @@ beforeAll(async () => {
     new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start(),
     new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
   ]);
+  garage = await new GenericContainer(
+    "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
+  )
+    .withHostname("garage-test")
+    // Fixed host ports keep the published addresses stable across container restarts.
+    .withExposedPorts(
+      { container: 3900, host: await freePort() },
+      { container: 3903, host: await freePort() },
+    )
+    .withCopyContentToContainer([
+      {
+        target: "/etc/garage.toml",
+        content: `
+metadata_dir = "/tmp/garage/meta"
+data_dir = "/tmp/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "${"c".repeat(64)}"
+[s3_api]
+api_bind_addr = "0.0.0.0:3900"
+s3_region = "garage"
+root_domain = ".s3.garage.test"
+[admin]
+api_bind_addr = "0.0.0.0:3903"
+admin_token = "${garageToken}"
+`,
+      },
+    ])
+    .withWaitStrategy(
+      Wait.forHttp("/v2/GetClusterStatus", 3903)
+        .withHeaders({ authorization: `Bearer ${garageToken}` })
+        .forStatusCode(200),
+    )
+    .start();
+  garageAdmin = `http://${garage.getHost()}:${garage.getMappedPort(3903)}`;
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   await new Promise<void>((resolve) => stripe.server.listen(0, "127.0.0.1", resolve));
   const stripeAddress = stripe.server.address();
@@ -228,7 +333,24 @@ beforeAll(async () => {
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
+      ...(name === "calls-media"
+        ? { ...storageEnv, S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}` }
+        : {}),
     };
+    if (name === "calls-media") {
+      for (let attempt = 0; attempt < 2; attempt++)
+        await run(process.execPath, [entry, "--configure-storage"], {
+          env: {
+            ...storageEnv,
+            GARAGE_ADMIN_URL: garageAdmin,
+            GARAGE_ADMIN_TOKEN: garageToken,
+            GARAGE_LAYOUT: JSON.stringify([
+              { hostname: "garage-test", zone: "test", capacityBytes: 1000000000 },
+            ]),
+          },
+        });
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
       if (name === "telephony") {
@@ -248,7 +370,9 @@ beforeAll(async () => {
       ? "identity"
       : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
-        : /^\/api\/v1\/calls(?:\/|\?|$)/.test(path)
+        : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
+              path,
+            )
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
@@ -299,11 +423,917 @@ afterAll(async () => {
     new Promise<void>((r) => didww.server.close(() => r())),
   ]);
   await sql?.end();
-  await Promise.all([pg?.stop(), rabbit?.stop()]);
+  await Promise.all([pg?.stop(), rabbit?.stop(), garage?.stop()]);
   if (deployed) await rm(deployed, { recursive: true, force: true });
 });
 
 describe("deployed workspace slice", () => {
+  test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
+    const a = await signup("audio-unconfigured@example.test");
+    const command = required(commands, "calls-media"),
+      port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const child = spawn(process.execPath, [command.entry], {
+      env: {
+        ...command.env,
+        PORT: String(port),
+        S3_ENDPOINT: "",
+        S3_REGION: "",
+        S3_BUCKET: "",
+        S3_ACCESS_KEY_ID: "",
+        S3_SECRET_ACCESS_KEY: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(child);
+    child.stderr?.on("data", (chunk) => logs.push(`unconfigured-calls-media: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const headers = { authorization: `Bearer ${a.token}` };
+      expect((await fetch(`${endpoint}/api/v1/calls`, { headers })).status).toBe(200);
+      expect((await fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers })).status).toBe(
+        404,
+      );
+      expect(
+        (
+          await fetch(`${endpoint}/api/v1/audio-assets`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "audio/wav" },
+            body: wav(),
+          })
+        ).status,
+      ).toBe(503);
+      expect(
+        await (await fetch(`${endpoint}/api/v1/audio-assets`, { headers })).json(),
+      ).toMatchObject({ items: [] });
+    } finally {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+  });
+  test("calls/media OpenAPI describes every operation, parameter, and field and declares WAV binaries", async () => {
+    type Node = {
+      description?: string;
+      properties?: Record<string, Node>;
+      $ref?: string;
+      [key: string]: unknown;
+    };
+    type Operation = {
+      description?: string;
+      parameters?: Node[];
+      requestBody?: { content: Record<string, { schema: Node }> };
+      responses: Record<string, { content?: Record<string, { schema: Node }> }>;
+    };
+    const response = await request("web", "/openapi.json");
+    expect(response.status).toBe(200);
+    const spec = (await response.json()) as {
+      paths: Record<string, Record<string, Operation>>;
+      components?: { schemas?: Record<string, Node> };
+    };
+    function description(node: Node) {
+      return (
+        node.description ??
+        (node.$ref
+          ? spec.components?.schemas?.[node.$ref.split("/").at(-1)!]?.description
+          : undefined)
+      );
+    }
+    function fields(value: unknown, path: string) {
+      if (!value || typeof value !== "object") return;
+      const node = value as Node;
+      for (const [name, property] of Object.entries(node.properties ?? {}))
+        expect(description(property), `${path}.${name}`).toBeTruthy();
+      for (const [name, child] of Object.entries(node))
+        if (name !== "$ref") fields(child, `${path}.${name}`);
+      if (node.$ref) fields(spec.components?.schemas?.[node.$ref.split("/").at(-1)!], path);
+    }
+    let operations = 0;
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!/^\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|$)/.test(path))
+        continue;
+      for (const [method, operation] of Object.entries(methods)) {
+        operations++;
+        expect(operation.description, `${method} ${path}`).toBeTruthy();
+        for (const parameter of operation.parameters ?? [])
+          expect(
+            description(parameter) ?? description(parameter.schema as Node),
+            `${method} ${path} parameter`,
+          ).toBeTruthy();
+        fields(operation.requestBody, `${method} ${path} input`);
+        fields(operation.responses, `${method} ${path} output`);
+      }
+    }
+    expect(operations).toBe(16);
+    expect(spec.paths["/audio-assets"]!.post!.requestBody!.content).toHaveProperty("audio/wav");
+    for (const path of [
+      "/audio-assets/{id}/content",
+      "/recordings/{id}/content",
+      "/voicemail-messages/{id}/content",
+    ])
+      expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
+  });
+  test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
+    const a = await signup("vm-replay@example.test");
+    const ext = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Replay" },
+      })
+    ).json()) as { id: string; revision: number };
+    let snapshot: unknown;
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
+      expect(row?.published).toBe(true);
+      snapshot = row!.payload;
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]);
+    });
+    await request("pbx", `/api/v1/extensions/${ext.id}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { assignedUserId: a.actor.userId },
+    });
+    const assigned = [{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }];
+    await eventually(async () =>
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject(assigned),
+    );
+    vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
+    const { connection, channel } = await broker();
+    vi.unstubAllEnvs();
+    connection.removeAllListeners("close");
+    try {
+      const replays = [randomUUID(), randomUUID(), randomUUID()];
+      for (const [index, id] of replays.entries())
+        await new Promise<void>((resolve, reject) =>
+          channel.publish(
+            "pbx.events",
+            "extension.upserted",
+            Buffer.from(
+              JSON.stringify({
+                id,
+                type: "extension.upserted",
+                contractVersion: 1,
+                aggregateId: ext.id,
+                aggregateVersion: index === 2 ? 99 : ext.revision,
+                occurredAt: new Date().toISOString(),
+                payload:
+                  index === 2
+                    ? { ...(snapshot as object), businessId: randomUUID(), revision: 99 }
+                    : snapshot,
+              }),
+            ),
+            { persistent: true },
+            (error) => (error ? reject(error) : resolve()),
+          ),
+        );
+      await eventually(async () =>
+        expect(
+          await sql`SELECT id FROM calls_media.inbox WHERE id IN ${sql(replays)}`,
+        ).toHaveLength(3),
+      );
+    } finally {
+      await connection.close();
+    }
+    expect(
+      await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+    ).toMatchObject(assigned);
+    expect(
+      await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'calls_media' AND column_name LIKE '%ha1%'`,
+    ).toHaveLength(0);
+  });
+  test("voicemail mailbox permissions, greetings, deposits, and phone/web state stay consistent", async () => {
+    const a = await signup("vm-a@example.test"),
+      b = await signup("vm-b@example.test");
+    const members = [];
+    for (const email of ["vm-owner@example.test", "vm-other@example.test"]) {
+      await request("identity", "/api/v1/users", {
+        token: a.token,
+        data: { name: "Member", email, password: "member-password" },
+      });
+      members.push(
+        (await (
+          await request("identity", "/api/v1/auth/login", {
+            data: { email, password: "member-password" },
+          })
+        ).json()) as PublicApiOutputs["auth"]["login"],
+      );
+    }
+    const owner = members[0]!,
+      stranger = members[1]!;
+    const extension = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Mailbox", assignedUserId: owner.actor.userId },
+      })
+    ).json()) as { id: string };
+    const mailbox = extension.id;
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: owner.token })).json(),
+      ).toMatchObject([{ id: mailbox, extensionNumber: "101", newCount: 0, savedCount: 0 }]),
+    );
+    expect(
+      await (await request("calls-media", "/api/v1/mailboxes", { token: stranger.token })).json(),
+    ).toEqual([]);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, {
+          token: stranger.token,
+        })
+      ).status,
+    ).toBe(404);
+    const deposit = `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=12015550101&receivedAt=2026-11-12T12:00:00.123456Z`;
+    const first = await producerUpload(deposit);
+    expect(first.status).toBe(201);
+    const { id } = (await first.json()) as { id: string };
+    expect(await (await producerUpload(deposit)).json()).toEqual({ id });
+    expect((await producerUpload(deposit.replace(".123456Z", ".123457Z"))).status).toBe(409);
+    expect(
+      (await producerUpload(deposit.replace("caller=12015550101", "caller=other"))).status,
+    ).toBe(409);
+    expect((await producerUpload(deposit, wav({ dataBytes: 32000 }))).status).toBe(409);
+    const list = async (internal = false, folder = "new") =>
+      (
+        await request(
+          "calls-media",
+          internal
+            ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}&folder=${folder}`
+            : `/api/v1/mailboxes/${mailbox}/messages?folder=${folder}`,
+          { token: internal ? internalToken : owner.token },
+        )
+      ).json();
+    expect(await list()).toMatchObject({
+      items: [{ id, folder: "new", heard: false, durationMs: 1000 }],
+    });
+    const internalPath = `/internal/voicemail-messages/${id}?businessId=${a.actor.businessId}`;
+    expect(
+      (
+        await request("calls-media", internalPath, {
+          token: internalToken,
+          method: "PATCH",
+          data: { heard: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list()).toMatchObject({ items: [{ id, folder: "new", heard: true }] });
+    expect(
+      (
+        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { folder: "saved" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({
+      items: [{ id, folder: "saved", heard: true }],
+    });
+    const content = await request("calls-media", `/api/v1/voicemail-messages/${id}/content`, {
+      token: owner.token,
+    });
+    expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    const greeting = (await (await upload("/api/v1/audio-assets", a.token)).json()) as {
+      id: string;
+    };
+    const foreign = (await (await upload("/api/v1/audio-assets", b.token)).json()) as {
+      id: string;
+    };
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: foreign.id },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: greeting.id },
+        })
+      ).status,
+    ).toBe(200);
+    const phoneGreeting = await request(
+      "calls-media",
+      `/internal/mailboxes/${mailbox}/greeting?businessId=${a.actor.businessId}`,
+      { token: internalToken },
+    );
+    expect(phoneGreeting.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await phoneGreeting.arrayBuffer())).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${greeting.id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(409);
+    for (const [path, method, data] of [
+      [`/api/v1/mailboxes/${mailbox}/messages`, "GET", undefined],
+      [`/api/v1/mailboxes/${mailbox}`, "PATCH", { greetingAssetId: null }],
+      [`/api/v1/voicemail-messages/${id}/content`, "GET", undefined],
+      [`/api/v1/voicemail-messages/${id}`, "PATCH", { heard: true }],
+      [`/api/v1/voicemail-messages/${id}`, "DELETE", undefined],
+    ] as const)
+      expect((await request("calls-media", path, { token: b.token, method, data })).status).toBe(
+        404,
+      );
+    expect(
+      (
+        await request(
+          "calls-media",
+          `/internal/mailboxes/${mailbox}/messages?businessId=${b.actor.businessId}`,
+          { token: internalToken },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect((await producerUpload(deposit)).status).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({ items: [] });
+    expect(await list(false, "deleted")).toMatchObject({
+      items: [{ id, folder: "deleted", heard: true }],
+    });
+    for (const path of [
+      `/api/v1/voicemail-messages/${id}/content`,
+      `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
+    ])
+      expect(
+        (
+          await request("calls-media", path, {
+            token: path.startsWith("/internal/") ? internalToken : owner.token,
+          })
+        ).status,
+      ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      await sql`SELECT a.id FROM calls_media.audio_assets a JOIN calls_media.voicemail_messages m ON m.asset_id = a.id WHERE m.id = ${id}`,
+    ).toHaveLength(1);
+    expect(
+      (
+        await producerUpload(
+          deposit
+            .replace(mailbox, randomUUID())
+            .replace(/producerMessageId=[^&]+/, `producerMessageId=${randomUUID()}`),
+        )
+      ).status,
+    ).toBe(404);
+  });
+  test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
+    const a = await signup("vm-paging@example.test");
+    const { id: mailbox } = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Paged" },
+      })
+    ).json()) as { id: string };
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: a.token })).json(),
+      ).toMatchObject([{ id: mailbox }]),
+    );
+    for (let i = 0; i < 105; i++)
+      expect(
+        (
+          await producerUpload(
+            `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+          )
+        ).status,
+      ).toBe(201);
+    const lists: string[][] = [];
+    for (const internal of [false, true]) {
+      let cursor: string | null = null;
+      const ids: string[] = [];
+      do {
+        const path = internal
+          ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}`
+          : `/api/v1/mailboxes/${mailbox}/messages?folder=new`;
+        const page = (await (
+          await request("calls-media", `${path}&limit=37${cursor ? `&cursor=${cursor}` : ""}`, {
+            token: internal ? internalToken : a.token,
+          })
+        ).json()) as { items: { id: string }[]; nextCursor: string | null };
+        ids.push(...page.items.map((r) => r.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(ids).toHaveLength(105);
+      expect(new Set(ids).size).toBe(105);
+      lists.push(ids);
+    }
+    expect(lists[0]).toEqual(lists[1]!.toReversed());
+    await request("pbx", `/api/v1/extensions/${mailbox}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { enabled: false },
+    });
+    await eventually(async () =>
+      expect(
+        await sql`SELECT enabled FROM calls_media.voicemail_mailboxes WHERE id = ${mailbox}`,
+      ).toMatchObject([{ enabled: false }]),
+    );
+    expect(
+      (
+        await producerUpload(
+          `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, { token: a.token }))
+        .status,
+    ).toBe(200);
+  }, 90000);
+  test("recordings can arrive before legs, deduplicate across processes, and retain deletion tombstones", async () => {
+    const a = await signup("recording-a@example.test"),
+      b = await signup("recording-b@example.test");
+    const sessionId = randomUUID(),
+      producer = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${sessionId}&producerRecordingId=${producer}&startedAt=2026-11-12T12:00:00Z`;
+    const port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const command = required(commands, "calls-media");
+    const replica = spawn(process.execPath, [command.entry], {
+      env: { ...command.env, PORT: String(port) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(replica);
+    replica.stderr?.on("data", (chunk) => logs.push(`calls-media-replica: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const race = await Promise.all([
+        producerUpload(path),
+        producerUpload(path),
+        producerUpload(path, wav(), endpoint),
+      ]);
+      expect(race.map((r) => r.status).sort()).toEqual([200, 201, 503]);
+      const responses = await Promise.all(
+        race.map(async (r) => (r.status === 503 ? producerUpload(path) : r)),
+      );
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 200, 201]);
+      const ids = await Promise.all(
+        responses.map(async (r) => ((await r.json()) as { id: string }).id),
+      );
+      expect(ids[0]).toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+      const id = ids[0]!;
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        (await producerUpload(path.replace(a.actor.businessId, b.actor.businessId))).status,
+      ).toBe(409);
+      expect((await producerUpload(path, wav({ dataBytes: 32000 }))).status).toBe(409);
+      expect((await producerUpload(path.replace("12:00:00", "12:00:01"))).status).toBe(409);
+      const precise = path.replace(producer, randomUUID()).replace("12:00:00Z", "12:00:00.123456Z");
+      expect((await producerUpload(precise)).status).toBe(201);
+      expect((await producerUpload(precise.replace(".123456Z", ".123457Z"))).status).toBe(409);
+      const preciseRow = (await (await producerUpload(precise)).json()) as { id: string };
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${preciseRow.id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        await (await request("calls-media", "/api/v1/recordings", { token: a.token })).json(),
+      ).toMatchObject({ items: [{ id, sessionId, byteSize: 16044 }] });
+      const content = await request("calls-media", `/api/v1/recordings/${id}/content`, {
+        token: a.token,
+      });
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+      for (const method of ["GET", "DELETE"])
+        expect(
+          (
+            await request(
+              "calls-media",
+              `/api/v1/recordings/${id}${method === "GET" ? "/content" : ""}`,
+              { token: b.token, method },
+            )
+          ).status,
+        ).toBe(404);
+      await postCall(a.actor.businessId, sessionId);
+      await eventually(async () =>
+        expect(
+          await (
+            await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+          ).json(),
+        ).toMatchObject({ recordings: [{ id }], legs: [{}] }),
+      );
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] });
+      expect(
+        await sql`SELECT id FROM calls_media.call_recordings WHERE producer_recording_id = ${producer} AND deleted_at IS NULL`,
+      ).toHaveLength(0);
+      expect(
+        await sql`SELECT id FROM calls_media.audio_assets WHERE business_id = ${a.actor.businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+    } finally {
+      const exit = once(replica, "exit");
+      replica.kill("SIGTERM");
+      await exit;
+    }
+  });
+  test("recordings validate producer metadata, enforce admin access, and accept exactly the upload cap", async () => {
+    const a = await signup("recording-limits@example.test");
+    await request("identity", "/api/v1/users", {
+      token: a.token,
+      data: { name: "Member", email: "recording-member@example.test", password: "member-password" },
+    });
+    const member = (await (
+      await request("identity", "/api/v1/auth/login", {
+        data: { email: "recording-member@example.test", password: "member-password" },
+      })
+    ).json()) as { token: string };
+    expect(
+      (await request("calls-media", "/api/v1/recordings", { token: member.token })).status,
+    ).toBe(403);
+    const session = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=2026-11-12T12:00:00Z`;
+    expect(
+      (
+        await fetch(`${required(urls, "calls-media")}${path}`, {
+          method: "POST",
+          headers: { "content-type": "audio/wav" },
+          body: wav(),
+        })
+      ).status,
+    ).toBe(401);
+    expect((await producerUpload(path.replace(session, "invalid"))).status).toBe(400);
+    expect((await producerUpload(path, wav({ channels: 2 }))).status).toBe(400);
+    expect((await producerUpload(path, Buffer.alloc(32 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await producerUpload(path, wav({ dataBytes: 32 * 1024 * 1024 - 44 }))).status).toBe(
+      201,
+    );
+    await postCall(a.actor.businessId, session);
+    await eventually(async () =>
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${session}`, { token: member.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] }),
+    );
+    const rss = await readFile(`/proc/${required(running, "calls-media").pid}/status`, "utf8");
+    process.stderr.write(`calls-media peak RSS: ${rss.match(/^VmHWM:.*$/m)?.[0]}\n`);
+  });
+  test("failed asset uploads stay hidden and cleanup retries without racing locked intents", async () => {
+    vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
+    const { sql: client, db } = await database("calls_media", "unused");
+    vi.unstubAllEnvs();
+    const objects = new Map<string, Uint8Array>();
+    const store = {
+      put: async (key: string, bytes: Uint8Array) => {
+        objects.set(key, bytes);
+      },
+      get: async () => null,
+      remove: async (key: string) => {
+        objects.delete(key);
+      },
+    };
+    const deps = { sql: client, db, store };
+    const businessId = randomUUID();
+    const input = {
+      businessId,
+      kind: "greeting" as const,
+      name: null,
+      bytes: wav(),
+      createdByUserId: null,
+    };
+    try {
+      const paused = new Proxy(db, {
+        get(target, property, receiver) {
+          if (property === "transaction")
+            return async (fn: Parameters<typeof db.transaction>[0]) => {
+              await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+              return db.transaction(fn);
+            };
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      await expect(storeAsset({ ...deps, db: paused }, input)).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(objects.size).toBe(0);
+      await expect(
+        storeAsset(
+          {
+            ...deps,
+            store: {
+              ...store,
+              put: async () => {
+                throw new Error("storage down");
+              },
+            },
+          },
+          input,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        storeAsset(deps, input, async () => {
+          throw new Error("finalization failed");
+        }),
+      ).rejects.toThrow();
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(1);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes' WHERE business_id = ${businessId}`;
+      const pending =
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+      let unlock!: () => void, locked!: () => void;
+      const held = new Promise<void>((r) => {
+          unlock = r;
+        }),
+        entered = new Promise<void>((r) => {
+          locked = r;
+        });
+      const lock = client.begin(async (tx) => {
+        await tx`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id} FOR UPDATE`;
+        locked();
+        await held;
+      });
+      await entered;
+      await sweepAssets({
+        ...deps,
+        store: {
+          ...store,
+          remove: async () => {
+            throw new Error("remove failed");
+          },
+        },
+      });
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(2);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes'
+        WHERE business_id = ${businessId} AND id <> ${pending[0]!.id}`;
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id}`,
+      ).toHaveLength(1);
+      unlock();
+      await lock;
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(0);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        for (const status of ["deleted", "pending"]) {
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status, updated_at)
+            SELECT ${businessId}, 'greeting', ${businessId} || '/blocked-' || n, 0, 0, '', ${status}, now() - interval '1 day'
+            FROM generate_series(1, 20) AS n`;
+          const key = `${businessId}/removable.wav`;
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status)
+            VALUES (${businessId}, 'greeting', ${key}, 0, 0, '', 'deleted')`;
+          objects.set(key, wav());
+          for (let attempt = 0; attempt < 2; attempt++)
+            await sweepAssets({
+              ...deps,
+              store: {
+                ...store,
+                remove: async (candidate) => {
+                  if (candidate !== key) throw new Error("remove failed");
+                  objects.delete(candidate);
+                },
+              },
+            });
+          expect(objects.has(key)).toBe(false);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE object_key = ${key}`,
+          ).toHaveLength(0);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND updated_at > now() - interval '1 minute'`,
+          ).toHaveLength(20);
+          await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+        }
+      } finally {
+        errors.mockRestore();
+      }
+    } finally {
+      await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+      await client.end();
+    }
+  });
+  test("call history and readiness survive an audio storage outage", async () => {
+    const a = await signup("storage-outage@example.test");
+    const sessionId = randomUUID();
+    await postCall(a.actor.businessId, sessionId);
+    await eventually(async () =>
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200),
+    );
+    const response = await upload("/api/v1/audio-assets", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(object).not.toBeNull();
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await run("docker", ["stop", "--time", "1", garage.getId()]);
+    try {
+      expect((await request("calls-media", "/api/v1/calls", { token: a.token })).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200);
+      expect((await request("calls-media", "/readyz")).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }))
+          .status,
+      ).toBe(503);
+    } finally {
+      await run("docker", ["start", garage.getId()]);
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
+  }, 60000);
+  test("greeting audio round-trip is tenant scoped, persists, and soft deletes", async () => {
+    const a = await signup("audio-a@example.test"),
+      b = await signup("audio-b@example.test");
+    const response = await upload("/api/v1/audio-assets?name=Greeting", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(
+      await (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).json(),
+    ).toMatchObject({ id, name: "Greeting", durationMs: 1000, byteSize: 16044 });
+    for (const token of [a.token]) {
+      const content = await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token });
+      expect(content.status).toBe(200);
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    }
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: a.token })).json(),
+    ).toMatchObject({ items: [{ id }] });
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: b.token })).json(),
+    ).toMatchObject({ items: [] });
+    for (const suffix of ["", "/content"])
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}${suffix}`, { token: b.token }))
+          .status,
+      ).toBe(404);
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: b.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      Buffer.from(
+        await (
+          await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token })
+        ).arrayBuffer(),
+      ),
+    ).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    await eventually(async () =>
+      expect(await sql`SELECT id FROM calls_media.audio_assets WHERE id = ${id}`).toHaveLength(0),
+    );
+    expect(await store.get(`${a.actor.businessId}/${id}.wav`)).toBeNull();
+  });
+  test("greeting uploads reject malformed WAV, wrong MIME, and oversized bodies", async () => {
+    const a = await signup("audio-invalid@example.test");
+    for (const [bytes, type, status] of [
+      [wav({ channels: 2 }), "audio/wav", 400],
+      [Buffer.from("text"), "audio/wav", 400],
+      [wav(), "application/octet-stream", 415],
+      [Buffer.alloc(10 * 1024 * 1024 + 1), "audio/wav", 413],
+    ] as const)
+      expect((await upload("/api/v1/audio-assets", a.token, bytes, type)).status).toBe(status);
+  });
+  test("garage bootstrap is repeatable and grants the bucket", async () => {
+    const admin = async (operation: string) =>
+      (
+        await fetch(`${garageAdmin}/v2/${operation}`, {
+          headers: { authorization: `Bearer ${garageToken}` },
+        })
+      ).json();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [
+        {
+          accessKeyId: storageEnv.S3_ACCESS_KEY_ID,
+          permissions: { read: true, write: true, owner: false },
+        },
+      ],
+    });
+    expect(await admin("GetClusterLayout")).toMatchObject({
+      roles: [{ zone: "test", capacity: 1000000000 }],
+      stagedRoleChanges: [],
+    });
+    await garage.restart();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [{ accessKeyId: storageEnv.S3_ACCESS_KEY_ID }],
+    });
+  });
+  test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
+    const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
+    await sql`CREATE DATABASE ${sql(database)}`;
+    const url = new URL(pg.getConnectionUri());
+    url.pathname = `/${database}`;
+    const legacy = postgres(url.toString(), { max: 1 });
+    try {
+      await legacy`CREATE EXTENSION pg_trgm`;
+      await legacy`CREATE SCHEMA calls_media`;
+      for (const name of ["0000_initial", "0001_numeric_amounts"])
+        await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
+      const session = randomUUID(),
+        a = randomUUID(),
+        b = randomUUID();
+      await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
+      for (const [business, start, end] of [
+        [a, "2026-01-01", "2026-01-02"],
+        [b, "2026-02-01", "2026-02-02"],
+      ])
+        await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
+          VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
+      await legacy.unsafe(
+        await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"),
+      );
+      expect(
+        await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`,
+      ).toEqual([
+        {
+          business_id: a,
+          started_at: "2026-01-01 00:00:00+00",
+          ended_at: "2026-01-02 00:00:00+00",
+        },
+        {
+          business_id: b,
+          started_at: "2026-02-01 00:00:00+00",
+          ended_at: "2026-02-02 00:00:00+00",
+        },
+      ]);
+      await expect(
+        legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`,
+      ).rejects.toMatchObject({ code: "23503" });
+    } finally {
+      await legacy.end();
+    }
+  });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signup("sip-adapter@example.test");
     const response = await request("pbx", "/api/v1/extensions", {
@@ -1118,6 +2148,68 @@ describe("deployed workspace slice", () => {
     expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
   });
 
+  test("session detail separates reused tenant IDs, orders legs, and rejects inaccessible sessions", async () => {
+    const a = await signup("session-a@example.test");
+    const b = await signup("session-b@example.test");
+    const c = await signup("session-c@example.test");
+    const sessionId = randomUUID();
+    for (const [businessId, start, end] of [
+      [a.actor.businessId, 1700000010, 1700000030],
+      [a.actor.businessId, 1700000000, 1700000020],
+      [b.actor.businessId, 1700000100, 1700000120],
+    ] as const) {
+      expect(
+        (
+          await request("telephony", "/internal/freeswitch/cdr", {
+            token: internalToken,
+            data: {
+              variables: {
+                uuid: randomUUID(),
+                pbx_session_id: sessionId,
+                pbx_business_id: businessId,
+                pbx_direction: "internal",
+                pbx_external: "false",
+                sip_from_user: "101",
+                destination_number: "102",
+                start_epoch: String(start),
+                end_epoch: String(end),
+                billsec: "0",
+              },
+            },
+          })
+        ).status,
+      ).toBe(202);
+    }
+    await eventually(async () => {
+      const response = await request("calls-media", `/api/v1/calls/${sessionId}`, {
+        token: a.token,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: sessionId,
+        startedAt: "2023-11-14T22:13:20.000Z",
+        endedAt: "2023-11-14T22:13:50.000Z",
+        legs: [
+          { startedAt: "2023-11-14T22:13:20.000Z" },
+          { startedAt: "2023-11-14T22:13:30.000Z" },
+        ],
+      });
+      const other = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: b.token });
+      expect(other.status).toBe(200);
+      expect(await other.json()).toMatchObject({ legs: [{ businessId: b.actor.businessId }] });
+      expect(
+        await sql`SELECT count(*)::int AS count FROM calls_media.call_sessions WHERE id = ${sessionId}`,
+      ).toMatchObject([{ count: 2 }]);
+    });
+    for (const path of [sessionId, randomUUID()])
+      expect(
+        (await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status,
+      ).toBe(404);
+    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(
+      400,
+    );
+  });
+
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
@@ -1188,9 +2280,9 @@ describe("deployed workspace slice", () => {
       costCents: "0.508",
       chargeCents: "6.6",
     });
-    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
-      { count: 2 },
-    ]);
+    expect(
+      await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`,
+    ).toMatchObject([{ count: 2 }]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
       const usage = await sql`SELECT source_leg_id, answered_seconds, caller,

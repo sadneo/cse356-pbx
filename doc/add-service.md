@@ -55,7 +55,8 @@ nix build .#example .#example-image --no-link
 pnpm test:integration
 ```
 
-Integration tests require Docker and Playwright Chromium (`pnpm exec playwright install chromium`).
+Integration tests require Docker. Run them inside `nix develop`, which provides matching Playwright
+Chromium browsers through `PLAYWRIGHT_BROWSERS_PATH`.
 Run `nix build .#platform-vm --no-link -L` for the full offline deployment test.
 
 Before deploying a database service, add its `pbx-example-database` Secret to the protected

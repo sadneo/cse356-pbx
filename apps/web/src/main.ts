@@ -16,7 +16,7 @@ const spec = await new OpenAPIGenerator({
     title: "PBX API",
     version: "0.1.0",
     description:
-      "Identity, extension provisioning, call history, billing, phone number provisioning, and customer/provider support tickets. All monetary amounts use USD. Fields ending in Cents contain USD cents and may include fractional cents unless otherwise specified.",
+      "Identity, extension provisioning, call history, greeting audio, recordings, voicemail, billing, phone number provisioning, and customer/provider support tickets. All monetary amounts use USD. Fields ending in Cents contain USD cents and may include fractional cents unless otherwise specified.",
   },
   servers: [{ url: "/api/v1" }],
   components: {
