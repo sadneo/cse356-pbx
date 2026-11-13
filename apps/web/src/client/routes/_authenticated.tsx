@@ -58,6 +58,7 @@ function Authenticated() {
     { key: "/extensions", label: <Link to="/extensions">Extensions</Link> },
     { key: "/call-features", label: <Link to="/call-features">Call routing</Link> },
     { key: "/voicemail", label: <Link to="/voicemail">Voicemail</Link> },
+    { key: "/numbers", label: <Link to="/numbers">Phone numbers</Link> },
     { key: "/billing", label: <Link to="/billing">Billing</Link> },
     { key: "/support", label: <Link to="/support">Support</Link> },
     ...(actor.role === "admin"
@@ -80,7 +81,10 @@ function Authenticated() {
           <Menu
             theme="dark"
             mode="horizontal"
-            selectedKeys={[pathname]}
+            selectedKeys={[
+              items.find((item) => item.key !== "/" && pathname.startsWith(item.key))?.key ??
+                pathname,
+            ]}
             items={
               pending
                 ? items.filter((item) => item.key === "/billing" || item.key === "/support")
