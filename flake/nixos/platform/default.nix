@@ -108,6 +108,41 @@ in
       description = "Browser-facing Kamailio WSS URL.";
     };
 
+    blockedCardFingerprints = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "mLG0z95Rrl4XMkFf"
+        "tb2AAbguTLFttdzt"
+        "9AvWAJLWWbhKHtob"
+        "9MCYu9kN3VP1eDw5"
+        "bEPZt2pGW0yL1J93"
+        "vsrvZhuLrqk9l57w"
+        "K8GYy5EO-eGinll2"
+        "01vA5RnMR4HUQZsm"
+        "eH_zR--CdJQQinD8"
+        "XHuxVI8Lj13nTcNW"
+        "eB_HXqSpARa8--_C"
+        "-KjGDJkWZgnMZkTl"
+        "_3aZbJt4mOhgcAgk"
+        "aAxHmPQ9XgekN_Q3"
+        "hD_VRbLXhu679Qh4"
+        "yggPIAgbU5Usk03c"
+        "FaGB5BPonQUPYSY1"
+        "zkzwv0_V9YmsNCM5"
+        "4vvguJvQCZB5OK2Y"
+        "0BHf9A52HYCX1mhc"
+        "Qr4REwyPlVcO7dzu"
+        "OAluGbZDnNFHHaj1"
+        "MWgqfCAsgVcI02rB"
+        "IUc_TnDpxPdeA0-P"
+        "aC_be5waIt3_TFxF"
+        "5RThwZlrh0CtbZcW"
+        "g0aOwzLu0kP67LJ2"
+        "8Hm1OO0-os1wANL6"
+      ];
+      description = "Payment gateway card fingerprints Billing rejects when saving a card: every Stripe test card the course gateway accepts for this account's keys.";
+    };
+
     didwwTrunkId = lib.mkOption {
       type = lib.types.str;
       default = "";
@@ -231,6 +266,7 @@ in
             STRIPE_PUBLIC_KEY = cfg.stripePublicKey;
             DIDWW_URL = cfg.didwwUrl;
             DIDWW_TRUNK_ID = cfg.didwwTrunkId;
+            BLOCKED_CARD_FINGERPRINTS = lib.concatStringsSep "," cfg.blockedCardFingerprints;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             PROVISIONING_URL = "http://provisioning.pbx.svc.cluster.local";

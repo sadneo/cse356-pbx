@@ -48,6 +48,7 @@ in
     sipRealm = "pbx.localhost";
     sipWebSocketUrl = "wss://pbx.localhost:8443";
     tlsSecretName = "pbx-local-tls";
+    blockedCardFingerprints = [ ];
     sipEdge = {
       enable = true;
       nodeName = "pbx-local";

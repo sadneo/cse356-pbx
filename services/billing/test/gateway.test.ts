@@ -198,7 +198,11 @@ test("retrieval validates setup, method and payment without leaking SDK response
             },
     );
   expect(await gateway.getSetup("seti_1")).toEqual(setup);
-  expect(await gateway.getMethod("pm_1")).toEqual({ id: "pm_1", customer: "cus_1" });
+  expect(await gateway.getMethod("pm_1")).toEqual({
+    id: "pm_1",
+    customer: "cus_1",
+    fingerprint: null,
+  });
   expect(await gateway.getPayment("pi_1")).toEqual({
     ...payment,
     last_payment_error: { code: "authentication_required" },
@@ -313,14 +317,18 @@ test("nullable setup/payment references and unclassified decline errors retain t
       request.url.pathname.includes("setup_intents")
         ? { ...setup, payment_method: null, client_secret: null }
         : request.url.pathname.includes("payment_methods")
-          ? { id: "pm_1", customer: null }
+          ? { id: "pm_1", customer: null, card: { fingerprint: "fp_1" } }
           : { ...payment, payment_method: null, client_secret: null, last_payment_error: {} },
     );
   expect(await gateway.getSetup("seti_1")).toMatchObject({
     payment_method: null,
     client_secret: null,
   });
-  expect(await gateway.getMethod("pm_1")).toEqual({ id: "pm_1", customer: null });
+  expect(await gateway.getMethod("pm_1")).toEqual({
+    id: "pm_1",
+    customer: null,
+    fingerprint: "fp_1",
+  });
   expect(await gateway.getPayment("pi_1")).toMatchObject({
     payment_method: null,
     client_secret: null,
