@@ -14,7 +14,10 @@ let
   };
 
   core = withModules {
-    modules = m: [ m.xml_int.curl ];
+    modules = m: [
+      m.xml_int.curl
+      m.event_handlers.json_cdr
+    ];
     excludeModules = [ "codecs/mod_g729" ];
   };
 

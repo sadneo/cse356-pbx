@@ -115,6 +115,7 @@ pkgs.testers.runNixOSTest (
                   "-e FS_XML_CURL_PASSWORD_FILE=/secrets/xml-password "
                   "-e SIP_REALM=pbx.test -e FS_SIP_IP=${serverIP} "
                   "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml "
+                  "-e FS_CDR_URL=http://127.0.0.1:3000/internal/freeswitch/cdr "
                   "${image.imageRef}"
               )
               server.wait_for_open_port(8021, timeout=startup_timeout)
@@ -144,6 +145,13 @@ pkgs.testers.runNixOSTest (
                   finally:
                       server.succeed("iptables -D INPUT -p udp --dport 16384:32768 -j DROP")
                   client.succeed(echo)
+
+              with subtest("completed calls deliver call records with Basic authentication"):
+                  server.wait_until_succeeds(
+                      "sudo -u postgres psql -d pbx -tAc \"SELECT count(*) FROM telephony.cdr_receipts\" | grep -qv '^0$'",
+                      timeout=30,
+                  )
+                  server.succeed(cli + " -x 'module_exists mod_json_cdr' | grep -qx true")
 
               with subtest("disabled users and unavailable directory fail closed"):
                   server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")

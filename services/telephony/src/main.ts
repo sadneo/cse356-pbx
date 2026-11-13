@@ -93,11 +93,14 @@ app.post("/internal/calls/authorize", async (c) => {
     .where(eq(billingAccounts.businessId, parsed.data.businessId));
   return c.json(authorizeCall(parsed.data, policy));
 });
-app.post("/internal/freeswitch/xml", async (c) => {
+// FreeSWITCH's curl modules send HTTP Basic; other internal callers use the Bearer token.
+function requireFreeSwitch(headers: Headers) {
   const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
-  if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
-    requireInternal(c.req.raw.headers);
-  }
+  if (!equalSecrets(headers.get("authorization") ?? "", `Basic ${credentials}`))
+    requireInternal(headers);
+}
+app.post("/internal/freeswitch/xml", async (c) => {
+  requireFreeSwitch(c.req.raw.headers);
   const input = await c.req.parseBody();
   let xml = notFound;
   if (input.section === "dialplan") {
@@ -140,7 +143,7 @@ app.post("/internal/freeswitch/xml", async (c) => {
   return c.body(xml, 200, { "content-type": "application/xml" });
 });
 app.post("/internal/freeswitch/cdr", async (c) => {
-  requireInternal(c.req.raw.headers);
+  requireFreeSwitch(c.req.raw.headers);
   let input: Record<string, unknown>;
   try {
     input = c.req.header("content-type")?.startsWith("application/json")

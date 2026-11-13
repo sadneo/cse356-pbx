@@ -20,12 +20,13 @@ done
 : "${SIP_REALM:?SIP_REALM is required}"
 : "${FS_SIP_IP:?FS_SIP_IP is required}"
 : "${FS_XML_CURL_URL:?FS_XML_CURL_URL is required}"
+: "${FS_CDR_URL:?FS_CDR_URL is required}"
 
 FS_RTP_IP=${FS_RTP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_SIP_IP=${FS_EXTERNAL_SIP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_RTP_IP=${FS_EXTERNAL_RTP_IP:-$FS_RTP_IP}
 
-for name in SIP_REALM FS_SIP_IP FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
+for name in SIP_REALM FS_SIP_IP FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_CDR_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
   value=${!name}
   if [[ $value == *'$'* || $value == *[![:print:]]* ]]; then
     echo "$name must contain printable ASCII without dollar expressions" >&2

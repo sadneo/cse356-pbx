@@ -2256,6 +2256,16 @@ describe("deployed workspace slice", () => {
         expect(await response.json()).toMatchObject({ stored: attempt === 0 });
       }
     }
+    // mod_json_cdr can only send HTTP Basic, with the same credentials as XML callbacks.
+    const basic = (secret: string) =>
+      request("telephony", "/internal/freeswitch/cdr", {
+        headers: {
+          authorization: `Basic ${Buffer.from(`freeswitch:${secret}`).toString("base64")}`,
+        },
+        data: { variables: { uuid: legs[0] } },
+      });
+    expect((await basic("wrong")).status).toBe(401);
+    expect((await basic(internalToken)).status).toBe(400);
     await startService("calls-media");
     await eventually(async () => {
       const response = await request("calls-media", "/api/v1/calls?q=201555&direction=outgoing", {

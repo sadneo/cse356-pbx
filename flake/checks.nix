@@ -6,6 +6,7 @@
       test -x ${pkgs.freeswitch-custom}/bin/freeswitch
       test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_xml_curl.so
       test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_bcg729.so
+      test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_json_cdr.so
       test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so
 
       ${lib.getExe pkgs.python3} - <<'PY'
@@ -13,7 +14,7 @@
       import os
 
       ctypes.CDLL("${pkgs.freeswitch-custom.core}/lib/libfreeswitch.so", mode=os.RTLD_NOW | os.RTLD_GLOBAL)
-      for name in ("mod_xml_curl", "mod_bcg729"):
+      for name in ("mod_xml_curl", "mod_bcg729", "mod_json_cdr"):
           ctypes.CDLL("${pkgs.freeswitch-custom}/lib/freeswitch/mod/" + name + ".so", mode=os.RTLD_NOW)
       PY
 
