@@ -1,7 +1,14 @@
 import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
-import { accounts, billingCycles, invoices, outbox } from "./schema.ts";
+import {
+  accounts,
+  billingCycles,
+  invoices,
+  outbox,
+  subscriptionItems,
+  subscriptionPeriods,
+} from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 
@@ -28,10 +35,17 @@ export function billingPolicyService(db: Database) {
         .orderBy(asc(billingCycles.periodStart))
         .limit(1);
       const [coverage] = await tx
-        .select({ end: sql<Date | null>`max(${billingCycles.periodEnd})` })
-        .from(billingCycles)
-        .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-        .where(and(eq(billingCycles.businessId, businessId), eq(invoices.status, "paid")));
+        .select({ end: sql<Date | null>`max(${subscriptionPeriods.periodEnd})` })
+        .from(subscriptionPeriods)
+        .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
+        .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
+        .where(
+          and(
+            eq(subscriptionItems.businessId, businessId),
+            eq(subscriptionItems.product, "plan"),
+            eq(invoices.status, "paid"),
+          ),
+        );
       const paidThrough =
         coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
           ? new Date(coverage.end)
