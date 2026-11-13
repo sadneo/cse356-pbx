@@ -8,6 +8,7 @@ import {
   createApp,
   listen,
   mountApi,
+  equalSecrets,
   requiredEnv,
   requireInternal,
   type RequestContext,
@@ -23,6 +24,19 @@ const { sql, db } = await database(
   "telephony",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
+// Run after migrations, using only the projection owner's database credential.
+// Kamailio receives SELECT on its adapter view and owns its separate location schema.
+if (process.argv.includes("--configure-kamailio")) {
+  try {
+    await sql.begin(async (tx) => {
+      await tx`GRANT USAGE ON SCHEMA telephony TO pbx_kamailio`;
+      await tx`GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio`;
+    });
+  } finally {
+    await sql.end();
+  }
+  process.exit(0);
+}
 const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
   if (message.type !== "billing.account.updated") return;
@@ -79,7 +93,10 @@ app.post("/internal/calls/authorize", async (c) => {
   return c.json(authorizeExternalLeg(parsed.data.external, policy));
 });
 app.post("/internal/freeswitch/xml", async (c) => {
-  requireInternal(c.req.raw.headers);
+  const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
+  if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
+    requireInternal(c.req.raw.headers);
+  }
   const input = await c.req.parseBody();
   let xml = notFound;
   if (input.section === "dialplan") {

@@ -12,8 +12,15 @@
     {
       "idx": 1,
       "version": "7",
-      "when": 1794497815297,
-      "tag": "0001_amazing_tusk",
+      "when": 1794497173565,
+      "tag": "0001_kamailio_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794541325910,
+      "tag": "0002_billing_accounts",
       "breakpoints": true
     }
   ]

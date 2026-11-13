@@ -19,8 +19,7 @@ let sql: ReturnType<typeof postgres>;
 beforeAll(async () => {
   pg = await new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start();
   admin = postgres(pg.getConnectionUri(), { max: 1, onnotice: () => {} });
-  await admin.unsafe(await readFile("dev/bootstrap.sql", "utf8"));
-  await admin`ALTER ROLE pbx_billing PASSWORD 'integration-only-password'`;
+  await admin`CREATE ROLE pbx_billing LOGIN NOINHERIT PASSWORD 'integration-only-password'`;
   legacyMigrations = await mkdtemp(join(tmpdir(), "pbx-billing-migrations-"));
   await cp(migrations, legacyMigrations, { recursive: true });
   const journalPath = join(legacyMigrations, "meta/_journal.json");

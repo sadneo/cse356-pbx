@@ -1,4 +1,6 @@
-{ self, ... }: {
+{ self, inputs, ... }:
+
+{
   perSystem = { pkgs, lib, ... }: {
     checks.freeswitch = pkgs.runCommand "freeswitch-module-check" { } ''
       test -x ${pkgs.freeswitch-custom}/bin/freeswitch
@@ -18,8 +20,26 @@
       touch "$out"
     '';
 
-    checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch.nix { };
-    packages.platform-vm = pkgs.callPackage ./tests/platform.nix { };
+    checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch { };
+    checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch/entrypoint.nix { };
+    checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
+    checks.kamailio-config =
+      let
+        kamailio = pkgs.callPackage ./packages/kamailio/package.nix { };
+      in
+      pkgs.runCommand "kamailio-config-check"
+        {
+          KAM_SIP_IP = "127.0.0.1";
+          KAM_PUBLIC_IP = "127.0.0.1";
+          SIP_REALM = "pbx.test";
+          PUBLIC_ORIGIN = "https://pbx.test";
+          KAM_DATABASE_URL = "postgres://pbx_kamailio@127.0.0.1:5432/pbx";
+        }
+        ''
+          ${kamailio}/sbin/kamailio -c -Y "$PWD" -f ${./images/kamailio/kamailio.cfg}
+          touch "$out"
+        '';
+    packages.platform-vm = pkgs.callPackage ./tests/platform { };
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);
@@ -27,9 +47,12 @@
           name: "ghcr.io/sadneo/cse356-pbx-${name}@sha256:${lib.concatStrings (lib.replicate 64 "0")}"
         );
         cfg =
-          (self.nixosConfigurations.platform.extendModules {
+          (inputs.nixpkgs.lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
             modules = [
+              self.nixosModules.default
               {
+                nixpkgs.pkgs = pkgs;
                 services.pbx.platform = {
                   preloadImages = false;
                   imageRefs = refs;

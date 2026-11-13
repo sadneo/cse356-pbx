@@ -187,6 +187,7 @@ beforeAll(async () => {
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
   await sql`CREATE EXTENSION pg_trgm`;
+  await sql`CREATE ROLE pbx_kamailio LOGIN NOINHERIT PASSWORD 'integration-only-password'`;
   for (const name of services) {
     await sql.unsafe(
       `CREATE ROLE ${catalog[name].databaseRole} LOGIN NOINHERIT PASSWORD 'integration-only-password'`,
@@ -230,6 +231,10 @@ beforeAll(async () => {
     };
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
+      if (name === "telephony") {
+        await run(process.execPath, [entry, "--configure-kamailio"], { env });
+        await run(process.execPath, [entry, "--configure-kamailio"], { env });
+      }
       // Re-running migrations is a supported deployment operation.
       await run(process.execPath, [entry, "--migrate"], { env });
     }
@@ -299,6 +304,52 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("restricts the SIP database adapter to enabled projected credentials", async () => {
+    const owner = await signup("sip-adapter@example.test");
+    const response = await request("pbx", "/api/v1/extensions", {
+      token: owner.token,
+      data: { number: "101", displayName: "SIP adapter test" },
+    });
+    expect(response.status).toBe(201);
+    const extension = (await response.json()) as PublicApiOutputs["extensions"]["create"];
+    const url = new URL(pg.getConnectionUri());
+    url.username = "pbx_kamailio";
+    url.password = "integration-only-password";
+    const adapter = postgres(url.toString(), { max: 1 });
+    try {
+      await eventually(async () => {
+        const rows =
+          await adapter`SELECT * FROM telephony.kamailio_subscriber WHERE username=${extension.sipUsername}`;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.ha1).toBe(
+          sipHa1(extension.sipUsername, "sip.example.test", extension.sipPassword),
+        );
+      });
+      await expect(adapter`SELECT * FROM telephony.sip_directory`).rejects.toMatchObject({
+        code: "42501",
+      });
+      await expect(adapter`DELETE FROM telephony.kamailio_subscriber`).rejects.toMatchObject({
+        code: "42501",
+      });
+      expect(
+        (
+          await request("pbx", `/api/v1/extensions/${extension.id}`, {
+            method: "PATCH",
+            token: owner.token,
+            data: { enabled: false },
+          })
+        ).status,
+      ).toBe(200);
+      await eventually(async () => {
+        expect(
+          await adapter`SELECT * FROM telephony.kamailio_subscriber WHERE username=${extension.sipUsername}`,
+        ).toHaveLength(0);
+      });
+    } finally {
+      await adapter.end();
+    }
+  });
+
   test("support is shared across business users, payment-independent, and tenant-scoped", async () => {
     const admin = await signup("support-admin@example.test");
     const other = await signup("support-other@example.test", false);
@@ -1016,11 +1067,11 @@ describe("deployed workspace slice", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ revision: 1 });
     });
-    const xmlRequest = () =>
+    const xmlRequest = (authorization = `Bearer ${internalToken}`) =>
       fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${internalToken}`,
+          authorization,
           "content-type": "application/x-www-form-urlencoded",
         },
         body: new URLSearchParams({
@@ -1030,6 +1081,13 @@ describe("deployed workspace slice", () => {
         }),
       });
     expect(await (await xmlRequest()).text()).toContain("Member &lt;phone&gt;");
+    const basic = (user: string, password: string) =>
+      `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+    expect(await (await xmlRequest(basic("freeswitch", internalToken))).text()).toContain(
+      "a1-hash",
+    );
+    expect((await xmlRequest(basic("freeswitch", "wrong-password"))).status).toBe(401);
+    expect((await xmlRequest(basic("other", internalToken))).status).toBe(401);
     expect((await request("telephony", "/internal/freeswitch/xml", { data: {} })).status).toBe(401);
     const disabled = await request("pbx", `/api/v1/extensions/${extension.id}`, {
       method: "PATCH",

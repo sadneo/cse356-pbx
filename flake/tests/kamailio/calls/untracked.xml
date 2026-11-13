@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<scenario name="Reject untracked loose routing">
+  <send retrans="500"><![CDATA[
+    BYE sip:target@198.51.100.1 SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];branch=[branch]
+    From: <sip:caller_a@pbx.test>;tag=forged-from
+    To: <sip:phone_a@pbx.test>;tag=forged-to
+    Call-ID: [call_id]
+    CSeq: 3 BYE
+    Route: <sip:[remote_ip]:[remote_port];lr>
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="481" timeout="5000"/>
+</scenario>

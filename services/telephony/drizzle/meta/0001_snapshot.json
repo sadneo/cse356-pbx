@@ -1,46 +1,9 @@
 {
-  "id": "00edfe7a-0916-4a4a-895a-b8d2191fe6ed",
+  "id": "7e37d880-5822-4852-80df-591a7ee9b5ee",
   "prevId": "07ac3b73-b9be-454c-97d8-b1bba5386ebe",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "telephony.billing_accounts": {
-      "name": "billing_accounts",
-      "schema": "telephony",
-      "columns": {
-        "business_id": {
-          "name": "business_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "past_due_at": {
-          "name": "past_due_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "telephony.cdr_receipts": {
       "name": "cdr_receipts",
       "schema": "telephony",
@@ -77,8 +40,8 @@
       "uniqueConstraints": {
         "cdr_source_leg_unique": {
           "name": "cdr_source_leg_unique",
-          "nullsNotDistinct": false,
-          "columns": ["source", "source_leg_id"]
+          "columns": ["source", "source_leg_id"],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -178,10 +141,10 @@
             }
           ],
           "isUnique": false,
-          "where": "not \"telephony\".\"outbox\".\"published\"",
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "where": "not \"telephony\".\"outbox\".\"published\"",
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -262,9 +225,9 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
+          "with": {},
           "method": "btree",
-          "with": {}
+          "concurrently": false
         }
       },
       "foreignKeys": {},
@@ -272,13 +235,13 @@
       "uniqueConstraints": {
         "sip_directory_sip_username_unique": {
           "name": "sip_directory_sip_username_unique",
-          "nullsNotDistinct": false,
-          "columns": ["sip_username"]
+          "columns": ["sip_username"],
+          "nullsNotDistinct": false
         },
         "directory_business_number_unique": {
           "name": "directory_business_number_unique",
-          "nullsNotDistinct": false,
-          "columns": ["business_id", "number"]
+          "columns": ["business_id", "number"],
+          "nullsNotDistinct": false
         }
       },
       "policies": {},
@@ -288,10 +251,10 @@
   },
   "enums": {},
   "schemas": {},
+  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
-  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

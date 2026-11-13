@@ -18,10 +18,14 @@
         // lib.mapAttrs' (
           name: _:
           lib.nameValuePair "${name}-image" (
-            pkgs.callPackage ./packages/node-image.nix { application = config.packages.${name}; }
+            pkgs.callPackage ./images/node.nix { application = config.packages.${name}; }
           )
         ) applications
         // {
+          freeswitch-image = pkgs.callPackage ./images/freeswitch { };
+          kamailio-image = pkgs.callPackage ./images/kamailio { };
+          rtpengine = pkgs.callPackage ./packages/rtpengine/package.nix { };
+          rtpengine-image = pkgs.callPackage ./images/rtpengine { };
           release-images = pkgs.linkFarm "pbx-release-images" (
             lib.mapAttrsToList (name: service: {
               inherit name;
