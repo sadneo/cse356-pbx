@@ -1,13 +1,45 @@
-{
-  replicas,
-  storageClass,
-  callsMediaImage,
-}:
+{ nodes, callsMediaImage }:
 let
   namespace = "pbx";
   metadata = name: { inherit name namespace; };
   labels.app = "garage";
-  dataSize = 10;
+  replicas = builtins.length nodes;
+  storageClass = "garage-local";
+  # Below the 100 GiB volume: Garage keeps accepting writes past its layout capacity.
+  dataSize = 90;
+  claimSizes = {
+    meta = "1Gi";
+    data = "${toString dataSize}Gi";
+  };
+
+  # Pre-bound to the StatefulSet's claims so garage-N always uses the disk on nodes[N].
+  volume = index: node: part: {
+    apiVersion = "v1";
+    kind = "PersistentVolume";
+    metadata.name = "garage-${part}-${toString index}";
+    spec = {
+      capacity.storage = claimSizes.${part};
+      accessModes = [ "ReadWriteOnce" ];
+      persistentVolumeReclaimPolicy = "Retain";
+      storageClassName = storageClass;
+      local.path = "/srv/garage/${part}";
+      nodeAffinity.required.nodeSelectorTerms = [
+        {
+          matchExpressions = [
+            {
+              key = "kubernetes.io/hostname";
+              operator = "In";
+              values = [ node ];
+            }
+          ];
+        }
+      ];
+      claimRef = {
+        inherit namespace;
+        name = "${part}-garage-${toString index}";
+      };
+    };
+  };
 
   config = ''
     metadata_dir = "/var/lib/garage/meta"
@@ -106,6 +138,24 @@ let
   };
 in
 [
+  {
+    apiVersion = "storage.k8s.io/v1";
+    kind = "StorageClass";
+    metadata.name = storageClass;
+    provisioner = "kubernetes.io/no-provisioner";
+    volumeBindingMode = "WaitForFirstConsumer";
+  }
+]
+++ builtins.concatLists (
+  builtins.genList (
+    index:
+    map (volume index (builtins.elemAt nodes index)) [
+      "meta"
+      "data"
+    ]
+  ) replicas
+)
+++ [
   {
     apiVersion = "v1";
     kind = "ServiceAccount";
@@ -326,8 +376,8 @@ in
         };
       };
       volumeClaimTemplates = [
-        (volumeClaim "meta" "1Gi")
-        (volumeClaim "data" "${toString dataSize}Gi")
+        (volumeClaim "meta" claimSizes.meta)
+        (volumeClaim "data" claimSizes.data)
       ];
     };
   }
