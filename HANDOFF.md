@@ -12,6 +12,7 @@ The root pnpm workspace is the active implementation. Read:
 - `doc/add-service.md` for application packaging and release-catalog registration.
 - `services/billing/README.md` and `services/billing/ONBOARDING.md` for financial behavior and access.
 - `services/provisioning/README.md` for number search and provider integration.
+- `services/calls-media/HANDOFF.md` for call history, audio storage, recordings, and voicemail.
 
 ## Implementation state
 
@@ -21,11 +22,8 @@ and browser softphone bootstrap. The React/TanStack/Ant Design website uses thei
 
 Telephony consumes revisioned extension snapshots into its own directory. It exposes FreeSWITCH
 directory XML, deduplicated CDR intake, runtime revision status, and an enabled-only SQL credential
-view for Kamailio. Calls/media persists completed call legs and searchable keyset-paginated history.
-Billing implements signup invoices, verified card/payment operations, first-payment activation,
-reconciliation, account-status lookup, catalog and usage intake, and pure rating/period/proration
-functions. Provisioning searches available provider numbers and lists business numbers; purchase,
-release, and trunk activation remain unfinished. Their service guides define the remaining work.
+view for Kamailio. Calls/media owns call history and Garage-backed audio; Billing owns financial
+policy; Provisioning owns numbers. Their service guides define current state and remaining work.
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
 and DB-only contact storage. Direct same-business calls select one registered contact and use
@@ -33,11 +31,11 @@ the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browse
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
 service. Extension forwarding, ring groups, and nested IVR menus run through FreeSWITCH in the
-sip-edge pod (see the telephony design); a VM suite verifies real calls with audio. Voicemail, IVR greeting upload, recordings, object storage, PSTN
-integration, number activation, recurring invoicing, and support remain product work.
+sip-edge pod (see the telephony design); a VM suite verifies real calls with audio. PSTN
+integration, number activation, and support remain product work.
 
-The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
-separate deployment; local VM verification does not establish public SIP reachability or audio.
+The OpenStack cluster runs the HTTP/event slice, Garage, and the fixed-host SIP edge; the
+deployment runbook records what has live verification.
 Preserve existing deployed data and secrets. Confirm destructive changes and live deployment scope
 with the user. The floating IP belongs to `cluster-1`; use the deployment runbook rather than
 repeating first-time setup.
@@ -95,7 +93,8 @@ repeating first-time setup.
   table versions, separate from application Drizzle tables.
 - Application access uses Billing's status RPC through `paidActor`/`requirePaid`. Pending accounts
   receive HTTP 402; past-due accounts retain application access. Outbound-call authorization must
-  separately reject past-due accounts. Preserve server-verified first-payment activation.
+  separately reject past-due accounts (see the telephony design). Preserve server-verified
+  first-payment activation.
 
 ## Build and verification
 

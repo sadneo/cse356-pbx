@@ -6,9 +6,12 @@ import { requiredEnv } from "./http.ts";
 export type Sql = ReturnType<typeof postgres>;
 export type Transaction = postgres.TransactionSql;
 
-export async function database(schema: string, migrationsFolder: string) {
+export async function database(schema: string, migrationsFolder: string, { max = 5 } = {}) {
   const migrating = process.argv.includes("--migrate");
-  const sql = postgres(requiredEnv("DATABASE_URL"), { max: migrating ? 1 : 5, connect_timeout: 5 });
+  const sql = postgres(requiredEnv("DATABASE_URL"), {
+    max: migrating ? 1 : max,
+    connect_timeout: 5,
+  });
   if (migrating) {
     // Separate Jobs/replicas must not race a module's migrations.
     try {

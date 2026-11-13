@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { and, eq } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
-import { telephonyApi } from "@pbx/contracts/api";
+import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
@@ -14,16 +14,18 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
-import { callFeatures, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import { billingAccounts, callFeatures, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
 import {
   type CallContext,
   type DialTarget,
   dialplanXml,
+  deniedDialplanXml,
   directoryXml,
   divertReasons,
   notFound,
 } from "./xml.ts";
 import { parseFreeSwitchCdr } from "./cdr.ts";
+import { authorizeExternalLeg } from "./policy.ts";
 
 const { sql, db } = await database(
   "telephony",
@@ -44,6 +46,14 @@ if (process.argv.includes("--configure-kamailio")) {
   process.exit(0);
 }
 const { channel, connection } = await broker();
+await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
+  if (message.type !== "billing.account.updated") return;
+  const b = message.payload;
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.revision})
+    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at, revision = EXCLUDED.revision
+    WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
+});
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
   if (message.type !== "extension.upserted") return;
   const e = message.payload;
@@ -137,6 +147,33 @@ async function dialplan(input: Record<string, unknown>): Promise<string> {
   return dialplanXml(call, target);
 }
 
+// An unauthenticated call reaches a business context only by a transfer from an earlier Telephony
+// step, which set pbx_business_id. Otherwise the authenticated SIP identity must match.
+async function deniedBusinessCall(input: Record<string, unknown>): Promise<string | undefined> {
+  const context = typeof input["Caller-Context"] === "string" ? input["Caller-Context"] : "public";
+  if (!context.startsWith("business_")) return undefined;
+  const username = input["variable_sip_auth_username"];
+  if (
+    username === undefined &&
+    input["variable_pbx_business_id"] === context.slice("business_".length)
+  )
+    return undefined;
+  const [extension] =
+    typeof username === "string"
+      ? await db
+          .select()
+          .from(sipDirectory)
+          .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
+      : [];
+  if (!extension || context !== `business_${extension.businessId}`)
+    return deniedDialplanXml(context);
+  const [policy] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, extension.businessId));
+  return authorizeExternalLeg(true, policy).allowed ? undefined : deniedDialplanXml(context);
+}
+
 const base = implement(telephonyApi).$context<RequestContext>();
 const router = base.router({
   runtime: {
@@ -159,6 +196,17 @@ const router = base.router({
 
 const app = createApp(sql);
 mountApi(app, router);
+app.post("/internal/calls/authorize", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const parsed = callAuthorizationSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid call authorization request" });
+  const [policy] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, parsed.data.businessId));
+  return c.json(authorizeExternalLeg(parsed.data.external, policy));
+});
 app.post("/internal/freeswitch/xml", async (c) => {
   const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
   if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
@@ -177,7 +225,7 @@ app.post("/internal/freeswitch/xml", async (c) => {
       .where(and(eq(sipDirectory.sipUsername, input.user), eq(sipDirectory.enabled, true)));
     if (extension) xml = directoryXml(extension, requiredEnv("SIP_REALM"));
   } else if (input.section === "dialplan") {
-    xml = await dialplan(input);
+    xml = (await deniedBusinessCall(input)) ?? (await dialplan(input));
   }
   // Unknown routes fail closed: FreeSWITCH falls back to the static public context, which rejects.
   return c.body(xml, 200, { "content-type": "application/xml" });

@@ -7,6 +7,9 @@ export const escapeXml = (value: string): string =>
   );
 export const notFound =
   '<?xml version="1.0"?><document type="freeswitch/xml"><section name="result"><result status="not found"/></section></document>';
+export function deniedDialplanXml(context: string) {
+  return `<?xml version="1.0"?><document type="freeswitch/xml"><section name="dialplan"><context name="${escapeXml(context)}"><extension name="billing-denied"><condition><action application="set" data="pbx_outcome=blocked"/><action application="hangup" data="CALL_REJECTED"/></condition></extension></context></section></document>`;
+}
 
 export function directoryXml(extension: ExtensionSnapshot, realm: string): string {
   if (!extension.enabled) return notFound;

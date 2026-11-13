@@ -43,9 +43,14 @@ export const databaseErrors = os.middleware(async ({ next }) => {
   }
 });
 
-export function createApp(sql?: Sql) {
+let uploading = false;
+
+export function createApp(
+  sql?: Sql,
+  uploads: Record<string, number> = {},
+  authorizeUpload?: (path: string, headers: Headers) => Promise<void>,
+) {
   const app = new Hono();
-  app.use("*", bodyLimit({ maxSize: 1024 * 1024 }));
   app.use("*", async (c, next) => {
     c.header("cache-control", "no-store");
     const origin = c.req.header("origin");
@@ -56,15 +61,72 @@ export function createApp(sql?: Sql) {
     ) {
       return c.json({ message: "Invalid origin" }, 403);
     }
-    // Cookie-authenticated mutations must not accept cross-site HTML form submissions.
+    const upload = c.req.method === "POST" && Object.hasOwn(uploads, c.req.path);
+    const type = c.req.header("content-type")?.split(";")[0]?.trim();
+    // audio/wav forces a CORS preflight; cross-site HTML forms cannot send it.
     if (
-      c.req.path.startsWith("/api/") &&
+      (c.req.path.startsWith("/api/") || upload) &&
       !["GET", "HEAD", "OPTIONS"].includes(c.req.method) &&
-      c.req.header("content-type")?.split(";")[0] !== "application/json"
+      (upload ? type !== "audio/wav" : type !== "application/json")
     ) {
-      return c.json({ message: "Use application/json" }, 415);
+      return c.json({ message: upload ? "Use audio/wav" : "Use application/json" }, 415);
     }
-    return next();
+    const limit = upload ? uploads[c.req.path]! : 1024 * 1024;
+    const enforceLimit = bodyLimit({
+      maxSize: limit,
+      onError: (c) => c.json({ message: "Payload too large" }, 413),
+    });
+    if (!upload) return enforceLimit(c, next);
+    if (!authorizeUpload)
+      throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Upload authorization unavailable" });
+    await authorizeUpload(c.req.path, c.req.raw.headers);
+    if (uploading) {
+      c.header("retry-after", "1");
+      return c.json({ message: "Another upload is in progress" }, 503);
+    }
+    uploading = true;
+    try {
+      if (Number(c.req.header("content-length")) > limit)
+        return c.json({ message: "Payload too large" }, 413);
+      // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
+      const headers = new Headers(c.req.raw.headers);
+      headers.delete("content-length");
+      // oRPC file validation compares the exact type, so drop accepted MIME parameters.
+      headers.set("content-type", "audio/wav");
+      const reader = c.req.raw.body?.getReader();
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > limit) {
+              await reader.cancel();
+              return c.json({ message: "Payload too large" }, 413);
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        const init: RequestInit = {
+          headers,
+          duplex: "half",
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            },
+          }),
+        };
+        c.req.raw = new Request(c.req.raw, init);
+      }
+      return await next();
+    } finally {
+      uploading = false;
+    }
   });
   app.get("/healthz", (c) => c.json({ ok: true }));
   app.get("/readyz", async (c) => {

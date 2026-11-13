@@ -5,6 +5,10 @@ import { z } from "zod";
 if ("document" in globalThis) z.config({ jitless: true });
 
 export const id = z.uuid().describe("Globally unique resource identifier.");
+export const e164 = z
+  .string()
+  .regex(/^\+[1-9]\d{5,14}$/)
+  .describe("The phone number in E.164 format, e.g. +16315550100.");
 const text = z.string().min(1).max(200);
 const password = z
   .string()
@@ -587,8 +591,250 @@ export const callLegSchema = z
 
 export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
 
+export const callLegItemSchema = callLegSchema.extend({
+  id,
+  costCents: centsAmount
+    .nullable()
+    .describe(
+      'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
+    ),
+  chargeCents: centsAmount
+    .nullable()
+    .describe(
+      'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
+    ),
+});
+
+export const recordingSchema = z.object({
+  id,
+  sessionId: id.describe("Call session correlation identifier."),
+  sourceLegId: z.string().nullable().describe("Producer leg identity, if supplied."),
+  startedAt: z.iso.datetime().describe("Recording start time in UTC."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+});
+export const internalRecordingInput = z
+  .object({
+    businessId: id,
+    sessionId: id,
+    producerRecordingId: z.string().min(1).max(200),
+    startedAt: z.iso.datetime(),
+    source: callLegSchema.shape.source.optional(),
+    sourceLegId: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((v) => (v.source === undefined) === (v.sourceLegId === undefined));
+
+export const callSessionSchema = z.object({
+  id: id.describe("Call session correlation identifier."),
+  startedAt: z.iso.datetime().describe("Earliest leg start time in UTC."),
+  endedAt: z.iso.datetime().describe("Latest leg end time in UTC."),
+  legs: z.array(callLegItemSchema).describe("Session legs ordered by start time and identifier."),
+  recordings: z
+    .array(recordingSchema)
+    .describe("Live session recordings for administrators; empty for members."),
+});
+
+export const mediaPageInput = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50).describe("Page size, at most 100."),
+  cursor: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("Opaque continuation cursor from the previous page."),
+});
+export const mediaCursorInput = z.tuple([z.iso.datetime({ offset: true }), id]);
+const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
+const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
+export const voicemailFolder = z
+  .enum(["new", "saved", "deleted"])
+  .describe("Message folder, independently of heard state.");
+export const voicemailPatchInput = z
+  .object({
+    folder: voicemailFolder.optional(),
+    heard: z.boolean().optional().describe("Whether the message has been heard."),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0);
+export const internalBusinessInput = z.object({ businessId: id }).strict();
+export const internalMailboxListInput = mediaPageInput
+  .extend({ businessId: id, folder: voicemailFolder.default("new") })
+  .strict();
+export const internalVoicemailInput = z
+  .object({
+    businessId: id,
+    mailboxId: id,
+    producerMessageId: z.string().min(1).max(200),
+    caller: z.string().min(1).max(200),
+    receivedAt: z.iso.datetime(),
+    sessionId: id.optional(),
+  })
+  .strict();
+export const voicemailMessageSchema = z.object({
+  id,
+  caller: z.string().describe("Calling number or SIP user."),
+  sessionId: id.nullable().describe("Related call session, if known."),
+  receivedAt: z.iso.datetime().describe("Deposit time in UTC."),
+  folder: voicemailFolder,
+  heard: z.boolean().describe("Whether the message has been heard."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+});
+const mailboxSchema = z.object({
+  id,
+  extensionNumber: z.string().describe("Mailbox extension number."),
+  displayName: z.string().describe("Mailbox display name."),
+  greetingAssetId: id
+    .nullable()
+    .describe("Assigned greeting asset, or null for the default prompt."),
+  newCount: z.int().nonnegative().describe("Messages in the new folder, including heard messages."),
+  savedCount: z.int().nonnegative().describe("Messages in the saved folder."),
+});
+export const audioAssetSchema = z.object({
+  id,
+  name: z.string().nullable().describe("Greeting name, if supplied."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  sha256: z.string().describe("SHA-256 digest of the completed WAV."),
+  createdAt: z.iso.datetime().describe("Upload time in UTC."),
+  createdByUserId: id.nullable().describe("Uploading user, or null for a producer."),
+});
+
 export const callsApi = {
+  mailboxes: {
+    list: operation(
+      "GET",
+      "/mailboxes",
+      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes.",
+    )
+      .input(empty)
+      .output(z.array(mailboxSchema)),
+    update: operation(
+      "PATCH",
+      "/mailboxes/{id}",
+      "Assign a ready business greeting to an accessible mailbox, or clear it for the default prompt.",
+    )
+      .input(
+        z.object({
+          id,
+          greetingAssetId: id
+            .nullable()
+            .describe("Ready greeting asset, or null for the default prompt."),
+        }),
+      )
+      .output(ok),
+    messages: operation(
+      "GET",
+      "/mailboxes/{id}/messages",
+      "List accessible mailbox messages, newest first, independently of heard state.",
+    )
+      .input(mediaPageInput.extend({ id, folder: voicemailFolder.default("new") }))
+      .output(
+        z.object({
+          items: z.array(voicemailMessageSchema).describe("Messages in the requested folder."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+  },
+  voicemailMessages: {
+    content: operation(
+      "GET",
+      "/voicemail-messages/{id}/content",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted content returns 404.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    update: operation(
+      "PATCH",
+      "/voicemail-messages/{id}",
+      "Change an accessible voicemail folder or heard state independently.",
+    )
+      .input(voicemailPatchInput.safeExtend({ id }))
+      .output(voicemailMessageSchema),
+    delete: operation(
+      "DELETE",
+      "/voicemail-messages/{id}",
+      "Move an accessible voicemail to deleted and hide its content; audio is retained pending retention policy.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
+  recordings: {
+    list: operation(
+      "GET",
+      "/recordings",
+      "List business recordings as an administrator, newest first.",
+    )
+      .input(
+        mediaPageInput.extend({ sessionId: id.optional().describe("Filter by call session.") }),
+      )
+      .output(
+        z.object({
+          items: z.array(recordingSchema).describe("Live recordings."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    content: operation(
+      "GET",
+      "/recordings/{id}/content",
+      "Play a recording as an administrator; 16-bit PCM mono, 8 kHz WAV.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/recordings/{id}",
+      "Delete a recording as an administrator, retaining its producer identity.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
+  audioAssets: {
+    upload: operation(
+      "POST",
+      "/audio-assets",
+      "Upload a greeting as 16-bit PCM mono, 8 kHz WAV (at most 10 MiB).",
+      201,
+    )
+      .route({ inputStructure: "detailed" })
+      .input(
+        z.object({
+          query: z.object({
+            name: z.string().min(1).max(200).optional().describe("Optional greeting name."),
+          }),
+          body: z.file().mime("audio/wav").describe("Completed 16-bit PCM mono, 8 kHz WAV."),
+        }),
+      )
+      .output(z.object({ id })),
+    list: operation("GET", "/audio-assets", "List ready business greetings, newest first.")
+      .input(mediaPageInput)
+      .output(
+        z.object({
+          items: z.array(audioAssetSchema).describe("Ready greeting assets."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    get: operation("GET", "/audio-assets/{id}", "Read metadata for a ready greeting.")
+      .input(z.object({ id }))
+      .output(audioAssetSchema),
+    content: operation(
+      "GET",
+      "/audio-assets/{id}/content",
+      "Play a greeting as 16-bit PCM mono, 8 kHz WAV; returns full content.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/audio-assets/{id}",
+      "Delete a greeting as its uploader or an administrator; referenced greetings return 409.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
   calls: {
+    get: operation("GET", "/calls/{sessionId}", "Read a business call session and its legs.")
+      .input(z.object({ sessionId: id.describe("Call session correlation identifier.") }))
+      .output(callSessionSchema),
     list: operation(
       "GET",
       "/calls",
@@ -622,23 +868,7 @@ export const callsApi = {
       )
       .output(
         z.object({
-          items: z
-            .array(
-              callLegSchema.extend({
-                id,
-                costCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
-                  ),
-                chargeCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
-                  ),
-              }),
-            )
-            .describe("Matching call legs."),
+          items: z.array(callLegItemSchema).describe("Matching call legs."),
           nextCursor: z
             .string()
             .nullable()
@@ -659,6 +889,16 @@ export const billingAccountSchema = z
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
   })
   .describe("Billing account financial status. Calling enforcement is managed separately.");
+
+export const callAuthorizationSchema = z
+  .object({
+    businessId: id.describe("Business from trusted routing context."),
+    external: z
+      .boolean()
+      .describe("True for every new placed external leg, including forwarded or transferred legs."),
+  })
+  .strict()
+  .describe("Internal call authorization input; requires the internal service token.");
 
 export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
 
@@ -728,7 +968,362 @@ export const catalogSchema = z
     "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
   );
 
+export const invoiceStatuses = [
+  "open",
+  "deferred",
+  "paid",
+  "carried_forward",
+  "credited",
+  "void",
+] as const;
+export const paymentStatuses = ["pending", "requires_action", "succeeded", "failed"] as const;
+export const invoiceSchema = z
+  .object({
+    id: id.describe("Invoice identifier."),
+    status: z
+      .enum(invoiceStatuses)
+      .describe(
+        "Deferred balances move to the next invoice; carried_forward invoices are payable there.",
+      ),
+    exactAmountCents: centsAmount.describe("Sum of exact item amounts before rounding."),
+    amountCents: centsAmount.describe(
+      "Total payable cents, rounded down once at invoice finalization.",
+    ),
+    issuedAt: z.iso.datetime().describe("Invoice finalization time."),
+    creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
+    collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
+    paidAt: z.iso.datetime().nullable().describe("Payment completion time."),
+    carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance."),
+  })
+  .describe("An immutable finalized invoice and its collection state.");
+const invoiceItemSchema = z
+  .object({
+    description: text.describe("What this invoice item charges for."),
+    amountCents: centsAmount.describe("Exact item amount in cents; may contain fractional cents."),
+    sourceRef: text.nullable().describe("Originating purchase or call reference."),
+    sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance."),
+  })
+  .describe("A fixed invoice line item.");
+export const invoiceDetailSchema = z
+  .object({
+    invoice: invoiceSchema,
+    items: z.array(invoiceItemSchema).describe("Ordered charges, including any carried balances."),
+    attempts: z
+      .array(
+        z
+          .object({
+            id: id.describe("Collection attempt identifier."),
+            amountCents: centsAmount.describe("Fixed amount requested by this payment attempt."),
+            status: z
+              .enum(paymentStatuses)
+              .describe("Pending results are reconciled before another attempt is created."),
+            createdAt: z.iso.datetime().describe("Attempt creation time."),
+            finishedAt: z.iso
+              .datetime()
+              .nullable()
+              .describe("Time the attempt succeeded or definitively failed."),
+          })
+          .describe("A payment attempt; contains no card credentials."),
+      )
+      .describe("Payment attempts, newest first."),
+  })
+  .describe("Invoice details and payment progress.");
+export const createInvoiceSchema = z.object({
+  kind: z.enum(["purchase", "renewal"]).optional(),
+  periodStart: z.iso.datetime().optional(),
+  periodEnd: z.iso.datetime().optional(),
+  businessId: id.describe("Business to invoice."),
+  requestId: id.describe("Stable invoice ID; retries must use identical input."),
+  items: z
+    .array(
+      z.object({
+        description: text.describe("Customer-facing charge description."),
+        amountCents: centsAmount.max(100).describe("Exact charge in USD cents."),
+        sourceRef: text.nullable().default(null).describe("Purchase or call reference."),
+      }),
+    )
+    .min(1)
+    .max(1000)
+    .describe("Trusted, server-calculated charges; public clients cannot specify these."),
+});
+export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
+export const publicSubscriptionProducts = [
+  "plan",
+  "extension",
+  "international_calling",
+  "call_recording",
+] as const;
+export const subscriptionProducts = [
+  ...publicSubscriptionProducts,
+  "local_number",
+  "toll_free_number",
+] as const;
+export type SubscriptionProduct = (typeof subscriptionProducts)[number];
+const purchaseFields = {
+  requestId: id.describe("Stable purchase ID. Reuse the same ID and input to retry a purchase."),
+  quantity: z
+    .int()
+    .min(1)
+    .max(1000)
+    .default(1)
+    .describe("Units to buy; only additional extensions allow more than one."),
+};
+const singleUnit = (input: { product: string; quantity: number }) =>
+  input.product === "extension" || input.quantity === 1;
+export const purchaseSubscriptionSchema = z
+  .object({
+    ...purchaseFields,
+    businessId: id.describe("Business making the purchase."),
+    product: z.enum(subscriptionProducts).describe("Recurring product to buy."),
+    resourceRef: text
+      .nullable()
+      .default(null)
+      .describe("Provider-owned number reference, required for number purchases."),
+  })
+  .refine(singleUnit, "Only extensions allow multiple units")
+  .refine(
+    (input) =>
+      !["local_number", "toll_free_number"].includes(input.product) || input.resourceRef !== null,
+    "Number purchases require a resource reference",
+  );
+export type PurchaseSubscriptionInput = z.infer<typeof purchaseSubscriptionSchema>;
+const publicPurchaseSubscriptionSchema = z
+  .object({
+    ...purchaseFields,
+    product: z
+      .enum(publicSubscriptionProducts)
+      .describe(
+        "Plan, extension capacity, or calling/recording add-on; numbers are purchased through provisioning.",
+      ),
+  })
+  .refine(singleUnit, "Only extensions allow multiple units");
+export const subscriptionSchema = z
+  .object({
+    id: id.describe("Subscription item and original purchase identifier."),
+    product: z.enum(subscriptionProducts).describe("Purchased recurring product."),
+    quantity: z.int().positive().describe("Purchased units."),
+    unitPrice: usdAmount.describe("Price per unit per seven-day period, fixed at purchase."),
+    resourceRef: text.describe("Referenced number, purchase ID, or singleton product."),
+    status: z
+      .enum(["pending_payment", "active", "cancel_scheduled", "ended"])
+      .describe("Derived from invoice collection and the coverage period."),
+    invoiceId: id.describe("Invoice for the subscription's current coverage period."),
+    invoiceStatus: z
+      .enum(invoiceStatuses)
+      .describe(
+        "Deferred or carried balances represent explicitly granted credit, not card payment.",
+      ),
+    effectiveAt: z.iso.datetime().describe("Server-recorded purchase time used for proration."),
+    periodStart: z.iso
+      .datetime()
+      .describe("Account-local midnight beginning the seven-day period."),
+    periodEnd: z.iso.datetime().describe("Coverage ends here unless successfully renewed."),
+    renew: z.boolean().describe("Whether to renew at the next period boundary."),
+    includedExtensions: z
+      .int()
+      .nullable()
+      .describe("Base plan's included extensions, or null for other products."),
+    includedUsMinutes: z
+      .int()
+      .nullable()
+      .describe("Base plan's included US minutes, or null for other products."),
+  })
+  .describe("A recurring item. Operational number activation is owned by provisioning.");
+export type SubscriptionView = z.infer<typeof subscriptionSchema>;
+const subscriptionPurchaseResult = z
+  .object({ subscription: subscriptionSchema, billing: invoiceDetailSchema })
+  .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
+
+export const billingRpc = {
+  status: oc
+    .input(z.object({ businessId: id }))
+    .output(billingAccountSchema.pick({ status: true })),
+  activateNumberSubscription: oc
+    .input(z.object({ businessId: id, subscriptionId: id, number: e164 }))
+    .output(subscriptionSchema),
+  numberSubscription: oc
+    .input(z.object({ businessId: id, subscriptionId: id }))
+    .output(subscriptionSchema),
+  compensateNumberPurchase: oc
+    .input(z.object({ businessId: id, purchaseId: id }))
+    .output(z.object({ status: z.enum(["pending", "completed", "needs_review"]) })),
+  resumeSubscription: oc
+    .input(z.object({ businessId: id, purchaseId: id }))
+    .output(subscriptionPurchaseResult),
+  updateSubscriptionRenewal: oc
+    .input(z.object({ businessId: id, subscriptionId: id, renew: z.boolean() }))
+    .output(subscriptionSchema),
+  purchaseSubscription: oc.input(purchaseSubscriptionSchema).output(subscriptionPurchaseResult),
+  createInvoice: oc.input(createInvoiceSchema).output(invoiceDetailSchema),
+  collectInvoice: oc.input(z.object({ businessId: id, invoiceId: id })).output(invoiceDetailSchema),
+};
+
 export const billingApi = {
+  usage: {
+    summary: operation(
+      "GET",
+      "/billing/usage",
+      "Read current-period usage and the account's shared included US seconds. Administrator only.",
+    )
+      .input(empty)
+      .output(
+        z
+          .object({
+            periodStart: z.iso.datetime().describe("Inclusive account-local billing period start."),
+            periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
+            includedSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Included US seconds granted in this period."),
+            usedSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Shared included US seconds consumed by rated legs."),
+            remainingSeconds: z
+              .int()
+              .nonnegative()
+              .describe("Shared included US seconds remaining."),
+            chargeCents: centsAmount.describe("Exact rated usage charge before invoice rounding."),
+            pendingLegs: z
+              .int()
+              .nonnegative()
+              .describe("Current-period call legs still awaiting rating."),
+            reviewLegs: z
+              .int()
+              .nonnegative()
+              .describe("Current-period call legs requiring accounting review."),
+          })
+          .describe("Current-period rated usage; pending accounting is excluded."),
+      ),
+    legs: operation(
+      "GET",
+      "/billing/usage/legs",
+      "List rated billable call legs and included time used. Administrator only.",
+    )
+      .input(
+        z.object({
+          limit: z.coerce.number().int().min(1).max(100).default(50).describe("Page size."),
+          offset: z.coerce.number().int().nonnegative().default(0).describe("Page offset."),
+        }),
+      )
+      .output(
+        z
+          .object({
+            items: z.array(
+              z
+                .object({
+                  id: id.describe("Rated usage identifier."),
+                  sessionId: id.describe("Call session identifier."),
+                  sourceLegId: text.describe("Accounting producer's leg identifier."),
+                  callee: text.describe("Called number or SIP user."),
+                  endedAt: z.iso
+                    .datetime()
+                    .describe("Call completion time assigning its billing period."),
+                  kind: z
+                    .enum(["free", "us", "intl", "toll_free_in"])
+                    .describe("Usage rating category."),
+                  billableSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Answered time in 30/6 billing increments."),
+                  includedSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Shared US seconds applied to this leg."),
+                  chargedSeconds: z
+                    .int()
+                    .nonnegative()
+                    .describe("Seconds charged at the per-minute price."),
+                  chargeCents: centsAmount.describe("Exact charge before invoice rounding."),
+                  periodStart: z.iso.datetime().describe("Inclusive billing period start."),
+                  periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
+                  invoiceId: id
+                    .nullable()
+                    .describe("Invoice containing this usage, or null before invoicing."),
+                })
+                .describe("An immutable rated call leg."),
+            ),
+            nextOffset: z.int().nonnegative().nullable().describe("Offset for the next page."),
+          })
+          .describe("Rated usage page."),
+      ),
+  },
+  subscriptions: {
+    list: operation(
+      "GET",
+      "/billing/subscriptions",
+      "List the business's subscription items and coverage. Administrator only.",
+    )
+      .input(empty)
+      .output(
+        z
+          .object({
+            items: z.array(subscriptionSchema).describe("Subscription items, oldest first."),
+          })
+          .describe("The business's purchased subscription items."),
+      ),
+    purchase: operation(
+      "POST",
+      "/billing/subscriptions",
+      "Buy the base plan, additional extension capacity, or an add-on at catalog prices. Requires a registered card. Prorate immediately to the current account-local period end. An accepted base plan is required for other products. Retry with the original requestId. Number purchases use provisioning. Administrator only.",
+    )
+      .input(publicPurchaseSubscriptionSchema)
+      .output(subscriptionPurchaseResult),
+    update: operation(
+      "PATCH",
+      "/billing/subscriptions/{id}",
+      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan stops renewal of all items; resuming it resumes only the plan. Administrator only.",
+    )
+      .input(
+        z.object({
+          id,
+          renew: z.boolean().describe("Whether this item should renew at period end."),
+        }),
+      )
+      .output(subscriptionSchema),
+  },
+  invoices: {
+    list: operation(
+      "GET",
+      "/billing/invoices",
+      "List the business's invoices, newest first. Deferred small balances are collected on a subsequent invoice. Administrator only.",
+    )
+      .input(
+        z.object({
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .default(20)
+            .describe("Maximum invoices per page."),
+          offset: z.coerce.number().int().min(0).default(0).describe("Number of invoices to skip."),
+        }),
+      )
+      .output(
+        z
+          .object({
+            items: z.array(invoiceSchema).describe("Invoice page."),
+            nextOffset: z.int().nullable().describe("Offset for the next page."),
+          })
+          .describe("A page of invoices."),
+      ),
+    get: operation(
+      "GET",
+      "/billing/invoices/{id}",
+      "Read an invoice with its fixed line items and payment attempts. Administrator only.",
+    )
+      .input(z.object({ id }))
+      .output(invoiceDetailSchema),
+    pay: operation(
+      "POST",
+      "/billing/invoices/{id}/pay",
+      "Collect an open invoice using the saved card. Reconcile pending attempts before retrying. Paid invoices are never charged again; deferred small balances wait for a later invoice. Additional authentication may be required by the card provider. Administrator only.",
+    )
+      .input(z.object({ id }))
+      .output(invoiceDetailSchema),
+  },
+
   catalog: operation(
     "GET",
     "/billing/catalog",
@@ -822,11 +1417,6 @@ export const billingApi = {
   },
 };
 
-export const e164 = z
-  .string()
-  .regex(/^\+[1-9]\d{5,14}$/)
-  .describe("The phone number in E.164 format, e.g. +16315550100.");
-
 export const countryCode = z
   .string()
   .regex(/^[A-Z]{2}$/)
@@ -854,6 +1444,9 @@ export const phoneNumberSchema = z
 
 export const availableNumberSchema = z
   .object({
+    availableDidId: text.describe(
+      "Provider inventory identifier to submit when purchasing this number.",
+    ),
     number: e164,
     kind: numberKind,
     country: countryCode,
@@ -865,8 +1458,8 @@ export const availableNumberSchema = z
 export const numberSearchSchema = z.object({
   country: countryCode
     .default("US")
-    .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB. Defaults to US."),
-  kind: numberKind.default("local").describe("local or toll_free. Defaults to local."),
+    .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB."),
+  kind: numberKind.default("local").describe("Phone number type to search."),
   areaCode: z
     .string()
     .regex(/^\d{1,5}$/)
@@ -885,15 +1478,87 @@ export const numberSearchSchema = z.object({
     .min(1)
     .max(50)
     .default(20)
-    .describe("Maximum number of results, 1 to 50. Defaults to 20."),
+    .describe("Maximum number of search results."),
 });
+
+export const numberOrderStatuses = [
+  "pending_payment",
+  "submitting",
+  "processing",
+  "routing",
+  "active",
+  "provider_failed",
+  "compensated",
+  "needs_review",
+] as const;
+export const numberOrderSchema = z
+  .object({
+    id: id.describe("Purchase request and order identifier."),
+    number: e164,
+    kind: numberKind,
+    status: z
+      .enum(numberOrderStatuses)
+      .describe(
+        "Purchase progress. Submitting without a provider ID has an unknown outcome and must not be resubmitted blindly. Provider failures require compensation.",
+      ),
+    billingInvoiceId: id.nullable().describe("Billing invoice once its result has been received."),
+    coverageEnd: z.iso.datetime().nullable().describe("Current coverage end confirmed by Billing."),
+    lastError: z.string().nullable().describe("Sanitized fulfillment error."),
+    phoneNumber: phoneNumberSchema
+      .nullable()
+      .describe("Owned number after provider routing completes."),
+  })
+  .describe(
+    "Durable number purchase status. This slice records provider failures; automatic compensation is implemented separately.",
+  );
 
 export const provisioningApi = {
   numbers: {
+    release: operation(
+      "DELETE",
+      "/numbers/{id}",
+      "Stop phone number renewal and schedule release at the end of its current coverage. The number continues working until then. Administrator only. Repeated requests reuse the release schedule.",
+    )
+      .input(z.object({ id }))
+      .output(
+        z
+          .object({
+            number: phoneNumberSchema,
+            releaseAt: z.iso
+              .datetime()
+              .describe(
+                "Customer coverage ends at this time; provider reclamation can complete later.",
+              ),
+          })
+          .describe("Scheduled number release."),
+      ),
+    purchase: operation(
+      "POST",
+      "/numbers",
+      "Buy an available number. The server verifies its provider kind and configured inbound trunk, collects the catalog-priced prorated subscription through Billing, then orders and routes the DID. Retry using the same requestId and availableDidId to advance the same purchase. Unknown provider outcomes are preserved for reconciliation. Administrator only.",
+    )
+      .input(
+        z
+          .object({
+            requestId: id.describe("Stable client-generated purchase ID; reuse for retries."),
+            availableDidId: text.describe("Inventory identifier returned by number search."),
+          })
+          .strict(),
+      )
+      .output(numberOrderSchema),
+    orders: {
+      get: operation(
+        "GET",
+        "/numbers/orders/{id}",
+        "Read the business's durable number purchase status without placing orders or charging cards. Administrator only.",
+      )
+        .input(z.object({ id }))
+        .output(numberOrderSchema),
+    },
     available: operation(
       "GET",
       "/numbers/available",
-      "Search phone numbers that can be bought now from the DID provider, by country, local or toll-free, area code, and city or region. Numbers are not reserved: another buyer may take one before it is purchased. Development slice: purchase is not implemented yet.",
+      "Search phone numbers that can be bought now from the DID provider, by country, local or toll-free, area code, and city or region. Numbers are not reserved: another buyer may take one before it is purchased. Use availableDidId when buying.",
     )
       .input(numberSearchSchema)
       .output(
@@ -904,7 +1569,7 @@ export const provisioningApi = {
     list: operation(
       "GET",
       "/numbers",
-      "List the business's phone numbers that are active or scheduled for release, oldest first. Development slice: purchase, release, and routing are not implemented yet.",
+      "List the business's phone numbers that are active or scheduled for release, oldest first. Release scheduling is available through DELETE /numbers/{id}; PBX destination routing is managed separately.",
     )
       .input(empty)
       .output(
@@ -934,10 +1599,4 @@ export const identityRpc = {
       timezone: text.describe("Immutable IANA business timezone; internal provisioning data only."),
     }),
   ),
-};
-
-export const billingRpc = {
-  status: oc
-    .input(z.object({ businessId: id }))
-    .output(z.object({ status: billingAccountSchema.shape.status })),
 };

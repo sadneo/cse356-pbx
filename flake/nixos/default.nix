@@ -21,6 +21,11 @@ let
         let
           bootstrapNode = "cluster-1";
           bootstrap = name == bootstrapNode;
+          garageNodes = [
+            "cluster-1"
+            "cluster-2"
+            "cluster-3"
+          ];
         in
         {
           imports = [
@@ -65,7 +70,7 @@ let
           ];
 
           services.k3s = {
-            role = "server";
+            role = lib.mkDefault "server";
             clusterInit = bootstrap;
             nodeName = name;
             serverAddr =
@@ -110,6 +115,9 @@ let
             inherit preloadImages;
             postgresInstances = 3;
             rabbitmqReplicas = 3;
+            inherit garageNodes;
+            # Only Garage nodes have the extra volume; the mount blocks boot without it.
+            garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
             publicOrigin = "https://${publicHostname}";
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";
@@ -118,6 +126,7 @@ let
               enable = true;
               nodeName = "cluster-1";
               privateAddress = nodes.cluster-1.config.services.k3s.nodeIP;
+              extraSourceAddresses = [ "10.42.0.0" ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
             };
@@ -130,6 +139,10 @@ let
       cluster-1.services.k3s.nodeIP = "10.0.2.160";
       cluster-2.services.k3s.nodeIP = "10.0.2.229";
       cluster-3.services.k3s.nodeIP = "10.0.3.224";
+      cluster-4.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.0.78";
+      };
     };
 
 in

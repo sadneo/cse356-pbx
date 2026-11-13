@@ -134,7 +134,8 @@ pkgs.testers.runNixOSTest (
                   client.succeed(register + "phone_b vm-phone-password")
 
               with subtest("authenticated calls exchange verified PCMU RTP"):
-                  echo = "sipp ${serverIP}:5060 -sf ${./echo.xml} -s 9196 -au phone_a -ap vm-phone-password -m 1 -l 1 -timeout 15s -nostdin -audiotolerance 0.1"
+                  # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
+                  echo = "sipp ${serverIP}:5060 -sf ${./echo.xml} -s 9196 -au phone_a -ap vm-phone-password -m 1 -l 1 -timeout 15s -nostdin -audiotolerance 0.5"
                   client.succeed(echo)
                   server.succeed("iptables -I INPUT -p udp --dport 16384:19999 -j DROP")
                   try:

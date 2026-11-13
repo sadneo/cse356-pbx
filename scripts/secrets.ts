@@ -60,6 +60,18 @@ const items = [
   {
     apiVersion: "v1",
     kind: "Secret",
+    metadata: { name: "pbx-garage", namespace: "pbx" },
+    stringData: {
+      rpcSecret: secret(),
+      adminToken: secret(),
+      // Garage requires access key IDs of the form GK followed by 24 hex digits.
+      accessKeyId: `GK${randomBytes(12).toString("hex")}`,
+      secretAccessKey: secret(),
+    },
+  },
+  {
+    apiVersion: "v1",
+    kind: "Secret",
     metadata: { name: "pbx-didww", namespace: "pbx" },
     stringData: { apiKey: didwwApiKey },
   },

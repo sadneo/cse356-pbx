@@ -1,9 +1,10 @@
 import { beforeAll, afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
+import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -15,7 +16,17 @@ import { chromium } from "playwright";
 import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
+import { wav } from "../services/calls-media/test/wav-fixture.ts";
+import { database } from "../packages/runtime/src/database.ts";
+import { broker } from "../packages/runtime/src/messaging.ts";
+import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
+import { objectStore } from "../services/calls-media/src/storage.ts";
 
+import type { CallLegEnded } from "../packages/contracts/src/index.ts";
+import { stripeFixture } from "./stripe.ts";
+import { didwwFixture } from "./didww.ts";
+const stripe = stripeFixture();
+const didww = didwwFixture();
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
 const operatorPassword = "integration-only-operator-password";
@@ -35,6 +46,15 @@ const databases = new Map<Service, string>();
 let deployed: string | undefined;
 let pg: StartedPostgreSqlContainer;
 let rabbit: StartedRabbitMQContainer;
+let garage: StartedTestContainer;
+let garageAdmin: string;
+const garageToken = "integration-only-garage-admin-token";
+const storageEnv = {
+  S3_REGION: "garage",
+  S3_BUCKET: "pbx-audio",
+  S3_ACCESS_KEY_ID: "GK" + "a".repeat(24),
+  S3_SECRET_ACCESS_KEY: "b".repeat(64),
+};
 let sql: ReturnType<typeof postgres>;
 let ingress: ReturnType<typeof createHttpServer> | undefined;
 let origin: string;
@@ -100,7 +120,9 @@ async function request(
   return fetch(`${required(urls, service)}${path}`, {
     method: options.method ?? (options.data ? "POST" : "GET"),
     headers: {
-      ...(options.data ? { "content-type": "application/json" } : {}),
+      ...(options.data || options.method === "DELETE"
+        ? { "content-type": "application/json" }
+        : {}),
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       ...options.headers,
     },
@@ -110,8 +132,8 @@ async function request(
 
 // Stands in for a confirmed first payment; the gateway E2E tests cover the real path.
 async function activate(businessId: string, paidThrough = new Date(Date.now() + 7 * 86_400_000)) {
-  await sql`INSERT INTO billing.accounts (business_id, status, timezone, paid_through)
-    VALUES (${businessId}, 'active', 'America/New_York', ${paidThrough})`;
+  await sql`INSERT INTO billing.accounts (business_id, status, timezone, paid_through, signed_up_at)
+    VALUES (${businessId}, 'active', 'America/New_York', ${paidThrough}, now())`;
 }
 
 async function signup(email: string, paid = true) {
@@ -131,6 +153,85 @@ async function signup(email: string, paid = true) {
   return session;
 }
 
+async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
+  return fetch(`${required(urls, "calls-media")}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: bytes,
+  });
+}
+
+async function restartService(name: Application) {
+  const child = required(running, name);
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+  await startService(name);
+}
+
+async function producerUpload(
+  path: string,
+  bytes = wav(),
+  endpoint = required(urls, "calls-media"),
+) {
+  return fetch(`${endpoint}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${internalToken}`, "content-type": "audio/wav" },
+    body: bytes,
+  });
+}
+async function postCall(businessId: string, sessionId: string) {
+  expect(
+    (
+      await request("telephony", "/internal/freeswitch/cdr", {
+        token: internalToken,
+        data: {
+          variables: {
+            uuid: randomUUID(),
+            pbx_session_id: sessionId,
+            pbx_business_id: businessId,
+            pbx_direction: "internal",
+            pbx_external: "false",
+            sip_from_user: "101",
+            destination_number: "102",
+            start_epoch: "1700000000",
+            end_epoch: "1700000020",
+            billsec: "0",
+          },
+        },
+      })
+    ).status,
+  ).toBe(202);
+}
+
+async function registerTestCard(token: string) {
+  const response = await request("billing", "/api/v1/billing/setup-intents", {
+    token,
+    data: { replace: true },
+  });
+  expect(response.status).toBe(200);
+  const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
+  const method = stripe.confirm(setup.setupIntentId);
+  // Later-purchase fixtures start after signup; its payment path has separate coverage.
+  await sql`INSERT INTO billing.invoices
+    (id, business_id, kind, period_start, period_end, created_at, total_cents, status,
+     gateway_customer_id, setup_intent_id, payment_method_id, paid_at)
+    SELECT gen_random_uuid(), business_id, 'signup', signed_up_at, paid_through, now(), 0, 'paid',
+      gateway_customer_id, setup_intent_id, ${method.id}, now()
+    FROM billing.accounts a WHERE setup_intent_id = ${setup.setupIntentId}
+      AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.business_id = a.business_id AND i.kind = 'signup' AND i.status = 'paid')
+    ON CONFLICT DO NOTHING`;
+  expect(
+    (
+      await request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
+        token,
+        data: {},
+      })
+    ).status,
+  ).toBe(200);
+  return method;
+}
+
 beforeAll(async () => {
   await run("pnpm", ["build"]);
   const operatorPasswordHash = await hashPassword(operatorPassword);
@@ -140,7 +241,54 @@ beforeAll(async () => {
     new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start(),
     new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
   ]);
+  garage = await new GenericContainer(
+    "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
+  )
+    .withHostname("garage-test")
+    // Fixed host ports keep the published addresses stable across container restarts.
+    .withExposedPorts(
+      { container: 3900, host: await freePort() },
+      { container: 3903, host: await freePort() },
+    )
+    .withCopyContentToContainer([
+      {
+        target: "/etc/garage.toml",
+        content: `
+metadata_dir = "/tmp/garage/meta"
+data_dir = "/tmp/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "${"c".repeat(64)}"
+[s3_api]
+api_bind_addr = "0.0.0.0:3900"
+s3_region = "garage"
+root_domain = ".s3.garage.test"
+[admin]
+api_bind_addr = "0.0.0.0:3903"
+admin_token = "${garageToken}"
+`,
+      },
+    ])
+    .withWaitStrategy(
+      Wait.forHttp("/v2/GetClusterStatus", 3903)
+        .withHeaders({ authorization: `Bearer ${garageToken}` })
+        .forStatusCode(200),
+    )
+    .start();
+  garageAdmin = `http://${garage.getHost()}:${garage.getMappedPort(3903)}`;
   sql = postgres(pg.getConnectionUri(), { max: 1 });
+  await new Promise<void>((resolve) => stripe.server.listen(0, "127.0.0.1", resolve));
+  const stripeAddress = stripe.server.address();
+  if (!stripeAddress || typeof stripeAddress === "string")
+    throw new Error("Invalid Stripe fixture address");
+  const stripeUrl = `http://127.0.0.1:${stripeAddress.port}`;
+  await new Promise<void>((resolve) => didww.server.listen(0, "127.0.0.1", resolve));
+  const didwwAddress = didww.server.address();
+  if (!didwwAddress || typeof didwwAddress === "string")
+    throw new Error("Invalid DIDWW fixture address");
+  const didwwUrl = `http://127.0.0.1:${didwwAddress.port}/v3`;
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
   await sql`CREATE EXTENSION pg_trgm`;
@@ -175,16 +323,34 @@ beforeAll(async () => {
       BILLING_URL: required(urls, "billing"),
       PUBLIC_ORIGIN: origin,
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
-      STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : "http://127.0.0.1:9",
+      STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
-      STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "sk_integration_only",
+      STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "integration-only-stripe-key",
       STRIPE_PUBLIC_KEY: gatewayE2e ? process.env.STRIPE_PUBLIC_KEY : "pk_integration_only",
-      DIDWW_URL: "http://127.0.0.1:9/v3",
+      DIDWW_URL: didwwUrl,
+      DIDWW_TRUNK_ID: "trunk-test",
       DIDWW_API_KEY: "integration-only-didww-key",
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
+      ...(name === "calls-media"
+        ? { ...storageEnv, S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}` }
+        : {}),
     };
+    if (name === "calls-media") {
+      for (let attempt = 0; attempt < 2; attempt++)
+        await run(process.execPath, [entry, "--configure-storage"], {
+          env: {
+            ...storageEnv,
+            GARAGE_ADMIN_URL: garageAdmin,
+            GARAGE_ADMIN_TOKEN: garageToken,
+            GARAGE_LAYOUT: JSON.stringify([
+              { hostname: "garage-test", zone: "test", capacityBytes: 1000000000 },
+            ]),
+          },
+        });
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
       if (name === "telephony") {
@@ -204,7 +370,9 @@ beforeAll(async () => {
       ? "identity"
       : /^\/api\/v1\/(extensions|call-features|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
-        : /^\/api\/v1\/calls(?:\/|\?|$)/.test(path)
+        : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
+              path,
+            )
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
@@ -248,8 +416,14 @@ afterAll(async () => {
         }),
     ),
   );
+  stripe.server.closeAllConnections();
+  didww.server.closeAllConnections();
+  await Promise.all([
+    new Promise<void>((r) => stripe.server.close(() => r())),
+    new Promise<void>((r) => didww.server.close(() => r())),
+  ]);
   await sql?.end();
-  await Promise.all([pg?.stop(), rabbit?.stop()]);
+  await Promise.all([pg?.stop(), rabbit?.stop(), garage?.stop()]);
   if (deployed) await rm(deployed, { recursive: true, force: true });
 });
 
@@ -451,6 +625,912 @@ describe("deployed workspace slice", () => {
     ).toContain("not found");
   });
 
+  test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
+    const a = await signup("audio-unconfigured@example.test");
+    const command = required(commands, "calls-media"),
+      port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const child = spawn(process.execPath, [command.entry], {
+      env: {
+        ...command.env,
+        PORT: String(port),
+        S3_ENDPOINT: "",
+        S3_REGION: "",
+        S3_BUCKET: "",
+        S3_ACCESS_KEY_ID: "",
+        S3_SECRET_ACCESS_KEY: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(child);
+    child.stderr?.on("data", (chunk) => logs.push(`unconfigured-calls-media: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const headers = { authorization: `Bearer ${a.token}` };
+      expect((await fetch(`${endpoint}/api/v1/calls`, { headers })).status).toBe(200);
+      expect((await fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers })).status).toBe(
+        404,
+      );
+      expect(
+        (
+          await fetch(`${endpoint}/api/v1/audio-assets`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "audio/wav" },
+            body: wav(),
+          })
+        ).status,
+      ).toBe(503);
+      expect(
+        await (await fetch(`${endpoint}/api/v1/audio-assets`, { headers })).json(),
+      ).toMatchObject({ items: [] });
+    } finally {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+  });
+  test("calls/media OpenAPI describes every operation, parameter, and field and declares WAV binaries", async () => {
+    type Node = {
+      description?: string;
+      properties?: Record<string, Node>;
+      $ref?: string;
+      [key: string]: unknown;
+    };
+    type Operation = {
+      description?: string;
+      parameters?: Node[];
+      requestBody?: { content: Record<string, { schema: Node }> };
+      responses: Record<string, { content?: Record<string, { schema: Node }> }>;
+    };
+    const response = await request("web", "/openapi.json");
+    expect(response.status).toBe(200);
+    const spec = (await response.json()) as {
+      paths: Record<string, Record<string, Operation>>;
+      components?: { schemas?: Record<string, Node> };
+    };
+    function description(node: Node) {
+      return (
+        node.description ??
+        (node.$ref
+          ? spec.components?.schemas?.[node.$ref.split("/").at(-1)!]?.description
+          : undefined)
+      );
+    }
+    function fields(value: unknown, path: string) {
+      if (!value || typeof value !== "object") return;
+      const node = value as Node;
+      for (const [name, property] of Object.entries(node.properties ?? {}))
+        expect(description(property), `${path}.${name}`).toBeTruthy();
+      for (const [name, child] of Object.entries(node))
+        if (name !== "$ref") fields(child, `${path}.${name}`);
+      if (node.$ref) fields(spec.components?.schemas?.[node.$ref.split("/").at(-1)!], path);
+    }
+    let operations = 0;
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!/^\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|$)/.test(path))
+        continue;
+      for (const [method, operation] of Object.entries(methods)) {
+        operations++;
+        expect(operation.description, `${method} ${path}`).toBeTruthy();
+        for (const parameter of operation.parameters ?? [])
+          expect(
+            description(parameter) ?? description(parameter.schema as Node),
+            `${method} ${path} parameter`,
+          ).toBeTruthy();
+        fields(operation.requestBody, `${method} ${path} input`);
+        fields(operation.responses, `${method} ${path} output`);
+      }
+    }
+    expect(operations).toBe(16);
+    expect(spec.paths["/audio-assets"]!.post!.requestBody!.content).toHaveProperty("audio/wav");
+    for (const path of [
+      "/audio-assets/{id}/content",
+      "/recordings/{id}/content",
+      "/voicemail-messages/{id}/content",
+    ])
+      expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
+  });
+  test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
+    const a = await signup("vm-replay@example.test");
+    const ext = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Replay" },
+      })
+    ).json()) as { id: string; revision: number };
+    let snapshot: unknown;
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
+      expect(row?.published).toBe(true);
+      snapshot = row!.payload;
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]);
+    });
+    await request("pbx", `/api/v1/extensions/${ext.id}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { assignedUserId: a.actor.userId },
+    });
+    const assigned = [{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }];
+    await eventually(async () =>
+      expect(
+        await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toMatchObject(assigned),
+    );
+    vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
+    const { connection, channel } = await broker();
+    vi.unstubAllEnvs();
+    connection.removeAllListeners("close");
+    try {
+      const replays = [randomUUID(), randomUUID(), randomUUID()];
+      for (const [index, id] of replays.entries())
+        await new Promise<void>((resolve, reject) =>
+          channel.publish(
+            "pbx.events",
+            "extension.upserted",
+            Buffer.from(
+              JSON.stringify({
+                id,
+                type: "extension.upserted",
+                contractVersion: 1,
+                aggregateId: ext.id,
+                aggregateVersion: index === 2 ? 99 : ext.revision,
+                occurredAt: new Date().toISOString(),
+                payload:
+                  index === 2
+                    ? { ...(snapshot as object), businessId: randomUUID(), revision: 99 }
+                    : snapshot,
+              }),
+            ),
+            { persistent: true },
+            (error) => (error ? reject(error) : resolve()),
+          ),
+        );
+      await eventually(async () =>
+        expect(
+          await sql`SELECT id FROM calls_media.inbox WHERE id IN ${sql(replays)}`,
+        ).toHaveLength(3),
+      );
+    } finally {
+      await connection.close();
+    }
+    expect(
+      await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+    ).toMatchObject(assigned);
+    expect(
+      await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'calls_media' AND column_name LIKE '%ha1%'`,
+    ).toHaveLength(0);
+  });
+  test("voicemail mailbox permissions, greetings, deposits, and phone/web state stay consistent", async () => {
+    const a = await signup("vm-a@example.test"),
+      b = await signup("vm-b@example.test");
+    const members = [];
+    for (const email of ["vm-owner@example.test", "vm-other@example.test"]) {
+      await request("identity", "/api/v1/users", {
+        token: a.token,
+        data: { name: "Member", email, password: "member-password" },
+      });
+      members.push(
+        (await (
+          await request("identity", "/api/v1/auth/login", {
+            data: { email, password: "member-password" },
+          })
+        ).json()) as PublicApiOutputs["auth"]["login"],
+      );
+    }
+    const owner = members[0]!,
+      stranger = members[1]!;
+    const extension = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Mailbox", assignedUserId: owner.actor.userId },
+      })
+    ).json()) as { id: string };
+    const mailbox = extension.id;
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: owner.token })).json(),
+      ).toMatchObject([{ id: mailbox, extensionNumber: "101", newCount: 0, savedCount: 0 }]),
+    );
+    expect(
+      await (await request("calls-media", "/api/v1/mailboxes", { token: stranger.token })).json(),
+    ).toEqual([]);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, {
+          token: stranger.token,
+        })
+      ).status,
+    ).toBe(404);
+    const deposit = `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=12015550101&receivedAt=2026-11-12T12:00:00.123456Z`;
+    const first = await producerUpload(deposit);
+    expect(first.status).toBe(201);
+    const { id } = (await first.json()) as { id: string };
+    expect(await (await producerUpload(deposit)).json()).toEqual({ id });
+    expect((await producerUpload(deposit.replace(".123456Z", ".123457Z"))).status).toBe(409);
+    expect(
+      (await producerUpload(deposit.replace("caller=12015550101", "caller=other"))).status,
+    ).toBe(409);
+    expect((await producerUpload(deposit, wav({ dataBytes: 32000 }))).status).toBe(409);
+    const list = async (internal = false, folder = "new") =>
+      (
+        await request(
+          "calls-media",
+          internal
+            ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}&folder=${folder}`
+            : `/api/v1/mailboxes/${mailbox}/messages?folder=${folder}`,
+          { token: internal ? internalToken : owner.token },
+        )
+      ).json();
+    expect(await list()).toMatchObject({
+      items: [{ id, folder: "new", heard: false, durationMs: 1000 }],
+    });
+    const internalPath = `/internal/voicemail-messages/${id}?businessId=${a.actor.businessId}`;
+    expect(
+      (
+        await request("calls-media", internalPath, {
+          token: internalToken,
+          method: "PATCH",
+          data: { heard: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list()).toMatchObject({ items: [{ id, folder: "new", heard: true }] });
+    expect(
+      (
+        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { folder: "saved" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({
+      items: [{ id, folder: "saved", heard: true }],
+    });
+    const content = await request("calls-media", `/api/v1/voicemail-messages/${id}/content`, {
+      token: owner.token,
+    });
+    expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    const greeting = (await (await upload("/api/v1/audio-assets", a.token)).json()) as {
+      id: string;
+    };
+    const foreign = (await (await upload("/api/v1/audio-assets", b.token)).json()) as {
+      id: string;
+    };
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: foreign.id },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: greeting.id },
+        })
+      ).status,
+    ).toBe(200);
+    const phoneGreeting = await request(
+      "calls-media",
+      `/internal/mailboxes/${mailbox}/greeting?businessId=${a.actor.businessId}`,
+      { token: internalToken },
+    );
+    expect(phoneGreeting.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await phoneGreeting.arrayBuffer())).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${greeting.id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(409);
+    for (const [path, method, data] of [
+      [`/api/v1/mailboxes/${mailbox}/messages`, "GET", undefined],
+      [`/api/v1/mailboxes/${mailbox}`, "PATCH", { greetingAssetId: null }],
+      [`/api/v1/voicemail-messages/${id}/content`, "GET", undefined],
+      [`/api/v1/voicemail-messages/${id}`, "PATCH", { heard: true }],
+      [`/api/v1/voicemail-messages/${id}`, "DELETE", undefined],
+    ] as const)
+      expect((await request("calls-media", path, { token: b.token, method, data })).status).toBe(
+        404,
+      );
+    expect(
+      (
+        await request(
+          "calls-media",
+          `/internal/mailboxes/${mailbox}/messages?businessId=${b.actor.businessId}`,
+          { token: internalToken },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect((await producerUpload(deposit)).status).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({ items: [] });
+    expect(await list(false, "deleted")).toMatchObject({
+      items: [{ id, folder: "deleted", heard: true }],
+    });
+    for (const path of [
+      `/api/v1/voicemail-messages/${id}/content`,
+      `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
+    ])
+      expect(
+        (
+          await request("calls-media", path, {
+            token: path.startsWith("/internal/") ? internalToken : owner.token,
+          })
+        ).status,
+      ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      await sql`SELECT a.id FROM calls_media.audio_assets a JOIN calls_media.voicemail_messages m ON m.asset_id = a.id WHERE m.id = ${id}`,
+    ).toHaveLength(1);
+    expect(
+      (
+        await producerUpload(
+          deposit
+            .replace(mailbox, randomUUID())
+            .replace(/producerMessageId=[^&]+/, `producerMessageId=${randomUUID()}`),
+        )
+      ).status,
+    ).toBe(404);
+  });
+  test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
+    const a = await signup("vm-paging@example.test");
+    const { id: mailbox } = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Paged" },
+      })
+    ).json()) as { id: string };
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: a.token })).json(),
+      ).toMatchObject([{ id: mailbox }]),
+    );
+    for (let i = 0; i < 105; i++)
+      expect(
+        (
+          await producerUpload(
+            `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+          )
+        ).status,
+      ).toBe(201);
+    const lists: string[][] = [];
+    for (const internal of [false, true]) {
+      let cursor: string | null = null;
+      const ids: string[] = [];
+      do {
+        const path = internal
+          ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}`
+          : `/api/v1/mailboxes/${mailbox}/messages?folder=new`;
+        const page = (await (
+          await request("calls-media", `${path}&limit=37${cursor ? `&cursor=${cursor}` : ""}`, {
+            token: internal ? internalToken : a.token,
+          })
+        ).json()) as { items: { id: string }[]; nextCursor: string | null };
+        ids.push(...page.items.map((r) => r.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(ids).toHaveLength(105);
+      expect(new Set(ids).size).toBe(105);
+      lists.push(ids);
+    }
+    expect(lists[0]).toEqual(lists[1]!.toReversed());
+    await request("pbx", `/api/v1/extensions/${mailbox}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { enabled: false },
+    });
+    await eventually(async () =>
+      expect(
+        await sql`SELECT enabled FROM calls_media.voicemail_mailboxes WHERE id = ${mailbox}`,
+      ).toMatchObject([{ enabled: false }]),
+    );
+    expect(
+      (
+        await producerUpload(
+          `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, { token: a.token }))
+        .status,
+    ).toBe(200);
+  }, 90000);
+  test("recordings can arrive before legs, deduplicate across processes, and retain deletion tombstones", async () => {
+    const a = await signup("recording-a@example.test"),
+      b = await signup("recording-b@example.test");
+    const sessionId = randomUUID(),
+      producer = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${sessionId}&producerRecordingId=${producer}&startedAt=2026-11-12T12:00:00Z`;
+    const port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const command = required(commands, "calls-media");
+    const replica = spawn(process.execPath, [command.entry], {
+      env: { ...command.env, PORT: String(port) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(replica);
+    replica.stderr?.on("data", (chunk) => logs.push(`calls-media-replica: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const race = await Promise.all([
+        producerUpload(path),
+        producerUpload(path),
+        producerUpload(path, wav(), endpoint),
+      ]);
+      expect(race.map((r) => r.status).sort()).toEqual([200, 201, 503]);
+      const responses = await Promise.all(
+        race.map(async (r) => (r.status === 503 ? producerUpload(path) : r)),
+      );
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 200, 201]);
+      const ids = await Promise.all(
+        responses.map(async (r) => ((await r.json()) as { id: string }).id),
+      );
+      expect(ids[0]).toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+      const id = ids[0]!;
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        (await producerUpload(path.replace(a.actor.businessId, b.actor.businessId))).status,
+      ).toBe(409);
+      expect((await producerUpload(path, wav({ dataBytes: 32000 }))).status).toBe(409);
+      expect((await producerUpload(path.replace("12:00:00", "12:00:01"))).status).toBe(409);
+      const precise = path.replace(producer, randomUUID()).replace("12:00:00Z", "12:00:00.123456Z");
+      expect((await producerUpload(precise)).status).toBe(201);
+      expect((await producerUpload(precise.replace(".123456Z", ".123457Z"))).status).toBe(409);
+      const preciseRow = (await (await producerUpload(precise)).json()) as { id: string };
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${preciseRow.id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        await (await request("calls-media", "/api/v1/recordings", { token: a.token })).json(),
+      ).toMatchObject({ items: [{ id, sessionId, byteSize: 16044 }] });
+      const content = await request("calls-media", `/api/v1/recordings/${id}/content`, {
+        token: a.token,
+      });
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+      for (const method of ["GET", "DELETE"])
+        expect(
+          (
+            await request(
+              "calls-media",
+              `/api/v1/recordings/${id}${method === "GET" ? "/content" : ""}`,
+              { token: b.token, method },
+            )
+          ).status,
+        ).toBe(404);
+      await postCall(a.actor.businessId, sessionId);
+      await eventually(async () =>
+        expect(
+          await (
+            await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+          ).json(),
+        ).toMatchObject({ recordings: [{ id }], legs: [{}] }),
+      );
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] });
+      expect(
+        await sql`SELECT id FROM calls_media.call_recordings WHERE producer_recording_id = ${producer} AND deleted_at IS NULL`,
+      ).toHaveLength(0);
+      expect(
+        await sql`SELECT id FROM calls_media.audio_assets WHERE business_id = ${a.actor.businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+    } finally {
+      const exit = once(replica, "exit");
+      replica.kill("SIGTERM");
+      await exit;
+    }
+  });
+  test("recordings validate producer metadata, enforce admin access, and accept exactly the upload cap", async () => {
+    const a = await signup("recording-limits@example.test");
+    await request("identity", "/api/v1/users", {
+      token: a.token,
+      data: { name: "Member", email: "recording-member@example.test", password: "member-password" },
+    });
+    const member = (await (
+      await request("identity", "/api/v1/auth/login", {
+        data: { email: "recording-member@example.test", password: "member-password" },
+      })
+    ).json()) as { token: string };
+    expect(
+      (await request("calls-media", "/api/v1/recordings", { token: member.token })).status,
+    ).toBe(403);
+    const session = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=2026-11-12T12:00:00Z`;
+    expect(
+      (
+        await fetch(`${required(urls, "calls-media")}${path}`, {
+          method: "POST",
+          headers: { "content-type": "audio/wav" },
+          body: wav(),
+        })
+      ).status,
+    ).toBe(401);
+    expect((await producerUpload(path.replace(session, "invalid"))).status).toBe(400);
+    expect((await producerUpload(path, wav({ channels: 2 }))).status).toBe(400);
+    expect((await producerUpload(path, Buffer.alloc(32 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await producerUpload(path, wav({ dataBytes: 32 * 1024 * 1024 - 44 }))).status).toBe(
+      201,
+    );
+    await postCall(a.actor.businessId, session);
+    await eventually(async () =>
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${session}`, { token: member.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] }),
+    );
+    const rss = await readFile(`/proc/${required(running, "calls-media").pid}/status`, "utf8");
+    process.stderr.write(`calls-media peak RSS: ${rss.match(/^VmHWM:.*$/m)?.[0]}\n`);
+  });
+  test("failed asset uploads stay hidden and cleanup retries without racing locked intents", async () => {
+    vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
+    const { sql: client, db } = await database("calls_media", "unused");
+    vi.unstubAllEnvs();
+    const objects = new Map<string, Uint8Array>();
+    const store = {
+      put: async (key: string, bytes: Uint8Array) => {
+        objects.set(key, bytes);
+      },
+      get: async () => null,
+      remove: async (key: string) => {
+        objects.delete(key);
+      },
+    };
+    const deps = { sql: client, db, store };
+    const businessId = randomUUID();
+    const input = {
+      businessId,
+      kind: "greeting" as const,
+      name: null,
+      bytes: wav(),
+      createdByUserId: null,
+    };
+    try {
+      const paused = new Proxy(db, {
+        get(target, property, receiver) {
+          if (property === "transaction")
+            return async (fn: Parameters<typeof db.transaction>[0]) => {
+              await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+              return db.transaction(fn);
+            };
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      await expect(storeAsset({ ...deps, db: paused }, input)).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(objects.size).toBe(0);
+      await expect(
+        storeAsset(
+          {
+            ...deps,
+            store: {
+              ...store,
+              put: async () => {
+                throw new Error("storage down");
+              },
+            },
+          },
+          input,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        storeAsset(deps, input, async () => {
+          throw new Error("finalization failed");
+        }),
+      ).rejects.toThrow();
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(1);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes' WHERE business_id = ${businessId}`;
+      const pending =
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+      let unlock!: () => void, locked!: () => void;
+      const held = new Promise<void>((r) => {
+          unlock = r;
+        }),
+        entered = new Promise<void>((r) => {
+          locked = r;
+        });
+      const lock = client.begin(async (tx) => {
+        await tx`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id} FOR UPDATE`;
+        locked();
+        await held;
+      });
+      await entered;
+      await sweepAssets({
+        ...deps,
+        store: {
+          ...store,
+          remove: async () => {
+            throw new Error("remove failed");
+          },
+        },
+      });
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(2);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes'
+        WHERE business_id = ${businessId} AND id <> ${pending[0]!.id}`;
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id}`,
+      ).toHaveLength(1);
+      unlock();
+      await lock;
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(0);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        for (const status of ["deleted", "pending"]) {
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status, updated_at)
+            SELECT ${businessId}, 'greeting', ${businessId} || '/blocked-' || n, 0, 0, '', ${status}, now() - interval '1 day'
+            FROM generate_series(1, 20) AS n`;
+          const key = `${businessId}/removable.wav`;
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status)
+            VALUES (${businessId}, 'greeting', ${key}, 0, 0, '', 'deleted')`;
+          objects.set(key, wav());
+          for (let attempt = 0; attempt < 2; attempt++)
+            await sweepAssets({
+              ...deps,
+              store: {
+                ...store,
+                remove: async (candidate) => {
+                  if (candidate !== key) throw new Error("remove failed");
+                  objects.delete(candidate);
+                },
+              },
+            });
+          expect(objects.has(key)).toBe(false);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE object_key = ${key}`,
+          ).toHaveLength(0);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND updated_at > now() - interval '1 minute'`,
+          ).toHaveLength(20);
+          await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+        }
+      } finally {
+        errors.mockRestore();
+      }
+    } finally {
+      await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+      await client.end();
+    }
+  });
+  test("call history and readiness survive an audio storage outage", async () => {
+    const a = await signup("storage-outage@example.test");
+    const sessionId = randomUUID();
+    await postCall(a.actor.businessId, sessionId);
+    await eventually(async () =>
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200),
+    );
+    const response = await upload("/api/v1/audio-assets", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(object).not.toBeNull();
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await run("docker", ["stop", "--time", "1", garage.getId()]);
+    try {
+      expect((await request("calls-media", "/api/v1/calls", { token: a.token })).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200);
+      expect((await request("calls-media", "/readyz")).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }))
+          .status,
+      ).toBe(503);
+    } finally {
+      await run("docker", ["start", garage.getId()]);
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
+  }, 60000);
+  test("greeting audio round-trip is tenant scoped, persists, and soft deletes", async () => {
+    const a = await signup("audio-a@example.test"),
+      b = await signup("audio-b@example.test");
+    const response = await upload("/api/v1/audio-assets?name=Greeting", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(
+      await (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).json(),
+    ).toMatchObject({ id, name: "Greeting", durationMs: 1000, byteSize: 16044 });
+    for (const token of [a.token]) {
+      const content = await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token });
+      expect(content.status).toBe(200);
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    }
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: a.token })).json(),
+    ).toMatchObject({ items: [{ id }] });
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: b.token })).json(),
+    ).toMatchObject({ items: [] });
+    for (const suffix of ["", "/content"])
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}${suffix}`, { token: b.token }))
+          .status,
+      ).toBe(404);
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: b.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      Buffer.from(
+        await (
+          await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token })
+        ).arrayBuffer(),
+      ),
+    ).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    await eventually(async () =>
+      expect(await sql`SELECT id FROM calls_media.audio_assets WHERE id = ${id}`).toHaveLength(0),
+    );
+    expect(await store.get(`${a.actor.businessId}/${id}.wav`)).toBeNull();
+  });
+  test("greeting uploads reject malformed WAV, wrong MIME, and oversized bodies", async () => {
+    const a = await signup("audio-invalid@example.test");
+    for (const [bytes, type, status] of [
+      [wav({ channels: 2 }), "audio/wav", 400],
+      [Buffer.from("text"), "audio/wav", 400],
+      [wav(), "application/octet-stream", 415],
+      [Buffer.alloc(10 * 1024 * 1024 + 1), "audio/wav", 413],
+    ] as const)
+      expect((await upload("/api/v1/audio-assets", a.token, bytes, type)).status).toBe(status);
+  });
+  test("garage bootstrap is repeatable and grants the bucket", async () => {
+    const admin = async (operation: string) =>
+      (
+        await fetch(`${garageAdmin}/v2/${operation}`, {
+          headers: { authorization: `Bearer ${garageToken}` },
+        })
+      ).json();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [
+        {
+          accessKeyId: storageEnv.S3_ACCESS_KEY_ID,
+          permissions: { read: true, write: true, owner: false },
+        },
+      ],
+    });
+    expect(await admin("GetClusterLayout")).toMatchObject({
+      roles: [{ zone: "test", capacity: 1000000000 }],
+      stagedRoleChanges: [],
+    });
+    await garage.restart();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [{ accessKeyId: storageEnv.S3_ACCESS_KEY_ID }],
+    });
+  });
+  test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
+    const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
+    await sql`CREATE DATABASE ${sql(database)}`;
+    const url = new URL(pg.getConnectionUri());
+    url.pathname = `/${database}`;
+    const legacy = postgres(url.toString(), { max: 1 });
+    try {
+      await legacy`CREATE EXTENSION pg_trgm`;
+      await legacy`CREATE SCHEMA calls_media`;
+      for (const name of ["0000_initial", "0001_numeric_amounts"])
+        await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
+      const session = randomUUID(),
+        a = randomUUID(),
+        b = randomUUID();
+      await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
+      for (const [business, start, end] of [
+        [a, "2026-01-01", "2026-01-02"],
+        [b, "2026-02-01", "2026-02-02"],
+      ])
+        await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
+          VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
+      await legacy.unsafe(
+        await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"),
+      );
+      expect(
+        await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`,
+      ).toEqual([
+        {
+          business_id: a,
+          started_at: "2026-01-01 00:00:00+00",
+          ended_at: "2026-01-02 00:00:00+00",
+        },
+        {
+          business_id: b,
+          started_at: "2026-02-01 00:00:00+00",
+          ended_at: "2026-02-02 00:00:00+00",
+        },
+      ]);
+      await expect(
+        legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`,
+      ).rejects.toMatchObject({ code: "23503" });
+    } finally {
+      await legacy.end();
+    }
+  });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signup("sip-adapter@example.test");
     const response = await request("pbx", "/api/v1/extensions", {
@@ -1265,6 +2345,68 @@ describe("deployed workspace slice", () => {
     expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
   });
 
+  test("session detail separates reused tenant IDs, orders legs, and rejects inaccessible sessions", async () => {
+    const a = await signup("session-a@example.test");
+    const b = await signup("session-b@example.test");
+    const c = await signup("session-c@example.test");
+    const sessionId = randomUUID();
+    for (const [businessId, start, end] of [
+      [a.actor.businessId, 1700000010, 1700000030],
+      [a.actor.businessId, 1700000000, 1700000020],
+      [b.actor.businessId, 1700000100, 1700000120],
+    ] as const) {
+      expect(
+        (
+          await request("telephony", "/internal/freeswitch/cdr", {
+            token: internalToken,
+            data: {
+              variables: {
+                uuid: randomUUID(),
+                pbx_session_id: sessionId,
+                pbx_business_id: businessId,
+                pbx_direction: "internal",
+                pbx_external: "false",
+                sip_from_user: "101",
+                destination_number: "102",
+                start_epoch: String(start),
+                end_epoch: String(end),
+                billsec: "0",
+              },
+            },
+          })
+        ).status,
+      ).toBe(202);
+    }
+    await eventually(async () => {
+      const response = await request("calls-media", `/api/v1/calls/${sessionId}`, {
+        token: a.token,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: sessionId,
+        startedAt: "2023-11-14T22:13:20.000Z",
+        endedAt: "2023-11-14T22:13:50.000Z",
+        legs: [
+          { startedAt: "2023-11-14T22:13:20.000Z" },
+          { startedAt: "2023-11-14T22:13:30.000Z" },
+        ],
+      });
+      const other = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: b.token });
+      expect(other.status).toBe(200);
+      expect(await other.json()).toMatchObject({ legs: [{ businessId: b.actor.businessId }] });
+      expect(
+        await sql`SELECT count(*)::int AS count FROM calls_media.call_sessions WHERE id = ${sessionId}`,
+      ).toMatchObject([{ count: 2 }]);
+    });
+    for (const path of [sessionId, randomUUID()])
+      expect(
+        (await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status,
+      ).toBe(404);
+    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(
+      400,
+    );
+  });
+
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
@@ -1335,9 +2477,9 @@ describe("deployed workspace slice", () => {
       costCents: "0.508",
       chargeCents: "6.6",
     });
-    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
-      { count: 2 },
-    ]);
+    expect(
+      await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`,
+    ).toMatchObject([{ count: 2 }]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
       const usage = await sql`SELECT source_leg_id, answered_seconds, caller,
@@ -1579,6 +2721,44 @@ describe("deployed workspace slice", () => {
     60_000,
   );
 
+  test("verified signup creates one base plan and schedules its first renewal", async () => {
+    const admin = await signup("verified-onboarding@example.test", false);
+    const response = await request("billing", "/api/v1/billing/setup-intents", {
+      token: admin.token,
+      data: {},
+    });
+    expect(response.status).toBe(200);
+    const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
+    stripe.confirm(setup.setupIntentId);
+    const charges = stripe.charged.size;
+    const complete = () =>
+      request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
+        token: admin.token,
+        data: {},
+      });
+    expect(await (await complete()).json()).toEqual({ status: "active" });
+    expect(await (await complete()).json()).toEqual({ status: "active" });
+    expect(stripe.charged.size).toBe(charges + 1);
+    const subscriptions = await request("billing", "/api/v1/billing/subscriptions", {
+      token: admin.token,
+    });
+    expect(await subscriptions.json()).toMatchObject({
+      items: [{ product: "plan", status: "active" }],
+    });
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      await sql`SELECT next_billing_at = paid_through AS scheduled FROM billing.accounts
+      WHERE business_id = ${admin.actor.businessId}`,
+    ).toEqual([{ scheduled: true }]);
+  });
+
   test("cross-site and form-based authenticated mutations are rejected", async () => {
     expect(
       (
@@ -1594,5 +2774,1772 @@ describe("deployed workspace slice", () => {
       body: "",
     });
     expect(response.status).toBe(415);
+  });
+});
+
+describe("billing and number lifecycle regression", () => {
+  test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
+    expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
+    const admin = await signup("invoices@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    const rpc = (input: unknown, token = internalToken) =>
+      request("billing", "/internal/rpc/createInvoice", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { json: input },
+      });
+    const create = async (amountCents: string, requestId: string = randomUUID()) => {
+      const response = await rpc({
+        businessId: admin.actor.businessId,
+        requestId,
+        items: [{ description: "Test charge", amountCents }],
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { json: PublicApiOutputs["invoices"]["get"] }).json;
+    };
+    const pay = (id: string, token = admin.token) =>
+      request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+        token,
+        data: {},
+      });
+    const first = await create("100.9");
+    expect(first.invoice).toMatchObject({
+      amountCents: "100",
+      exactAmountCents: "100.9",
+      status: "open",
+    });
+    expect((await create("100.9", first.invoice.id)).invoice.id).toBe(first.invoice.id);
+    expect(
+      (
+        await rpc({
+          businessId: admin.actor.businessId,
+          requestId: first.invoice.id,
+          items: [{ description: "Changed", amountCents: "200" }],
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await rpc(
+          {
+            businessId: admin.actor.businessId,
+            requestId: randomUUID(),
+            items: [{ description: "Unauthorized", amountCents: "100" }],
+          },
+          "wrong-token",
+        )
+      ).status,
+    ).toBe(401);
+    const paid = await Promise.all([pay(first.invoice.id), pay(first.invoice.id)]);
+    for (const response of paid) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        invoice: { status: "paid" },
+        attempts: [{ status: "succeeded" }],
+      });
+    }
+    const charges = stripe.charged.size;
+    expect((await pay(first.invoice.id)).status).toBe(200);
+    expect(stripe.charged.size).toBe(charges);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${first.invoice.id}`,
+    ).toHaveLength(1);
+
+    const lost = await create("200");
+    stripe.faults.dropConfirmationResponses = true;
+    try {
+      expect((await pay(lost.invoice.id)).status).toBe(502);
+    } finally {
+      stripe.faults.dropConfirmationResponses = false;
+    }
+    const chargedAfterLoss = stripe.charged.size;
+    const billingProcess = required(running, "billing");
+    billingProcess.kill("SIGTERM");
+    await once(billingProcess, "exit");
+    await startService("billing");
+    expect(await (await pay(lost.invoice.id)).json()).toMatchObject({
+      invoice: { status: "paid" },
+    });
+    expect(stripe.charged.size).toBe(chargedAfterLoss);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${lost.invoice.id}`,
+    ).toHaveLength(1);
+
+    const declined = await create("300");
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect(await (await pay(declined.invoice.id)).json()).toMatchObject({
+        invoice: { status: "open" },
+        attempts: [{ status: "failed" }],
+      });
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const retried = await pay(declined.invoice.id);
+    expect(await retried.json()).toMatchObject({
+      invoice: { status: "paid" },
+      attempts: [{ status: "succeeded" }, { status: "failed" }],
+    });
+
+    const processing = await create("400");
+    stripe.processingMethods.add(method.id);
+    try {
+      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+        invoice: { status: "open" },
+        attempts: [{ status: "pending" }],
+      });
+      const count = stripe.payments.size;
+      expect((await pay(processing.invoice.id)).status).toBe(200);
+      expect(stripe.payments.size).toBe(count);
+      const [attempt] =
+        await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${processing.invoice.id}`;
+      const payment = stripe.payments.get(attempt?.payment_intent_id as string);
+      expect(payment).toBeDefined();
+      if (!payment) throw new Error("Expected processing payment");
+      payment.status = "succeeded";
+      payment.amount_received = payment.amount;
+      stripe.charged.add(payment.id);
+      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+        invoice: { status: "paid" },
+      });
+    } finally {
+      stripe.processingMethods.delete(method.id);
+    }
+
+    const small = await create("49.9");
+    expect(small.invoice.status).toBe("deferred");
+    const beforeSmall = stripe.charged.size;
+    expect(await (await pay(small.invoice.id)).json()).toMatchObject({
+      invoice: { status: "deferred" },
+      attempts: [],
+    });
+    expect(stripe.charged.size).toBe(beforeSmall);
+    const next = await create("0.2");
+    expect(next.invoice).toMatchObject({
+      exactAmountCents: "50.1",
+      amountCents: "50",
+      status: "open",
+    });
+    expect(next.items).toContainEqual(
+      expect.objectContaining({ sourceInvoiceId: small.invoice.id, amountCents: "49.9" }),
+    );
+    const moved = await request("billing", `/api/v1/billing/invoices/${small.invoice.id}`, {
+      token: admin.token,
+    });
+    expect(await moved.json()).toMatchObject({
+      invoice: { status: "carried_forward", carriedToInvoiceId: next.invoice.id },
+    });
+    expect((await pay(next.invoice.id)).status).toBe(200);
+
+    const other = await signup("other-invoices@example.test");
+    expect((await pay(first.invoice.id, other.token)).status).toBe(404);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${first.invoice.id}`, {
+          token: other.token,
+        })
+      ).status,
+    ).toBe(404);
+    const page = await request("billing", "/api/v1/billing/invoices?limit=1", {
+      token: admin.token,
+    });
+    expect(page.status).toBe(200);
+    expect(await page.json()).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+  });
+
+  test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
+    const pendingAccount = await signup("pending-subscriptions@example.test", false);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/setup-intents", {
+          token: pendingAccount.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: pendingAccount.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(402);
+    const admin = await signup("subscriptions@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const purchase = (product: string, requestId: string = randomUUID(), quantity = 1) =>
+      request("billing", "/api/v1/billing/subscriptions", {
+        token: admin.token,
+        data: { product, requestId, quantity },
+      });
+    const method = await registerTestCard(admin.token);
+    expect((await purchase("extension")).status).toBe(409);
+    const planId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    let pending: PublicApiOutputs["subscriptions"]["purchase"];
+    try {
+      const response = await purchase("plan", planId);
+      expect(response.status).toBe(200);
+      pending = (await response.json()) as typeof pending;
+      expect(pending).toMatchObject({
+        subscription: { status: "pending_payment", includedExtensions: 2, includedUsMinutes: 500 },
+        billing: { invoice: { status: "open" } },
+      });
+      expect((await purchase("plan")).status).toBe(409);
+      expect((await purchase("international_calling")).status).toBe(409);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const pay = await request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
+      token: admin.token,
+      data: {},
+    });
+    expect(pay.status).toBe(200);
+    const beforeReplay = stripe.charged.size;
+    const replay = await purchase("plan", planId);
+    expect(replay.status).toBe(200);
+    const plan = (await replay.json()) as PublicApiOutputs["subscriptions"]["purchase"];
+    expect(plan.subscription).toMatchObject({
+      status: "active",
+      unitPrice: "9.99",
+      invoiceStatus: "paid",
+    });
+    expect(stripe.charged.size).toBe(beforeReplay);
+    const extId = randomUUID();
+    const extra = await purchase("extension", extId, 3);
+    expect(extra.status).toBe(200);
+    const extension = (await extra.json()) as typeof plan;
+    expect(extension.subscription).toMatchObject({
+      quantity: 3,
+      unitPrice: "4.99",
+      periodEnd: plan.subscription.periodEnd,
+    });
+    expect(extension.billing.items).toContainEqual(expect.objectContaining({ sourceRef: extId }));
+    expect((await purchase("extension", extId, 2)).status).toBe(409);
+    expect((await purchase("local_number")).status).toBe(400);
+    const numberId = randomUUID();
+    const number = await request("billing", "/internal/rpc/purchaseSubscription", {
+      headers: { authorization: `Bearer ${internalToken}` },
+      data: {
+        json: {
+          businessId: admin.actor.businessId,
+          requestId: numberId,
+          product: "local_number",
+          resourceRef: "+16315550100",
+        },
+      },
+    });
+    expect(number.status).toBe(200);
+    const update = (id: string, renew: boolean, token = admin.token) =>
+      request("billing", `/api/v1/billing/subscriptions/${id}`, {
+        method: "PATCH",
+        token,
+        data: { renew },
+      });
+    expect((await update(numberId, false)).status).toBe(409);
+    const chargeCount = stripe.charged.size;
+    const stopped = await update(extId, false);
+    expect(stopped.status).toBe(200);
+    expect(await stopped.json()).toMatchObject({
+      status: "cancel_scheduled",
+      periodEnd: plan.subscription.periodEnd,
+      renew: false,
+    });
+    expect(stripe.charged.size).toBe(chargeCount);
+    expect((await update(planId, false)).status).toBe(200);
+    expect((await purchase("international_calling")).status).toBe(409);
+    expect((await update(extId, true)).status).toBe(409);
+    expect((await update(planId, true)).status).toBe(200);
+    expect((await update(extId, true)).status).toBe(200);
+    const other = await signup("other-subscriptions@example.test");
+    expect((await update(planId, false, other.token)).status).toBe(404);
+    const expiredId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect((await purchase("call_recording", expiredId)).status).toBe(200);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    await sql`UPDATE billing.subscription_items SET period_end = now() - interval '1 second' WHERE id = ${expiredId}`;
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${expiredId}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(409);
+    const list = await request("billing", "/api/v1/billing/subscriptions", { token: admin.token });
+    expect(list.status).toBe(200);
+    const items = (await list.json()) as PublicApiOutputs["subscriptions"]["list"];
+    expect(items.items.find((item) => item.id === expiredId)?.status).toBe("ended");
+  });
+
+  test("number purchases collect through Billing and activate only after provider routing", async () => {
+    const admin = await signup("number-purchases@example.test");
+    const purchase = (
+      availableDidId: string,
+      requestId: string = randomUUID(),
+      token = admin.token,
+    ) => request("provisioning", "/api/v1/numbers", { token, data: { requestId, availableDidId } });
+    expect(
+      (
+        await request("provisioning", "/api/v1/numbers", {
+          data: { requestId: randomUUID(), availableDidId: "offer-local" },
+        })
+      ).status,
+    ).toBe(401);
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const before = stripe.charged.size;
+    expect((await purchase("offer-national")).status).toBe(400);
+    didww.flags.trunkAvailable = false;
+    try {
+      expect((await purchase("offer-local")).status).toBe(502);
+    } finally {
+      didww.flags.trunkAvailable = true;
+    }
+    expect(stripe.charged.size).toBe(before);
+    expect(didww.orderPosts).toBe(0);
+    const id = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      const response = await purchase("offer-local", id);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        status: "pending_payment",
+        billingInvoiceId: id,
+        phoneNumber: null,
+      });
+      expect(didww.orderPosts).toBe(0);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const responses = await Promise.all([purchase("offer-local", id), purchase("offer-local", id)]);
+    for (const response of responses) expect(response.status).toBe(200);
+    const read = (orderId: string, token = admin.token) =>
+      request("provisioning", `/api/v1/numbers/orders/${orderId}`, { token });
+    const active = await read(id);
+    expect(active.status).toBe(200);
+    expect(await active.json()).toMatchObject({
+      status: "active",
+      kind: "local",
+      number: "+16315550123",
+      phoneNumber: { number: "+16315550123", status: "active" },
+    });
+    expect(didww.orderPosts).toBe(1);
+    expect(stripe.charged.size).toBe(before + 1);
+    expect((await purchase("offer-local", id)).status).toBe(200);
+    expect(didww.orderPosts).toBe(1);
+    expect((await purchase("offer-second", id)).status).toBe(409);
+    const owned = await request("provisioning", "/api/v1/numbers", { token: admin.token });
+    expect(await owned.json()).toMatchObject({ items: [{ number: "+16315550123" }] });
+    const other = await signup("other-number-purchases@example.test");
+    expect((await read(id, other.token)).status).toBe(404);
+    expect((await purchase("offer-local", id, other.token)).status).toBe(404);
+    const routedId = randomUUID();
+    didww.flags.failRouting = true;
+    try {
+      expect((await purchase("offer-second", routedId)).status).toBe(502);
+    } finally {
+      didww.flags.failRouting = false;
+    }
+    expect(await (await read(routedId)).json()).toMatchObject({
+      status: "routing",
+      phoneNumber: null,
+    });
+    const postsAfterRouting = didww.orderPosts;
+    expect(await (await purchase("offer-second", routedId)).json()).toMatchObject({
+      status: "active",
+    });
+    expect(didww.orderPosts).toBe(postsAfterRouting);
+    const unknownId = randomUUID();
+    didww.flags.dropOrderResponse = true;
+    try {
+      expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+        status: "submitting",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.dropOrderResponse = false;
+    }
+    const unknownPosts = didww.orderPosts;
+    const charges = stripe.charged.size;
+    expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+      status: "submitting",
+    });
+    expect(didww.orderPosts).toBe(unknownPosts);
+    expect(stripe.charged.size).toBe(charges);
+    await eventually(async () => {
+      expect(await (await read(unknownId)).json()).toMatchObject({
+        status: "active",
+        phoneNumber: { number: "+16315550125" },
+      });
+    });
+    expect(didww.orderPosts).toBe(unknownPosts);
+    expect(stripe.charged.size).toBe(charges);
+    didww.offers.set("offer-pending", { number: "16315550126", group: "local" });
+    const pendingId = randomUUID();
+    didww.flags.pending = true;
+    try {
+      expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+        status: "processing",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.pending = false;
+    }
+    const pendingOrder = [...didww.orders.values()].find((order) => order.reference === pendingId);
+    if (!pendingOrder) throw new Error("Expected pending provider order");
+    didww.complete(pendingOrder.id);
+    const pendingPosts = didww.orderPosts;
+    expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+      status: "active",
+    });
+    expect(didww.orderPosts).toBe(pendingPosts);
+    didww.offers.set("offer-rejected", { number: "16315550127", group: "local" });
+    const rejectedId = randomUUID();
+    didww.flags.rejectOrders = true;
+    try {
+      expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+        status: "provider_failed",
+        phoneNumber: null,
+      });
+    } finally {
+      didww.flags.rejectOrders = false;
+    }
+    const rejectedPosts = didww.orderPosts;
+    await eventually(async () => {
+      expect(await (await read(rejectedId)).json()).toMatchObject({ status: "compensated" });
+    });
+    expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+      status: "compensated",
+    });
+    expect(didww.orderPosts).toBe(rejectedPosts);
+    const refunds = [...stripe.refunds.values()].filter(
+      (refund) => refund.metadata.purchaseId === rejectedId,
+    );
+    expect(refunds).toHaveLength(1);
+    const original = await request("billing", `/api/v1/billing/invoices/${rejectedId}`, {
+      token: admin.token,
+    });
+    const invoice = (await original.json()) as PublicApiOutputs["invoices"]["get"];
+    expect(invoice.invoice).toMatchObject({
+      status: "paid",
+      creditedAmountCents: String(refunds[0]!.amount),
+      collectionBlocked: false,
+    });
+    expect(refunds[0]!.amount).toBe(Number(invoice.items[0]!.amountCents));
+    await purchase("offer-rejected", rejectedId);
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === rejectedId),
+    ).toHaveLength(1);
+  });
+
+  test("number compensation preserves carried balances and reconciles lost refunds", async () => {
+    const admin = await signup("number-compensation@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const rpc = (method: string, input: unknown) =>
+      request("billing", `/internal/rpc/${method}`, {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: { json: input },
+      });
+    const create = async (amountCents: string) => {
+      const id = randomUUID();
+      expect(
+        (
+          await rpc("createInvoice", {
+            businessId,
+            requestId: id,
+            items: [{ description: "Test charge", amountCents, sourceRef: id }],
+          })
+        ).status,
+      ).toBe(200);
+      return id;
+    };
+    const numberPurchase = async (amountCents: string) => {
+      const id = await create(amountCents);
+      await sql`INSERT INTO billing.subscription_items
+        (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
+        VALUES (${id}, ${businessId}, 'local_number', ${id}, 1, '2.29', ${id}, now(), now(), now() + interval '1 day')`;
+      return id;
+    };
+    const compensate = (purchaseId: string) =>
+      rpc("compensateNumberPurchase", { businessId, purchaseId });
+    const read = async (id: string) =>
+      (await (
+        await request("billing", `/api/v1/billing/invoices/${id}`, { token: admin.token })
+      ).json()) as PublicApiOutputs["invoices"]["get"];
+    const pay = (id: string) =>
+      request("billing", `/api/v1/billing/invoices/${id}/pay`, { token: admin.token, data: {} });
+    const small = await numberPurchase("30");
+    const combined = await create("200.9");
+    expect((await pay(combined)).status).toBe(200);
+    stripe.faults.dropRefundResponses = true;
+    try {
+      expect((await compensate(small)).status).toBe(502);
+    } finally {
+      stripe.faults.dropRefundResponses = false;
+    }
+    expect((await read(combined)).invoice.collectionBlocked).toBe(true);
+    const retried = await Promise.all([compensate(small), compensate(small)]);
+    for (const response of retried)
+      expect(await response.json()).toMatchObject({ json: { status: "completed" } });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === small),
+    ).toMatchObject([{ amount: 30 }]);
+    expect((await read(combined)).invoice).toMatchObject({
+      status: "paid",
+      amountCents: "230",
+      exactAmountCents: "230.9",
+      creditedAmountCents: "30",
+      collectionBlocked: false,
+    });
+    expect((await read(small)).invoice).toMatchObject({
+      status: "carried_forward",
+      creditedAmountCents: "30",
+    });
+    const [retired] =
+      await sql`SELECT renew, retired_at FROM billing.subscription_items WHERE id = ${small}`;
+    expect(retired?.renew).toBe(false);
+    expect(retired?.retired_at).toBeTruthy();
+
+    const unpaid = await numberPurchase("30");
+    const unpaidCombined = await create("100.7");
+    expect((await compensate(unpaid)).status).toBe(200);
+    expect((await read(unpaidCombined)).invoice).toMatchObject({
+      status: "open",
+      creditedAmountCents: "30",
+      amountCents: "130",
+    });
+    const before = stripe.charged.size;
+    expect((await pay(unpaidCombined)).status).toBe(200);
+    expect(stripe.charged.size).toBe(before + 1);
+    const [attempt] =
+      await sql`SELECT amount_cents FROM billing.payment_attempts WHERE invoice_id = ${unpaidCombined}`;
+    expect(attempt?.amount_cents).toBe("100");
+
+    const deferred = await numberPurchase("20");
+    expect((await compensate(deferred)).status).toBe(200);
+    expect((await read(deferred)).invoice).toMatchObject({
+      status: "credited",
+      creditedAmountCents: "20",
+    });
+    const next = await create("100");
+    expect((await read(next)).invoice.amountCents).toBe("100");
+    expect((await pay(next)).status).toBe(200);
+
+    const processing = await numberPurchase("100");
+    const currentMethod = await registerTestCard(admin.token);
+    stripe.processingMethods.add(currentMethod.id);
+    try {
+      expect((await pay(processing)).status).toBe(200);
+    } finally {
+      stripe.processingMethods.delete(currentMethod.id);
+    }
+    expect(await (await compensate(processing)).json()).toMatchObject({
+      json: { status: "pending" },
+    });
+    expect((await read(processing)).invoice.collectionBlocked).toBe(true);
+    const [paymentRow] =
+      await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${processing}`;
+    const payment = stripe.payments.get(paymentRow!.payment_intent_id);
+    if (!payment) throw new Error("Expected processing payment");
+    payment.status = "succeeded";
+    payment.amount_received = payment.amount;
+    stripe.charged.add(payment.id);
+    expect(await (await compensate(processing)).json()).toMatchObject({
+      json: { status: "completed" },
+    });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === processing),
+    ).toMatchObject([{ amount: 100 }]);
+
+    const unconfirmed = await numberPurchase("100");
+    await sql`INSERT INTO billing.payment_attempts (invoice_id, sequence, amount_cents, customer_id, payment_method_id)
+      VALUES (${unconfirmed}, 1, '100', ${currentMethod.customer}, ${currentMethod.id})`;
+    const chargeCount = stripe.charged.size;
+    expect(await (await compensate(unconfirmed)).json()).toMatchObject({
+      json: { status: "completed" },
+    });
+    expect((await read(unconfirmed)).invoice.status).toBe("credited");
+    expect((await pay(unconfirmed)).status).toBe(200);
+    expect(stripe.charged.size).toBe(chargeCount);
+    const [canceledAttempt] =
+      await sql`SELECT payment_intent_id, status FROM billing.payment_attempts WHERE invoice_id = ${unconfirmed}`;
+    expect(canceledAttempt?.status).toBe("failed");
+    expect(stripe.payments.get(canceledAttempt!.payment_intent_id)?.status).toBe("canceled");
+
+    const firstCredit = await numberPurchase("10");
+    const secondCredit = await numberPurchase("20");
+    const shared = await create("200");
+    expect((await pay(shared)).status).toBe(200);
+    for (const response of await Promise.all([compensate(firstCredit), compensate(secondCredit)]))
+      expect(await response.json()).toMatchObject({ json: { status: "completed" } });
+    expect((await read(shared)).invoice).toMatchObject({
+      status: "paid",
+      amountCents: "230",
+      creditedAmountCents: "30",
+      collectionBlocked: false,
+    });
+    const noPurchase = randomUUID();
+    expect((await compensate(noPurchase)).status).toBe(200);
+    expect(
+      (
+        await rpc("purchaseSubscription", {
+          businessId,
+          requestId: noPurchase,
+          product: "local_number",
+          quantity: 1,
+          resourceRef: "+16315550129",
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  test("number recovery survives restarts and retains ambiguous provider submissions", async () => {
+    const admin = await signup("number-recovery@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const purchase = (id: string, availableDidId: string) =>
+      request("provisioning", "/api/v1/numbers", {
+        token: admin.token,
+        data: { requestId: id, availableDidId },
+      });
+    const read = (id: string) =>
+      request("provisioning", `/api/v1/numbers/orders/${id}`, { token: admin.token });
+    didww.offers.set("offer-restart", { number: "16315550201", group: "local" });
+    const restartedId = randomUUID();
+    didww.flags.failRouting = true;
+    try {
+      expect((await purchase(restartedId, "offer-restart")).status).toBe(502);
+    } finally {
+      didww.flags.failRouting = false;
+    }
+    const provisioningProcess = required(running, "provisioning");
+    provisioningProcess.kill("SIGTERM");
+    await once(provisioningProcess, "exit");
+    await startService("provisioning");
+    await eventually(async () => {
+      expect(await (await read(restartedId)).json()).toMatchObject({ status: "active" });
+    });
+
+    didww.offers.set("offer-canceled", { number: "16315550202", group: "local" });
+    const canceledId = randomUUID();
+    didww.flags.pending = true;
+    try {
+      expect((await purchase(canceledId, "offer-canceled")).status).toBe(200);
+    } finally {
+      didww.flags.pending = false;
+    }
+    const providerOrder = [...didww.orders.values()].find(
+      (order) => order.reference === canceledId,
+    );
+    if (!providerOrder) throw new Error("Expected provider order");
+    providerOrder.status = "canceled";
+    await eventually(async () => {
+      expect(await (await read(canceledId)).json()).toMatchObject({ status: "compensated" });
+    });
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === canceledId),
+    ).toHaveLength(1);
+
+    didww.offers.set("offer-ambiguous", { number: "16315550203", group: "local" });
+    const ambiguousId = randomUUID();
+    didww.flags.dropBeforeOrder = true;
+    try {
+      expect((await purchase(ambiguousId, "offer-ambiguous")).status).toBe(200);
+    } finally {
+      didww.flags.dropBeforeOrder = false;
+    }
+    const posts = didww.orderPosts;
+    await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '31 minutes', next_attempt_at = now() WHERE id = ${ambiguousId}`;
+    await eventually(async () => {
+      expect(await (await read(ambiguousId)).json()).toMatchObject({ status: "needs_review" });
+    });
+    expect(didww.orderPosts).toBe(posts);
+    expect(
+      [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === ambiguousId),
+    ).toHaveLength(0);
+    const [ambiguous] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${ambiguousId}`;
+    expect(ambiguous?.closed_at).toBeNull();
+
+    didww.offers.set("offer-expired", { number: "16315550204", group: "local" });
+    const expiredId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      expect((await purchase(expiredId, "offer-expired")).status).toBe(200);
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const charged = stripe.charged.size;
+    await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '16 minutes', next_attempt_at = now() WHERE id = ${expiredId}`;
+    await eventually(async () => {
+      expect(await (await read(expiredId)).json()).toMatchObject({ status: "compensated" });
+    });
+    expect(stripe.charged.size).toBe(charged);
+    expect(didww.orderPosts).toBe(posts);
+  }, 60_000);
+
+  test("usage rating shares included seconds across concurrent legs and projects exact call charges", async () => {
+    const admin = await signup("usage-rating@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    // Use a small purchased allowance to exercise its exact exhaustion without long fixtures.
+    await sql`UPDATE billing.subscription_items SET included_us_minutes = 1 WHERE id = ${planId}`;
+    const rpc = (product: string, resourceRef: string) =>
+      request("billing", "/internal/rpc/purchaseSubscription", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: {
+          json: {
+            businessId: admin.actor.businessId,
+            requestId: randomUUID(),
+            product,
+            quantity: 1,
+            resourceRef,
+          },
+        },
+      });
+    expect((await rpc("toll_free_number", "+18005550901")).status).toBe(200);
+    expect((await rpc("local_number", "+16315550901")).status).toBe(200);
+    const { entry, env } = required(commands, "billing");
+    const replicaPort = await freePort();
+    const replica = spawn(process.execPath, [entry], {
+      env: { ...env, PORT: String(replicaPort) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(replica);
+    replica.stderr?.on("data", (chunk) => logs.push(`billing-replica: ${chunk}`));
+    await eventually(async () =>
+      expect((await fetch(`http://127.0.0.1:${replicaPort}/readyz`)).status).toBe(200),
+    );
+    const end = Math.ceil(Date.now() / 1000) + 1;
+    const inputs = [
+      {
+        destination: "+12015550901",
+        seconds: 31,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12015550902",
+        seconds: 31,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12045550901",
+        seconds: 60,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "101",
+        seconds: 61,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: "+18005550901",
+      },
+      {
+        destination: "102",
+        seconds: 61,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: "+16315550901",
+      },
+      {
+        destination: "+84912345678",
+        seconds: 60,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+12045550902",
+        seconds: 60,
+        vendor: "us",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "+84912345679",
+        seconds: 0,
+        vendor: "intl",
+        external: true,
+        direction: "outgoing",
+        did: undefined,
+      },
+      {
+        destination: "103",
+        seconds: 60,
+        vendor: "",
+        external: false,
+        direction: "internal",
+        did: undefined,
+      },
+      {
+        destination: "104",
+        seconds: 60,
+        vendor: "",
+        external: false,
+        direction: "incoming",
+        did: undefined,
+      },
+    ].map((input) => ({ ...input, legId: randomUUID(), sessionId: randomUUID() }));
+    try {
+      await Promise.all(
+        inputs.flatMap((input) =>
+          Array.from({ length: 2 }, async () => {
+            expect(
+              (
+                await request("telephony", "/internal/freeswitch/cdr", {
+                  token: internalToken,
+                  data: {
+                    variables: {
+                      uuid: input.legId,
+                      pbx_session_id: input.sessionId,
+                      pbx_business_id: admin.actor.businessId,
+                      pbx_direction: input.direction,
+                      pbx_external: String(input.external),
+                      pbx_vendor: input.vendor,
+                      pbx_did: input.did,
+                      sip_from_user: "101",
+                      destination_number: input.destination,
+                      start_epoch: String(end - input.seconds - 2),
+                      answer_epoch: input.seconds ? String(end - input.seconds) : undefined,
+                      end_epoch: String(end),
+                      billsec: String(input.seconds),
+                    },
+                  },
+                })
+              ).status,
+            ).toBe(202);
+          }),
+        ),
+      );
+      await eventually(async () => {
+        const [counts] =
+          await sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE rating_status = 'rated')::int AS rated,
+          count(*) FILTER (WHERE rating_status = 'needs_review')::int AS review FROM billing.usage_legs WHERE business_id = ${admin.actor.businessId}`;
+        expect(counts).toMatchObject({ total: 10, rated: 8, review: 2 });
+      });
+      const [totals] =
+        await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
+        sum(charge_cents)::text AS cents FROM billing.usage_charges WHERE business_id = ${admin.actor.businessId}`;
+      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "7.8" });
+      const [period] =
+        await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${admin.actor.businessId}`;
+      expect(period).toMatchObject({ included_seconds: 60, used_seconds: 60 });
+      const [events] =
+        await sql`SELECT count(*)::int AS count FROM billing.outbox WHERE type = 'call.leg.rated' AND payload->'leg'->>'businessId' = ${admin.actor.businessId}`;
+      expect(events?.count).toBe(8);
+      const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
+      expect(summary.status).toBe(200);
+      expect(await summary.json()).toMatchObject({
+        includedSeconds: 60,
+        usedSeconds: 60,
+        remainingSeconds: 0,
+        chargeCents: "7.8",
+      });
+      const page = await request("billing", "/api/v1/billing/usage/legs?limit=2", {
+        token: admin.token,
+      });
+      expect(page.status).toBe(200);
+      expect(await page.json()).toMatchObject({
+        items: [expect.anything(), expect.anything()],
+        nextOffset: 2,
+      });
+      await eventually(async () => {
+        const history = (await (
+          await request("calls-media", "/api/v1/calls", { token: admin.token })
+        ).json()) as PublicApiOutputs["calls"]["list"];
+        expect(history.items.find((item) => item.sourceLegId === inputs[3]!.legId)).toMatchObject({
+          chargeCents: "4.4",
+          costCents: "2.541667",
+        });
+        expect(history.items.find((item) => item.sourceLegId === inputs[4]!.legId)).toMatchObject({
+          chargeCents: "0",
+        });
+        expect(history.items.find((item) => item.sourceLegId === inputs[5]!.legId)).toMatchObject({
+          chargeCents: null,
+        });
+      });
+      expect((await request("billing", "/api/v1/billing/usage")).status).toBe(401);
+      const other = await signup("other-usage@example.test");
+      expect(
+        await (
+          await request("billing", "/api/v1/billing/usage/legs", { token: other.token })
+        ).json(),
+      ).toMatchObject({ items: [], nextOffset: null });
+    } finally {
+      const exit = once(replica, "exit");
+      replica.kill("SIGTERM");
+      await exit;
+    }
+  }, 60_000);
+
+  test("usage rating recovers across restarts, separates periods, and tolerates event reordering", async () => {
+    const admin = await signup("usage-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const [period] = await sql`SELECT period_start, period_end,
+      ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start
+      FROM billing.subscription_items WHERE id = ${planId}`;
+    if (!period) throw new Error("Expected billing period");
+    const priorPlan = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: priorPlan,
+              items: [{ description: "Prior coverage fixture", amountCents: "0" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`UPDATE billing.accounts SET signed_up_at = ${period.previous_start} WHERE business_id = ${businessId}`;
+    await sql`UPDATE billing.subscription_items SET effective_at = period_start, included_us_minutes = 1 WHERE id = ${planId}`;
+    await sql`INSERT INTO billing.subscription_items
+      (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end, retired_at, included_us_minutes)
+      VALUES (${priorPlan}, ${businessId}, 'plan', 'plan', 1, '9.99', ${priorPlan}, ${period.previous_start}, ${period.previous_start}, ${period.period_start}, ${period.period_start}, 1)`;
+    const makeLeg = (endedAt: Date): CallLegEnded => ({
+      source: "freeswitch",
+      sourceLegId: randomUUID(),
+      sessionId: randomUUID(),
+      businessId,
+      direction: "outgoing",
+      caller: "101",
+      callee: "+12015550909",
+      extensionId: null,
+      did: null,
+      external: true,
+      vendor: "us",
+      startedAt: new Date(endedAt.getTime() - 62_000).toISOString(),
+      answeredAt: new Date(endedAt.getTime() - 60_000).toISOString(),
+      endedAt: endedAt.toISOString(),
+      answeredSeconds: 60,
+      outcome: "answered",
+    });
+    const publish = (
+      leg: CallLegEnded,
+    ) => sql`INSERT INTO telephony.outbox (id, type, aggregate_id, aggregate_version, payload)
+      VALUES (${randomUUID()}, 'call.leg.ended', ${leg.sessionId}, 1, ${sql.json(leg)})`;
+    const legs = [
+      makeLeg(new Date(new Date(period.period_start).getTime() - 1)),
+      makeLeg(new Date(period.period_start)),
+    ];
+    const billingProcess = required(running, "billing");
+    const exited = once(billingProcess, "exit");
+    billingProcess.kill("SIGTERM");
+    await exited;
+    await Promise.all(legs.map(publish));
+    await startService("billing");
+    await eventually(async () => {
+      const periods =
+        await sql`SELECT used_seconds, included_seconds FROM billing.usage_periods WHERE business_id = ${businessId} ORDER BY period_start`;
+      expect(periods).toEqual([
+        { used_seconds: 60, included_seconds: 60 },
+        { used_seconds: 60, included_seconds: 60 },
+      ]);
+    });
+    await Promise.all(legs.map(publish));
+    await eventually(async () => {
+      const [pending] =
+        await sql`SELECT count(*)::int AS count FROM telephony.outbox WHERE aggregate_id IN (${legs[0]!.sessionId}, ${legs[1]!.sessionId}) AND NOT published`;
+      expect(pending?.count).toBe(0);
+    });
+    const [rated] =
+      await sql`SELECT count(*)::int AS count, sum(included_seconds)::int AS included FROM billing.usage_charges WHERE business_id = ${businessId}`;
+    expect(rated).toMatchObject({ count: 2, included: 120 });
+
+    const free = {
+      ...makeLeg(new Date()),
+      direction: "internal" as const,
+      external: false,
+      vendor: null,
+      callee: "102",
+    };
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload)
+      VALUES (${randomUUID()}, 'call.leg.rated', ${free.sessionId}, 1, ${sql.json({ usageId: randomUUID(), leg: free, costCents: "0", chargeCents: "0" })})`;
+    await eventually(async () => {
+      const history = (await (
+        await request("calls-media", "/api/v1/calls", { token: admin.token })
+      ).json()) as PublicApiOutputs["calls"]["list"];
+      expect(history.items.find((item) => item.sourceLegId === free.sourceLegId)).toMatchObject({
+        chargeCents: "0",
+        costCents: "0",
+      });
+    });
+    expect(
+      await sql`SELECT id FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`,
+    ).toHaveLength(0);
+    await publish(free);
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT rating_status FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`;
+      expect(row?.rating_status).toBe("rated");
+    });
+    const rows =
+      await sql`SELECT charge_cents FROM calls_media.call_legs WHERE source_leg_id = ${free.sourceLegId}`;
+    expect(rows).toEqual([{ charge_cents: "0" }]);
+  });
+
+  test("usage waits for plan payment and grants included time without rewriting earlier charges", async () => {
+    const admin = await signup("usage-plan-payment@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    const send = async () => {
+      const id = randomUUID();
+      const end = Math.ceil(Date.now() / 1000) + 1;
+      expect(
+        (
+          await request("telephony", "/internal/freeswitch/cdr", {
+            token: internalToken,
+            data: {
+              variables: {
+                uuid: id,
+                pbx_session_id: id,
+                pbx_business_id: admin.actor.businessId,
+                pbx_direction: "outgoing",
+                pbx_external: "true",
+                pbx_vendor: "us",
+                sip_from_user: "101",
+                destination_number: "+12015550908",
+                start_epoch: String(end - 62),
+                answer_epoch: String(end - 60),
+                end_epoch: String(end),
+                billsec: "60",
+              },
+            },
+          })
+        ).status,
+      ).toBe(202);
+      return id;
+    };
+    const first = await send();
+    await eventually(async () => {
+      const [charge] =
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+      expect(charge).toMatchObject({ charge_cents: "2", included_seconds: 0 });
+    });
+    const planId = randomUUID();
+    stripe.processingMethods.add(method.id);
+    try {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId: planId, product: "plan" },
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      stripe.processingMethods.delete(method.id);
+    }
+    const second = await send();
+    await eventually(async () => {
+      const [pending] =
+        await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE source_leg_id = ${second}`;
+      expect(pending).toMatchObject({
+        rating_status: "pending",
+        rating_error: "Waiting for plan payment",
+      });
+    });
+    const [attempt] =
+      await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${planId}`;
+    const intent = stripe.payments.get(attempt!.payment_intent_id);
+    if (!intent) throw new Error("Expected plan payment");
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    stripe.charged.add(intent.id);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    await eventually(async () => {
+      const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
+      expect(await summary.json()).toMatchObject({
+        includedSeconds: 30_000,
+        usedSeconds: 60,
+        remainingSeconds: 29_940,
+        chargeCents: "2",
+        pendingLegs: 0,
+      });
+    });
+    const [original] =
+      await sql`SELECT charge_cents FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+    expect(original?.charge_cents).toBe("2");
+  });
+
+  test("billing cycles invoice recurring items and usage once and retry declined cards after restart", async () => {
+    const admin = await signup("billing-cycles@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const method = await registerTestCard(admin.token);
+    const planId = randomUUID();
+    const canceledId = randomUUID();
+    for (const [requestId, product] of [
+      [planId, "plan"],
+      [canceledId, "call_recording"],
+    ]) {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId, product },
+          })
+        ).status,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await request("billing", `/api/v1/billing/subscriptions/${canceledId}`, {
+          token: admin.token,
+          method: "PATCH",
+          data: { renew: false },
+        })
+      ).status,
+    ).toBe(200);
+    const usageId = randomUUID();
+    stripe.declinedMethods.add(method.id);
+    try {
+      await sql.begin(async (tx) => {
+        const [period] =
+          await tx`SELECT period_start AS boundary, ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start FROM billing.subscription_items WHERE id = ${planId}`;
+        if (!period) throw new Error("Expected billing period");
+        await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
+        await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
+        await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${canceledId})`;
+        await tx`INSERT INTO billing.usage_legs (id, business_id, session_id, source, source_leg_id, direction, callee, external, vendor, ended_at, answered_seconds, outcome, rating_status)
+          VALUES (${usageId}, ${businessId}, ${randomUUID()}, 'freeswitch', ${usageId}, 'outgoing', '+12015550911', true, 'us', ${period.boundary}::timestamptz - interval '1 second', 31, 'answered', 'rated')`;
+        await tx`INSERT INTO billing.usage_charges (id, business_id, period_start, period_end, kind, billable_seconds, included_seconds, charged_seconds, customer_rate_per_minute, vendor_rate_per_minute, cost_cents, charge_cents)
+          VALUES (${usageId}, ${businessId}, ${period.previous_start}, ${period.boundary}, 'us', 36, 24, 12, '0.02', '0.006', '0.31', '0.4')`;
+      });
+      await eventually(async () => {
+        const rows =
+          await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+        expect(rows).toEqual([{ status: "open", amount_cents: "999" }]);
+        const [attempt] =
+          await sql`SELECT p.status FROM billing.payment_attempts p JOIN billing.billing_cycles c ON c.invoice_id = p.invoice_id WHERE c.business_id = ${businessId}`;
+        expect(attempt?.status).toBe("failed");
+      });
+    } finally {
+      stripe.declinedMethods.delete(method.id);
+    }
+    const [cycle] =
+      await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+    if (!cycle) throw new Error("Expected billing cycle");
+    const response = await request("billing", `/api/v1/billing/invoices/${cycle.invoice_id}`, {
+      token: admin.token,
+    });
+    const detail = (await response.json()) as PublicApiOutputs["invoices"]["get"];
+    expect(detail.items).toHaveLength(2);
+    expect(detail.items.find((item) => item.sourceRef === usageId)).toMatchObject({
+      amountCents: "0.4",
+    });
+    expect(detail.items.find((item) => item.sourceRef === canceledId)).toBeUndefined();
+    const process = required(running, "billing");
+    const exited = once(process, "exit");
+    process.kill("SIGTERM");
+    await exited;
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE business_id = ${businessId}`;
+    await startService("billing");
+    await eventually(async () => {
+      const [invoice] =
+        await sql`SELECT status FROM billing.invoices WHERE id = ${cycle.invoice_id}`;
+      expect(invoice?.status).toBe("paid");
+    });
+    expect(
+      await sql`SELECT id FROM billing.billing_cycles WHERE business_id = ${businessId}`,
+    ).toHaveLength(1);
+    expect(
+      await sql`SELECT period_start FROM billing.subscription_periods WHERE subscription_id = ${planId}`,
+    ).toHaveLength(2);
+    const [linked] = await sql`SELECT invoice_id FROM billing.usage_charges WHERE id = ${usageId}`;
+    expect(linked?.invoice_id).toBe(cycle.invoice_id);
+    const subscriptions = (await (
+      await request("billing", "/api/v1/billing/subscriptions", { token: admin.token })
+    ).json()) as PublicApiOutputs["subscriptions"]["list"];
+    expect(subscriptions.items.find((item) => item.id === planId)).toMatchObject({
+      status: "active",
+      invoiceId: cycle.invoice_id,
+    });
+    expect(subscriptions.items.find((item) => item.id === canceledId)).toMatchObject({
+      status: "ended",
+    });
+  });
+
+  test("number release preserves coverage, recovers unknown provider changes, and frees claims after expiry", async () => {
+    const admin = await signup("number-lifecycle@example.test");
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    didww.offers.set("offer-lifecycle", { number: "16315550301", group: "local" });
+    const purchaseId = randomUUID();
+    const response = await request("provisioning", "/api/v1/numbers", {
+      token: admin.token,
+      data: { requestId: purchaseId, availableDidId: "offer-lifecycle" },
+    });
+    expect(response.status).toBe(200);
+    const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
+    if (!purchased.phoneNumber) throw new Error("Expected owned number");
+    const numberId = purchased.phoneNumber.id;
+    const provider = [...didww.dids.values()].find((did) => did.number === "16315550301");
+    if (!provider) throw new Error("Expected provider DID");
+    const posts = didww.orderPosts;
+    const charges = stripe.charged.size;
+    provider.cycles = 0;
+    provider.terminated = true;
+    await eventually(async () => {
+      expect(provider).toMatchObject({ cycles: null, terminated: false, trunkId: "trunk-test" });
+    });
+    const release = (token = admin.token) =>
+      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE", data: {} });
+    expect((await release("")).status).toBe(401);
+    const other = await signup("other-number-lifecycle@example.test");
+    expect((await release(other.token)).status).toBe(404);
+    const scheduled = await release();
+    expect(scheduled.status).toBe(200);
+    expect(await scheduled.json()).toMatchObject({
+      number: { id: numberId, status: "release_scheduled" },
+      releaseAt: purchased.coverageEnd,
+    });
+    expect(provider).toMatchObject({ terminated: false, trunkId: "trunk-test" });
+    expect((await release()).status).toBe(200);
+    const [billing] =
+      await sql`SELECT renew FROM billing.subscription_items WHERE id = ${purchaseId}`;
+    expect(billing?.renew).toBe(false);
+    didww.flags.failLifecycle = true;
+    try {
+      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second', next_attempt_at = now() WHERE id = ${numberId}`;
+      await eventually(async () => {
+        const [row] =
+          await sql`SELECT status, last_error FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row?.status).toBe("release_scheduled");
+        expect(row?.last_error).toBeTruthy();
+      });
+      expect(provider.trunkId).toBe("trunk-test");
+    } finally {
+      didww.flags.failLifecycle = false;
+    }
+    didww.flags.dropLifecycleResponse = true;
+    try {
+      await vi.waitFor(
+        async () => {
+          expect(provider).toMatchObject({ trunkId: null, terminated: true, cycles: 0 });
+        },
+        { timeout: 30_000, interval: 100 },
+      );
+    } finally {
+      didww.flags.dropLifecycleResponse = false;
+    }
+    const [waiting] = await sql`SELECT status FROM provisioning.numbers WHERE id = ${numberId}`;
+    expect(waiting?.status).toBe("release_scheduled");
+    const [claim] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
+    expect(claim?.closed_at).toBeNull();
+    provider.blocked = true;
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await vi.waitFor(
+      async () => {
+        const [row] =
+          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row).toMatchObject({
+          status: "release_scheduled",
+          last_error: null,
+          lease_until: null,
+          reconciled: true,
+        });
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    provider.expiresAt = new Date(Date.now() - 1_000).toISOString();
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await vi.waitFor(
+      async () => {
+        const [row] = await sql`SELECT status FROM provisioning.numbers WHERE id = ${numberId}`;
+        expect(row?.status).toBe("released");
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    const owned = (await (
+      await request("provisioning", "/api/v1/numbers", { token: admin.token })
+    ).json()) as PublicApiOutputs["numbers"]["list"];
+    expect(owned.items.find((item) => item.id === numberId)).toBeUndefined();
+    const [closed] =
+      await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
+    expect(closed?.closed_at).toBeTruthy();
+    expect(await (await release()).json()).toMatchObject({ number: { status: "released" } });
+    expect(didww.orderPosts).toBe(posts);
+    expect(stripe.charged.size).toBe(charges);
+  }, 90_000);
+
+  test("number renewal follows Billing coverage and excludes unfulfilled purchases", async () => {
+    const admin = await signup("number-renewal@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const planId = randomUUID();
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: planId, product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    didww.offers.set("offer-renewal", { number: "16315550302", group: "local" });
+    const purchaseId = randomUUID();
+    const response = await request("provisioning", "/api/v1/numbers", {
+      token: admin.token,
+      data: { requestId: purchaseId, availableDidId: "offer-renewal" },
+    });
+    expect(response.status).toBe(200);
+    const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
+    if (!purchased.phoneNumber) throw new Error("Expected owned number");
+    const pendingId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/purchaseSubscription", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: pendingId,
+              product: "local_number",
+              quantity: 1,
+              resourceRef: "+16315550303",
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    const posts = didww.orderPosts;
+    await sql.begin(async (tx) => {
+      const [period] =
+        await tx`SELECT period_start AS boundary, ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start FROM billing.subscription_items WHERE id = ${planId}`;
+      if (!period) throw new Error("Expected billing period");
+      await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
+      await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
+      await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${purchaseId}, ${pendingId})`;
+    });
+    await eventually(async () => {
+      const [cycle] =
+        await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
+      expect(cycle).toMatchObject({ status: "paid", amount_cents: "1228" });
+      const [number] =
+        await sql`SELECT n.coverage_end = s.period_end AS synced FROM provisioning.numbers n JOIN billing.subscription_items s ON s.id = n.order_id WHERE n.order_id = ${purchaseId}`;
+      expect(number?.synced).toBe(true);
+    });
+    const [pending] =
+      await sql`SELECT retired_at FROM billing.subscription_items WHERE id = ${pendingId}`;
+    expect(pending?.retired_at).toBeTruthy();
+    expect(didww.orderPosts).toBe(posts);
+    expect(
+      (
+        await request("billing", `/api/v1/billing/subscriptions/${planId}`, {
+          token: admin.token,
+          method: "PATCH",
+          data: { renew: false },
+        })
+      ).status,
+    ).toBe(200);
+    await eventually(async () => {
+      const [row] =
+        await sql`SELECT status FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(row?.status).toBe("release_scheduled");
+    });
+  });
+});
+
+describe("billing policy recovery regression", () => {
+  test("overdue billing blocks only external legs and card replacement restores permission after all debt is paid", async () => {
+    const admin = await signup("billing-policy@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const created = await request("pbx", "/api/v1/extensions", {
+      token: admin.token,
+      data: { number: "101", displayName: "Billing policy phone" },
+    });
+    expect(created.status).toBe(201);
+    const extension = (await created.json()) as PublicApiOutputs["extensions"]["create"];
+    const authorize = (external: boolean, token = internalToken, account = businessId) =>
+      request("telephony", "/internal/calls/authorize", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { businessId: account, external },
+      });
+    const createCycle = async (amountCents: string, hoursAgo: number) => {
+      const invoiceId = randomUUID();
+      expect(
+        (
+          await request("billing", "/internal/rpc/createInvoice", {
+            headers: { authorization: `Bearer ${internalToken}` },
+            data: {
+              json: {
+                businessId,
+                requestId: invoiceId,
+                items: [{ description: "Cycle fixture", amountCents }],
+              },
+            },
+          })
+        ).status,
+      ).toBe(200);
+      await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at)
+        VALUES (${invoiceId}, ${businessId}, now() - ${hoursAgo} * interval '1 hour', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+      return invoiceId;
+    };
+    const first = await createCycle("100", 23);
+    await eventually(async () => {
+      const [projected] =
+        await sql`SELECT past_due_at > now() AS grace FROM telephony.billing_accounts WHERE business_id = ${businessId}`;
+      expect(projected?.grace).toBe(true);
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+    });
+    expect((await authorize(true, "wrong-token")).status).toBe(401);
+    expect(await (await authorize(true, internalToken, randomUUID())).json()).toMatchObject({
+      allowed: false,
+      reason: "billing_unavailable",
+    });
+    const [activeSnapshot] =
+      await sql`SELECT id FROM billing.outbox WHERE aggregate_id = ${businessId} AND type = 'billing.account.updated' ORDER BY aggregate_version DESC LIMIT 1`;
+    const telephony = required(running, "telephony");
+    const exited = once(telephony, "exit");
+    telephony.kill("SIGTERM");
+    await exited;
+    await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE id = ${first}`;
+    const second = await createCycle("200", 26);
+    await eventually(async () => {
+      const [account] =
+        await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`;
+      expect(account?.status).toBe("past_due");
+    });
+    await startService("telephony");
+    await eventually(async () => {
+      expect(await (await authorize(true)).json()).toMatchObject({
+        allowed: false,
+        reason: "past_due",
+      });
+    });
+    expect(await (await authorize(false)).json()).toMatchObject({ allowed: true });
+    const xml = (section: string, fields: Record<string, string>) =>
+      fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${internalToken}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({ section, ...fields }),
+      });
+    await eventually(async () => {
+      expect(
+        await (
+          await xml("directory", { domain: extension.realm, user: extension.sipUsername })
+        ).text(),
+      ).toContain(extension.sipUsername);
+    });
+    const dialplan = () =>
+      xml("dialplan", {
+        "Caller-Context": `business_${businessId}`,
+        variable_sip_auth_username: extension.sipUsername,
+        variable_pbx_business_id: randomUUID(),
+      });
+    expect(await (await dialplan()).text()).toContain("CALL_REJECTED");
+    expect(await (await xml("dialplan", { "Caller-Context": "public" })).text()).toContain(
+      "not found",
+    );
+    const staleActive = randomUUID();
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload) SELECT ${staleActive}, type, aggregate_id, aggregate_version, payload FROM billing.outbox WHERE id = ${activeSnapshot!.id}`;
+    await eventually(async () => {
+      expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleActive}`).toHaveLength(1);
+    });
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    const [pastDueSnapshot] =
+      await sql`SELECT id FROM billing.outbox WHERE aggregate_id = ${businessId} AND type = 'billing.account.updated' ORDER BY aggregate_version DESC LIMIT 1`;
+    expect(
+      (
+        await request("billing", `/api/v1/billing/invoices/${first}/pay`, {
+          token: admin.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    const setupResponse = await request("billing", "/api/v1/billing/setup-intents", {
+      token: admin.token,
+      data: { replace: true },
+    });
+    const setup = (await setupResponse.json()) as PublicApiOutputs["setupIntents"]["create"];
+    const declined = stripe.confirm(setup.setupIntentId);
+    stripe.declinedMethods.add(declined.id);
+    try {
+      expect(
+        (
+          await request(
+            "billing",
+            `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
+            {
+              token: admin.token,
+              data: {},
+            },
+          )
+        ).status,
+      ).toBe(200);
+      await eventually(async () => {
+        const [attempt] =
+          await sql`SELECT status FROM billing.payment_attempts WHERE invoice_id = ${second} ORDER BY sequence DESC LIMIT 1`;
+        expect(attempt?.status).toBe("failed");
+      });
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    } finally {
+      stripe.declinedMethods.delete(declined.id);
+    }
+    await registerTestCard(admin.token);
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${second}`;
+      expect(invoice?.status).toBe("paid");
+      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+      expect(
+        await (await request("billing", "/api/v1/billing/account", { token: admin.token })).json(),
+      ).toMatchObject({ status: "active" });
+    });
+    expect(await (await dialplan()).text()).toContain("not found");
+    const staleBlocked = randomUUID();
+    await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload) SELECT ${staleBlocked}, type, aggregate_id, aggregate_version, payload FROM billing.outbox WHERE id = ${pastDueSnapshot!.id}`;
+    await eventually(async () => {
+      expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleBlocked}`).toHaveLength(1);
+    });
+    expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+  }, 60_000);
+
+  test("card recovery reconciles a charged payment after response loss and a Billing restart", async () => {
+    const admin = await signup("billing-policy-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    await registerTestCard(admin.token);
+    const invoiceId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: invoiceId,
+              items: [{ description: "Overdue recovery fixture", amountCents: "150" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    const authorize = () =>
+      request("telephony", "/internal/calls/authorize", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: { businessId, external: true },
+      });
+    await eventually(async () => {
+      expect(await (await authorize()).json()).toMatchObject({
+        allowed: false,
+        reason: "past_due",
+      });
+    });
+    const charges = stripe.charged.size;
+    stripe.faults.dropConfirmationResponses = true;
+    try {
+      await registerTestCard(admin.token);
+      await eventually(async () => {
+        expect(stripe.charged.size).toBe(charges + 1);
+      });
+      const billing = required(running, "billing");
+      const exited = once(billing, "exit");
+      billing.kill("SIGTERM");
+      await exited;
+    } finally {
+      stripe.faults.dropConfirmationResponses = false;
+    }
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE id = ${invoiceId}`;
+    await startService("billing");
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
+      expect(invoice?.status).toBe("paid");
+      expect(await (await authorize()).json()).toMatchObject({ allowed: true });
+    });
+    expect(stripe.charged.size).toBe(charges + 1);
+    expect(
+      await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${invoiceId}`,
+    ).toHaveLength(1);
+  });
+
+  test("card replacement cancels an authentication-required intent before retrying the new card", async () => {
+    const admin = await signup("billing-action-recovery@example.test");
+    const businessId = admin.actor.businessId;
+    await eventually(async () => {
+      expect(
+        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
+      ).toBe(200);
+    });
+    const old = await registerTestCard(admin.token);
+    const invoiceId = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId,
+              requestId: invoiceId,
+              items: [{ description: "Authentication recovery fixture", amountCents: "150" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    stripe.actionMethods.add(old.id);
+    try {
+      expect(
+        (
+          await request("billing", `/api/v1/billing/invoices/${invoiceId}/pay`, {
+            token: admin.token,
+            data: {},
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      stripe.actionMethods.delete(old.id);
+    }
+    const [original] =
+      await sql`SELECT payment_intent_id, status FROM billing.payment_attempts WHERE invoice_id = ${invoiceId}`;
+    expect(original?.status).toBe("requires_action");
+    const charged = stripe.charged.size;
+    const replacement = await registerTestCard(admin.token);
+    await eventually(async () => {
+      const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
+      expect(invoice?.status).toBe("paid");
+    });
+    expect(stripe.payments.get(original!.payment_intent_id)?.status).toBe("canceled");
+    expect(
+      await sql`SELECT status, payment_method_id FROM billing.payment_attempts WHERE invoice_id = ${invoiceId} ORDER BY sequence`,
+    ).toEqual([
+      { status: "failed", payment_method_id: old.id },
+      { status: "succeeded", payment_method_id: replacement.id },
+    ]);
+    expect(stripe.charged.size).toBe(charged + 1);
   });
 });
