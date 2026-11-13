@@ -504,7 +504,7 @@ export const mediaCursorInput = z.tuple([z.iso.datetime({ offset: true }), id]);
 const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
 const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
 export const voicemailFolder = z
-  .enum(["new", "saved", "deleted"])
+  .enum(["new", "saved"])
   .describe("Message folder, independently of heard state.");
 export const voicemailPatchInput = z
   .object({
@@ -596,7 +596,7 @@ export const callsApi = {
     content: operation(
       "GET",
       "/voicemail-messages/{id}/content",
-      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted content returns 404.",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted messages return 404.",
     )
       .input(z.object({ id }))
       .output(wavFile),
@@ -610,7 +610,7 @@ export const callsApi = {
     delete: operation(
       "DELETE",
       "/voicemail-messages/{id}",
-      "Move an accessible voicemail to deleted and hide its content; audio is retained pending retention policy.",
+      "Permanently delete an accessible voicemail and its audio.",
     )
       .input(z.object({ id }))
       .output(ok),

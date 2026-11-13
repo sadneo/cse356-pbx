@@ -43,6 +43,13 @@
       "when": 1794531961645,
       "tag": "0005_voicemail",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794578144234,
+      "tag": "0006_voicemail_hard_delete",
+      "breakpoints": true
     }
   ]
 }

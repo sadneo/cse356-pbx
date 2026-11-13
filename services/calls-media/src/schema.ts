@@ -46,13 +46,13 @@ export const voicemailMessages = callsMedia.table(
     id: uuid("id").primaryKey().defaultRandom(),
     businessId: uuid("business_id").notNull(),
     mailboxId: uuid("mailbox_id").notNull(),
-    assetId: uuid("asset_id").notNull().unique(),
+    assetId: uuid("asset_id").unique(),
     producerMessageId: text("producer_message_id").notNull().unique(),
     uploadSha256: text("upload_sha256").notNull(),
     caller: text("caller").notNull(),
     sessionId: uuid("session_id"),
     receivedAt: timestamp("received_at", { withTimezone: true, mode: "string" }).notNull(),
-    folder: text("folder", { enum: ["new", "saved", "deleted"] })
+    folder: text("folder", { enum: ["new", "saved"] })
       .notNull()
       .default("new"),
     heardAt: timestamp("heard_at", { withTimezone: true }),
@@ -68,7 +68,9 @@ export const voicemailMessages = callsMedia.table(
       columns: [t.businessId, t.assetId],
       foreignColumns: [audioAssets.businessId, audioAssets.id],
     }),
-    check("voicemail_folder_valid", sql`${t.folder} IN ('new', 'saved', 'deleted')`),
+    check("voicemail_folder_valid", sql`${t.folder} IN ('new', 'saved')`),
+    // Deleted messages keep their row, without audio, so producer retries stay deduplicated.
+    check("voicemail_live_asset", sql`${t.deletedAt} IS NOT NULL OR ${t.assetId} IS NOT NULL`),
     index("messages_mailbox_folder_received_idx").on(
       t.mailboxId,
       t.folder,

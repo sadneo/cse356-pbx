@@ -766,9 +766,15 @@ describe("deployed workspace slice", () => {
     ).toBe(200);
     expect((await producerUpload(deposit)).status).toBe(200);
     expect(await list(true, "saved")).toMatchObject({ items: [] });
-    expect(await list(false, "deleted")).toMatchObject({
-      items: [{ id, folder: "deleted", heard: true }],
-    });
+    expect(await list(false, "new")).toMatchObject({ items: [] });
+    expect(
+      (
+        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+          token: owner.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
     for (const path of [
       `/api/v1/voicemail-messages/${id}/content`,
       `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
@@ -781,9 +787,13 @@ describe("deployed workspace slice", () => {
         ).status,
       ).toBe(404);
     await restartService("calls-media");
+    // The message row stays, without audio, so the producer retry above stayed deduplicated.
     expect(
-      await sql`SELECT a.id FROM calls_media.audio_assets a JOIN calls_media.voicemail_messages m ON m.asset_id = a.id WHERE m.id = ${id}`,
-    ).toHaveLength(1);
+      await sql`SELECT asset_id, deleted_at IS NOT NULL AS deleted FROM calls_media.voicemail_messages WHERE id = ${id}`,
+    ).toEqual([{ asset_id: null, deleted: true }]);
+    expect(
+      await sql`SELECT count(*)::int AS live FROM calls_media.audio_assets WHERE kind = 'voicemail' AND business_id = ${a.actor.businessId} AND status = 'ready'`,
+    ).toEqual([{ live: 0 }]);
     expect(
       (
         await producerUpload(
