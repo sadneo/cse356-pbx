@@ -620,6 +620,8 @@ export const invoiceSchema = z
     amountCents: centsAmount.describe(
       "Total payable cents, rounded down once at invoice finalization.",
     ),
+    periodStart: z.iso.datetime().describe("Inclusive start of the billing period."),
+    periodEnd: z.iso.datetime().describe("Exclusive end of the billing period."),
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
     creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
     collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),

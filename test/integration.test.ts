@@ -495,7 +495,7 @@ describe("deployed workspace slice", () => {
       (
         await request("identity", `/api/v1/support/tickets/${closed.id}/close`, {
           token: customer.token,
-          data: {},
+          method: "POST",
         })
       ).status,
     ).toBe(200);
@@ -1445,7 +1445,7 @@ describe("deployed workspace slice", () => {
     const complete = () =>
       request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
         token: admin.token,
-        data: {},
+        method: "POST",
       });
     expect(await (await complete()).json()).toEqual({ status: "active" });
     expect(await (await complete()).json()).toEqual({ status: "active" });
@@ -1557,10 +1557,14 @@ describe("billing and number lifecycle regression", () => {
         data: {},
       });
     const first = await create("100.9");
+    const [storedPeriod] =
+      await sql`SELECT period_start, period_end FROM billing.invoices WHERE id = ${first.invoice.id}`;
     expect(first.invoice).toMatchObject({
       amountCents: "100",
       exactAmountCents: "100.9",
       status: "open",
+      periodStart: new Date(storedPeriod!.period_start).toISOString(),
+      periodEnd: new Date(storedPeriod!.period_end).toISOString(),
     });
     expect((await create("100.9", first.invoice.id)).invoice.id).toBe(first.invoice.id);
     expect(
@@ -1701,7 +1705,21 @@ describe("billing and number lifecycle regression", () => {
       token: admin.token,
     });
     expect(page.status).toBe(200);
-    expect(await page.json()).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+    const listed = (await page.json()) as PublicApiOutputs["invoices"]["list"];
+    expect(listed).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+    const invoice = listed.items[0]!;
+    const [period] =
+      await sql`SELECT period_start, period_end FROM billing.invoices WHERE id = ${invoice.id}`;
+    const expectedPeriod = {
+      periodStart: new Date(period!.period_start).toISOString(),
+      periodEnd: new Date(period!.period_end).toISOString(),
+    };
+    expect(invoice).toMatchObject(expectedPeriod);
+    const detail = await request("billing", `/api/v1/billing/invoices/${invoice.id}`, {
+      token: admin.token,
+    });
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({ invoice: expectedPeriod });
   });
 
   test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
@@ -2866,7 +2884,7 @@ describe("billing and number lifecycle regression", () => {
       expect(provider).toMatchObject({ cycles: null, terminated: false, trunkId: "trunk-test" });
     });
     const release = (token = admin.token) =>
-      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE", data: {} });
+      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE" });
     expect((await release("")).status).toBe(401);
     const other = await signup("other-number-lifecycle@example.test");
     expect((await release(other.token)).status).toBe(404);

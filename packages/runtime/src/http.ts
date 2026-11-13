@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
 import { ORPCError, os, type AnyRouter } from "@orpc/server";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { RPCHandler } from "@orpc/server/fetch";
@@ -56,11 +57,13 @@ export function createApp(sql?: Sql) {
     ) {
       return c.json({ message: "Invalid origin" }, 403);
     }
+    const contentType = c.req.header("content-type")?.split(";")[0];
     // Cookie-authenticated mutations must not accept cross-site HTML form submissions.
     if (
       c.req.path.startsWith("/api/") &&
       !["GET", "HEAD", "OPTIONS"].includes(c.req.method) &&
-      c.req.header("content-type")?.split(";")[0] !== "application/json"
+      contentType !== "application/json" &&
+      (contentType !== undefined || (await c.req.raw.clone().arrayBuffer()).byteLength > 0)
     ) {
       return c.json({ message: "Use application/json" }, 415);
     }
@@ -72,6 +75,7 @@ export function createApp(sql?: Sql) {
     return c.json({ ok: true });
   });
   app.onError((error, c) => {
+    if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof ORPCError)
       return Response.json({ message: error.message }, { status: error.status });
     console.error("request_failed", { name: error.name });

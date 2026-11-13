@@ -11,6 +11,9 @@ Set the package name and Nix `workspaceName` to `@pbx/example`, and the Nix `pna
 Use `serverConfig` from `@pbx/build` to produce a self-contained `dist/main.mjs`. Use
 `createApp` and `listen` from `@pbx/runtime/http` for `/healthz`, `/readyz`, and the HTTP
 listener. Containers run as an unprivileged user with a read-only root filesystem.
+Public mutations require `Content-Type: application/json` when a body is sent. Bodyless operations
+accept requests without a Content-Type header; form content types and cross-origin mutations remain
+rejected by the shared HTTP middleware.
 
 ## 2. Register it
 

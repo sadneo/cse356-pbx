@@ -222,6 +222,9 @@ Trusted services finalize invoices through `billingRpc.createInvoice` and collec
 `billingRpc.collectInvoice`, authenticated with the internal token. Public clients can list and
 read their business's invoices and request collection through `POST /billing/invoices/{id}/pay`.
 All public invoice operations require an administrator. Clients cannot supply charge amounts.
+Invoice list and detail responses include `periodStart` and `periodEnd`, the inclusive start and
+exclusive end of the stored billing period. Renewal invoices cover the new recurring period and
+also itemize usage from ended periods.
 
 Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
 returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive

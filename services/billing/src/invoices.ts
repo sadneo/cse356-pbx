@@ -32,6 +32,8 @@ function view(row: typeof invoices.$inferSelect) {
     status: row.status,
     exactAmountCents: row.exactAmountCents,
     amountCents: String(row.totalCents),
+    periodStart: row.periodStart.toISOString(),
+    periodEnd: row.periodEnd.toISOString(),
     creditedAmountCents: row.creditedAmountCents,
     collectionBlocked: row.collectionBlocked,
     issuedAt: row.createdAt.toISOString(),
