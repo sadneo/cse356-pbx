@@ -110,7 +110,12 @@ let
             inherit preloadImages;
             postgresInstances = 3;
             rabbitmqReplicas = 3;
-            garageReplicas = 3;
+            garageNodes = [
+              "cluster-1"
+              "cluster-2"
+              "cluster-3"
+            ];
+            garageDisk = "/dev/vdb";
             publicOrigin = "https://${publicHostname}";
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";
