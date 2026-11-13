@@ -297,7 +297,7 @@ in
                       readinessProbe.exec.command = [
                         pkgs.runtimeShell
                         "-c"
-                        ''[[ $(fs_cli --password="$FS_EVENT_SOCKET_PASSWORD" --execute="sofia status profile internal") == *RUNNING* ]]''
+                        ''[[ $(fs_cli --password="$FS_EVENT_SOCKET_PASSWORD" --execute="sofia status") == *internal*RUNNING* ]]''
                       ];
                       volumeMounts = lib.mapAttrsToList (name: mountPath: {
                         name = "freeswitch-${name}";

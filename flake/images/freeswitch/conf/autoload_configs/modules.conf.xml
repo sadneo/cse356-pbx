@@ -36,6 +36,8 @@
     <!-- File Format Interfaces -->
     <load module="mod_sndfile" />
     <load module="mod_native_file" />
+    <!-- tone_stream:// placeholder IVR greetings. -->
+    <load module="mod_tone_stream" />
 
     <!-- Third party modules -->
 

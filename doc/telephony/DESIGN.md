@@ -68,6 +68,10 @@ container in the sip-edge pod, listening on `127.0.0.1:5080`.
   hops.
 - IVR greetings are a placeholder tone; voicemail and external destinations are not implemented.
 
+The [feature-call VM suite](../../flake/tests/features/default.nix) places real SIPp calls through
+Kamailio, FreeSWITCH, RTPEngine, and Telephony: a ring group, an IVR digit, and busy and offline
+diversion, each with two-way audio and session cleanup.
+
 ## Configuration and deployment
 
 Keep Kamailio routing logic and FreeSWITCH's static XML in Git and bake them into their Nix-built
