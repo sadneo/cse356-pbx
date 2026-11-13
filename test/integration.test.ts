@@ -212,7 +212,11 @@ beforeAll(async () => {
     "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
   )
     .withHostname("garage-test")
-    .withExposedPorts(3900, 3903)
+    // Fixed host ports keep the published addresses stable across container restarts.
+    .withExposedPorts(
+      { container: 3900, host: await freePort() },
+      { container: 3903, host: await freePort() },
+    )
     .withCopyContentToContainer([
       {
         target: "/etc/garage.toml",
