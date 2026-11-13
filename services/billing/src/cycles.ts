@@ -12,6 +12,7 @@ import {
   paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
+  periodInvoice,
   usageCharges,
   usageLegs,
   type Database,
@@ -48,7 +49,14 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       const items = await tx
         .select()
         .from(subscriptionItems)
-        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
+        .leftJoin(
+          subscriptionPeriods,
+          and(
+            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+          ),
+        )
+        .innerJoin(invoices, periodInvoice)
         .where(
           and(
             eq(subscriptionItems.businessId, businessId),

@@ -180,6 +180,25 @@ feature. Prices and included plan allowances are snapshotted on each purchased i
 Current subscriptions can stop renewal while their invoice is unpaid; the existing debt remains
 payable. Resuming renewal requires current accepted coverage.
 
+Renewal requires the ending subscription period's invoice to be paid, deferred, or carried forward.
+An unpaid period expires at its boundary; its items stop renewing, and Provisioning releases its
+numbers through the lifecycle worker. Existing invoices remain payable. Paying after expiry settles
+the debt without restoring retired subscriptions or released numbers; a new plan purchase is required.
+Collection-blocked invoices awaiting compensation do not prevent purchasing a replacement plan.
+
+Trusted services call `billingClient().entitlements({ businessId })` with the internal token to read
+current purchased access. `extensionLimit` is the covered plan's included extensions plus covered
+additional extension quantities. `internationalCalling` and `callRecording` report covered add-ons.
+Coverage requires an effective, unexpired subscription with a paid, deferred, or carried-forward
+invoice and a covered base plan. Scheduled cancellation preserves access until period end. Missing
+coverage returns zero capacity and disabled add-ons.
+
+PBX must enforce `extensionLimit` when creating or enabling extensions, including concurrent requests.
+Telephony must check `internationalCalling` for every external leg outside the US and `callRecording`
+before recording. These checks are consumer integration work; the RPC does not enforce them by itself.
+Account status and overdue calling restrictions remain separate. The RPC computes access at request
+time; consumers must refresh it as coverage changes rather than retaining a snapshot indefinitely.
+
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
 Billing owns the financial subscription. Number renewal changes use

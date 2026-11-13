@@ -771,6 +771,15 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  entitlements: oc.input(z.object({ businessId: id })).output(
+    z.object({
+      extensionLimit: z.int().nonnegative().describe("Included and purchased extension capacity."),
+      internationalCalling: z
+        .boolean()
+        .describe("Whether current coverage includes international calling."),
+      callRecording: z.boolean().describe("Whether current coverage includes call recording."),
+    }),
+  ),
   status: oc
     .input(z.object({ businessId: id }))
     .output(billingAccountSchema.pick({ status: true })),

@@ -1489,6 +1489,40 @@ describe("deployed workspace slice", () => {
 });
 
 describe("billing and number lifecycle regression", () => {
+  test("billing entitlements RPC requires the internal token and reports purchased capacity", async () => {
+    const admin = await signup("entitlements@example.test");
+    const entitlements = (token = internalToken) =>
+      request("billing", "/internal/rpc/entitlements", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { json: { businessId: admin.actor.businessId } },
+      });
+    expect((await entitlements(admin.token)).status).toBe(401);
+    expect(await (await entitlements()).json()).toEqual({
+      json: { extensionLimit: 0, internationalCalling: false, callRecording: false },
+    });
+    await registerTestCard(admin.token);
+    for (const [product, quantity] of [
+      ["plan", 1],
+      ["extension", 3],
+      ["international_calling", 1],
+      ["call_recording", 1],
+    ] as const) {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId: randomUUID(), product, quantity },
+          })
+        ).status,
+      ).toBe(200);
+    }
+    const response = await entitlements();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      json: { extensionLimit: 5, internationalCalling: true, callRecording: true },
+    });
+  });
+
   test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
     expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
     const admin = await signup("invoices@example.test");

@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, lte } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
 import {
@@ -9,7 +9,7 @@ import {
 import { Decimal } from "./decimal.ts";
 import { numberProduct, pricing, subscriptionCatalog } from "./catalog.ts";
 import { periodContaining, proratedCents } from "./period.ts";
-import { settledAccount } from "./account.ts";
+import { coveredBy, settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import {
   accounts,
@@ -157,6 +157,7 @@ export function subscriptionService(
               eq(invoices.businessId, input.businessId),
               eq(invoices.kind, "renewal"),
               eq(invoices.status, "open"),
+              eq(invoices.collectionBlocked, false),
             ),
           )
           .limit(1);
@@ -296,6 +297,33 @@ export function subscriptionService(
   }
 
   return {
+    entitlements: async (businessId: string) => {
+      const at = new Date();
+      const rows = await current(db).where(
+        and(
+          eq(subscriptionItems.businessId, businessId),
+          isNull(subscriptionItems.retiredAt),
+          lte(subscriptionItems.effectiveAt, at),
+          gt(subscriptionItems.periodEnd, at),
+        ),
+      );
+      const covered = rows
+        .filter((row) => coveredBy(row.invoices.status))
+        .map((row) => row.subscription_items);
+      const plan = covered.find((item) => item.product === "plan");
+      return {
+        extensionLimit: plan
+          ? (plan.includedExtensions ?? 0) +
+            covered.reduce(
+              (total, item) => total + (item.product === "extension" ? item.quantity : 0),
+              0,
+            )
+          : 0,
+        internationalCalling:
+          !!plan && covered.some((item) => item.product === "international_calling"),
+        callRecording: !!plan && covered.some((item) => item.product === "call_recording"),
+      };
+    },
     activateNumber: async (businessId: string, id: string, number: string) => {
       await db.transaction(async (tx) => {
         await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");

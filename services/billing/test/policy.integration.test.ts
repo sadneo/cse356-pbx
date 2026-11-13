@@ -259,6 +259,143 @@ test("undoing a plan cancellation keeps phone numbers renewing", async () => {
   ).toEqual([{ renew: true, retired_at: null }]);
 });
 
+test("a blocked renewal does not prevent replacing an expired plan", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(9);
+  await cycleService(db, collection).recover();
+  const requestId = randomUUID();
+  await collection.create({
+    businessId,
+    requestId,
+    kind: "renewal",
+    periodStart: new Date().toISOString(),
+    items: [{ description: "Renewal awaiting compensation", amountCents: "100", sourceRef: null }],
+  });
+  await sql`UPDATE billing.invoices SET collection_blocked = true WHERE id = ${requestId}`;
+  await billingPolicyService(db).refresh(businessId);
+  expect(
+    (await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`)[0]!.status,
+  ).toBe("past_due");
+  expect((await collection.collect(businessId, requestId)).attempts).toHaveLength(0);
+  const result = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "plan",
+    quantity: 1,
+    resourceRef: null,
+  });
+  expect(result.subscription.status).toBe("active");
+  expect((await collection.get(businessId, requestId)).invoice).toMatchObject({
+    status: "open",
+    collectionBlocked: true,
+  });
+});
+
+test.each(["paid", "unpaid"] as const)(
+  "only a %s current renewal can extend plan and number coverage again",
+  async (payment) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const requestId = randomUUID();
+    await subscriptions.purchase({
+      businessId,
+      requestId,
+      product: "local_number",
+      quantity: 1,
+      resourceRef: "+16315550999",
+    });
+    await subscriptions.activateNumber(businessId, requestId, "+16315550999");
+    await shiftPeriod(7);
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    stripe.declinedMethods.add(account!.payment_method_id);
+    const cycles = cycleService(db, collection);
+    await cycles.recover();
+    const first = await subscriptions.get(businessId, requestId);
+    expect(first.invoiceStatus).toBe("open");
+    if (payment === "paid") {
+      stripe.declinedMethods.clear();
+      await collection.collect(businessId, first.invoiceId);
+    }
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(new Date(first.periodEnd).getTime() + 3_600_000));
+      await cycles.recover();
+      const items = (await subscriptions.list(businessId)).items;
+      for (const item of items) {
+        expect(item.renew).toBe(payment === "paid");
+        expect(item.status).toBe(payment === "paid" ? "active" : "ended");
+      }
+      const [count] =
+        await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND kind = 'renewal' AND total_cents > 0`;
+      expect(count!.n).toBe(payment === "paid" ? 2 : 1);
+      if (payment === "unpaid") {
+        stripe.declinedMethods.clear();
+        expect((await collection.collect(businessId, first.invoiceId)).invoice.status).toBe("paid");
+        expect((await subscriptions.get(businessId, requestId)).status).toBe("ended");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("entitlements require accepted current coverage and survive scheduled cancellation", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const none = { extensionLimit: 0, internationalCalling: false, callRecording: false };
+  expect(await subscriptions.entitlements(randomUUID())).toEqual(none);
+  expect(await subscriptions.entitlements(businessId)).toEqual({ ...none, extensionLimit: 2 });
+  const [account] =
+    await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+  stripe.declinedMethods.add(account!.payment_method_id);
+  const international = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "international_calling",
+    quantity: 1,
+    resourceRef: null,
+  });
+  stripe.declinedMethods.clear();
+  expect((await subscriptions.entitlements(businessId)).internationalCalling).toBe(false);
+  await collection.collect(businessId, international.subscription.invoiceId);
+  await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "extension",
+    quantity: 3,
+    resourceRef: null,
+  });
+  const recording = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "call_recording",
+    quantity: 1,
+    resourceRef: null,
+  });
+  const expected = { extensionLimit: 5, internationalCalling: true, callRecording: true };
+  expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+  const [plan] =
+    await sql`SELECT id, period_end FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await subscriptions.update(businessId, recording.subscription.id, false);
+  expect(await subscriptions.entitlements(businessId)).toEqual(expected);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(plan!.period_end));
+    expect(await subscriptions.entitlements(businessId)).toEqual(none);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("restarting a cancelled account without any debt", async () => {
   const db = drizzle(sql);
   const subscriptions = subscriptionService(db, invoiceService(db));
