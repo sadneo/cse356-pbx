@@ -30,11 +30,28 @@ Search and number lists require a session. Purchases and order status require an
   number through Billing. Reuse both values to retry the same purchase. The response contains the
   durable order state, invoice reference, coverage end, and owned number after routing completes.
 - `GET /numbers/orders/{id}` reads local order status without charging or contacting the provider.
-- `DELETE /numbers/{id}` with an empty JSON body stops renewal in Billing and returns the number
+- `DELETE /numbers/{id}` stops renewal in Billing and returns the number
   and `releaseAt`. Coverage continues until that time. Repeated requests preserve the schedule.
   Public subscription renewal changes for numbers remain owned by Provisioning.
 
 Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
+
+## Internal number directory
+
+`provisioningClient()` from `@pbx/runtime/auth` uses `PROVISIONING_URL` and the internal token.
+The deployment ConfigMap provides the service URL. Both operations read only Provisioning's database.
+
+- `ownedNumber({ businessId, numberId })` confirms that an unreleased number belongs to the
+  authenticated business. Unknown, released, and other-business numbers return `NOT_FOUND`.
+  PBX must derive `businessId` from its authenticated actor when configuring a destination.
+- `lookupNumber({ number })` accepts a normalized E.164 number with `+` and returns its current
+  owner. Unknown or released numbers return `null`. Release-scheduled numbers remain discoverable
+  until `releaseAt`; once that deadline passes, lookup returns `null` even before the worker finishes.
+
+Both return `{ numberId, businessId, number, status }` when a match exists. A resold number resolves
+to its new owner. Telephony can use this mapping to resolve an incoming DID; PBX owns destination
+configuration and Telephony owns applying that destination. These routing consumers remain separate
+integration work. The directory does not decide overdue calling policy.
 
 ## Data
 

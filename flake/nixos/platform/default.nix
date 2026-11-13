@@ -207,6 +207,7 @@ in
             DIDWW_TRUNK_ID = cfg.didwwTrunkId;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
+            PROVISIONING_URL = "http://provisioning.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
         };

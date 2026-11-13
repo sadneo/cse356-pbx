@@ -12,7 +12,12 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import postgres from "postgres";
 import { chromium } from "playwright";
-import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
+import {
+  hashPassword,
+  provisioningClient,
+  sipHa1,
+  tokenHash,
+} from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 
@@ -216,6 +221,7 @@ beforeAll(async () => {
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
+      PROVISIONING_URL: required(urls, "provisioning"),
       PUBLIC_ORIGIN: origin,
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
@@ -1489,6 +1495,90 @@ describe("deployed workspace slice", () => {
 });
 
 describe("billing and number lifecycle regression", () => {
+  test("provisioning directory RPC enforces internal access and resolves current number ownership", async () => {
+    const owner = await signup("number-directory-owner@example.test", false);
+    const other = await signup("number-directory-other@example.test", false);
+    const businessId = owner.actor.businessId;
+    const numberId = randomUUID();
+    const number = "+16315550871";
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+    const expected = { numberId, businessId, number, status: "active" };
+    for (const [method, input] of [
+      ["ownedNumber", { businessId, numberId }],
+      ["lookupNumber", { number }],
+    ] as const) {
+      expect(
+        (
+          await request("provisioning", `/internal/rpc/${method}`, {
+            data: { json: input },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await request("provisioning", `/internal/rpc/${method}`, {
+            token: owner.token,
+            data: { json: input },
+          })
+        ).status,
+      ).toBe(401);
+    }
+    vi.stubEnv("PROVISIONING_URL", required(urls, "provisioning"));
+    vi.stubEnv("INTERNAL_TOKEN", internalToken);
+    try {
+      const client = provisioningClient();
+      expect(await client.ownedNumber({ businessId, numberId })).toEqual(expected);
+      expect(await client.lookupNumber({ number })).toEqual(expected);
+      await expect(
+        client.ownedNumber({ businessId: other.actor.businessId, numberId }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        client.ownedNumber({ businessId, numberId: randomUUID() }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await client.lookupNumber({ number: "+16315550872" })).toBeNull();
+      await expect(client.lookupNumber({ number: "6315550871" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+
+      await sql`UPDATE provisioning.numbers SET status = 'release_scheduled', release_at = now() + interval '1 hour' WHERE id = ${numberId}`;
+      expect(await client.ownedNumber({ businessId, numberId })).toEqual({
+        ...expected,
+        status: "release_scheduled",
+      });
+      expect(await client.lookupNumber({ number })).toEqual({
+        ...expected,
+        status: "release_scheduled",
+      });
+      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second' WHERE id = ${numberId}`;
+      expect(await client.lookupNumber({ number })).toBeNull();
+      await sql`UPDATE provisioning.numbers SET status = 'released' WHERE id = ${numberId}`;
+      await expect(client.ownedNumber({ businessId, numberId })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+      expect(await client.lookupNumber({ number })).toBeNull();
+
+      const replacementId = randomUUID();
+      await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+        VALUES (${replacementId}, ${other.actor.businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+      const replacement = {
+        numberId: replacementId,
+        businessId: other.actor.businessId,
+        number,
+        status: "active",
+      };
+      expect(await client.lookupNumber({ number })).toEqual(replacement);
+      expect(
+        await client.ownedNumber({ businessId: other.actor.businessId, numberId: replacementId }),
+      ).toEqual(replacement);
+      await expect(
+        client.ownedNumber({ businessId, numberId: replacementId }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("billing entitlements RPC requires the internal token and reports purchased capacity", async () => {
     const admin = await signup("entitlements@example.test");
     const entitlements = (token = internalToken) =>

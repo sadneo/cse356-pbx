@@ -1093,6 +1093,18 @@ export const phoneNumberSchema = z
   })
   .describe("A phone number owned by the business.");
 
+const numberLookupSchema = z.object({
+  numberId: id.describe("Provisioning phone number identifier."),
+  businessId: id.describe("Business that owns the number."),
+  number: e164,
+  status: numberStatus,
+});
+
+export const provisioningRpc = {
+  ownedNumber: oc.input(z.object({ businessId: id, numberId: id })).output(numberLookupSchema),
+  lookupNumber: oc.input(z.object({ number: e164 })).output(numberLookupSchema.nullable()),
+};
+
 export const availableNumberSchema = z
   .object({
     availableDidId: text.describe(

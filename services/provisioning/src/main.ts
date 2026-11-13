@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { implement } from "@orpc/server";
-import { provisioningApi } from "@pbx/contracts/api";
+import { provisioningApi, provisioningRpc } from "@pbx/contracts/api";
 import { paidActor } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
@@ -10,12 +10,14 @@ import {
   listen,
   mountApi,
   requiredEnv,
+  requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { didwwClient } from "./didww.ts";
 import { numbers } from "./schema.ts";
 import { numberOrderService } from "./orders.ts";
 import { numberLifecycleService } from "./lifecycle.ts";
+import { numberDirectoryService } from "./directory.ts";
 
 const { sql, db } = await database(
   "provisioning",
@@ -27,6 +29,7 @@ const didww = didwwClient({
 });
 const orders = numberOrderService(db, didww);
 const lifecycle = numberLifecycleService(db, didww);
+const directory = numberDirectoryService(db);
 setInterval(() => {
   void orders.recover().catch(() => console.error("Number recovery scan failed"));
   void lifecycle.recover().catch(() => console.error("Number lifecycle scan failed"));
@@ -80,6 +83,24 @@ const router = implementer.router({
   },
 });
 
+const internal = implement(provisioningRpc).$context<RequestContext>();
+const trusted = internal.middleware(({ context, next }) => {
+  requireInternal(context.headers);
+  return next();
+});
+const internalRouter = internal
+  .use(databaseErrors)
+  .use(trusted)
+  .router({
+    ownedNumber: internal.ownedNumber.handler(({ input }) =>
+      directory.ownedNumber(input.businessId, input.numberId),
+    ),
+    lookupNumber: internal.lookupNumber.handler(({ input }) =>
+      directory.lookupNumber(input.number),
+    ),
+  });
+
 const app = createApp(sql);
 mountApi(app, router);
+mountApi(app, internalRouter, "rpc");
 listen(app);
