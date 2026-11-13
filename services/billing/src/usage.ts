@@ -195,7 +195,7 @@ export function usageService(db: Database) {
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         prices: pricing.usage,
-        tollFreeInCostPerMinute,
+        tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);
       const included = result.kind === "free" ? 0 : result.includedSeconds;

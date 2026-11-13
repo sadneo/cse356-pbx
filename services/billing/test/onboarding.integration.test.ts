@@ -224,14 +224,14 @@ test("simultaneous completions freeze and charge one prorated invoice", async ()
     await sql`SELECT total_cents, status, period_start, period_end FROM billing.invoices`,
   ).toEqual([
     {
-      total_cents: 909,
+      total_cents: 818,
       status: "paid",
       period_start: "2026-11-11 05:00:00+00",
       period_end: "2026-11-18 05:00:00+00",
     },
   ]);
   expect(await sql`SELECT amount_cents, unit_price FROM billing.invoice_lines`).toEqual([
-    { amount_cents: "909", unit_price: "9.99" },
+    { amount_cents: "818", unit_price: "8.99" },
   ]);
   expect(gateway.creates).toBe(1);
   expect(gateway.charges).toBe(1);
@@ -240,7 +240,7 @@ test("simultaneous completions freeze and charge one prorated invoice", async ()
   ]);
   expect(
     await sql`SELECT product, quantity, included_extensions, included_us_minutes FROM billing.subscription_items`,
-  ).toEqual([{ product: "plan", quantity: 1, included_extensions: 2, included_us_minutes: 500 }]);
+  ).toEqual([{ product: "plan", quantity: 1, included_extensions: 5, included_us_minutes: 250 }]);
   expect(await sql`SELECT count(*)::int AS total FROM billing.subscription_periods`).toEqual([
     { total: 1 },
   ]);
@@ -464,7 +464,7 @@ test("stale non-success cancels before replacement and preserves old frozen valu
   expect(payment.status).toBe("canceled");
   expect(
     await sql`SELECT status, total_cents, payment_method_id FROM billing.invoices WHERE id = ${invoice.id}`,
-  ).toEqual([{ status: "void", total_cents: 909, payment_method_id: payment.payment_method }]);
+  ).toEqual([{ status: "void", total_cents: 818, payment_method_id: payment.payment_method }]);
   expect(gateway.charges).toBe(1);
 });
 test("failed GET leaves the invoice open and schedules transient backoff", async () => {
@@ -594,7 +594,7 @@ test("invoice captures one pricing instant after acquiring its account lock", as
   await locking;
   await completing;
   expect(await sql`SELECT created_at, total_cents FROM billing.invoices`).toEqual([
-    { created_at: "2026-11-11 20:09:00+00", total_cents: 908 },
+    { created_at: "2026-11-11 20:09:00+00", total_cents: 817 },
   ]);
 });
 

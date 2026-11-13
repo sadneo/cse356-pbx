@@ -2664,7 +2664,7 @@ describe("deployed workspace slice", () => {
     expect(response.status).toBe(200);
     const catalog = (await response.json()) as PublicApiOutputs["catalog"];
     expect(catalog.destinations).toContainEqual(
-      expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.03" }),
+      expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.05" }),
     );
   });
 
@@ -3052,7 +3052,7 @@ describe("billing and number lifecycle regression", () => {
     const response = await entitlements();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      json: { extensionLimit: 5, internationalCalling: true, callRecording: true },
+      json: { extensionLimit: 8, internationalCalling: true, callRecording: true },
     });
   });
 
@@ -3294,7 +3294,7 @@ describe("billing and number lifecycle regression", () => {
       expect(response.status).toBe(200);
       pending = (await response.json()) as typeof pending;
       expect(pending).toMatchObject({
-        subscription: { status: "pending_payment", includedExtensions: 2, includedUsMinutes: 500 },
+        subscription: { status: "pending_payment", includedExtensions: 5, includedUsMinutes: 250 },
         billing: { invoice: { status: "open" } },
       });
       expect((await purchase("plan")).status).toBe(409);
@@ -3313,7 +3313,7 @@ describe("billing and number lifecycle regression", () => {
     const plan = (await replay.json()) as PublicApiOutputs["subscriptions"]["purchase"];
     expect(plan.subscription).toMatchObject({
       status: "active",
-      unitPrice: "9.99",
+      unitPrice: "8.99",
       invoiceStatus: "paid",
     });
     expect(stripe.charged.size).toBe(beforeReplay);
@@ -3323,7 +3323,7 @@ describe("billing and number lifecycle regression", () => {
     const extension = (await extra.json()) as typeof plan;
     expect(extension.subscription).toMatchObject({
       quantity: 3,
-      unitPrice: "4.99",
+      unitPrice: "1.99",
       periodEnd: plan.subscription.periodEnd,
     });
     expect(extension.billing.items).toContainEqual(expect.objectContaining({ sourceRef: extId }));
@@ -4008,7 +4008,7 @@ describe("billing and number lifecycle regression", () => {
       const [totals] =
         await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
         sum(charge_cents)::text AS cents FROM billing.usage_charges WHERE business_id = ${admin.actor.businessId}`;
-      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "7.8" });
+      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "11.12" });
       const [period] =
         await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${admin.actor.businessId}`;
       expect(period).toMatchObject({ included_seconds: 60, used_seconds: 60 });
@@ -4021,7 +4021,7 @@ describe("billing and number lifecycle regression", () => {
         includedSeconds: 60,
         usedSeconds: 60,
         remainingSeconds: 0,
-        chargeCents: "7.8",
+        chargeCents: "11.12",
       });
       const page = await request("billing", "/api/v1/billing/usage/legs?limit=2", {
         token: admin.token,
@@ -4036,7 +4036,7 @@ describe("billing and number lifecycle regression", () => {
           await request("calls-media", "/api/v1/calls", { token: admin.token })
         ).json()) as PublicApiOutputs["calls"]["list"];
         expect(history.items.find((item) => item.sourceLegId === inputs[3]!.legId)).toMatchObject({
-          chargeCents: "4.4",
+          chargeCents: "5.72",
           costCents: "2.541667",
         });
         expect(history.items.find((item) => item.sourceLegId === inputs[4]!.legId)).toMatchObject({
@@ -4267,9 +4267,9 @@ describe("billing and number lifecycle regression", () => {
     await eventually(async () => {
       const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
       expect(await summary.json()).toMatchObject({
-        includedSeconds: 30_000,
+        includedSeconds: 15_000,
         usedSeconds: 60,
-        remainingSeconds: 29_940,
+        remainingSeconds: 14_940,
         chargeCents: "2",
         pendingLegs: 0,
       });
@@ -4330,7 +4330,7 @@ describe("billing and number lifecycle regression", () => {
       await eventually(async () => {
         const rows =
           await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
-        expect(rows).toEqual([{ status: "open", amount_cents: "999" }]);
+        expect(rows).toEqual([{ status: "open", amount_cents: "899" }]);
         const [attempt] =
           await sql`SELECT p.status FROM billing.payment_attempts p JOIN billing.billing_cycles c ON c.invoice_id = p.invoice_id WHERE c.business_id = ${businessId}`;
         expect(attempt?.status).toBe("failed");
@@ -4555,7 +4555,7 @@ describe("billing and number lifecycle regression", () => {
     await eventually(async () => {
       const [cycle] =
         await sql`SELECT i.status, i.total_cents::text AS amount_cents FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`;
-      expect(cycle).toMatchObject({ status: "paid", amount_cents: "1228" });
+      expect(cycle).toMatchObject({ status: "paid", amount_cents: "1136" });
       const [number] =
         await sql`SELECT n.coverage_end = s.period_end AS synced FROM provisioning.numbers n JOIN billing.subscription_items s ON s.id = n.order_id WHERE n.order_id = ${purchaseId}`;
       expect(number?.synced).toBe(true);

@@ -102,23 +102,29 @@ Recurring items are paid in advance. Call usage is postpaid and billed after eac
 
 | Item                            | Price                              | Course ceiling                     |
 | ------------------------------- | ---------------------------------- | ---------------------------------- |
-| Plan (2 extensions, 500 US min) | $9.99                              | $11.50 per included extension      |
-| Extra extension                 | $4.99                              | $11.50                             |
-| Local number                    | $2.29                              | $3.25                              |
-| Toll-free number                | $3.29                              | $3.50                              |
-| International calling add-on    | $1.99                              | $4.60                              |
+| Plan (5 extensions, 250 US min) | $8.99                              | $11.50 per included extension      |
+| Extra extension                 | $1.99                              | $11.50                             |
+| Local number                    | $2.37                              | $3.25                              |
+| Toll-free number                | $3.40                              | $3.50                              |
+| International calling add-on    | $2.50                              | $4.60                              |
 | Call recording add-on           | $1.99                              | $4.60                              |
 | US minutes beyond included      | $0.02/min                          | $0.06/min                          |
-| Incoming toll-free              | $0.04/min                          | $0.06/min                          |
-| International                   | 3x vendor rate, at least $0.03/min | 6x vendor rate, at least $0.06/min |
+| Incoming toll-free              | $0.052/min                         | $0.06/min                          |
+| International                   | 3x vendor rate, at least $0.05/min | 6x vendor rate, at least $0.06/min |
 
 Ceilings are from `doc/requirements/PROJECT.md` section 2; customers do not buy above them.
 `ceilings` in `src/catalog.ts` holds them, and `test/catalog.test.ts` checks every price and every
 rate deck row against them, so a price change above a ceiling fails CI.
 
-Prices sit below the ceilings while covering each item's cost: local numbers cost us $1.50 and
-toll-free numbers $3.00 (+$2.00 setup) per 7 days at the DID provider, US minutes $0.006/min,
-incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
+Prices are below the course ceilings. US/Canada local numbers cost $1.50 per 7 days; UK local
+numbers cost $2 plus $1 setup. US toll-free costs $3 plus $2 setup; UK toll-free costs $2.50
+plus $5 setup. Local and toll-free prices cover the highest recurring provider fee plus a
+standalone card charge (2.9% + $0.30); setup and prorated purchases can still lose money.
+US minutes cost up to
+$0.015/min (Alaska; most US routes are $0.006/min), incoming toll-free $0.025/min in the US and $0.05/min in the UK, and each card
+charge 2.9% + $0.30. The US per-minute price and the plan's included minutes are set against the
+most expensive US route; `test/catalog.test.ts` fails if a call price drops below a route's cost.
+Existing subscription items keep the unit price they were bought at.
 
 ## Rating
 
@@ -128,7 +134,7 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
 - US minutes use the plan's shared included minutes first, then the per-minute price.
   International and incoming toll-free time is always per minute.
-- The plan includes 500 US minutes per account per seven-day period. An unpaid renewal retains
+- The plan includes 250 US minutes per account per seven-day period. An unpaid renewal retains
   that period's allowance, so rating deducts included seconds immediately and charges only excess
   usage. Late payment settles the plan invoice without resetting the allowance or rewriting charges.
   Historical calls retain their allowance after the subscription ends. Overdue calling restrictions
