@@ -65,7 +65,7 @@ let
           ];
 
           services.k3s = {
-            role = "server";
+            role = lib.mkDefault "server";
             clusterInit = bootstrap;
             nodeName = name;
             serverAddr =
@@ -136,6 +136,10 @@ let
       cluster-1.services.k3s.nodeIP = "10.0.2.160";
       cluster-2.services.k3s.nodeIP = "10.0.2.229";
       cluster-3.services.k3s.nodeIP = "10.0.3.224";
+      cluster-4.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.0.78";
+      };
     };
 
 in
