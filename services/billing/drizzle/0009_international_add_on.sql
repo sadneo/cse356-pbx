@@ -1,0 +1,1 @@
+ALTER TABLE "billing"."accounts" ADD COLUMN "international" boolean DEFAULT false NOT NULL;

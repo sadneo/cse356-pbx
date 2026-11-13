@@ -36,6 +36,13 @@
       "when": 1794563897943,
       "tag": "0004_recording",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794604805601,
+      "tag": "0005_international_add_on",
+      "breakpoints": true
     }
   ]
 }

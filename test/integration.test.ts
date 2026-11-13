@@ -3374,6 +3374,24 @@ describe("billing and number lifecycle regression", () => {
     expect((await update(extId, true)).status).toBe(409);
     expect((await update(planId, true)).status).toBe(200);
     expect((await update(extId, true)).status).toBe(200);
+    // Paid add-ons reach the call-time decision through Billing's account event.
+    const authorize = async (international: boolean) =>
+      (
+        await request("telephony", "/internal/calls/authorize", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: { businessId: admin.actor.businessId, external: true, international },
+        })
+      ).json();
+    await eventually(async () =>
+      expect(await authorize(true)).toEqual({
+        allowed: false,
+        reason: "international_not_enabled",
+      }),
+    );
+    expect((await purchase("international_calling")).status).toBe(200);
+    await eventually(async () =>
+      expect(await authorize(true)).toEqual({ allowed: true, reason: "permitted" }),
+    );
     const other = await signup("other-subscriptions@example.test");
     expect((await update(planId, false, other.token)).status).toBe(404);
     const expiredId = randomUUID();

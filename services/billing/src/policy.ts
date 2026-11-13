@@ -12,6 +12,9 @@ import {
   type Database,
 } from "./schema.ts";
 
+// Add-ons whose entitlement Telephony enforces during their paid periods.
+const timedAddOns = ["call_recording", "international_calling"] as const;
+
 export function billingPolicyService(db: Database) {
   async function refresh(businessId: string) {
     await db.transaction(async (tx) => {
@@ -47,23 +50,23 @@ export function billingPolicyService(db: Database) {
           ),
         );
       const now = new Date();
-      const [recordingPeriod] = await tx
-        .select({ id: subscriptionItems.id })
+      const addOns = await tx
+        .selectDistinct({ product: subscriptionItems.product })
         .from(subscriptionPeriods)
         .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
         .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
         .where(
           and(
             eq(subscriptionItems.businessId, businessId),
-            eq(subscriptionItems.product, "call_recording"),
+            inArray(subscriptionItems.product, timedAddOns),
             isNull(subscriptionItems.retiredAt),
             eq(invoices.status, "paid"),
             lte(subscriptionPeriods.periodStart, now),
             gt(subscriptionPeriods.periodEnd, now),
           ),
-        )
-        .limit(1);
-      const recording = recordingPeriod !== undefined;
+        );
+      const recording = addOns.some((row) => row.product === "call_recording");
+      const international = addOns.some((row) => row.product === "international_calling");
       const paidThrough =
         coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
           ? new Date(coverage.end)
@@ -81,13 +84,22 @@ export function billingPolicyService(db: Database) {
         status === account.status &&
         paidThrough?.getTime() === account.paidThrough?.getTime() &&
         pastDueAt?.getTime() === account.pastDueAt?.getTime() &&
-        recording === account.recording
+        recording === account.recording &&
+        international === account.international
       )
         return;
       const revision = account.revision + 1;
       await tx
         .update(accounts)
-        .set({ status, pastDueAt, paidThrough, policyPublished: true, recording, revision })
+        .set({
+          status,
+          pastDueAt,
+          paidThrough,
+          policyPublished: true,
+          recording,
+          international,
+          revision,
+        })
         .where(eq(accounts.businessId, businessId));
       await tx.insert(outbox).values(
         event("billing.account.updated", businessId, revision, {
@@ -95,6 +107,7 @@ export function billingPolicyService(db: Database) {
           status,
           pastDueAt: pastDueAt?.toISOString() ?? null,
           recording,
+          international,
           revision,
         }),
       );
@@ -106,12 +119,12 @@ export function billingPolicyService(db: Database) {
       const rows = await db
         .selectDistinct({ businessId: accounts.businessId })
         .from(accounts)
-        // Recording starts and ends with paid periods, so live add-ons are re-checked each scan.
+        // Add-ons start and end with paid periods, so live add-ons are re-checked each scan.
         .leftJoin(
           subscriptionItems,
           and(
             eq(subscriptionItems.businessId, accounts.businessId),
-            eq(subscriptionItems.product, "call_recording"),
+            inArray(subscriptionItems.product, timedAddOns),
             isNull(subscriptionItems.retiredAt),
           ),
         )
@@ -120,6 +133,7 @@ export function billingPolicyService(db: Database) {
             eq(accounts.policyPublished, false),
             and(ne(accounts.status, "past_due"), lte(accounts.pastDueAt, new Date())),
             eq(accounts.recording, true),
+            eq(accounts.international, true),
             isNotNull(subscriptionItems.id),
           ),
         );

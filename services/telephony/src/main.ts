@@ -66,10 +66,10 @@ const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
   if (message.type !== "billing.account.updated") return;
   const b = message.payload;
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.revision})
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.revision})
     ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      recording = EXCLUDED.recording, revision = EXCLUDED.revision
+      recording = EXCLUDED.recording, international = EXCLUDED.international, revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
@@ -222,7 +222,7 @@ async function deniedBusinessCall(input: Record<string, unknown>): Promise<strin
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, extension.businessId));
-  return authorizeExternalLeg(true, policy).allowed ? undefined : deniedDialplanXml(context);
+  return authorizeExternalLeg({ external: true }, policy).allowed ? undefined : deniedDialplanXml(context);
 }
 
 const base = implement(telephonyApi).$context<RequestContext>();
@@ -256,7 +256,7 @@ app.post("/internal/calls/authorize", async (c) => {
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, parsed.data.businessId));
-  return c.json(authorizeExternalLeg(parsed.data.external, policy));
+  return c.json(authorizeExternalLeg(parsed.data, policy));
 });
 app.post("/internal/freeswitch/xml", async (c) => {
   requireInternal(c.req.raw.headers);

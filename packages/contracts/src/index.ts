@@ -33,6 +33,10 @@ export const billingAccountUpdatedSchema = z.object({
   status: z.enum(["pending", "active", "past_due"]),
   pastDueAt: z.iso.datetime().nullable(),
   recording: z.boolean().default(false).describe("Whether the call-recording add-on is paid up."),
+  international: z
+    .boolean()
+    .default(false)
+    .describe("Whether the international-calling add-on is paid up."),
   revision: z.int().positive(),
 });
 

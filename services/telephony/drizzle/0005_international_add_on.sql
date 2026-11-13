@@ -1,0 +1,1 @@
+ALTER TABLE "telephony"."billing_accounts" ADD COLUMN "international" boolean DEFAULT false NOT NULL;

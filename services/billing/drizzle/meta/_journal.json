@@ -64,6 +64,13 @@
       "when": 1794588099204,
       "tag": "0008_account_recording",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794604805110,
+      "tag": "0009_international_add_on",
+      "breakpoints": true
     }
   ]
 }
