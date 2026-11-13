@@ -177,8 +177,11 @@ places.
   shipped `GarageNode` CRD. Credentials come from the `pbx-garage` Secret (`scripts/secrets.ts`).
 - Writes insert a `pending` asset row first, upload the object, then mark the row `ready` in the
   same transaction as the domain row. Deletes mark the row `deleted` first.
-- A sweep runs every 60 seconds. It removes objects for `deleted` assets and for `pending` assets
-  older than 15 minutes, but only when no recording, mailbox, or message still references them.
+- A sweep runs at startup and every 60 seconds. Indexed queries fetch up to 20 `deleted` assets
+  and 20 `pending` assets older than 15 minutes; the oldest 20 across both batches are processed.
+  Objects are removed only when no recording, mailbox, or message still references them. Each
+  locked candidate's `updated_at` is refreshed so failed or referenced assets move behind older
+  work. Failed pending assets wait another 15 minutes before retrying.
 - Upload bodies are buffered in memory up to the per-path limit. The pod memory limit is 384 MiB.
 
 ## 7. Upstream: Telephony state

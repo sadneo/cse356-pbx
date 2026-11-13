@@ -226,12 +226,28 @@ const sweepable = or(
   ),
 );
 export async function sweepAssets(deps: Deps) {
-  const candidates = await deps.db
-    .select({ id: audioAssets.id })
-    .from(audioAssets)
-    .where(sweepable)
-    .orderBy(audioAssets.updatedAt)
-    .limit(20);
+  // Bound each status query so the existing (status, updated_at) index can serve the batch.
+  const batches = await Promise.all(
+    (["deleted", "pending"] as const).map((status) =>
+      deps.db
+        .select({ id: audioAssets.id, updatedAt: audioAssets.updatedAt })
+        .from(audioAssets)
+        .where(
+          and(
+            eq(audioAssets.status, status),
+            status === "pending"
+              ? lt(audioAssets.updatedAt, sql`now() - interval '15 minutes'`)
+              : undefined,
+          ),
+        )
+        .orderBy(audioAssets.updatedAt)
+        .limit(20),
+    ),
+  );
+  const candidates = batches
+    .flat()
+    .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+    .slice(0, 20);
   for (const { id } of candidates) {
     try {
       await deps.db.transaction(async (tx) => {
@@ -241,6 +257,11 @@ export async function sweepAssets(deps: Deps) {
           .where(and(eq(audioAssets.id, id), sweepable))
           .for("update", { skipLocked: true });
         if (!row) return;
+        // Move unsuccessful attempts behind older work; pending retries wait another 15 minutes.
+        await tx
+          .update(audioAssets)
+          .set({ updatedAt: sql`now()` })
+          .where(eq(audioAssets.id, id));
         const [reference] = await tx
           .select({ id: callRecordings.id })
           .from(callRecordings)
@@ -259,7 +280,12 @@ export async function sweepAssets(deps: Deps) {
           )
           .limit(1);
         if (reference) return;
-        await deps.store.remove(row.objectKey);
+        try {
+          await deps.store.remove(row.objectKey);
+        } catch {
+          console.error("audio_cleanup_failed");
+          return;
+        }
         await tx.delete(audioAssets).where(eq(audioAssets.id, id));
       });
     } catch {

@@ -1092,6 +1092,8 @@ describe("deployed workspace slice", () => {
       expect(
         await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
       ).toHaveLength(2);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes'
+        WHERE business_id = ${businessId} AND id <> ${pending[0]!.id}`;
       await sweepAssets(deps);
       expect(
         await client`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id}`,
@@ -1103,7 +1105,41 @@ describe("deployed workspace slice", () => {
         await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
       ).toHaveLength(0);
       expect(objects.size).toBe(0);
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        for (const status of ["deleted", "pending"]) {
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status, updated_at)
+            SELECT ${businessId}, 'greeting', ${businessId} || '/blocked-' || n, 0, 0, '', ${status}, now() - interval '1 day'
+            FROM generate_series(1, 20) AS n`;
+          const key = `${businessId}/removable.wav`;
+          await client`INSERT INTO calls_media.audio_assets (business_id, kind, object_key, byte_size, duration_ms, sha256, status)
+            VALUES (${businessId}, 'greeting', ${key}, 0, 0, '', 'deleted')`;
+          objects.set(key, wav());
+          for (let attempt = 0; attempt < 2; attempt++)
+            await sweepAssets({
+              ...deps,
+              store: {
+                ...store,
+                remove: async (candidate) => {
+                  if (candidate !== key) throw new Error("remove failed");
+                  objects.delete(candidate);
+                },
+              },
+            });
+          expect(objects.has(key)).toBe(false);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE object_key = ${key}`,
+          ).toHaveLength(0);
+          expect(
+            await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND updated_at > now() - interval '1 minute'`,
+          ).toHaveLength(20);
+          await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+        }
+      } finally {
+        errors.mockRestore();
+      }
     } finally {
+      await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
       await client.end();
     }
   });
