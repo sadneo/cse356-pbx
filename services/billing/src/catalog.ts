@@ -1,7 +1,7 @@
 import { intlPricePerMinute, type Prices, type RateDecks } from "./rating.ts";
 import intl from "./rates/intl.json" with { type: "json" };
 import us from "./rates/us.json" with { type: "json" };
-import type { SubscriptionProduct } from "@pbx/contracts/api";
+import { numberSubscriptionProducts, type SubscriptionProduct } from "@pbx/contracts/api";
 
 /** Course PSTN vendor rate decks, in USD per minute. */
 export const rateDecks: RateDecks = { us, intl };
@@ -23,6 +23,12 @@ export const pricing = {
 };
 
 export type Pricing = typeof pricing;
+
+/** What the DID provider charges us per minute for answered incoming toll-free time. */
+export const tollFreeInCostPerMinute = "0.025";
+
+export const numberProduct = (product: string) =>
+  numberSubscriptionProducts.some((value) => value === product);
 
 export const subscriptionCatalog = {
   plan: { price: pricing.plan.price, description: "Base plan" },

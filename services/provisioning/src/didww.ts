@@ -69,6 +69,7 @@ const did = resource(
     voice_in_trunk: z.object({ data: identifier("voice_in_trunks").nullable() }),
   }),
 });
+const didResult = z.object({ data: did });
 const trunkResult = z.object({ data: resource("voice_in_trunks", z.object({})) });
 const lifecycleDid = did.extend({
   attributes: did.shape.attributes.extend({
@@ -76,6 +77,7 @@ const lifecycleDid = did.extend({
     billing_cycles_count: z.int().nonnegative().nullable(),
   }),
 });
+const lifecycleResult = z.object({ data: lifecycleDid });
 
 export class DidwwRequestError extends ORPCError<"BAD_GATEWAY", undefined> {
   constructor(readonly httpStatus: number) {
@@ -133,6 +135,24 @@ export function didwwClient({
     signal = AbortSignal.timeout(10_000),
   ) => request("GET", path, query, schema, signal);
 
+  const patchDid = <T extends z.ZodType>(didId: string, schema: T, data: Record<string, unknown>) =>
+    request(
+      "PATCH",
+      `dids/${encodeURIComponent(didId)}`,
+      { include: "order,voice_in_trunk" },
+      schema,
+      AbortSignal.timeout(10_000),
+      { data: { id: didId, type: "dids", ...data } },
+    );
+
+  async function groupTypeRows(signal?: AbortSignal) {
+    if (!types) {
+      const response = await get("did_group_types", {}, groupTypes, signal);
+      if (response.data.length) types = response;
+    }
+    return types?.data ?? [];
+  }
+
   async function searchAvailable(input: SearchInput): Promise<AvailableNumber[]> {
     const signal = AbortSignal.timeout(10_000);
     try {
@@ -152,11 +172,9 @@ export function didwwClient({
       if (country) countryIds.set(input.country, country);
     }
     if (!country) return [];
-    if (!types) {
-      const response = await get("did_group_types", {}, groupTypes, signal);
-      if (response.data.length) types = response;
-    }
-    const type = types?.data.find((row) => row.attributes.name === typeNames[input.kind])?.id;
+    const type = (await groupTypeRows(signal)).find(
+      (row) => row.attributes.name === typeNames[input.kind],
+    )?.id;
     if (!type) {
       types = undefined;
       return [];
@@ -209,38 +227,20 @@ export function didwwClient({
         await get(
           `dids/${encodeURIComponent(didId)}`,
           { include: "order,voice_in_trunk" },
-          z.object({ data: lifecycleDid }),
+          lifecycleResult,
         )
       ).data,
     setRenewal: async (didId: string, renew: boolean) =>
       (
-        await request(
-          "PATCH",
-          `dids/${encodeURIComponent(didId)}`,
-          { include: "order,voice_in_trunk" },
-          z.object({ data: lifecycleDid }),
-          AbortSignal.timeout(10_000),
-          {
-            data: {
-              id: didId,
-              type: "dids",
-              attributes: { terminated: !renew, billing_cycles_count: renew ? null : 0 },
-            },
-          },
-        )
+        await patchDid(didId, lifecycleResult, {
+          attributes: { terminated: !renew, billing_cycles_count: renew ? null : 0 },
+        })
       ).data,
     disconnectDid: async (didId: string) =>
       (
-        await request(
-          "PATCH",
-          `dids/${encodeURIComponent(didId)}`,
-          { include: "order,voice_in_trunk" },
-          z.object({ data: lifecycleDid }),
-          AbortSignal.timeout(10_000),
-          {
-            data: { id: didId, type: "dids", relationships: { voice_in_trunk: { data: null } } },
-          },
-        )
+        await patchDid(didId, lifecycleResult, {
+          relationships: { voice_in_trunk: { data: null } },
+        })
       ).data,
     findOrders: async (reference: string) => {
       const matches: z.infer<typeof providerOrder>[] = [];
@@ -274,19 +274,22 @@ export function didwwClient({
       ).data;
       if (offer.id !== availableDidId)
         throw new ORPCError("BAD_GATEWAY", { message: "Unexpected provider inventory item" });
-      const [group, types] = await Promise.all([
+      const [group, rows] = await Promise.all([
         get(
           `did_groups/${encodeURIComponent(offer.relationships.did_group.data.id)}`,
           {},
           groupDetail,
         ),
-        get("did_group_types", {}, groupTypes),
+        groupTypeRows(),
       ]);
       if (group.data.id !== offer.relationships.did_group.data.id)
         throw new ORPCError("BAD_GATEWAY", { message: "Unexpected provider number group" });
-      const type = types.data.find(
-        (row) => row.id === group.data.relationships.did_group_type.data.id,
-      );
+      const typeId = group.data.relationships.did_group_type.data.id;
+      let type = rows.find((row) => row.id === typeId);
+      if (!type) {
+        types = undefined;
+        type = (await groupTypeRows()).find((row) => row.id === typeId);
+      }
       const kind = (Object.keys(typeNames) as NumberKind[]).find(
         (kind) => typeNames[kind] === type?.attributes.name,
       );
@@ -339,20 +342,9 @@ export function didwwClient({
       ).data,
     routeDid: async (didId: string, trunkId: string) =>
       (
-        await request(
-          "PATCH",
-          `dids/${encodeURIComponent(didId)}`,
-          { include: "order,voice_in_trunk" },
-          z.object({ data: did }),
-          AbortSignal.timeout(10_000),
-          {
-            data: {
-              type: "dids",
-              id: didId,
-              relationships: { voice_in_trunk: { data: { type: "voice_in_trunks", id: trunkId } } },
-            },
-          },
-        )
+        await patchDid(didId, didResult, {
+          relationships: { voice_in_trunk: { data: { type: "voice_in_trunks", id: trunkId } } },
+        })
       ).data,
   };
 }

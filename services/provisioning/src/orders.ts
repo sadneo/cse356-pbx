@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
-import type { database } from "@pbx/runtime/database";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { numberOrders, numbers } from "./schema.ts";
+import { isDue, numberOrders, numbers, type Database } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
 type Order = typeof numberOrders.$inferSelect;
 
 export function numberOrderService(db: Database, didww: ReturnType<typeof didwwClient>) {
@@ -252,15 +250,22 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         return get(businessId, requestId);
       }
       if (order.status === "pending_payment") {
+        const pending = order;
         const billed = recovery
           ? await billingClient().resumeSubscription({ businessId, purchaseId: requestId })
-          : await billingClient().purchaseSubscription({
-              businessId,
-              requestId,
-              product: order.kind === "local" ? "local_number" : "toll_free_number",
-              quantity: 1,
-              resourceRef: order.e164,
-            });
+          : await billingClient()
+              .purchaseSubscription({
+                businessId,
+                requestId,
+                product: order.kind === "local" ? "local_number" : "toll_free_number",
+                quantity: 1,
+                resourceRef: order.e164,
+              })
+              .catch(async (error: unknown) => {
+                if (error instanceof ORPCError && [402, 404, 409].includes(error.status))
+                  await fail(pending, error.message);
+                throw error;
+              });
         const coverageEnd = new Date(billed.subscription.periodEnd);
         const accepted =
           billed.subscription.status === "active" ||
@@ -339,7 +344,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
               "routing",
               "provider_failed",
             ]),
-            lte(numberOrders.nextAttemptAt, new Date()),
+            isDue(numberOrders.nextAttemptAt),
             or(isNull(numberOrders.leaseUntil), lte(numberOrders.leaseUntil, new Date())),
           ),
         )

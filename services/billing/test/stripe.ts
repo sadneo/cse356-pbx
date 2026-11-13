@@ -125,6 +125,7 @@ export function stripeFixture() {
           },
           customer,
           payment_method: method,
+          // oxlint-disable-next-line no-restricted-globals -- Stripe sends amounts as integer cents.
           amount: Number(params.get("amount")),
           currency: "usd",
           amount_received: 0,
@@ -135,6 +136,7 @@ export function stripeFixture() {
       }
     } else if (request.method === "POST" && request.url === "/v1/refunds") {
       const payment = payments.get(params.get("payment_intent") ?? "");
+      // oxlint-disable-next-line no-restricted-globals -- Stripe sends amounts as integer cents.
       const amount = Number(params.get("amount"));
       const already = [...refunds.values()]
         .filter((refund) => refund.payment_intent === payment?.id)

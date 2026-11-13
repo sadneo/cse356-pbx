@@ -3,6 +3,10 @@ import { z } from "zod";
 import type { accounts } from "./schema.ts";
 
 type Account = typeof accounts.$inferSelect;
+export const coverageInvoiceStatuses = ["paid", "deferred", "carried_forward"] as const;
+export const coveredBy = (status: string) =>
+  coverageInvoiceStatuses.some((value) => value === status);
+
 const settled = z.object({
   status: z.enum(["active", "past_due"]),
   gatewayCustomerId: z.string().min(1),

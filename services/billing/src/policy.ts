@@ -1,6 +1,7 @@
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
-import type { database } from "@pbx/runtime/database";
+import { and, asc, eq, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { event } from "@pbx/runtime/messaging";
+import { pastDueGrace } from "./period.ts";
+import { coverageInvoiceStatuses } from "./account.ts";
 import {
   accounts,
   billingCycles,
@@ -8,9 +9,8 @@ import {
   outbox,
   subscriptionItems,
   subscriptionPeriods,
+  type Database,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
 
 export function billingPolicyService(db: Database) {
   async function refresh(businessId: string) {
@@ -43,7 +43,7 @@ export function billingPolicyService(db: Database) {
           and(
             eq(subscriptionItems.businessId, businessId),
             eq(subscriptionItems.product, "plan"),
-            eq(invoices.status, "paid"),
+            inArray(invoices.status, coverageInvoiceStatuses),
           ),
         );
       const paidThrough =
@@ -51,7 +51,7 @@ export function billingPolicyService(db: Database) {
           ? new Date(coverage.end)
           : account.paidThrough;
       const boundary = debt?.boundary ?? paidThrough;
-      const pastDueAt = boundary ? new Date(boundary.getTime() + 24 * 60 * 60_000) : null;
+      const pastDueAt = boundary ? new Date(boundary.getTime() + pastDueGrace) : null;
       const status =
         !paidThrough && !debt
           ? account.status
@@ -84,15 +84,12 @@ export function billingPolicyService(db: Database) {
     refresh,
     async recover() {
       const rows = await db
-        .selectDistinct({ businessId: accounts.businessId })
+        .select({ businessId: accounts.businessId })
         .from(accounts)
-        .leftJoin(billingCycles, eq(billingCycles.businessId, accounts.businessId))
-        .leftJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
         .where(
           or(
             eq(accounts.policyPublished, false),
-            isNotNull(accounts.pastDueAt),
-            eq(invoices.status, "open"),
+            and(ne(accounts.status, "past_due"), lte(accounts.pastDueAt, new Date())),
           ),
         );
       for (const row of rows) {

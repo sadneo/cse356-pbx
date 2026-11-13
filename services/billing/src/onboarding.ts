@@ -5,7 +5,7 @@ import { and, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
-import { periodContaining, proratedCents } from "./period.ts";
+import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { pricing } from "./catalog.ts";
 import {
   accounts,
@@ -20,18 +20,18 @@ type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
 type Account = typeof accounts.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const grace = 24 * 60 * 60 * 1000;
 const retryError = () =>
   new ORPCError("SERVICE_UNAVAILABLE", {
     message: "Payment state could not be established; retry reconciliation later.",
   });
+const blockedCard = () =>
+  new ORPCError("BAD_REQUEST", { message: "Test cards are not accepted. Add a different card." });
 const setupIs = (id: string | null) =>
   id === null ? isNull(accounts.setupIntentId) : eq(accounts.setupIntentId, id);
 const signup = (businessId: string) =>
   and(eq(invoices.businessId, businessId), eq(invoices.kind, "signup"));
 
 export class Billing {
-  private resuming = false;
   constructor(
     private db: PostgresJsDatabase,
     private gateway: Gateway,
@@ -39,6 +39,7 @@ export class Billing {
     private business: (id: string) => Promise<{ timezone: string }>,
     private now = () => new Date(),
     private changed?: (businessId: string) => Promise<void>,
+    private blockedCards: ReadonlySet<string> = new Set(),
   ) {}
 
   private async stored(businessId: string): Promise<Account | undefined> {
@@ -46,7 +47,7 @@ export class Billing {
     return row;
   }
   private status(row: Account): Status {
-    return row.paidThrough && this.now().getTime() >= row.paidThrough.getTime() + grace
+    return row.paidThrough && this.now().getTime() >= row.paidThrough.getTime() + pastDueGrace
       ? "past_due"
       : row.status;
   }
@@ -157,11 +158,18 @@ export class Billing {
     const method = await this.gateway.getMethod(setup.payment_method);
     if (method.id !== setup.payment_method || method.customer !== row.gatewayCustomerId)
       throw retryError();
+    if (method.fingerprint !== null && this.blockedCards.has(method.fingerprint)) {
+      await this.db
+        .update(accounts)
+        .set({ setupIntentId: null, setupIntentAt: null, nextCheckAt: this.deadline(row) })
+        .where(and(eq(accounts.businessId, row.businessId), eq(accounts.setupIntentId, setup.id)));
+      throw blockedCard();
+    }
     return setup;
   }
   /** The future past-due deadline to check at, if any. */
   private deadline(row: Account) {
-    const deadline = row.paidThrough ? new Date(row.paidThrough.getTime() + grace) : null;
+    const deadline = row.paidThrough ? new Date(row.paidThrough.getTime() + pastDueGrace) : null;
     return deadline && deadline > this.now() ? deadline : null;
   }
   private async schedule(row: Account, at: Date | null) {
@@ -203,13 +211,14 @@ export class Billing {
         .where(and(eq(invoices.id, invoice.id), eq(invoices.status, "open")))
         .returning({ id: invoices.id });
       if (!paid.length) return;
-      const deadline = new Date(invoice.periodEnd.getTime() + grace);
+      const deadline = new Date(invoice.periodEnd.getTime() + pastDueGrace);
       const status = this.now() >= deadline ? "past_due" : "active";
       const later = status === "active" ? deadline.toISOString() : null;
       await tx
         .update(accounts)
         .set({
           status,
+          policyPublished: false,
           paidThrough: invoice.periodEnd,
           signedUpAt: sql`coalesce(${accounts.signedUpAt}, ${invoice.createdAt.toISOString()}::timestamptz)`,
           nextBillingAt: sql`coalesce(${accounts.nextBillingAt}, ${invoice.periodEnd.toISOString()}::timestamptz)`,
@@ -315,12 +324,14 @@ export class Billing {
     });
   }
   private async paidCard(row: Account) {
-    const expired = lte(accounts.paidThrough, new Date(this.now().getTime() - grace));
+    const expired = lte(accounts.paidThrough, new Date(this.now().getTime() - pastDueGrace));
     // Financial expiry must not depend on completion or availability of a replacement setup.
     await this.db
       .update(accounts)
-      .set({ status: "past_due" })
-      .where(and(eq(accounts.businessId, row.businessId), expired));
+      .set({ status: "past_due", policyPublished: false })
+      .where(
+        and(eq(accounts.businessId, row.businessId), expired, ne(accounts.status, "past_due")),
+      );
     if (row.setupIntentAt && row.setupIntentId) {
       const setup = await this.verified(row, true);
       if (!setup) return;
@@ -360,7 +371,8 @@ export class Billing {
     await this.schedule(row, new Date(this.now().getTime() + 15_000));
     try {
       return await this.advance(row);
-    } catch {
+    } catch (error) {
+      if (error instanceof ORPCError && error.code === "BAD_REQUEST") throw error;
       await this.schedule(row, new Date(this.now().getTime() + 60_000));
       throw retryError();
     }
@@ -524,38 +536,32 @@ export class Billing {
   }
 
   async resume(): Promise<void> {
-    if (this.resuming) return;
-    this.resuming = true;
-    try {
-      const due = this.db
-        .select({ businessId: accounts.businessId })
-        .from(accounts)
-        .where(lte(accounts.nextCheckAt, this.now()))
-        .orderBy(accounts.nextCheckAt)
-        .limit(25)
-        .for("update", { skipLocked: true });
-      const rows = await this.db
-        .update(accounts)
-        .set({ nextCheckAt: new Date(this.now().getTime() + 15_000) })
-        .where(inArray(accounts.businessId, due))
-        .returning();
-      let index = 0;
-      await Promise.all(
-        Array.from({ length: 2 }, async () => {
-          while (index < rows.length) {
-            const row = rows[index++];
-            if (!row) break;
-            try {
-              if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
-              else await this.paidCard(row);
-            } catch {
-              console.error("billing_reconciliation_deferred", { businessId: row.businessId });
-            }
+    const due = this.db
+      .select({ businessId: accounts.businessId })
+      .from(accounts)
+      .where(lte(accounts.nextCheckAt, this.now()))
+      .orderBy(accounts.nextCheckAt)
+      .limit(25)
+      .for("update", { skipLocked: true });
+    const rows = await this.db
+      .update(accounts)
+      .set({ nextCheckAt: new Date(this.now().getTime() + 15_000) })
+      .where(inArray(accounts.businessId, due))
+      .returning();
+    let index = 0;
+    await Promise.all(
+      Array.from({ length: 2 }, async () => {
+        while (index < rows.length) {
+          const row = rows[index++];
+          if (!row) break;
+          try {
+            if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
+            else await this.paidCard(row);
+          } catch {
+            console.error("billing_reconciliation_deferred", { businessId: row.businessId });
           }
-        }),
-      );
-    } finally {
-      this.resuming = false;
-    }
+        }
+      }),
+    );
   }
 }

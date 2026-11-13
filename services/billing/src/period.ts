@@ -1,5 +1,8 @@
-import type { Temporal } from "temporal-polyfill";
+import { Temporal } from "temporal-polyfill";
 import { Decimal } from "./decimal.ts";
+
+/** How long after paid coverage ends an account stays active before it is past due. */
+export const pastDueGrace = 24 * 60 * 60 * 1000;
 
 export interface Period {
   start: Temporal.Instant;
@@ -24,6 +27,19 @@ export function periodContaining(
   return {
     start: startDay.toZonedDateTime(timeZone).toInstant(),
     end: startDay.add({ days: 7 }).toZonedDateTime(timeZone).toInstant(),
+  };
+}
+
+/** `periodContaining` for database timestamps. */
+export function periodDates(signedUpAt: Date, timeZone: string, at: Date) {
+  const period = periodContaining(
+    Temporal.Instant.fromEpochMilliseconds(signedUpAt.getTime()),
+    timeZone,
+    Temporal.Instant.fromEpochMilliseconds(at.getTime()),
+  );
+  return {
+    periodStart: new Date(period.start.epochMilliseconds),
+    periodEnd: new Date(period.end.epochMilliseconds),
   };
 }
 

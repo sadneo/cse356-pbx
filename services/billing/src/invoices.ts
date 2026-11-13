@@ -1,17 +1,20 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { database } from "@pbx/runtime/database";
-import type { CreateInvoiceInput } from "@pbx/contracts/api";
+import { publicSubscriptionProducts, type CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { chargeableNow, periodContaining } from "./period.ts";
-import { Temporal } from "temporal-polyfill";
-import { paymentGateway } from "./gateway.ts";
-import { accounts, invoices, invoiceLines, paymentAttempts, subscriptionItems } from "./schema.ts";
+import { chargeableNow, periodDates } from "./period.ts";
+import { checkIntent, paymentGateway } from "./gateway.ts";
+import {
+  accounts,
+  invoices,
+  invoiceLines,
+  paymentAttempts,
+  subscriptionItems,
+  type Database,
+  type Transaction,
+} from "./schema.ts";
 import { settledAccount } from "./account.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
@@ -29,6 +32,8 @@ function view(row: typeof invoices.$inferSelect) {
     status: row.status,
     exactAmountCents: row.exactAmountCents,
     amountCents: String(row.totalCents),
+    periodStart: row.periodStart.toISOString(),
+    periodEnd: row.periodEnd.toISOString(),
     creditedAmountCents: row.creditedAmountCents,
     collectionBlocked: row.collectionBlocked,
     issuedAt: row.createdAt.toISOString(),
@@ -99,17 +104,20 @@ export function invoiceService(
         throw new ORPCError("CONFLICT", { message: "Invoice request ID has different input" });
       return;
     }
-    const deferred = await tx
-      .select()
-      .from(invoices)
-      .where(
-        and(
-          eq(invoices.businessId, input.businessId),
-          eq(invoices.status, "deferred"),
-          eq(invoices.collectionBlocked, false),
-        ),
-      )
-      .orderBy(asc(invoices.createdAt), asc(invoices.id));
+    const deferred =
+      input.kind === "renewal"
+        ? await tx
+            .select()
+            .from(invoices)
+            .where(
+              and(
+                eq(invoices.businessId, input.businessId),
+                eq(invoices.status, "deferred"),
+                eq(invoices.collectionBlocked, false),
+              ),
+            )
+            .orderBy(asc(invoices.createdAt), asc(invoices.id))
+        : [];
     const items = [
       ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
       ...deferred.map((invoice) => ({
@@ -124,11 +132,7 @@ export function invoiceService(
     const totals = invoiceTotal(items.map((item) => item.amountCents));
     const zero = new Decimal(totals.exactAmountCents).eq("0");
     const now = new Date();
-    const period = periodContaining(
-      Temporal.Instant.from(account.signedUpAt.toISOString()),
-      account.timezone,
-      Temporal.Instant.from(now.toISOString()),
-    );
+    const period = periodDates(account.signedUpAt, account.timezone, now);
     await tx.insert(invoices).values({
       id: input.requestId,
       businessId: input.businessId,
@@ -136,10 +140,8 @@ export function invoiceService(
       exactAmountCents: totals.exactAmountCents,
       totalCents: new Decimal(totals.amountCents).toNumber(),
       kind: input.kind ?? "purchase",
-      periodStart: input.periodStart
-        ? new Date(input.periodStart)
-        : new Date(period.start.toString()),
-      periodEnd: input.periodEnd ? new Date(input.periodEnd) : new Date(period.end.toString()),
+      periodStart: input.periodStart ? new Date(input.periodStart) : period.periodStart,
+      periodEnd: input.periodEnd ? new Date(input.periodEnd) : period.periodEnd,
       createdAt: now,
       gatewayCustomerId: account.gatewayCustomerId,
       setupIntentId: account.setupIntentId,
@@ -166,6 +168,10 @@ export function invoiceService(
             deferred.map((row) => row.id),
           ),
         );
+    await tx
+      .update(accounts)
+      .set({ policyPublished: false })
+      .where(eq(accounts.businessId, input.businessId));
   }
 
   async function create(input: CreateInvoiceInput) {
@@ -252,14 +258,7 @@ export function invoiceService(
       if (!paymentIntentId) throw new ORPCError("INTERNAL_SERVER_ERROR");
     }
     let intent = await provider().retrievePaymentIntent(paymentIntentId);
-    const verify = () => {
-      if (
-        intent.id !== paymentIntentId ||
-        intent.customer !== attempt.customerId ||
-        !new Decimal(String(intent.amount)).eq(attempt.amountCents)
-      )
-        throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
-    };
+    const verify = () => checkIntent(intent, paymentIntentId, attempt);
     verify();
     if (intent.status === "requires_action") {
       const [account] = await db
@@ -307,6 +306,9 @@ export function invoiceService(
         message: "Payment received amount does not match invoice",
       });
     await db.transaction(async (tx) => {
+      // Match compensation's account-before-invoice lock order.
+      if (status === "succeeded")
+        await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
       await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
       await tx
         .update(paymentAttempts)
@@ -320,11 +322,18 @@ export function invoiceService(
             inArray(paymentAttempts.status, ["pending", "requires_action"]),
           ),
         );
-      if (status === "succeeded")
-        await tx
+      if (status === "succeeded") {
+        const paid = await tx
           .update(invoices)
           .set({ status: "paid", paidAt: new Date() })
-          .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")));
+          .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")))
+          .returning({ id: invoices.id });
+        if (paid.length)
+          await tx
+            .update(accounts)
+            .set({ policyPublished: false })
+            .where(eq(accounts.businessId, businessId));
+      }
     });
     return get(businessId, invoiceId);
   }
@@ -334,6 +343,30 @@ export function invoiceService(
     finalize,
     create,
     collect,
+    async recoverPurchases() {
+      const pending = await db
+        .select({ businessId: invoices.businessId, invoiceId: invoices.id })
+        .from(paymentAttempts)
+        .innerJoin(invoices, eq(invoices.id, paymentAttempts.invoiceId))
+        .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
+        .where(
+          and(
+            eq(paymentAttempts.status, "pending"),
+            eq(invoices.kind, "purchase"),
+            eq(invoices.status, "open"),
+            eq(invoices.collectionBlocked, false),
+            inArray(subscriptionItems.product, publicSubscriptionProducts),
+          ),
+        )
+        .orderBy(asc(paymentAttempts.createdAt));
+      for (const row of pending) {
+        try {
+          await collect(row.businessId, row.invoiceId, false);
+        } catch {
+          console.error("Purchase payment recovery failed", row.invoiceId);
+        }
+      }
+    },
     list: async (businessId: string, limit: number, offset: number) => {
       const rows = await db
         .select()

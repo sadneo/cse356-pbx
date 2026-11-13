@@ -13,7 +13,12 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import postgres from "postgres";
 import { chromium } from "playwright";
-import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
+import {
+  hashPassword,
+  provisioningClient,
+  sipHa1,
+  tokenHash,
+} from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 import { wav } from "../services/calls-media/test/wav-fixture.ts";
@@ -23,7 +28,7 @@ import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
 
 import type { CallLegEnded } from "../packages/contracts/src/index.ts";
-import { stripeFixture } from "./stripe.ts";
+import { stripeFixture } from "../services/billing/test/stripe.ts";
 import { didwwFixture } from "./didww.ts";
 const stripe = stripeFixture();
 const didww = didwwFixture();
@@ -321,6 +326,7 @@ admin_token = "${garageToken}"
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
+      PROVISIONING_URL: required(urls, "provisioning"),
       PUBLIC_ORIGIN: origin,
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
@@ -1722,7 +1728,7 @@ describe("deployed workspace slice", () => {
       (
         await request("identity", `/api/v1/support/tickets/${closed.id}/close`, {
           token: customer.token,
-          data: {},
+          method: "POST",
         })
       ).status,
     ).toBe(200);
@@ -2734,7 +2740,7 @@ describe("deployed workspace slice", () => {
     const complete = () =>
       request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
         token: admin.token,
-        data: {},
+        method: "POST",
       });
     expect(await (await complete()).json()).toEqual({ status: "active" });
     expect(await (await complete()).json()).toEqual({ status: "active" });
@@ -2778,6 +2784,124 @@ describe("deployed workspace slice", () => {
 });
 
 describe("billing and number lifecycle regression", () => {
+  test("provisioning directory RPC enforces internal access and resolves current number ownership", async () => {
+    const owner = await signup("number-directory-owner@example.test", false);
+    const other = await signup("number-directory-other@example.test", false);
+    const businessId = owner.actor.businessId;
+    const numberId = randomUUID();
+    const number = "+16315550871";
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+    const expected = { numberId, businessId, number, status: "active" };
+    for (const [method, input] of [
+      ["ownedNumber", { businessId, numberId }],
+      ["lookupNumber", { number }],
+    ] as const) {
+      expect(
+        (
+          await request("provisioning", `/internal/rpc/${method}`, {
+            data: { json: input },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await request("provisioning", `/internal/rpc/${method}`, {
+            token: owner.token,
+            data: { json: input },
+          })
+        ).status,
+      ).toBe(401);
+    }
+    vi.stubEnv("PROVISIONING_URL", required(urls, "provisioning"));
+    vi.stubEnv("INTERNAL_TOKEN", internalToken);
+    try {
+      const client = provisioningClient();
+      expect(await client.ownedNumber({ businessId, numberId })).toEqual(expected);
+      expect(await client.lookupNumber({ number })).toEqual(expected);
+      await expect(
+        client.ownedNumber({ businessId: other.actor.businessId, numberId }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        client.ownedNumber({ businessId, numberId: randomUUID() }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await client.lookupNumber({ number: "+16315550872" })).toBeNull();
+      await expect(client.lookupNumber({ number: "6315550871" })).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+
+      await sql`UPDATE provisioning.numbers SET status = 'release_scheduled', release_at = now() + interval '1 hour' WHERE id = ${numberId}`;
+      expect(await client.ownedNumber({ businessId, numberId })).toEqual({
+        ...expected,
+        status: "release_scheduled",
+      });
+      expect(await client.lookupNumber({ number })).toEqual({
+        ...expected,
+        status: "release_scheduled",
+      });
+      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second' WHERE id = ${numberId}`;
+      expect(await client.lookupNumber({ number })).toBeNull();
+      await sql`UPDATE provisioning.numbers SET status = 'released' WHERE id = ${numberId}`;
+      await expect(client.ownedNumber({ businessId, numberId })).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+      expect(await client.lookupNumber({ number })).toBeNull();
+
+      const replacementId = randomUUID();
+      await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+        VALUES (${replacementId}, ${other.actor.businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+      const replacement = {
+        numberId: replacementId,
+        businessId: other.actor.businessId,
+        number,
+        status: "active",
+      };
+      expect(await client.lookupNumber({ number })).toEqual(replacement);
+      expect(
+        await client.ownedNumber({ businessId: other.actor.businessId, numberId: replacementId }),
+      ).toEqual(replacement);
+      await expect(
+        client.ownedNumber({ businessId, numberId: replacementId }),
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("billing entitlements RPC requires the internal token and reports purchased capacity", async () => {
+    const admin = await signup("entitlements@example.test");
+    const entitlements = (token = internalToken) =>
+      request("billing", "/internal/rpc/entitlements", {
+        headers: { authorization: `Bearer ${token}` },
+        data: { json: { businessId: admin.actor.businessId } },
+      });
+    expect((await entitlements(admin.token)).status).toBe(401);
+    expect(await (await entitlements()).json()).toEqual({
+      json: { extensionLimit: 0, internationalCalling: false, callRecording: false },
+    });
+    await registerTestCard(admin.token);
+    for (const [product, quantity] of [
+      ["plan", 1],
+      ["extension", 3],
+      ["international_calling", 1],
+      ["call_recording", 1],
+    ] as const) {
+      expect(
+        (
+          await request("billing", "/api/v1/billing/subscriptions", {
+            token: admin.token,
+            data: { requestId: randomUUID(), product, quantity },
+          })
+        ).status,
+      ).toBe(200);
+    }
+    const response = await entitlements();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      json: { extensionLimit: 5, internationalCalling: true, callRecording: true },
+    });
+  });
+
   test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
     expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
     const admin = await signup("invoices@example.test");
@@ -2792,10 +2916,15 @@ describe("billing and number lifecycle regression", () => {
         headers: { authorization: `Bearer ${token}` },
         data: { json: input },
       });
-    const create = async (amountCents: string, requestId: string = randomUUID()) => {
+    const create = async (
+      amountCents: string,
+      requestId: string = randomUUID(),
+      kind: "purchase" | "renewal" = "purchase",
+    ) => {
       const response = await rpc({
         businessId: admin.actor.businessId,
         requestId,
+        kind,
         items: [{ description: "Test charge", amountCents }],
       });
       expect(response.status).toBe(200);
@@ -2807,10 +2936,14 @@ describe("billing and number lifecycle regression", () => {
         data: {},
       });
     const first = await create("100.9");
+    const [storedPeriod] =
+      await sql`SELECT period_start, period_end FROM billing.invoices WHERE id = ${first.invoice.id}`;
     expect(first.invoice).toMatchObject({
       amountCents: "100",
       exactAmountCents: "100.9",
       status: "open",
+      periodStart: new Date(storedPeriod!.period_start).toISOString(),
+      periodEnd: new Date(storedPeriod!.period_end).toISOString(),
     });
     expect((await create("100.9", first.invoice.id)).invoice.id).toBe(first.invoice.id);
     expect(
@@ -2918,7 +3051,10 @@ describe("billing and number lifecycle regression", () => {
       attempts: [],
     });
     expect(stripe.charged.size).toBe(beforeSmall);
-    const next = await create("0.2");
+    const purchase = await create("100");
+    expect(purchase.items).toHaveLength(1);
+    expect((await pay(purchase.invoice.id)).status).toBe(200);
+    const next = await create("0.2", randomUUID(), "renewal");
     expect(next.invoice).toMatchObject({
       exactAmountCents: "50.1",
       amountCents: "50",
@@ -2948,7 +3084,21 @@ describe("billing and number lifecycle regression", () => {
       token: admin.token,
     });
     expect(page.status).toBe(200);
-    expect(await page.json()).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+    const listed = (await page.json()) as PublicApiOutputs["invoices"]["list"];
+    expect(listed).toMatchObject({ items: [expect.anything()], nextOffset: 1 });
+    const invoice = listed.items[0]!;
+    const [period] =
+      await sql`SELECT period_start, period_end FROM billing.invoices WHERE id = ${invoice.id}`;
+    const expectedPeriod = {
+      periodStart: new Date(period!.period_start).toISOString(),
+      periodEnd: new Date(period!.period_end).toISOString(),
+    };
+    expect(invoice).toMatchObject(expectedPeriod);
+    const detail = await request("billing", `/api/v1/billing/invoices/${invoice.id}`, {
+      token: admin.token,
+    });
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({ invoice: expectedPeriod });
   });
 
   test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
@@ -3270,13 +3420,16 @@ describe("billing and number lifecycle regression", () => {
         headers: { authorization: `Bearer ${internalToken}` },
         data: { json: input },
       });
-    const create = async (amountCents: string) => {
+    let renewals = 0;
+    const create = async (amountCents: string, kind: "purchase" | "renewal" = "renewal") => {
       const id = randomUUID();
       expect(
         (
           await rpc("createInvoice", {
             businessId,
             requestId: id,
+            kind,
+            periodStart: new Date(Date.now() - ++renewals * 60_000).toISOString(),
             items: [{ description: "Test charge", amountCents, sourceRef: id }],
           })
         ).status,
@@ -3284,7 +3437,7 @@ describe("billing and number lifecycle regression", () => {
       return id;
     };
     const numberPurchase = async (amountCents: string) => {
-      const id = await create(amountCents);
+      const id = await create(amountCents, "purchase");
       await sql`INSERT INTO billing.subscription_items
         (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
         VALUES (${id}, ${businessId}, 'local_number', ${id}, 1, '2.29', ${id}, now(), now(), now() + interval '1 day')`;
@@ -3539,19 +3692,32 @@ describe("billing and number lifecycle regression", () => {
     ).toBe(200);
     // Use a small purchased allowance to exercise its exact exhaustion without long fixtures.
     await sql`UPDATE billing.subscription_items SET included_us_minutes = 1 WHERE id = ${planId}`;
-    const rpc = (product: string, resourceRef: string) =>
-      request("billing", "/internal/rpc/purchaseSubscription", {
+    const rpc = async (product: string, resourceRef: string) => {
+      const requestId = randomUUID();
+      const purchase = await request("billing", "/internal/rpc/purchaseSubscription", {
         headers: { authorization: `Bearer ${internalToken}` },
         data: {
           json: {
             businessId: admin.actor.businessId,
-            requestId: randomUUID(),
+            requestId,
             product,
             quantity: 1,
             resourceRef,
           },
         },
       });
+      expect(purchase.status).toBe(200);
+      return request("billing", "/internal/rpc/activateNumberSubscription", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: {
+          json: {
+            businessId: admin.actor.businessId,
+            subscriptionId: requestId,
+            number: resourceRef,
+          },
+        },
+      });
+    };
     expect((await rpc("toll_free_number", "+18005550901")).status).toBe(200);
     expect((await rpc("local_number", "+16315550901")).status).toBe(200);
     const { entry, env } = required(commands, "billing");
@@ -4097,7 +4263,7 @@ describe("billing and number lifecycle regression", () => {
       expect(provider).toMatchObject({ cycles: null, terminated: false, trunkId: "trunk-test" });
     });
     const release = (token = admin.token) =>
-      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE", data: {} });
+      request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE" });
     expect((await release("")).status).toBe(401);
     const other = await signup("other-number-lifecycle@example.test");
     expect((await release(other.token)).status).toBe(404);
@@ -4146,7 +4312,7 @@ describe("billing and number lifecycle regression", () => {
     await vi.waitFor(
       async () => {
         const [row] =
-          await sql`SELECT status, last_error, lease_until, next_attempt_at > now() AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
+          await sql`SELECT status, last_error, lease_until, next_attempt_at BETWEEN now() + interval '59 minutes' AND now() + interval '1 hour' AS reconciled FROM provisioning.numbers WHERE id = ${numberId}`;
         expect(row).toMatchObject({
           status: "release_scheduled",
           last_error: null,
@@ -4229,6 +4395,8 @@ describe("billing and number lifecycle regression", () => {
       await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
       await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
       await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${purchaseId}, ${pendingId})`;
+      // Provisioning rechecks a number when its coverage ends, which this shift just moved to now.
+      await tx`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
     });
     await eventually(async () => {
       const [cycle] =
@@ -4252,9 +4420,15 @@ describe("billing and number lifecycle regression", () => {
       ).status,
     ).toBe(200);
     await eventually(async () => {
+      const [scheduled] =
+        await sql`SELECT lease_until IS NULL AND next_attempt_at BETWEEN now() + interval '59 minutes' AND now() + interval '1 hour' AS within_an_hour FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(scheduled?.within_an_hour).toBe(true);
+    });
+    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
+    await eventually(async () => {
       const [row] =
-        await sql`SELECT status FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
-      expect(row?.status).toBe("release_scheduled");
+        await sql`SELECT status, lease_until FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(row).toMatchObject({ status: "active", lease_until: null });
     });
   });
 });
@@ -4298,6 +4472,7 @@ describe("billing policy recovery regression", () => {
       ).toBe(200);
       await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at)
         VALUES (${invoiceId}, ${businessId}, now() - ${hoursAgo} * interval '1 hour', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+      await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
       return invoiceId;
     };
     const first = await createCycle("100", 23);
@@ -4448,6 +4623,7 @@ describe("billing policy recovery regression", () => {
       ).status,
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
     const authorize = () =>
       request("telephony", "/internal/calls/authorize", {
         headers: { authorization: `Bearer ${internalToken}` },
@@ -4511,6 +4687,7 @@ describe("billing policy recovery regression", () => {
       ).status,
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
+    await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
     stripe.actionMethods.add(old.id);
     try {
       expect(
