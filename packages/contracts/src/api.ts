@@ -259,10 +259,19 @@ export const callLegSchema = z
     direction: z
       .enum(["incoming", "outgoing", "internal"])
       .describe("Business-relative call direction."),
-    caller: text.describe("Calling number or SIP user."),
-    callee: text.describe("Called number or SIP user."),
+    caller: text.describe(
+      "Calling party: E.164 number with leading + (e.g. +16315550100) for an external party, or the extension number (e.g. 101) for an internal party.",
+    ),
+    callee: text.describe(
+      "Called party: E.164 number with leading + for an external party, or the extension number for an internal party.",
+    ),
     extensionId: id.nullable().describe("Related extension, if known."),
-    did: z.string().nullable().describe("Related DID, if any."),
+    did: z
+      .string()
+      .nullable()
+      .describe(
+        "Business DID in E.164 format with leading +: the number dialed for incoming legs, or the caller ID presented for outgoing legs; null for internal legs.",
+      ),
     external: z
       .boolean()
       .describe(
@@ -359,14 +368,22 @@ export const billingAccountSchema = z
   })
   .describe("Billing account financial status. Calling enforcement is managed separately.");
 
-export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
+export const usdAmount = decimalAmount.describe(
+  'Exact decimal string of US dollars (not cents), e.g. "9.99" is $9.99.',
+);
 
 export const catalogSchema = z
   .object({
-    currency: z.literal("USD").describe("Currency of every price."),
+    currency: z
+      .literal("USD")
+      .describe(
+        'Currency of every price. All catalog prices are decimal strings in US dollars (not cents), e.g. "9.99".',
+      ),
     plan: z
       .object({
-        price: usdAmount.describe("Base plan price per seven-day billing period."),
+        price: usdAmount.describe(
+          'Base plan price per seven-day billing period, in US dollars as a decimal string (e.g. "9.99").',
+        ),
         includedExtensions: z.int().describe("Extensions included in the plan."),
         includedUsMinutes: z
           .int()
@@ -375,28 +392,36 @@ export const catalogSchema = z
           ),
       })
       .describe("The base plan every account has."),
-    extension: usdAmount.describe("Price of each additional extension per billing period."),
+    extension: usdAmount.describe(
+      'Price of each additional extension per billing period, in US dollars as a decimal string (e.g. "9.99").',
+    ),
     phoneNumbers: z
       .object({
-        local: usdAmount.describe("Local number price per billing period."),
-        tollFree: usdAmount.describe("Toll-free number price per billing period."),
+        local: usdAmount.describe(
+          'Local number price per billing period, in US dollars as a decimal string (e.g. "9.99").',
+        ),
+        tollFree: usdAmount.describe(
+          'Toll-free number price per billing period, in US dollars as a decimal string (e.g. "9.99").',
+        ),
       })
       .describe("Phone number prices."),
     addOns: z
       .object({
         internationalCalling: usdAmount.describe(
-          "International calling add-on price per billing period; without it, calls outside the US are blocked.",
+          'International calling add-on price per billing period, in US dollars as a decimal string (e.g. "9.99"); without it, calls outside the US are blocked.',
         ),
-        callRecording: usdAmount.describe("Call recording add-on price per billing period."),
+        callRecording: usdAmount.describe(
+          'Call recording add-on price per billing period, in US dollars as a decimal string (e.g. "9.99").',
+        ),
       })
       .describe("Add-on prices."),
     usage: z
       .object({
         usPerMinute: usdAmount.describe(
-          "Price per minute of US calls after the plan's included US minutes are used.",
+          'Price per minute of US calls, in US dollars as a decimal string (e.g. "0.02"), after the plan\'s included US minutes are used.',
         ),
         incomingTollFreePerMinute: usdAmount.describe(
-          "Price per minute of answered incoming calls to a toll-free number.",
+          'Price per minute of answered incoming calls to a toll-free number, in US dollars as a decimal string (e.g. "0.03").',
         ),
       })
       .describe(
@@ -415,7 +440,9 @@ export const catalogSchema = z
               .describe(
                 "us destinations use included US minutes; international ones (including non-US +1 countries and US territories) need the international calling add-on.",
               ),
-            pricePerMinute: usdAmount.describe("Customer price per minute for this prefix."),
+            pricePerMinute: usdAmount.describe(
+              'Customer price per minute for this prefix, in US dollars as a decimal string (e.g. "0.05").',
+            ),
           })
           .describe("Per-minute price for a destination prefix."),
       )
