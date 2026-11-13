@@ -8,7 +8,7 @@ import {
 } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
 import { numberProduct, pricing, subscriptionCatalog } from "./catalog.ts";
-import { periodContaining, proratedCents } from "./period.ts";
+import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { coveredBy, settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import {
@@ -304,11 +304,15 @@ export function subscriptionService(
           eq(subscriptionItems.businessId, businessId),
           isNull(subscriptionItems.retiredAt),
           lte(subscriptionItems.effectiveAt, at),
-          gt(subscriptionItems.periodEnd, at),
+          gt(subscriptionItems.periodEnd, new Date(at.getTime() - pastDueGrace)),
         ),
       );
       const covered = rows
-        .filter((row) => coveredBy(row.invoices.status))
+        .filter(({ subscription_items: item, invoices: invoice }) =>
+          item.periodEnd > at
+            ? coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open")
+            : item.renew && coveredBy(invoice.status),
+        )
         .map((row) => row.subscription_items);
       const plan = covered.find((item) => item.product === "plan");
       return {

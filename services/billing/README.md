@@ -128,6 +128,11 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
 - US minutes use the plan's shared included minutes first, then the per-minute price.
   International and incoming toll-free time is always per minute.
+- The plan includes 500 US minutes per account per seven-day period. An unpaid renewal retains
+  that period's allowance, so rating deducts included seconds immediately and charges only excess
+  usage. Late payment settles the plan invoice without resetting the allowance or rewriting charges.
+  Historical calls retain their allowance after the subscription ends. Overdue calling restrictions
+  and stopping the next unpaid renewal are enforced separately from usage rating.
 - Legs without a vendor, without a route, or whose vendor disagrees with the route are returned as
   `unrateable` rather than guessed.
 
@@ -189,9 +194,12 @@ Collection-blocked invoices awaiting compensation do not prevent purchasing a re
 Trusted services call `billingClient().entitlements({ businessId })` with the internal token to read
 current purchased access. `extensionLimit` is the covered plan's included extensions plus covered
 additional extension quantities. `internationalCalling` and `callRecording` report covered add-ons.
-Coverage requires an effective, unexpired subscription with a paid, deferred, or carried-forward
-invoice and a covered base plan. Scheduled cancellation preserves access until period end. Missing
-coverage returns zero capacity and disabled add-ons.
+New purchases require a paid, deferred, or carried-forward invoice and a covered base plan.
+Renewed items retain access while their renewal invoice is open; overdue outgoing-call restrictions
+are enforced through account status. Renewing accepted items also retain access during the period-close
+scan delay, bounded by the account's 24-hour grace interval. Scheduled cancellation preserves access
+until period end. Unpaid items stop renewing at the next boundary. Missing coverage returns zero
+capacity and disabled add-ons.
 
 PBX must enforce `extensionLimit` when creating or enabling extensions, including concurrent requests.
 Telephony must check `internationalCalling` for every external leg outside the US and `callRecording`

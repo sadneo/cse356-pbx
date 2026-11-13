@@ -61,7 +61,10 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
 }
 
 function accepted(rows: Awaited<ReturnType<typeof plans>>) {
-  return rows.find((row) => coveredBy(row.invoices.status))?.subscription_items;
+  return rows.find(
+    ({ invoices: invoice }) =>
+      coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open"),
+  )?.subscription_items;
 }
 
 export function usageService(db: Database) {
@@ -116,9 +119,9 @@ export function usageService(db: Database) {
           leg.answeredSeconds > 0 &&
           planRows.some(
             (item) =>
+              item.invoices.kind === "purchase" &&
               item.invoices.status === "open" &&
-              (item.invoices.kind !== "purchase" ||
-                item.subscription_items.periodEnd.getTime() > Date.now() ||
+              (item.subscription_items.periodEnd.getTime() > Date.now() ||
                 (item.payment_attempts !== null && item.payment_attempts.status !== "failed")),
           ))
       ) {
