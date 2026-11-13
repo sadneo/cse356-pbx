@@ -1,6 +1,7 @@
 import { beforeAll, afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
+import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -35,6 +36,15 @@ const databases = new Map<Service, string>();
 let deployed: string | undefined;
 let pg: StartedPostgreSqlContainer;
 let rabbit: StartedRabbitMQContainer;
+let garage: StartedTestContainer;
+let garageAdmin: string;
+const garageToken = "integration-only-garage-admin-token";
+const storageEnv = {
+  S3_REGION: "garage",
+  S3_BUCKET: "pbx-audio",
+  S3_ACCESS_KEY_ID: "GK" + "a".repeat(24),
+  S3_SECRET_ACCESS_KEY: "b".repeat(64),
+};
 let sql: ReturnType<typeof postgres>;
 let ingress: ReturnType<typeof createHttpServer> | undefined;
 let origin: string;
@@ -140,6 +150,39 @@ beforeAll(async () => {
     new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start(),
     new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
   ]);
+  garage = await new GenericContainer(
+    "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
+  )
+    .withHostname("garage-test")
+    .withExposedPorts(3900, 3903)
+    .withCopyContentToContainer([
+      {
+        target: "/etc/garage.toml",
+        content: `
+metadata_dir = "/tmp/garage/meta"
+data_dir = "/tmp/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "${"c".repeat(64)}"
+[s3_api]
+api_bind_addr = "0.0.0.0:3900"
+s3_region = "garage"
+root_domain = ".s3.garage.test"
+[admin]
+api_bind_addr = "0.0.0.0:3903"
+admin_token = "${garageToken}"
+`,
+      },
+    ])
+    .withWaitStrategy(
+      Wait.forHttp("/v2/GetClusterStatus", 3903)
+        .withHeaders({ authorization: `Bearer ${garageToken}` })
+        .forStatusCode(200),
+    )
+    .start();
+  garageAdmin = `http://${garage.getHost()}:${garage.getMappedPort(3903)}`;
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   const ingressPort = await freePort();
   origin = `http://127.0.0.1:${ingressPort}`;
@@ -183,7 +226,24 @@ beforeAll(async () => {
       SIP_REALM: "sip.example.test",
       SIP_WS_URL: "wss://sip.example.test:8443",
       PORT: new URL(required(urls, name)).port,
+      ...(name === "calls-media"
+        ? { ...storageEnv, S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}` }
+        : {}),
     };
+    if (name === "calls-media") {
+      for (let attempt = 0; attempt < 2; attempt++)
+        await run(process.execPath, [entry, "--configure-storage"], {
+          env: {
+            ...storageEnv,
+            GARAGE_ADMIN_URL: garageAdmin,
+            GARAGE_ADMIN_TOKEN: garageToken,
+            GARAGE_LAYOUT: JSON.stringify([
+              { hostname: "garage-test", zone: "test", capacityBytes: 1000000000 },
+            ]),
+          },
+        });
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
       // Re-running migrations is a supported deployment operation.
@@ -244,11 +304,35 @@ afterAll(async () => {
     ),
   );
   await sql?.end();
-  await Promise.all([pg?.stop(), rabbit?.stop()]);
+  await Promise.all([pg?.stop(), rabbit?.stop(), garage?.stop()]);
   if (deployed) await rm(deployed, { recursive: true, force: true });
 });
 
 describe("deployed workspace slice", () => {
+  test("garage bootstrap is repeatable and grants the bucket", async () => {
+    const admin = async (operation: string) =>
+      (
+        await fetch(`${garageAdmin}/v2/${operation}`, {
+          headers: { authorization: `Bearer ${garageToken}` },
+        })
+      ).json();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [
+        {
+          accessKeyId: storageEnv.S3_ACCESS_KEY_ID,
+          permissions: { read: true, write: true, owner: false },
+        },
+      ],
+    });
+    expect(await admin("GetClusterLayout")).toMatchObject({
+      roles: [{ zone: "test", capacity: 1000000000 }],
+      stagedRoleChanges: [],
+    });
+    await garage.restart();
+    expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
+      keys: [{ accessKeyId: storageEnv.S3_ACCESS_KEY_ID }],
+    });
+  });
   test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
     const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
     await sql`CREATE DATABASE ${sql(database)}`;
@@ -260,18 +344,39 @@ describe("deployed workspace slice", () => {
       await legacy`CREATE SCHEMA calls_media`;
       for (const name of ["0000_initial", "0001_numeric_amounts"])
         await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
-      const session = randomUUID(), a = randomUUID(), b = randomUUID();
+      const session = randomUUID(),
+        a = randomUUID(),
+        b = randomUUID();
       await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
-      for (const [business, start, end] of [[a, "2026-01-01", "2026-01-02"], [b, "2026-02-01", "2026-02-02"]])
+      for (const [business, start, end] of [
+        [a, "2026-01-01", "2026-01-02"],
+        [b, "2026-02-01", "2026-02-02"],
+      ])
         await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
           VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
-      await legacy.unsafe(await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"));
-      expect(await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`).toEqual([
-        { business_id: a, started_at: "2026-01-01 00:00:00+00", ended_at: "2026-01-02 00:00:00+00" },
-        { business_id: b, started_at: "2026-02-01 00:00:00+00", ended_at: "2026-02-02 00:00:00+00" },
+      await legacy.unsafe(
+        await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"),
+      );
+      expect(
+        await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`,
+      ).toEqual([
+        {
+          business_id: a,
+          started_at: "2026-01-01 00:00:00+00",
+          ended_at: "2026-01-02 00:00:00+00",
+        },
+        {
+          business_id: b,
+          started_at: "2026-02-01 00:00:00+00",
+          ended_at: "2026-02-02 00:00:00+00",
+        },
       ]);
-      await expect(legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`).rejects.toMatchObject({ code: "23503" });
-    } finally { await legacy.end(); }
+      await expect(
+        legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`,
+      ).rejects.toMatchObject({ code: "23503" });
+    } finally {
+      await legacy.end();
+    }
   });
 
   test("support is shared across business users, payment-independent, and tenant-scoped", async () => {
@@ -1045,30 +1150,56 @@ describe("deployed workspace slice", () => {
       [a.actor.businessId, 1700000000, 1700000020],
       [b.actor.businessId, 1700000100, 1700000120],
     ] as const) {
-      expect((await request("telephony", "/internal/freeswitch/cdr", {
-        token: internalToken,
-        data: { variables: {
-          uuid: randomUUID(), pbx_session_id: sessionId, pbx_business_id: businessId,
-          pbx_direction: "internal", pbx_external: "false", sip_from_user: "101",
-          destination_number: "102", start_epoch: String(start), end_epoch: String(end), billsec: "0",
-        } },
-      })).status).toBe(202);
+      expect(
+        (
+          await request("telephony", "/internal/freeswitch/cdr", {
+            token: internalToken,
+            data: {
+              variables: {
+                uuid: randomUUID(),
+                pbx_session_id: sessionId,
+                pbx_business_id: businessId,
+                pbx_direction: "internal",
+                pbx_external: "false",
+                sip_from_user: "101",
+                destination_number: "102",
+                start_epoch: String(start),
+                end_epoch: String(end),
+                billsec: "0",
+              },
+            },
+          })
+        ).status,
+      ).toBe(202);
     }
     await eventually(async () => {
-      const response = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token });
+      const response = await request("calls-media", `/api/v1/calls/${sessionId}`, {
+        token: a.token,
+      });
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
-        id: sessionId, startedAt: "2023-11-14T22:13:20.000Z", endedAt: "2023-11-14T22:13:50.000Z",
-        legs: [ { startedAt: "2023-11-14T22:13:20.000Z" }, { startedAt: "2023-11-14T22:13:30.000Z" } ],
+        id: sessionId,
+        startedAt: "2023-11-14T22:13:20.000Z",
+        endedAt: "2023-11-14T22:13:50.000Z",
+        legs: [
+          { startedAt: "2023-11-14T22:13:20.000Z" },
+          { startedAt: "2023-11-14T22:13:30.000Z" },
+        ],
       });
       const other = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: b.token });
       expect(other.status).toBe(200);
-      expect(await other.json()).toMatchObject({ legs: [ { businessId: b.actor.businessId } ] });
-      expect(await sql`SELECT count(*)::int AS count FROM calls_media.call_sessions WHERE id = ${sessionId}`).toMatchObject([{ count: 2 }]);
+      expect(await other.json()).toMatchObject({ legs: [{ businessId: b.actor.businessId }] });
+      expect(
+        await sql`SELECT count(*)::int AS count FROM calls_media.call_sessions WHERE id = ${sessionId}`,
+      ).toMatchObject([{ count: 2 }]);
     });
     for (const path of [sessionId, randomUUID()])
-      expect((await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status).toBe(404);
-    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(400);
+      expect(
+        (await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status,
+      ).toBe(404);
+    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(
+      400,
+    );
   });
 
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
@@ -1141,9 +1272,9 @@ describe("deployed workspace slice", () => {
       costCents: "0.508",
       chargeCents: "6.6",
     });
-    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`).toMatchObject([
-      { count: 2 },
-    ]);
+    expect(
+      await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`,
+    ).toMatchObject([{ count: 2 }]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
       const usage = await sql`SELECT source_leg_id, answered_seconds, caller,

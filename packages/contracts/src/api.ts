@@ -446,8 +446,16 @@ export const centsAmount = decimalAmount.describe("Exact decimal amount of USD c
 
 export const callLegItemSchema = callLegSchema.extend({
   id,
-  costCents: centsAmount.nullable().describe('Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.'),
-  chargeCents: centsAmount.nullable().describe('Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.'),
+  costCents: centsAmount
+    .nullable()
+    .describe(
+      'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
+    ),
+  chargeCents: centsAmount
+    .nullable()
+    .describe(
+      'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
+    ),
 });
 
 export const callSessionSchema = z.object({
@@ -495,11 +503,7 @@ export const callsApi = {
       )
       .output(
         z.object({
-          items: z
-            .array(
-              callLegItemSchema,
-            )
-            .describe("Matching call legs."),
+          items: z.array(callLegItemSchema).describe("Matching call legs."),
           nextCursor: z
             .string()
             .nullable()

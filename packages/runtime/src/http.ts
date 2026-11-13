@@ -72,9 +72,13 @@ export function createApp(
       return c.json({ message: upload ? "Use audio/wav" : "Use application/json" }, 415);
     }
     const limit = upload ? uploads[c.req.path]! : 1024 * 1024;
-    const enforceLimit = bodyLimit({ maxSize: limit, onError: (c) => c.json({ message: "Payload too large" }, 413) });
+    const enforceLimit = bodyLimit({
+      maxSize: limit,
+      onError: (c) => c.json({ message: "Payload too large" }, 413),
+    });
     if (!upload) return enforceLimit(c, next);
-    if (!authorizeUpload) throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Upload authorization unavailable" });
+    if (!authorizeUpload)
+      throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Upload authorization unavailable" });
     await authorizeUpload(c.req.path, c.req.raw.headers);
     if (uploading) {
       c.header("retry-after", "1");
@@ -82,13 +86,16 @@ export function createApp(
     }
     uploading = true;
     try {
-      if (Number(c.req.header("content-length")) > limit) return c.json({ message: "Payload too large" }, 413);
+      if (Number(c.req.header("content-length")) > limit)
+        return c.json({ message: "Payload too large" }, 413);
       // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
       const headers = new Headers(c.req.raw.headers);
       headers.delete("content-length");
       c.req.raw = new Request(c.req.raw, { headers });
       return await enforceLimit(c, next);
-    } finally { uploading = false; }
+    } finally {
+      uploading = false;
+    }
   });
   app.get("/healthz", (c) => c.json({ ok: true }));
   app.get("/readyz", async (c) => {

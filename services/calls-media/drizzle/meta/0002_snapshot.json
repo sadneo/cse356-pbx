@@ -212,14 +212,8 @@
           "tableFrom": "call_legs",
           "tableTo": "call_sessions",
           "schemaTo": "calls_media",
-          "columnsFrom": [
-            "business_id",
-            "session_id"
-          ],
-          "columnsTo": [
-            "business_id",
-            "id"
-          ],
+          "columnsFrom": ["business_id", "session_id"],
+          "columnsTo": ["business_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -229,10 +223,7 @@
         "leg_source_identity_unique": {
           "name": "leg_source_identity_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "source",
-            "source_leg_id"
-          ]
+          "columns": ["source", "source_leg_id"]
         }
       },
       "policies": {},
@@ -273,10 +264,7 @@
       "compositePrimaryKeys": {
         "call_sessions_business_id_id_pk": {
           "name": "call_sessions_business_id_id_pk",
-          "columns": [
-            "business_id",
-            "id"
-          ]
+          "columns": ["business_id", "id"]
         }
       },
       "uniqueConstraints": {},

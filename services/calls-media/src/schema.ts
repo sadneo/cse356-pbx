@@ -16,12 +16,16 @@ import { messagingTables } from "@pbx/runtime/messaging";
 const callsMedia = pgSchema("calls_media");
 export const { outbox, inbox } = messagingTables(callsMedia);
 
-export const callSessions = callsMedia.table("call_sessions", {
-  id: uuid("id").notNull(),
-  businessId: uuid("business_id").notNull(),
-  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
-  endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
-}, (table) => [primaryKey({ columns: [table.businessId, table.id] })]);
+export const callSessions = callsMedia.table(
+  "call_sessions",
+  {
+    id: uuid("id").notNull(),
+    businessId: uuid("business_id").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.businessId, table.id] })],
+);
 
 export const callLegs = callsMedia.table(
   "call_legs",
@@ -50,7 +54,10 @@ export const callLegs = callsMedia.table(
   (table) => [
     unique("leg_source_identity_unique").on(table.source, table.sourceLegId),
     index("legs_business_ended_idx").on(table.businessId, table.endedAt.desc(), table.id.desc()),
-    foreignKey({ columns: [table.businessId, table.sessionId], foreignColumns: [callSessions.businessId, callSessions.id] }),
+    foreignKey({
+      columns: [table.businessId, table.sessionId],
+      foreignColumns: [callSessions.businessId, callSessions.id],
+    }),
     index("legs_session_idx").on(table.businessId, table.sessionId),
     index("legs_caller_search_idx").using("gin", table.caller.op("gin_trgm_ops")),
     index("legs_callee_search_idx").using("gin", table.callee.op("gin_trgm_ops")),

@@ -7,6 +7,17 @@ import { paidActor } from "@pbx/runtime/auth";
 import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
 import { callLegs, callSessions } from "./schema.ts";
+import { configureStorage } from "./configure-storage.ts";
+
+if (process.argv.includes("--configure-storage")) {
+  try {
+    await configureStorage();
+  } catch {
+    console.error("garage_configuration_failed");
+    process.exit(1);
+  }
+  process.exit(0);
+}
 
 const { sql, db } = await database(
   "calls_media",
@@ -33,10 +44,26 @@ const router = base.router({
   calls: {
     get: base.calls.get.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers);
-      const [session] = await db.select().from(callSessions).where(and(eq(callSessions.businessId, who.businessId), eq(callSessions.id, input.sessionId)));
+      const [session] = await db
+        .select()
+        .from(callSessions)
+        .where(
+          and(eq(callSessions.businessId, who.businessId), eq(callSessions.id, input.sessionId)),
+        );
       if (!session) throw new ORPCError("NOT_FOUND", { message: "Call not found" });
-      const legs = await db.select().from(callLegs).where(and(eq(callLegs.businessId, who.businessId), eq(callLegs.sessionId, input.sessionId))).orderBy(asc(callLegs.startedAt), asc(callLegs.id));
-      return { id: session.id, startedAt: session.startedAt.toISOString(), endedAt: session.endedAt.toISOString(), legs: legs.map(legItem) };
+      const legs = await db
+        .select()
+        .from(callLegs)
+        .where(
+          and(eq(callLegs.businessId, who.businessId), eq(callLegs.sessionId, input.sessionId)),
+        )
+        .orderBy(asc(callLegs.startedAt), asc(callLegs.id));
+      return {
+        id: session.id,
+        startedAt: session.startedAt.toISOString(),
+        endedAt: session.endedAt.toISOString(),
+        legs: legs.map(legItem),
+      };
     }),
     list: base.calls.list.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers);
@@ -86,5 +113,15 @@ mountApi(app, router);
 listen(app);
 
 function legItem(row: typeof callLegs.$inferSelect) {
-  return { ...callLegSchema.parse({ ...row, startedAt: row.startedAt.toISOString(), answeredAt: row.answeredAt?.toISOString() ?? null, endedAt: row.endedAt.toISOString() }), id: row.id, costCents: row.costCents, chargeCents: row.chargeCents };
+  return {
+    ...callLegSchema.parse({
+      ...row,
+      startedAt: row.startedAt.toISOString(),
+      answeredAt: row.answeredAt?.toISOString() ?? null,
+      endedAt: row.endedAt.toISOString(),
+    }),
+    id: row.id,
+    costCents: row.costCents,
+    chargeCents: row.chargeCents,
+  };
 }
