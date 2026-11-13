@@ -1,0 +1,57 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { ORPCError } from "@orpc/server";
+import { createApp } from "../src/http.ts";
+
+afterEach(() => vi.unstubAllEnvs());
+const path = "/api/v1/audio-assets";
+function fixture(authorize = async () => {}) {
+  vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
+  const app = createApp(undefined, { [path]: 3 * 1024 * 1024 }, authorize);
+  app.post(path, async (c) => { await c.req.arrayBuffer(); return c.json({ ok: true }, 201); });
+  app.post("/api/v1/other", (c) => c.json({ ok: true }));
+  return app;
+}
+
+test("listed WAV POST accepts its cap and MIME parameters without Origin for Bearer clients", async () => {
+  const app = fixture();
+  expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav; charset=binary", authorization: "Bearer test" }, body: new Uint8Array(3 * 1024 * 1024) })).status).toBe(201);
+});
+test("listed upload rejects known and chunked oversize and releases admission", async () => {
+  const app = fixture();
+  for (const headers of [{ "content-length": String(4 * 1024 * 1024) }, {}]) {
+    expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav", ...headers }, body: new Uint8Array(4 * 1024 * 1024) })).status).toBe(413);
+  }
+  expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav" }, body: "wav" })).status).toBe(201);
+});
+test("unlisted paths retain JSON-only mutations and the 1 MiB cap", async () => {
+  const app = fixture();
+  expect((await app.request("/api/v1/other", { method: "POST", headers: { "content-type": "audio/wav" }, body: "wav" })).status).toBe(415);
+  expect((await app.request("/api/v1/other", { method: "POST", headers: { "content-type": "application/json" }, body: new Uint8Array(1.5 * 1024 * 1024) })).status).toBe(413);
+});
+test("upload rejects cross-site origins and HTML form content types", async () => {
+  const app = fixture();
+  expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav", origin: "https://evil.example" }, body: "wav" })).status).toBe(403);
+  for (const type of ["text/plain", "multipart/form-data", "application/x-www-form-urlencoded", "application/octet-stream", "application/json"])
+    expect((await app.request(path, { method: "POST", headers: { "content-type": type }, body: "wav" })).status).toBe(415);
+});
+test("authentication precedes buffering even for large upload bodies", async () => {
+  const app = fixture(async () => { throw new ORPCError("UNAUTHORIZED"); });
+  expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav" }, body: new Uint8Array(4 * 1024 * 1024) })).status).toBe(401);
+});
+test("one upload per process is admitted through the complete pipeline and failures release it", async () => {
+  const app = fixture();
+  let release!: () => void;
+  let entered!: () => void;
+  const entry = new Promise<void>((resolve) => { entered = resolve; });
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  const other = createApp(undefined, { [path]: 100 }, async () => {});
+  other.post(path, async () => { entered(); await wait; throw new ORPCError("BAD_REQUEST"); });
+  const first = other.request(path, { method: "POST", headers: { "content-type": "audio/wav" }, body: "wav" });
+  await entry;
+  const busy = await app.request(path, { method: "POST", headers: { "content-type": "audio/wav" }, body: "wav" });
+  expect(busy.status).toBe(503);
+  expect(busy.headers.get("retry-after")).toBeTruthy();
+  release();
+  expect((await first).status).toBe(400);
+  expect((await app.request(path, { method: "POST", headers: { "content-type": "audio/wav" }, body: "wav" })).status).toBe(201);
+});

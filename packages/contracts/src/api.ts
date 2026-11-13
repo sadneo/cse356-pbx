@@ -103,7 +103,7 @@ const session = z
   .describe("Successful login and session creation.");
 
 const operation = (
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: `/${string}`,
   description: string,
   successStatus = 200,
