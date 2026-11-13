@@ -11,7 +11,8 @@ Set the package name and Nix `workspaceName` to `@pbx/example`, and the Nix `pna
 Use `serverConfig` from `@pbx/build` to produce a self-contained `dist/main.mjs`. Use
 `createApp` and `listen` from `@pbx/runtime/http` for `/healthz`, `/readyz`, and the HTTP
 listener. Containers run as an unprivileged user with a read-only root filesystem.
-Public mutations require `Content-Type: application/json` when a body is sent. Bodyless operations
+Public JSON mutations require `Content-Type: application/json` when a body is sent. Configured WAV
+upload routes accept `audio/wav`. Bodyless operations
 accept requests without a Content-Type header; form content types and cross-origin mutations remain
 rejected by the shared HTTP middleware.
 
@@ -58,7 +59,8 @@ nix build .#example .#example-image --no-link
 pnpm test:integration
 ```
 
-Integration tests require Docker and Playwright Chromium (`pnpm exec playwright install chromium`).
+Integration tests require Docker. Run them inside `nix develop`, which provides matching Playwright
+Chromium browsers through `PLAYWRIGHT_BROWSERS_PATH`.
 Run `nix build .#platform-vm --no-link -L` for the full offline deployment test.
 
 Before deploying a database service, add its `pbx-example-database` Secret to the protected

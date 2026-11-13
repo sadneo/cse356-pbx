@@ -14,6 +14,7 @@ let
 in
 {
   imports = [
+    ./garage-disk.nix
     ./k3s.nix
     ./sip-edge.nix
   ];
@@ -61,6 +62,20 @@ in
       ];
       default = 1;
       description = "RabbitMQ members; use three for quorum queue availability.";
+    };
+
+    garageNodes = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        (
+          if config.services.k3s.nodeName == null then
+            config.networking.hostName
+          else
+            config.services.k3s.nodeName
+        )
+      ];
+      defaultText = lib.literalExpression "[ <this node's k3s name> ]";
+      description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
     storageClass = lib.mkOption {
@@ -146,6 +161,13 @@ in
         assertion = cfg.preloadImages || release.system == pkgs.stdenv.hostPlatform.system;
         message = "The promoted PBX release must support this node's architecture.";
       }
+      {
+        assertion = builtins.elem (builtins.length cfg.garageNodes) [
+          1
+          3
+        ];
+        message = "Garage needs one or three nodes.";
+      }
     ];
 
     networking.firewall = {
@@ -187,7 +209,11 @@ in
           inherit lib;
           inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
           sipEdgeEnabled = cfg.sipEdge.enable;
-          sipEdgeAddress = cfg.sipEdge.privateAddress;
+          sipEdgeAddresses = [ cfg.sipEdge.privateAddress ] ++ cfg.sipEdge.extraSourceAddresses;
+        };
+        "25-pbx-garage".content = import ./garage.nix {
+          nodes = cfg.garageNodes;
+          callsMediaImage = cfg.imageRefs.calls-media;
         };
         "30-pbx-config".content = {
           apiVersion = "v1";

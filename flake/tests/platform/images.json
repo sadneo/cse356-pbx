@@ -26,6 +26,15 @@
       "arm64": "sha256-UIdfT+S5smCqxRNafs7Bp7fhR0wx0NCsucgnpOJrZFM="
     }
   },
+  "garage": {
+    "imageName": "docker.io/dxflrs/garage",
+    "finalImageTag": "v2.5.0",
+    "imageDigest": "sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5",
+    "hashes": {
+      "amd64": "sha256-CxiujOxoAFM1LDeG36S3p0afENiF3EoxdRYb6q65d4Y=",
+      "arm64": "sha256-Leq1Vfl9lh9+Pqs1P0ZceWrH4/m3Zj/O1YAK4NRvW+c="
+    }
+  },
   "postgres": {
     "imageName": "ghcr.io/cloudnative-pg/postgresql",
     "finalImageTag": "18.3",

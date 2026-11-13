@@ -83,6 +83,7 @@ export const subscriptions = {
   "telephony.extensions": "extension.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
+  "calls_media.extensions": "extension.upserted",
   "calls_media.ratings": "call.leg.rated",
   "billing.legs": "call.leg.ended",
 } as const;

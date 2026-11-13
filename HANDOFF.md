@@ -12,6 +12,7 @@ The root pnpm workspace is the active implementation. Read:
 - `doc/add-service.md` for application packaging and release-catalog registration.
 - `services/billing/README.md` and `services/billing/ONBOARDING.md` for financial behavior and access.
 - `services/provisioning/README.md` for number search and provider integration.
+- `services/calls-media/HANDOFF.md` for call history, audio storage, recordings, and voicemail.
 
 ## Implementation state
 
@@ -21,7 +22,8 @@ and browser softphone bootstrap. The React/TanStack/Ant Design website uses thei
 
 Telephony consumes revisioned extension snapshots into its own directory. It exposes FreeSWITCH
 directory XML, deduplicated CDR intake, runtime revision status, and an enabled-only SQL credential
-view for Kamailio. Calls/media persists completed call legs and searchable keyset-paginated history.
+view for Kamailio. Calls/media persists completed call legs and searchable keyset-paginated history,
+and serves greeting, recording, and voicemail APIs backed by Garage object storage.
 Billing implements accounts, card onboarding, invoices, exact usage rating, shared included
 minutes, recurring billing, payment retries, and overdue policy. Provisioning implements number
 search, provider-verified purchases, trunk assignment, order recovery, compensation, scheduled
@@ -33,11 +35,13 @@ and DB-only contact storage. Direct same-business calls select one registered co
 the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
-service. Its feature call path is unfinished. Voicemail, recordings, object storage, PSTN
-integration, number activation, and support remain product work.
+service. Its feature call path is unfinished. Voicemail/recording producers and their web pages,
+PSTN integration, number activation, and support remain product work.
 
-The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
-separate deployment; local VM verification does not establish public SIP reachability or audio.
+The OpenStack cluster has three k3s servers and one agent. It runs the HTTP/event slice, Garage on
+dedicated disks, and the fixed-host Kamailio/RTPEngine edge. Public WSS and authenticated SIP
+registration have live verification; browser audio has manual verification. Desk-phone interworking,
+public hold/resume, and failover require separate verification.
 Preserve existing deployed data and secrets. Confirm destructive changes and live deployment scope
 with the user. The floating IP belongs to `cluster-1`; use the deployment runbook rather than
 repeating first-time setup.

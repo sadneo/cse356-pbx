@@ -1,8 +1,10 @@
+import io
 import json
 import ssl
 import subprocess
 import time
 import sys
+import wave
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -103,4 +105,22 @@ assert request("/api/v1/billing/account", token=admin["token"]) == {
     "timezone": "America/New_York",
 }
 assert request("/config.json") == {"stripeJsUrl": None}
-print("Platform smoke test passed: HTTPS, signup, login, members, extensions, and broker projection.")
+
+audio = io.BytesIO()
+with wave.open(audio, "wb") as greeting:
+    greeting.setnchannels(1)
+    greeting.setsampwidth(2)
+    greeting.setframerate(8000)
+    greeting.writeframes(b"\x00\x00" * 800)
+with urlopen(Request(
+    origin + "/api/v1/audio-assets",
+    data=audio.getvalue(),
+    headers={"origin": origin, "content-type": "audio/wav", "authorization": f'Bearer {admin["token"]}'},
+), context=context, timeout=15) as response:
+    asset = json.loads(response.read())
+with urlopen(Request(
+    origin + f'/api/v1/audio-assets/{asset["id"]}/content',
+    headers={"authorization": f'Bearer {admin["token"]}'},
+), context=context, timeout=15) as response:
+    assert response.read() == audio.getvalue()
+print("Platform smoke test passed: HTTPS, signup, login, members, extensions, broker projection, SIP registration, and audio storage.")

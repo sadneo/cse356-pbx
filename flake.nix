@@ -35,19 +35,29 @@
           overlays = [ inputs.self.overlays.default ];
         };
 
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            colmena
-            docker-compose
-            gh
-            jq
-            just
-            nodejs_24
-            openstackclient-full
-            pnpm
-            skopeo
-          ];
-        };
+        devShells.default =
+          assert pkgs.lib.assertMsg (
+            pkgs.playwright-driver.version == (builtins.fromJSON (builtins.readFile ./package.json))
+            .devDependencies.playwright
+          ) "Playwright in package.json must match the Nixpkgs playwright-driver version.";
+          pkgs.mkShell {
+            PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.selectBrowsers {
+              withFirefox = false;
+              withWebkit = false;
+            };
+
+            packages = with pkgs; [
+              colmena
+              docker-compose
+              gh
+              jq
+              just
+              nodejs_24
+              openstackclient-full
+              pnpm
+              skopeo
+            ];
+          };
 
         treefmt.settings.global.excludes = [
           "apps/web/src/client/routeTree.gen.ts"

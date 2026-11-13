@@ -28,8 +28,9 @@ ssh cluster-3 hostname
 ```
 
 `cluster-1` has the floating IP; the other nodes use it as a jump host. Node addresses, SSH
-authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. All three
-nodes are k3s servers; only `cluster-1` bootstraps etcd and installs the shared manifests.
+authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. The first three
+nodes are k3s servers; `cluster-4` is an agent. Only `cluster-1` bootstraps etcd and installs the shared
+manifests.
 
 `flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
 `nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
@@ -124,6 +125,36 @@ log mainly errors, so an empty log is not itself a failure. CrashLoopBackOff ret
 fix the logged cause rather than deleting stateful resources. Initial migrations may retry while
 dependencies start.
 
+Kamailio and RTPEngine use `imagePullPolicy: Never` and wait for k3s to import their local image
+archives. Cold imports on the course volumes can exceed the deployment progress deadline. Check
+`journalctl -u k3s` for import completion and `k3s crictl images` for the expected image tags before
+diagnosing `ErrImageNeverPull` as a missing image. Retry rollout verification after imports finish.
+
+## Garage storage
+
+The Garage node list and disk devices are configured in `flake/nixos/default.nix`. Each Garage node
+mounts its dedicated disk at `/srv/garage`; pre-bound local volumes keep metadata and data on that
+node. The disk service formats devices with no recognized signature and preserves existing
+filesystems. Verify disk identities and contents before activation. Provision the disk mounts on
+every Garage node before installing the shared Garage manifests on `cluster-1`.
+
+Preserve the existing `pbx-garage` Secret. The promoted calls-media image must support
+`--configure-storage`; the bootstrap Job configures the cluster layout, audio bucket, and application
+key. A changed Job specification receives a new name. Verify the workload and bootstrap together:
+
+```sh
+ssh cluster-2 'k3s kubectl rollout status statefulset/garage -n pbx --timeout=10m'
+ssh cluster-2 'k3s kubectl wait --for=condition=Complete job -l app=garage-configure -n pbx --timeout=10m'
+ssh cluster-2 'k3s kubectl exec -n pbx garage-0 -- /garage status'
+ssh cluster-2 'k3s kubectl exec -n pbx garage-0 -- /garage layout show'
+ssh cluster-2 'k3s kubectl get pvc -n pbx'
+```
+
+Check that all Garage nodes are healthy, resync queues drain, and claims bind to the intended local
+volumes. Verify an S3 write/read/delete using the calls-media credentials without printing them.
+Garage replication tolerates a replica failure; backup/restore and permanent node-loss recovery
+require separate verification.
+
 ## Local deployment test
 
 ```sh
@@ -155,7 +186,14 @@ opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the sa
 OpenStack security group when activating the edge, along with UDP 30000-30199 for RTP/RTCP.
 Keep database, Kubernetes, FreeSWITCH, and RTPEngine control ports private.
 
-Create only the new Kamailio database Secret on an existing cluster:
+The host-networked SIP edge reaches PostgreSQL through an explicit network-policy allowance.
+`sipEdge.privateAddress` and `sipEdge.extraSourceAddresses` identify its permitted IPv4 sources.
+On the SIP host, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
+checking connectivity. Keep the configured extra addresses aligned with the host's Flannel address
+if the node or its PodCIDR allocation changes.
+
+Provision the Kamailio database Secret only when its credential file and Kubernetes Secret are
+absent:
 
 ```sh
 set -o pipefail
@@ -226,5 +264,5 @@ installs it on joining nodes.
 
 The floating IP/DNS and OpenStack security groups must already be configured. Only expose the
 intended public ports; restrict control-plane, etcd, kubelet, and Flannel access to cluster peers.
-Storage is `local-path`: replicas are not backups, and backup/restore and node-loss recovery are
-not yet verified.
+PostgreSQL and RabbitMQ use `local-path`; Garage uses dedicated local volumes. Backup/restore and
+node-loss recovery require separate verification.

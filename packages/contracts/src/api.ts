@@ -448,8 +448,250 @@ export const callLegSchema = z
 
 export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
 
+export const callLegItemSchema = callLegSchema.extend({
+  id,
+  costCents: centsAmount
+    .nullable()
+    .describe(
+      'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
+    ),
+  chargeCents: centsAmount
+    .nullable()
+    .describe(
+      'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
+    ),
+});
+
+export const recordingSchema = z.object({
+  id,
+  sessionId: id.describe("Call session correlation identifier."),
+  sourceLegId: z.string().nullable().describe("Producer leg identity, if supplied."),
+  startedAt: z.iso.datetime().describe("Recording start time in UTC."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+});
+export const internalRecordingInput = z
+  .object({
+    businessId: id,
+    sessionId: id,
+    producerRecordingId: z.string().min(1).max(200),
+    startedAt: z.iso.datetime(),
+    source: callLegSchema.shape.source.optional(),
+    sourceLegId: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((v) => (v.source === undefined) === (v.sourceLegId === undefined));
+
+export const callSessionSchema = z.object({
+  id: id.describe("Call session correlation identifier."),
+  startedAt: z.iso.datetime().describe("Earliest leg start time in UTC."),
+  endedAt: z.iso.datetime().describe("Latest leg end time in UTC."),
+  legs: z.array(callLegItemSchema).describe("Session legs ordered by start time and identifier."),
+  recordings: z
+    .array(recordingSchema)
+    .describe("Live session recordings for administrators; empty for members."),
+});
+
+export const mediaPageInput = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50).describe("Page size, at most 100."),
+  cursor: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("Opaque continuation cursor from the previous page."),
+});
+export const mediaCursorInput = z.tuple([z.iso.datetime({ offset: true }), id]);
+const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
+const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
+export const voicemailFolder = z
+  .enum(["new", "saved", "deleted"])
+  .describe("Message folder, independently of heard state.");
+export const voicemailPatchInput = z
+  .object({
+    folder: voicemailFolder.optional(),
+    heard: z.boolean().optional().describe("Whether the message has been heard."),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0);
+export const internalBusinessInput = z.object({ businessId: id }).strict();
+export const internalMailboxListInput = mediaPageInput
+  .extend({ businessId: id, folder: voicemailFolder.default("new") })
+  .strict();
+export const internalVoicemailInput = z
+  .object({
+    businessId: id,
+    mailboxId: id,
+    producerMessageId: z.string().min(1).max(200),
+    caller: z.string().min(1).max(200),
+    receivedAt: z.iso.datetime(),
+    sessionId: id.optional(),
+  })
+  .strict();
+export const voicemailMessageSchema = z.object({
+  id,
+  caller: z.string().describe("Calling number or SIP user."),
+  sessionId: id.nullable().describe("Related call session, if known."),
+  receivedAt: z.iso.datetime().describe("Deposit time in UTC."),
+  folder: voicemailFolder,
+  heard: z.boolean().describe("Whether the message has been heard."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+});
+const mailboxSchema = z.object({
+  id,
+  extensionNumber: z.string().describe("Mailbox extension number."),
+  displayName: z.string().describe("Mailbox display name."),
+  greetingAssetId: id
+    .nullable()
+    .describe("Assigned greeting asset, or null for the default prompt."),
+  newCount: z.int().nonnegative().describe("Messages in the new folder, including heard messages."),
+  savedCount: z.int().nonnegative().describe("Messages in the saved folder."),
+});
+export const audioAssetSchema = z.object({
+  id,
+  name: z.string().nullable().describe("Greeting name, if supplied."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  sha256: z.string().describe("SHA-256 digest of the completed WAV."),
+  createdAt: z.iso.datetime().describe("Upload time in UTC."),
+  createdByUserId: id.nullable().describe("Uploading user, or null for a producer."),
+});
+
 export const callsApi = {
+  mailboxes: {
+    list: operation(
+      "GET",
+      "/mailboxes",
+      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes.",
+    )
+      .input(empty)
+      .output(z.array(mailboxSchema)),
+    update: operation(
+      "PATCH",
+      "/mailboxes/{id}",
+      "Assign a ready business greeting to an accessible mailbox, or clear it for the default prompt.",
+    )
+      .input(
+        z.object({
+          id,
+          greetingAssetId: id
+            .nullable()
+            .describe("Ready greeting asset, or null for the default prompt."),
+        }),
+      )
+      .output(ok),
+    messages: operation(
+      "GET",
+      "/mailboxes/{id}/messages",
+      "List accessible mailbox messages, newest first, independently of heard state.",
+    )
+      .input(mediaPageInput.extend({ id, folder: voicemailFolder.default("new") }))
+      .output(
+        z.object({
+          items: z.array(voicemailMessageSchema).describe("Messages in the requested folder."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+  },
+  voicemailMessages: {
+    content: operation(
+      "GET",
+      "/voicemail-messages/{id}/content",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted content returns 404.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    update: operation(
+      "PATCH",
+      "/voicemail-messages/{id}",
+      "Change an accessible voicemail folder or heard state independently.",
+    )
+      .input(voicemailPatchInput.safeExtend({ id }))
+      .output(voicemailMessageSchema),
+    delete: operation(
+      "DELETE",
+      "/voicemail-messages/{id}",
+      "Move an accessible voicemail to deleted and hide its content; audio is retained pending retention policy.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
+  recordings: {
+    list: operation(
+      "GET",
+      "/recordings",
+      "List business recordings as an administrator, newest first.",
+    )
+      .input(
+        mediaPageInput.extend({ sessionId: id.optional().describe("Filter by call session.") }),
+      )
+      .output(
+        z.object({
+          items: z.array(recordingSchema).describe("Live recordings."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    content: operation(
+      "GET",
+      "/recordings/{id}/content",
+      "Play a recording as an administrator; 16-bit PCM mono, 8 kHz WAV.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/recordings/{id}",
+      "Delete a recording as an administrator, retaining its producer identity.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
+  audioAssets: {
+    upload: operation(
+      "POST",
+      "/audio-assets",
+      "Upload a greeting as 16-bit PCM mono, 8 kHz WAV (at most 10 MiB).",
+      201,
+    )
+      .route({ inputStructure: "detailed" })
+      .input(
+        z.object({
+          query: z.object({
+            name: z.string().min(1).max(200).optional().describe("Optional greeting name."),
+          }),
+          body: z.file().mime("audio/wav").describe("Completed 16-bit PCM mono, 8 kHz WAV."),
+        }),
+      )
+      .output(z.object({ id })),
+    list: operation("GET", "/audio-assets", "List ready business greetings, newest first.")
+      .input(mediaPageInput)
+      .output(
+        z.object({
+          items: z.array(audioAssetSchema).describe("Ready greeting assets."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    get: operation("GET", "/audio-assets/{id}", "Read metadata for a ready greeting.")
+      .input(z.object({ id }))
+      .output(audioAssetSchema),
+    content: operation(
+      "GET",
+      "/audio-assets/{id}/content",
+      "Play a greeting as 16-bit PCM mono, 8 kHz WAV; returns full content.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/audio-assets/{id}",
+      "Delete a greeting as its uploader or an administrator; referenced greetings return 409.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
   calls: {
+    get: operation("GET", "/calls/{sessionId}", "Read a business call session and its legs.")
+      .input(z.object({ sessionId: id.describe("Call session correlation identifier.") }))
+      .output(callSessionSchema),
     list: operation(
       "GET",
       "/calls",
@@ -483,23 +725,7 @@ export const callsApi = {
       )
       .output(
         z.object({
-          items: z
-            .array(
-              callLegSchema.extend({
-                id,
-                costCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
-                  ),
-                chargeCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
-                  ),
-              }),
-            )
-            .describe("Matching call legs."),
+          items: z.array(callLegItemSchema).describe("Matching call legs."),
           nextCursor: z
             .string()
             .nullable()
