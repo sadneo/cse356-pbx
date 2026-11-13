@@ -14,9 +14,9 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
-import { billingAccounts, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import { billingAccounts, cdrReceipts, kamailioCdrs, outbox, sipDirectory } from "./schema.ts";
 import { directoryXml, notFound } from "./xml.ts";
-import { parseFreeSwitchCdr } from "./cdr.ts";
+import { kamailioLeg, parseFreeSwitchCdr } from "./cdr.ts";
 import { authorizeCall } from "./policy.ts";
 import { deniedDialplanXml } from "./xml.ts";
 
@@ -31,6 +31,7 @@ if (process.argv.includes("--configure-kamailio")) {
     await sql.begin(async (tx) => {
       await tx`GRANT USAGE ON SCHEMA telephony TO pbx_kamailio`;
       await tx`GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio`;
+      await tx`GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio`;
     });
   } finally {
     await sql.end();
@@ -59,6 +60,37 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
     WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
 });
 startOutbox(sql, "telephony", channel);
+
+// Kamailio writes direct-call records to a table; turn them into the same receipts and events.
+async function importKamailioCdrs() {
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select()
+      .from(kamailioCdrs)
+      .limit(100)
+      .for("update", { skipLocked: true });
+    for (const row of rows) {
+      const leg = kamailioLeg(row);
+      const [receipt] = await tx
+        .insert(cdrReceipts)
+        .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })
+        .onConflictDoNothing()
+        .returning();
+      if (receipt) await tx.insert(outbox).values(event("call.leg.ended", leg.sessionId, 1, leg));
+      await tx.delete(kamailioCdrs).where(eq(kamailioCdrs.id, row.id));
+    }
+  });
+}
+let importing = false;
+setInterval(() => {
+  if (importing) return;
+  importing = true;
+  importKamailioCdrs()
+    .catch((error: unknown) => console.error("Kamailio call record import failed", error))
+    .finally(() => {
+      importing = false;
+    });
+}, 1_000).unref();
 
 const base = implement(telephonyApi).$context<RequestContext>();
 const router = base.router({

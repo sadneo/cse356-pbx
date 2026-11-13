@@ -6,8 +6,10 @@ CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio;
 SET ROLE pbx_telephony;
 \i /etc/sip-test-tables.sql
 \i /etc/sip-test-view.sql
+\i /etc/sip-test-cdrs.sql
 GRANT USAGE ON SCHEMA telephony TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio;
+GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio;
 INSERT INTO telephony.sip_directory
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, revision)
 VALUES

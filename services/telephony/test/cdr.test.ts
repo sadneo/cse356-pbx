@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseFreeSwitchCdr } from "../src/cdr.ts";
+import { kamailioLeg, parseFreeSwitchCdr } from "../src/cdr.ts";
 import { directoryXml } from "../src/xml.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -61,4 +61,34 @@ test("directory XML escapes names and refuses disabled accounts", () => {
   };
   expect(directoryXml(extension, "sip.example.com")).toContain("A &lt; B &amp; &quot;C&quot;");
   expect(directoryXml({ ...extension, enabled: false }, "sip.example.com")).toContain("not found");
+});
+
+test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
+  const row = {
+    id,
+    businessId: id,
+    extensionId: id,
+    caller: "102",
+    callee: "101",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: new Date("2026-11-12T12:00:02Z"),
+    endedAt: new Date("2026-11-12T12:00:33.900Z"),
+    sipCode: 200,
+  };
+  expect(kamailioLeg(row)).toMatchObject({
+    source: "kamailio",
+    sourceLegId: id,
+    sessionId: id,
+    direction: "internal",
+    external: false,
+    answeredSeconds: 31,
+    outcome: "answered",
+  });
+  const failed = { ...row, answeredAt: null };
+  expect(kamailioLeg({ ...failed, sipCode: 486 })).toMatchObject({
+    outcome: "busy",
+    answeredSeconds: 0,
+  });
+  expect(kamailioLeg({ ...failed, sipCode: 487 }).outcome).toBe("no_answer");
+  expect(kamailioLeg({ ...failed, sipCode: 500 }).outcome).toBe("failed");
 });

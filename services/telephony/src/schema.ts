@@ -22,6 +22,25 @@ export const billingAccounts = telephony.table("billing_accounts", {
   revision: integer("revision").notNull(),
 });
 
+// Kamailio inserts one row per finished dialog; Telephony imports and deletes them.
+export const kamailioCdrs = telephony.table(
+  "kamailio_cdrs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    callId: text("call_id").notNull(),
+    fromTag: text("from_tag").notNull(),
+    businessId: uuid("business_id").notNull(),
+    extensionId: uuid("extension_id"),
+    caller: text("caller").notNull(),
+    callee: text("callee").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    answeredAt: timestamp("answered_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+    sipCode: integer("sip_code").notNull(),
+  },
+  (table) => [unique("kamailio_cdrs_dialog_unique").on(table.callId, table.fromTag)],
+);
+
 // Consumer-owned projection: never import the PBX module's tables.
 export const sipDirectory = telephony.table(
   "sip_directory",

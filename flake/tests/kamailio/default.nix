@@ -49,6 +49,8 @@ pkgs.testers.runNixOSTest (
       environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
       environment.etc."sip-test-view.sql".source =
         ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
+      environment.etc."sip-test-cdrs.sql".source =
+        ../../../services/telephony/drizzle/0004_kamailio_cdrs.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl
@@ -172,6 +174,14 @@ pkgs.testers.runNixOSTest (
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("relayed calls leave one call record per dialog"):
+              # Answered, busy, and cancelled dialogs; rejected requests never create a dialog.
+              records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT sip_code, answered_at IS NOT NULL, caller, callee FROM telephony.kamailio_cdrs ORDER BY sip_code, caller\"").split()
+              assert "200|t|102|101" in records, records
+              assert "486|f|102|101" in records, records
+              assert "487|f|102|101" in records, records
+              assert records.count("200|t|102|101") == 3, records
 
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 30000:30199 -j DROP")

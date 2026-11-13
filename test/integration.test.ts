@@ -2323,6 +2323,34 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("Kamailio dialog records reach call history once as internal legs", async () => {
+    const admin = await signup("kamailio-cdr@example.test");
+    const callId = randomUUID();
+    const insert = () => sql`INSERT INTO telephony.kamailio_cdrs
+      (call_id, from_tag, business_id, caller, callee, started_at, answered_at, ended_at, sip_code)
+      VALUES (${callId}, 'tag', ${admin.actor.businessId}, '102', '101',
+        '2026-11-12T12:00:00Z', '2026-11-12T12:00:02Z', '2026-11-12T12:00:33Z', 200)
+      ON CONFLICT DO NOTHING`;
+    await insert();
+    await eventually(async () => {
+      const result = (await (
+        await request("calls-media", "/api/v1/calls", { token: admin.token })
+      ).json()) as PublicApiOutputs["calls"]["list"];
+      expect(result.items).toMatchObject([
+        {
+          source: "kamailio",
+          direction: "internal",
+          caller: "102",
+          callee: "101",
+          answeredSeconds: 31,
+          billableSeconds: 36,
+          outcome: "answered",
+        },
+      ]);
+    });
+    expect(await sql`SELECT id FROM telephony.kamailio_cdrs WHERE call_id = ${callId}`).toEqual([]);
+  });
+
   test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
     const response = await request("billing", "/api/v1/billing/catalog");
     expect(response.status).toBe(200);

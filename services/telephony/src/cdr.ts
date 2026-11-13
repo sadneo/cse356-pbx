@@ -14,6 +14,48 @@ function epoch(value: unknown, required: boolean): string | null {
   return result.toISOString();
 }
 
+export interface KamailioCdr {
+  id: string;
+  businessId: string;
+  extensionId: string | null;
+  caller: string;
+  callee: string;
+  startedAt: Date;
+  answeredAt: Date | null;
+  endedAt: Date;
+  sipCode: number;
+}
+
+/** A direct extension-to-extension call; the row id identifies both the session and its one leg. */
+export function kamailioLeg(row: KamailioCdr): CallLegEnded {
+  return callLegSchema.parse({
+    source: "kamailio",
+    sourceLegId: row.id,
+    sessionId: row.id,
+    businessId: row.businessId,
+    direction: "internal",
+    caller: row.caller,
+    callee: row.callee,
+    extensionId: row.extensionId,
+    did: null,
+    external: false,
+    vendor: null,
+    startedAt: row.startedAt.toISOString(),
+    answeredAt: row.answeredAt?.toISOString() ?? null,
+    endedAt: row.endedAt.toISOString(),
+    answeredSeconds: row.answeredAt
+      ? Math.max(0, Math.floor((row.endedAt.getTime() - row.answeredAt.getTime()) / 1000))
+      : 0,
+    outcome: row.answeredAt
+      ? "answered"
+      : [486, 600, 603].includes(row.sipCode)
+        ? "busy"
+        : [408, 480, 487].includes(row.sipCode)
+          ? "no_answer"
+          : "failed",
+  });
+}
+
 export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded {
   const v = input.variables as Record<string, unknown> | undefined;
   if (!v || typeof v !== "object" || Array.isArray(v))
