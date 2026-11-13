@@ -1,6 +1,9 @@
 import type { Temporal } from "temporal-polyfill";
 import { Decimal } from "./decimal.ts";
 
+/** How long after paid coverage ends an account stays active before it is past due. */
+export const pastDueGrace = 24 * 60 * 60 * 1000;
+
 export interface Period {
   start: Temporal.Instant;
   end: Temporal.Instant;

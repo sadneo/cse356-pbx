@@ -1,15 +1,14 @@
-import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lte } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
 import type { database } from "@pbx/runtime/database";
 import {
-  publicSubscriptionProducts,
   type PurchaseSubscriptionInput,
   type SubscriptionProduct,
   type SubscriptionView,
 } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { pricing, subscriptionCatalog } from "./catalog.ts";
+import { numberProduct, pricing, subscriptionCatalog } from "./catalog.ts";
 import { periodContaining, proratedCents } from "./period.ts";
 import { settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
@@ -19,13 +18,12 @@ import {
   invoices,
   subscriptionItems,
   subscriptionPeriods,
+  periodInvoice,
 } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const numberProduct = (product: SubscriptionProduct) =>
-  !publicSubscriptionProducts.some((value) => value === product);
 
 export function subscriptionQuote(
   product: SubscriptionProduct,
@@ -91,10 +89,7 @@ export function subscriptionService(
           eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
         ),
       )
-      .innerJoin(
-        invoices,
-        sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-      )
+      .innerJoin(invoices, periodInvoice)
       .where(and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
     return view(row.subscription_items, row.invoices);
@@ -168,10 +163,7 @@ export function subscriptionService(
             eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
           ),
         )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
+        .innerJoin(invoices, periodInvoice)
         .where(
           and(
             eq(subscriptionItems.businessId, input.businessId),
@@ -262,10 +254,7 @@ export function subscriptionService(
             eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
           ),
         )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
+        .innerJoin(invoices, periodInvoice)
         .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
       const item = row.subscription_items;
@@ -357,10 +346,7 @@ export function subscriptionService(
             eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
           ),
         )
-        .innerJoin(
-          invoices,
-          sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-        )
+        .innerJoin(invoices, periodInvoice)
         .where(eq(subscriptionItems.businessId, businessId))
         .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
       return { items: rows.map((row) => view(row.subscription_items, row.invoices)) };

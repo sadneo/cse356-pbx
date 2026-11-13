@@ -310,3 +310,6 @@ export const usageCharges = billing.table(
   },
   (table) => [index("usage_charges_period_idx").on(table.businessId, table.periodStart)],
 );
+
+/** Join condition for the invoice that paid a subscription's current period. */
+export const periodInvoice = sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`;

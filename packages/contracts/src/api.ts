@@ -684,10 +684,10 @@ export const publicSubscriptionProducts = [
   "international_calling",
   "call_recording",
 ] as const;
+export const numberSubscriptionProducts = ["local_number", "toll_free_number"] as const;
 export const subscriptionProducts = [
   ...publicSubscriptionProducts,
-  "local_number",
-  "toll_free_number",
+  ...numberSubscriptionProducts,
 ] as const;
 export type SubscriptionProduct = (typeof subscriptionProducts)[number];
 const purchaseFields = {

@@ -1,6 +1,7 @@
 import { and, asc, eq, lte, ne, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
+import { pastDueGrace } from "./period.ts";
 import {
   accounts,
   billingCycles,
@@ -51,7 +52,7 @@ export function billingPolicyService(db: Database) {
           ? new Date(coverage.end)
           : account.paidThrough;
       const boundary = debt?.boundary ?? paidThrough;
-      const pastDueAt = boundary ? new Date(boundary.getTime() + 24 * 60 * 60_000) : null;
+      const pastDueAt = boundary ? new Date(boundary.getTime() + pastDueGrace) : null;
       const status =
         !paidThrough && !debt
           ? account.status

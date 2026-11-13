@@ -5,7 +5,7 @@ import { and, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
-import { periodContaining, proratedCents } from "./period.ts";
+import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { pricing } from "./catalog.ts";
 import {
   accounts,
@@ -20,7 +20,6 @@ type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
 type Account = typeof accounts.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const grace = 24 * 60 * 60 * 1000;
 const retryError = () =>
   new ORPCError("SERVICE_UNAVAILABLE", {
     message: "Payment state could not be established; retry reconciliation later.",
@@ -46,7 +45,7 @@ export class Billing {
     return row;
   }
   private status(row: Account): Status {
-    return row.paidThrough && this.now().getTime() >= row.paidThrough.getTime() + grace
+    return row.paidThrough && this.now().getTime() >= row.paidThrough.getTime() + pastDueGrace
       ? "past_due"
       : row.status;
   }
@@ -161,7 +160,7 @@ export class Billing {
   }
   /** The future past-due deadline to check at, if any. */
   private deadline(row: Account) {
-    const deadline = row.paidThrough ? new Date(row.paidThrough.getTime() + grace) : null;
+    const deadline = row.paidThrough ? new Date(row.paidThrough.getTime() + pastDueGrace) : null;
     return deadline && deadline > this.now() ? deadline : null;
   }
   private async schedule(row: Account, at: Date | null) {
@@ -203,7 +202,7 @@ export class Billing {
         .where(and(eq(invoices.id, invoice.id), eq(invoices.status, "open")))
         .returning({ id: invoices.id });
       if (!paid.length) return;
-      const deadline = new Date(invoice.periodEnd.getTime() + grace);
+      const deadline = new Date(invoice.periodEnd.getTime() + pastDueGrace);
       const status = this.now() >= deadline ? "past_due" : "active";
       const later = status === "active" ? deadline.toISOString() : null;
       await tx
@@ -316,7 +315,7 @@ export class Billing {
     });
   }
   private async paidCard(row: Account) {
-    const expired = lte(accounts.paidThrough, new Date(this.now().getTime() - grace));
+    const expired = lte(accounts.paidThrough, new Date(this.now().getTime() - pastDueGrace));
     // Financial expiry must not depend on completion or availability of a replacement setup.
     await this.db
       .update(accounts)

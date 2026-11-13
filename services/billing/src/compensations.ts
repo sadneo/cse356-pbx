@@ -3,6 +3,7 @@ import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
 import { paymentGateway } from "./gateway.ts";
+import { numberProduct } from "./catalog.ts";
 import { chargeableNow } from "./period.ts";
 import {
   accounts,
@@ -59,11 +60,7 @@ export function compensationService(db: Database) {
         .select()
         .from(subscriptionItems)
         .where(eq(subscriptionItems.id, purchaseId));
-      if (
-        purchase &&
-        (purchase.businessId !== businessId ||
-          !["local_number", "toll_free_number"].includes(purchase.product))
-      )
+      if (purchase && (purchase.businessId !== businessId || !numberProduct(purchase.product)))
         throw new ORPCError("CONFLICT", { message: "Only a number purchase can be compensated" });
       if (!purchase) {
         await tx

@@ -3,7 +3,7 @@ import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
-import { callLegSchema } from "@pbx/contracts/api";
+import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { pricing, rateDecks } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
 import { periodContaining } from "./period.ts";
@@ -17,6 +17,7 @@ import {
   usageCharges,
   usageLegs,
   usagePeriods,
+  periodInvoice,
 } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
@@ -34,10 +35,7 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
         gt(subscriptionPeriods.periodEnd, at),
       ),
     )
-    .innerJoin(
-      invoices,
-      sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-    )
+    .innerJoin(invoices, periodInvoice)
     .where(
       and(
         eq(subscriptionItems.businessId, businessId),
@@ -155,7 +153,7 @@ export function usageService(db: Database) {
             and(
               eq(subscriptionItems.businessId, row.businessId),
               eq(subscriptionItems.resourceRef, leg.did),
-              inArray(subscriptionItems.product, ["local_number", "toll_free_number"]),
+              inArray(subscriptionItems.product, [...numberSubscriptionProducts]),
               lte(subscriptionItems.effectiveAt, row.endedAt),
               sql`coalesce(${subscriptionPeriods.periodEnd}, ${subscriptionItems.periodEnd}) > ${row.endedAt.toISOString()}::timestamptz`,
               or(isNull(subscriptionItems.retiredAt), gt(subscriptionItems.retiredAt, row.endedAt)),
