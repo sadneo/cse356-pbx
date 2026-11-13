@@ -237,30 +237,23 @@ export function usageService(db: Database) {
     });
   }
 
-  let running = false;
   async function recover() {
-    if (running) return;
-    running = true;
-    try {
-      const due = await db
-        .select({ id: usageLegs.id })
-        .from(usageLegs)
-        .where(and(eq(usageLegs.ratingStatus, "pending"), lte(usageLegs.nextRatingAt, new Date())))
-        .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
-        .limit(100);
-      for (const row of due) {
-        try {
-          await rate(row.id);
-        } catch {
-          console.error("Usage rating failed", row.id);
-          await db
-            .update(usageLegs)
-            .set({ nextRatingAt: new Date(Date.now() + 5_000) })
-            .where(and(eq(usageLegs.id, row.id), eq(usageLegs.ratingStatus, "pending")));
-        }
+    const due = await db
+      .select({ id: usageLegs.id })
+      .from(usageLegs)
+      .where(and(eq(usageLegs.ratingStatus, "pending"), lte(usageLegs.nextRatingAt, new Date())))
+      .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
+      .limit(100);
+    for (const row of due) {
+      try {
+        await rate(row.id);
+      } catch {
+        console.error("Usage rating failed", row.id);
+        await db
+          .update(usageLegs)
+          .set({ nextRatingAt: new Date(Date.now() + 5_000) })
+          .where(and(eq(usageLegs.id, row.id), eq(usageLegs.ratingStatus, "pending")));
       }
-    } finally {
-      running = false;
     }
   }
 

@@ -80,34 +80,27 @@ export function billingPolicyService(db: Database) {
       );
     });
   }
-  let running = false;
   return {
     refresh,
     async recover() {
-      if (running) return;
-      running = true;
-      try {
-        const rows = await db
-          .selectDistinct({ businessId: accounts.businessId })
-          .from(accounts)
-          .leftJoin(billingCycles, eq(billingCycles.businessId, accounts.businessId))
-          .leftJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-          .where(
-            or(
-              eq(accounts.policyPublished, false),
-              isNotNull(accounts.pastDueAt),
-              eq(invoices.status, "open"),
-            ),
-          );
-        for (const row of rows) {
-          try {
-            await refresh(row.businessId);
-          } catch {
-            console.error("Billing policy reconciliation failed", row.businessId);
-          }
+      const rows = await db
+        .selectDistinct({ businessId: accounts.businessId })
+        .from(accounts)
+        .leftJoin(billingCycles, eq(billingCycles.businessId, accounts.businessId))
+        .leftJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
+        .where(
+          or(
+            eq(accounts.policyPublished, false),
+            isNotNull(accounts.pastDueAt),
+            eq(invoices.status, "open"),
+          ),
+        );
+      for (const row of rows) {
+        try {
+          await refresh(row.businessId);
+        } catch {
+          console.error("Billing policy reconciliation failed", row.businessId);
         }
-      } finally {
-        running = false;
       }
     },
   };

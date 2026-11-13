@@ -161,7 +161,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
     });
   }
 
-  async function collectDue(businessId?: string) {
+  async function collectDue() {
     const payable = await db
       .select({
         id: billingCycles.id,
@@ -175,7 +175,6 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
           eq(invoices.status, "open"),
           eq(invoices.collectionBlocked, false),
           lte(billingCycles.nextAttemptAt, new Date()),
-          businessId ? eq(billingCycles.businessId, businessId) : undefined,
         ),
       )
       .orderBy(asc(billingCycles.nextAttemptAt))
@@ -220,34 +219,22 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
     }
   }
 
-  let running = false;
   return {
-    async wake(businessId: string) {
-      void collectDue(businessId).catch(() =>
-        console.error("Card replacement collection failed", businessId),
-      );
-    },
     async recover() {
-      if (running) return;
-      running = true;
-      try {
-        const due = await db
-          .select({ businessId: accounts.businessId })
-          .from(accounts)
-          .where(lte(accounts.nextBillingAt, new Date()))
-          .orderBy(asc(accounts.nextBillingAt))
-          .limit(100);
-        for (const row of due) {
-          try {
-            await close(row.businessId);
-          } catch {
-            console.error("Billing period close failed", row.businessId);
-          }
+      const due = await db
+        .select({ businessId: accounts.businessId })
+        .from(accounts)
+        .where(lte(accounts.nextBillingAt, new Date()))
+        .orderBy(asc(accounts.nextBillingAt))
+        .limit(100);
+      for (const row of due) {
+        try {
+          await close(row.businessId);
+        } catch {
+          console.error("Billing period close failed", row.businessId);
         }
-        await collectDue();
-      } finally {
-        running = false;
       }
+      await collectDue();
     },
   };
 }

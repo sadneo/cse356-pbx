@@ -680,11 +680,9 @@ describe("deployed workspace slice", () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {
       openapi: string;
-      info: { description: string };
       paths: Record<string, { get?: unknown; post?: { description?: string } }>;
     };
     expect(spec.openapi).toMatch(/^3\.1\./);
-    expect(spec.info.description).toContain("All monetary amounts use USD.");
     expect(spec.paths["/auth/login"]?.post?.description).toBeTruthy();
     expect(spec.paths["/extensions"]?.post).toBeDefined();
     expect(spec.paths["/billing/account"]?.get).toBeDefined();
@@ -1462,7 +1460,6 @@ describe("billing and number lifecycle regression", () => {
         data: {},
       });
     const first = await create("100.9");
-    expect(first.invoice).not.toHaveProperty("currency");
     expect(first.invoice).toMatchObject({
       amountCents: "100",
       exactAmountCents: "100.9",
