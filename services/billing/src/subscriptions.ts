@@ -165,7 +165,7 @@ export function subscriptionService(
           throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
       }
       if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
-        throw new ORPCError("CONFLICT", {
+        throw new ORPCError("SERVICE_UNAVAILABLE", {
           message: "Billing period renewal is pending; retry shortly",
         });
       const at = new Date();
