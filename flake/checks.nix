@@ -23,6 +23,7 @@
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch { };
     checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch/entrypoint.nix { };
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
+    checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
     checks.kamailio-config =
       let
         kamailio = pkgs.callPackage ./packages/kamailio/package.nix { };
