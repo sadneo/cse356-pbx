@@ -23,7 +23,9 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { businesses, sessions, users } from "./schema.ts";
+import { businesses, sessions, supportTickets, users } from "./schema.ts";
+import { getTicket, listTickets } from "./support.ts";
+import { operatorRouter } from "./operator.ts";
 
 const { sql, db } = await database(
   "identity",
@@ -173,6 +175,41 @@ const router = implementer.router({
       return member(user);
     }),
   },
+  support: {
+    tickets: {
+      create: base.support.tickets.create.use(authenticated).handler(async ({ input, context }) => {
+        const [row] = await db
+          .insert(supportTickets)
+          .values({
+            ...input,
+            businessId: context.actor.businessId,
+            openedByUserId: context.actor.userId,
+          })
+          .returning({ id: supportTickets.id });
+        if (!row) throw new Error("Ticket insert returned no row");
+        return getTicket(db, row.id, context.actor.businessId);
+      }),
+      list: base.support.tickets.list
+        .use(authenticated)
+        .handler(({ input, context }) => listTickets(db, input, context.actor.businessId)),
+      get: base.support.tickets.get
+        .use(authenticated)
+        .handler(({ input, context }) => getTicket(db, input.id, context.actor.businessId)),
+      close: base.support.tickets.close.use(authenticated).handler(async ({ input, context }) => {
+        await db
+          .update(supportTickets)
+          .set({ closedAt: new Date(), closedByUserId: context.actor.userId })
+          .where(
+            and(
+              eq(supportTickets.id, input.id),
+              eq(supportTickets.businessId, context.actor.businessId),
+              isNull(supportTickets.closedAt),
+            ),
+          );
+        return getTicket(db, input.id, context.actor.businessId);
+      }),
+    },
+  },
 });
 
 const internal = implement(identityRpc).$context<RequestContext>();
@@ -202,5 +239,6 @@ const internalRouter = internal.use(trusted).router({
 
 const app = createApp(sql);
 mountApi(app, router);
+mountApi(app, operatorRouter(db, publicOrigin, passwordWork));
 mountApi(app, internalRouter, "rpc");
 listen(app);

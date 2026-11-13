@@ -25,11 +25,13 @@ export const Route = createFileRoute("/_authenticated")({
       await clearSession();
       throw redirect({ to: "/login" });
     }
-    const account = await context.queryClient.fetchQuery(
-      orpc.account.queryOptions({ input: {}, staleTime: 0 }),
-    );
-    if (account.status === "pending" && location.pathname !== "/billing")
-      throw redirect({ to: "/billing", replace: true });
+    if (location.pathname !== "/support") {
+      const account = await context.queryClient.fetchQuery(
+        orpc.account.queryOptions({ input: {}, staleTime: 0 }),
+      );
+      if (account.status === "pending" && location.pathname !== "/billing")
+        throw redirect({ to: "/billing", replace: true });
+    }
     return { actor };
   },
   component: Authenticated,
@@ -55,6 +57,7 @@ function Authenticated() {
     { key: "/", label: <Link to="/">Dashboard</Link> },
     { key: "/extensions", label: <Link to="/extensions">Extensions</Link> },
     { key: "/billing", label: <Link to="/billing">Billing</Link> },
+    { key: "/support", label: <Link to="/support">Support</Link> },
     ...(actor.role === "admin"
       ? [{ key: "/members", label: <Link to="/members">Members</Link> }]
       : []),
@@ -71,11 +74,18 @@ function Authenticated() {
     <Layout className="shell">
       <Layout.Header className="header">
         <h1 className="brand">PBX</h1>
-        {!pending && (
-          <nav aria-label="Main navigation">
-            <Menu theme="dark" mode="horizontal" selectedKeys={[pathname]} items={items} />
-          </nav>
-        )}
+        <nav aria-label="Main navigation">
+          <Menu
+            theme="dark"
+            mode="horizontal"
+            selectedKeys={[pathname]}
+            items={
+              pending
+                ? items.filter((item) => item.key === "/billing" || item.key === "/support")
+                : items
+            }
+          />
+        </nav>
         <span className="actor">
           {actor.name} ({actor.role})
         </span>

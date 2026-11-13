@@ -12,12 +12,13 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import postgres from "postgres";
 import { chromium } from "playwright";
-import { sipHa1 } from "../packages/runtime/src/auth.ts";
+import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
+const operatorPassword = "integration-only-operator-password";
 const gatewayE2e = process.env.BILLING_GATEWAY_E2E === "1";
 type Application = keyof typeof catalog;
 type Service = {
@@ -132,6 +133,7 @@ async function signup(email: string, paid = true) {
 
 beforeAll(async () => {
   await run("pnpm", ["build"]);
+  const operatorPasswordHash = await hashPassword(operatorPassword);
   // Run only deployment artifacts, without access to workspace node_modules.
   deployed = await mkdtemp(join(tmpdir(), "pbx-integration-"));
   [pg, rabbit] = await Promise.all([
@@ -171,6 +173,7 @@ beforeAll(async () => {
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
       PUBLIC_ORIGIN: origin,
+      OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : "http://127.0.0.1:9",
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
       STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "sk_integration_only",
@@ -192,7 +195,7 @@ beforeAll(async () => {
   // A test-only same-origin ingress, matching the production API ownership routes.
   ingress = createHttpServer((request, response) => {
     const path = request.url ?? "/";
-    const owner: Application = /^\/api\/v1\/(auth|users)(?:\/|\?|$)/.test(path)
+    const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
       : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
@@ -246,6 +249,383 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("support is shared across business users, payment-independent, and tenant-scoped", async () => {
+    const admin = await signup("support-admin@example.test");
+    const other = await signup("support-other@example.test", false);
+    const members = [];
+    for (const name of ["Alice", "Bob"]) {
+      expect(
+        (
+          await request("identity", "/api/v1/users", {
+            token: admin.token,
+            data: { name, email: `support-${name}@example.test`, password: "member-test-password" },
+          })
+        ).status,
+      ).toBe(201);
+      const login = await request("identity", "/api/v1/auth/login", {
+        data: { email: `support-${name}@example.test`, password: "member-test-password" },
+      });
+      members.push((await login.json()) as PublicApiOutputs["auth"]["login"]);
+    }
+    const alice = members[0]!;
+    const bob = members[1]!;
+    await sql`UPDATE billing.accounts SET status = 'pending', paid_through = NULL WHERE business_id = ${admin.actor.businessId}`;
+    const path = "/api/v1/support/tickets";
+    expect((await request("identity", path)).status).toBe(401);
+    for (const data of [
+      { subject: " ", description: "Problem" },
+      { subject: "Problem", description: "\n\t" },
+      { subject: "x".repeat(201), description: "Problem" },
+      { subject: "Problem", description: "x".repeat(4001) },
+      { subject: "Problem", description: "Details", businessId: other.actor.businessId },
+    ])
+      expect((await request("identity", path, { token: alice.token, data })).status).toBe(400);
+    const response = await request("identity", path, {
+      token: alice.token,
+      data: { subject: " Audio fails ", description: " Neither party hears audio. " },
+    });
+    expect(response.status).toBe(201);
+    const ticket = (await response.json()) as {
+      id: string;
+      status: string;
+      closedAt: string | null;
+      closedByUserId: string | null;
+    };
+    expect(ticket).toMatchObject({
+      subject: "Audio fails",
+      description: "Neither party hears audio.",
+      status: "open",
+      closedAt: null,
+    });
+    for (const token of [admin.token, alice.token, bob.token]) {
+      const listing = (await (
+        await request("identity", path, { token })
+      ).json()) as PublicApiOutputs["support"]["tickets"]["list"];
+      expect(listing.items.map((item: { id: string }) => item.id)).toEqual([ticket.id]);
+      expect((await request("identity", `${path}/${ticket.id}`, { token })).status).toBe(200);
+    }
+    for (const suffix of [`/${ticket.id}`, `/${randomUUID()}`]) {
+      expect((await request("identity", `${path}${suffix}`, { token: other.token })).status).toBe(
+        404,
+      );
+      expect(
+        (await request("identity", `${path}${suffix}/close`, { token: other.token, data: {} }))
+          .status,
+      ).toBe(404);
+    }
+    expect(
+      (
+        (await (
+          await request("identity", path, { token: other.token })
+        ).json()) as PublicApiOutputs["support"]["tickets"]["list"]
+      ).items,
+    ).toEqual([]);
+    const closes = await Promise.all(
+      [bob.token, admin.token].map((token) =>
+        request("identity", `${path}/${ticket.id}/close`, { token, data: {} }).then((r) =>
+          r.json(),
+        ),
+      ),
+    );
+    expect(closes[0]).toEqual(closes[1]);
+    expect(closes[0]).toMatchObject({
+      status: "closed",
+      closedAt: expect.any(String),
+      closedByUserId: expect.any(String),
+    });
+    const again = await (
+      await request("identity", `${path}/${ticket.id}/close`, { token: alice.token, data: {} })
+    ).json();
+    expect(again).toEqual(closes[0]);
+    expect(
+      (
+        (await (
+          await request("identity", `${path}?status=open`, { token: bob.token })
+        ).json()) as PublicApiOutputs["support"]["tickets"]["list"]
+      ).items,
+    ).toEqual([]);
+    for (const subject of ["Second", "Third"]) {
+      expect(
+        (
+          await request("identity", path, {
+            token: bob.token,
+            data: { subject, description: "Details" },
+          })
+        ).status,
+      ).toBe(201);
+    }
+    await sql`UPDATE identity.support_tickets SET created_at = '2026-01-01T00:00:00Z' WHERE business_id = ${admin.actor.businessId}`;
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = (await (
+        await request("identity", `${path}?limit=1${cursor ? `&cursor=${cursor}` : ""}`, {
+          token: alice.token,
+        })
+      ).json()) as PublicApiOutputs["support"]["tickets"]["list"];
+      expect(page.items).toHaveLength(1);
+      seen.push(page.items[0]!.id);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(new Set(seen).size).toBe(3);
+    expect(
+      (await request("identity", `${path}?cursor=broken`, { token: alice.token })).status,
+    ).toBe(400);
+    expect(
+      (
+        await request("identity", `${path}?businessId=${other.actor.businessId}`, {
+          token: alice.token,
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  test("operator sessions expose all businesses without granting customer privileges", async () => {
+    const path = "/api/v1/operator";
+    const customer = await signup("operator-customer@example.test", false);
+    const other = await signup("operator-other@example.test", false);
+    const closed = (await (
+      await request("identity", "/api/v1/support/tickets", {
+        token: customer.token,
+        data: { subject: "Operator closed issue", description: "Resolved issue" },
+      })
+    ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+    expect(
+      (
+        await request("identity", `/api/v1/support/tickets/${closed.id}/close`, {
+          token: customer.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request("identity", `${path}/support/tickets`, { token: customer.token })).status,
+    ).toBe(401);
+    let response: Response;
+    await eventually(async () => {
+      response = await request("identity", `${path}/auth/login`, {
+        data: { username: "operator", password: operatorPassword },
+      });
+      expect(response.status).toBe(200);
+    });
+    const login = (await response!.json()) as { token: string };
+    const cookie = response!.headers.get("set-cookie")?.split(";")[0] ?? "";
+    expect(cookie).toMatch(/^pbx_operator_session=/);
+    expect(response!.headers.get("set-cookie")).toContain("HttpOnly");
+    expect(
+      (
+        await request("identity", `${path}/auth/login`, {
+          data: { username: "operator", password: "wrong" },
+        })
+      ).status,
+    ).toBe(429);
+    expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
+    expect(
+      (await request("identity", "/api/v1/support/tickets", { token: login.token })).status,
+    ).toBe(401);
+    const listing = (await (
+      await request("identity", `${path}/support/tickets?status=closed`, { headers: { cookie } })
+    ).json()) as PublicApiOutputs["operator"]["support"]["tickets"]["list"];
+    expect(listing.items.some((item) => item.id === closed.id)).toBe(true);
+    expect(listing.items[0]).toHaveProperty("businessName");
+    const created = (await (
+      await request("identity", "/api/v1/support/tickets", {
+        token: other.token,
+        data: { subject: "Another business", description: "Operator can read this too" },
+      })
+    ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+    expect(
+      (await request("identity", `${path}/support/tickets/${created.id}`, { token: login.token }))
+        .status,
+    ).toBe(200);
+    await sql`UPDATE identity.operator_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = ${tokenHash(login.token)}`;
+    expect((await request("identity", `${path}/auth/me`, { token: login.token })).status).toBe(401);
+    expect(
+      (await request("identity", `${path}/auth/logout`, { token: login.token, data: {} })).status,
+    ).toBe(200);
+    expect(
+      (await request("identity", `${path}/auth/logout`, { token: login.token, data: {} })).status,
+    ).toBe(200);
+    await eventually(async () => {
+      response = await request("identity", `${path}/auth/login`, {
+        data: { username: "operator", password: operatorPassword },
+      });
+      expect(response.status).toBe(200);
+    });
+    const second = (await response!.json()) as { token: string };
+    expect(
+      (await request("identity", `${path}/auth/logout`, { token: second.token, data: {} })).status,
+    ).toBe(200);
+    expect((await request("identity", `${path}/auth/me`, { token: second.token })).status).toBe(
+      401,
+    );
+    await eventually(async () => {
+      expect(
+        (
+          await request("identity", `${path}/auth/login`, {
+            data: { username: "operator", password: "wrong" },
+          })
+        ).status,
+      ).toBe(401);
+    });
+  });
+
+  test("operator password rotation and missing configuration preserve customer access", async () => {
+    const original = required(commands, "identity");
+    const customer = await signup("operator-rotation@example.test", false);
+    let response: Response;
+    await eventually(async () => {
+      response = await request("identity", "/api/v1/operator/auth/login", {
+        data: { username: "operator", password: operatorPassword },
+      });
+      expect(response.status).toBe(200);
+    });
+    const oldSession = (await response!.json()) as PublicApiOutputs["operator"]["auth"]["login"];
+    const restart = async (passwordHash: string | undefined) => {
+      const child = required(running, "identity");
+      const stopped = once(child, "exit");
+      child.kill("SIGTERM");
+      await stopped;
+      commands.set("identity", {
+        ...original,
+        env: { ...original.env, OPERATOR_PASSWORD_HASH: passwordHash },
+      });
+      await startService("identity");
+    };
+    try {
+      const newPassword = "rotated-integration-operator-password";
+      await restart(await hashPassword(newPassword));
+      expect(
+        (await request("identity", "/api/v1/operator/auth/me", { token: oldSession.token })).status,
+      ).toBe(401);
+      expect(
+        (
+          await request("identity", "/api/v1/operator/auth/login", {
+            data: { username: "operator", password: operatorPassword },
+          })
+        ).status,
+      ).toBe(401);
+      await eventually(async () => {
+        expect(
+          (
+            await request("identity", "/api/v1/operator/auth/login", {
+              data: { username: "operator", password: newPassword },
+            })
+          ).status,
+        ).toBe(200);
+      });
+      await restart(undefined);
+      expect(
+        (
+          await request("identity", "/api/v1/operator/auth/login", {
+            data: { username: "operator", password: newPassword },
+          })
+        ).status,
+      ).toBe(401);
+      expect(
+        (await request("identity", "/api/v1/support/tickets", { token: customer.token })).status,
+      ).toBe(200);
+    } finally {
+      await sql`DELETE FROM identity.operator_sessions WHERE token_hash = ${tokenHash(oldSession.token)}`;
+      await restart(original.env.OPERATOR_PASSWORD_HASH);
+    }
+  });
+
+  test("browser support works before payment and operator signs in through the Email field", async () => {
+    await signup("browser-support@example.test", false);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email: "browser-support@example.test", password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/billing`);
+      await page.getByRole("link", { name: "Support", exact: true }).click();
+      await page.getByRole("heading", { name: "Support", exact: true }).waitFor();
+      await page.getByLabel("Subject", { exact: true }).fill("Browser support issue");
+      await page.getByLabel("Description", { exact: true }).fill("Audio breaks in the browser.");
+      await page.getByRole("button", { name: "Open ticket", exact: true }).click();
+      const row = page.getByRole("row").filter({ hasText: "Browser support issue" });
+      await row.waitFor();
+      await row.getByRole("button", { name: "Expand row" }).click();
+      await page.getByText("Audio breaks in the browser.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Close ticket", exact: true }).click();
+      await row.getByText("Closed", { exact: true }).waitFor();
+      await page.reload();
+      await page.getByRole("row").filter({ hasText: "Browser support issue" }).waitFor();
+      await page.route("**/api/v1/billing/account", (route) =>
+        route.fulfill({ status: 503, json: { message: "Billing unavailable" } }),
+      );
+      await page.reload();
+      await page.getByRole("heading", { name: "Support", exact: true }).waitFor();
+      await page.getByRole("row").filter({ hasText: "Browser support issue" }).waitFor();
+      await page.getByRole("button", { name: "Log out", exact: true }).click();
+      await page.getByLabel("Email", { exact: true }).fill("operator");
+      await page.getByTestId("login-password").fill(operatorPassword);
+      await page.getByTestId("login-submit").click();
+      await page.getByRole("heading", { name: "Support tickets", exact: true }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/operator/support");
+      expect(await page.getByTestId("softphone-call").count()).toBe(0);
+      await page.getByRole("combobox", { name: "Ticket status" }).click();
+      await page.getByRole("option", { name: "Closed", exact: true }).click();
+      await page.getByRole("row").filter({ hasText: "Browser support issue" }).waitFor();
+      await page.getByRole("button", { name: "Log out", exact: true }).click();
+      await page.goto(`${origin}/operator/support`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("operator keeps polling after pagination and can leave an expired session", async () => {
+    const customer = await signup("operator-polling@example.test", false);
+    await sql`INSERT INTO identity.support_tickets (business_id, opened_by_user_id, subject, description)
+      SELECT ${customer.actor.businessId}, ${customer.actor.userId}, 'Polling fixture ' || n, 'Details'
+      FROM generate_series(1, 21) AS n`;
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(8000);
+      let session: PublicApiOutputs["operator"]["auth"]["login"] | undefined;
+      await eventually(async () => {
+        const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
+          data: { username: "operator", password: operatorPassword },
+        });
+        expect(response.status()).toBe(200);
+        session = (await response.json()) as PublicApiOutputs["operator"]["auth"]["login"];
+      });
+      await page.goto(`${origin}/operator/support`);
+      await page.getByRole("button", { name: "Load more", exact: true }).click();
+      await expect
+        .poll(() => page.getByRole("button", { name: "Load more", exact: true }).count())
+        .toBe(0);
+      const ticket = (await (
+        await request("identity", "/api/v1/support/tickets", {
+          token: customer.token,
+          data: { subject: "Arrived after pagination", description: "New live ticket" },
+        })
+      ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+      const row = page.getByRole("row").filter({ hasText: "Arrived after pagination" });
+      await row.waitFor();
+      expect(
+        (
+          await request("identity", `/api/v1/support/tickets/${ticket.id}/close`, {
+            token: customer.token,
+            data: {},
+          })
+        ).status,
+      ).toBe(200);
+      await row.waitFor({ state: "detached" });
+      if (!session) throw new Error("Operator login did not return a session");
+      await sql`UPDATE identity.operator_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = ${tokenHash(session.token)}`;
+      await page.getByRole("button", { name: "Log out", exact: true }).click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("publishes OpenAPI 3.1 and serves frontend assets", async () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {
@@ -325,7 +705,8 @@ describe("deployed workspace slice", () => {
       await page.getByRole("button", { name: "Create business", exact: true }).click();
       await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
       await page.getByRole("status").filter({ hasText: "Billing status: pending" }).waitFor();
-      expect(await page.getByRole("navigation", { name: "Main navigation" }).count()).toBe(0);
+      await page.getByRole("link", { name: "Support", exact: true }).waitFor();
+      expect(await page.getByRole("link", { name: "Dashboard", exact: true }).count()).toBe(0);
       expect(await page.getByTestId("softphone-call").count()).toBe(0);
       await page.goto(`${origin}/members`);
       await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
@@ -468,6 +849,7 @@ describe("deployed workspace slice", () => {
         ["Members", "/members"],
         ["Call history", "/calls"],
         ["Billing", "/billing"],
+        ["Support", "/support"],
         ["Dashboard", "/"],
       ] as const) {
         const entry = menu.getByRole("menuitem", { name: item, exact: true });

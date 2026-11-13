@@ -10,6 +10,16 @@ const didwwApiKey = process.env.DIDWW_API_KEY;
 if (!didwwApiKey)
   throw new Error("Set DIDWW_API_KEY to the DID provider api-key from the Course Services tab");
 const items = [
+  ...(process.env.OPERATOR_PASSWORD_HASH
+    ? [
+        {
+          apiVersion: "v1",
+          kind: "Secret",
+          metadata: { name: "pbx-operator", namespace: "pbx" },
+          stringData: { passwordHash: process.env.OPERATOR_PASSWORD_HASH },
+        },
+      ]
+    : []),
   {
     apiVersion: "v1",
     kind: "Secret",

@@ -7,14 +7,24 @@ import { AuthPage, ErrorNotice } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
 
 export const Route = createFileRoute("/login")({ component: Login });
-const schema = z.object({ email: z.email(), password: z.string().min(1, "Enter your password") });
+const schema = z.object({
+  email: z.union([z.literal("operator"), z.email()]),
+  password: z.string().min(1, "Enter your password"),
+});
 
 function Login() {
   const { error, authenticate } = useAuthentication();
   const form = useAppForm({
     defaultValues: { email: "", password: "" },
     validators: { onSubmit: schema },
-    onSubmit: ({ value, formApi }) => authenticate(() => api.auth.login(value), formApi.reset),
+    onSubmit: ({ value, formApi }) =>
+      value.email === "operator"
+        ? authenticate(
+            () => api.operator.auth.login({ username: "operator", password: value.password }),
+            formApi.reset,
+            "/operator/support",
+          )
+        : authenticate(() => api.auth.login(value), formApi.reset),
   });
   return (
     <AuthPage>
@@ -26,7 +36,6 @@ function Login() {
             {(field) => (
               <field.Input
                 label="Email"
-                type="email"
                 autoComplete="username"
                 data-testid="login-email"
                 required
