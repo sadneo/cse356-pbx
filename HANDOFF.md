@@ -382,18 +382,18 @@ Pinned versions are in the root/member manifests and lockfile; use them rather t
 Common commands from the repository root:
 
 ```sh
+nix develop
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm exec playwright install chromium
 pnpm test:integration
 nix fmt
 nix flake check
 ```
 
-`pnpm test` selects Vitest's unit project. `pnpm test:integration` selects the integration project and requires Docker plus Playwright's Chromium installation (install it once with the command above). The integration fixture builds the workspace itself, copies each deployable's `dist` into a temporary directory outside the checkout, starts real temporary PostgreSQL/RabbitMQ containers and those isolated application processes, and cleans them up. This checks that deployment artifacts work without workspace `node_modules`, including migration assets and browser files. A test-only HTTP ingress routes same-origin browser requests to the real owning services; it is not a production proxy. Browser cases use the production frontend artifact. It does not need course credentials or contact the course services.
+`pnpm test` selects Vitest's unit project. `pnpm test:integration` selects the integration project and requires Docker. The Nix dev shell provides matching Playwright Chromium browsers through `PLAYWRIGHT_BROWSERS_PATH`; the root Playwright dependency must match Nixpkgs' `playwright-driver` version. The integration fixture builds the workspace itself, copies each deployable's `dist` into a temporary directory outside the checkout, starts real temporary PostgreSQL/RabbitMQ containers and those isolated application processes, and cleans them up. This checks that deployment artifacts work without workspace `node_modules`, including migration assets and browser files. A test-only HTTP ingress routes same-origin browser requests to the real owning services; it is not a production proxy. Browser cases use the production frontend artifact. It does not need course credentials or contact the course services.
 
 Compiler configuration is split deliberately:
 
