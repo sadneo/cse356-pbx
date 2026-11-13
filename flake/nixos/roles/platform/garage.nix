@@ -20,7 +20,7 @@ let
     [kubernetes_discovery]
     namespace = "${namespace}"
     service_name = "garage"
-    skip_crd = false
+    skip_crd = true
 
     [s3_api]
     s3_region = "garage"
@@ -111,23 +111,60 @@ in
     kind = "ServiceAccount";
     metadata = metadata "garage";
   }
-  # Garage's Kubernetes discovery creates its garagenodes CRD and advertises each node through it.
+  # Garage's Kubernetes discovery advertises each node as a GarageNode. Shipping the CRD here
+  # (copied from Garage's script/k8s/crd) avoids the 404 Garage hits when it creates the CRD
+  # and lists it before the API server serves it, which delays peering by a discovery interval.
+  {
+    apiVersion = "apiextensions.k8s.io/v1";
+    kind = "CustomResourceDefinition";
+    metadata.name = "garagenodes.deuxfleurs.fr";
+    spec = {
+      group = "deuxfleurs.fr";
+      names = {
+        kind = "GarageNode";
+        listKind = "GarageNodeList";
+        plural = "garagenodes";
+        singular = "garagenode";
+      };
+      scope = "Namespaced";
+      versions = [
+        {
+          name = "v1";
+          served = true;
+          storage = true;
+          schema.openAPIV3Schema = {
+            type = "object";
+            required = [ "spec" ];
+            properties.spec = {
+              type = "object";
+              required = [
+                "address"
+                "hostname"
+                "port"
+              ];
+              properties = {
+                address = {
+                  type = "string";
+                  format = "ip";
+                };
+                hostname.type = "string";
+                port = {
+                  type = "integer";
+                  format = "uint16";
+                  minimum = 0;
+                };
+              };
+            };
+          };
+        }
+      ];
+    };
+  }
   {
     apiVersion = "rbac.authorization.k8s.io/v1";
-    kind = "ClusterRole";
-    metadata.name = "pbx-garage-discovery";
+    kind = "Role";
+    metadata = metadata "garage-discovery";
     rules = [
-      {
-        apiGroups = [ "apiextensions.k8s.io" ];
-        resources = [ "customresourcedefinitions" ];
-        verbs = [
-          "get"
-          "list"
-          "watch"
-          "create"
-          "patch"
-        ];
-      }
       {
         apiGroups = [ "deuxfleurs.fr" ];
         resources = [ "garagenodes" ];
@@ -145,8 +182,8 @@ in
   }
   {
     apiVersion = "rbac.authorization.k8s.io/v1";
-    kind = "ClusterRoleBinding";
-    metadata.name = "pbx-garage-discovery";
+    kind = "RoleBinding";
+    metadata = metadata "garage-discovery";
     subjects = [
       {
         kind = "ServiceAccount";
@@ -156,8 +193,8 @@ in
     ];
     roleRef = {
       apiGroup = "rbac.authorization.k8s.io";
-      kind = "ClusterRole";
-      name = "pbx-garage-discovery";
+      kind = "Role";
+      name = "garage-discovery";
     };
   }
   {

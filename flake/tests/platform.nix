@@ -134,6 +134,7 @@ pkgs.testers.runNixOSTest {
             server.succeed("k3s kubectl exec -n pbx rabbitmq-server-0 -- rabbitmq-diagnostics -q ping")
             server.succeed("k3s kubectl wait --for=condition=Complete job -l app=garage-configure -n pbx --timeout=300s")
             server.succeed("k3s kubectl rollout status statefulset/garage -n pbx --timeout=120s")
+            server.wait_until_succeeds("k3s kubectl get garagenodes -n pbx -o name | grep -q .", timeout=120)
             for name in ${builtins.toJSON names}:
                 server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
             server.wait_for_open_port(443, timeout=startup_timeout)
