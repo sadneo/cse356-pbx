@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { numberOrders, numbers, type Database } from "./schema.ts";
+import { isDue, numberOrders, numbers, type Database } from "./schema.ts";
 
 type Order = typeof numberOrders.$inferSelect;
 
@@ -344,7 +344,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
               "routing",
               "provider_failed",
             ]),
-            lte(numberOrders.nextAttemptAt, new Date()),
+            isDue(numberOrders.nextAttemptAt),
             or(isNull(numberOrders.leaseUntil), lte(numberOrders.leaseUntil, new Date())),
           ),
         )
