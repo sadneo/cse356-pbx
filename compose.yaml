@@ -5,7 +5,8 @@ x-service: &service
   image: docker.io/library/node:24.22.3-bookworm-slim
   init: true
   # The image's uid 1000; Vite writes the generated route tree into the checkout.
-  user: node
+  # Rootless Podman maps container uid 0 (not 1000) to the host user; see .env.example.
+  user: ${PBX_DEV_USER:-node}
   volumes:
     - .:/workspace
   restart: unless-stopped
@@ -44,6 +45,8 @@ services:
 
   rabbitmq:
     image: docker.io/library/rabbitmq:4.2.9-alpine
+    # Podman runs the first healthcheck at start; as root it would create an unreadable .erlang.cookie.
+    user: rabbitmq
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: pbx
