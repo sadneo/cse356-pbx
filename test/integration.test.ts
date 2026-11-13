@@ -1989,6 +1989,9 @@ describe("deployed workspace slice", () => {
         ["Extensions", "/extensions"],
         ["Members", "/members"],
         ["Call history", "/calls"],
+        ["Voicemail", "/voicemail"],
+        ["Greetings", "/greetings"],
+        ["Recordings", "/recordings"],
         ["Billing", "/billing"],
         ["Support", "/support"],
         ["Dashboard", "/"],
@@ -2000,6 +2003,67 @@ describe("deployed workspace slice", () => {
         expect(await entry.getAttribute("class")).toContain("ant-menu-item-selected");
         expect(await page.locator('audio[data-probe="kept"]').count()).toBe(1);
       }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("browser uploads a greeting, assigns it, and plays, saves, and deletes voicemail", async () => {
+    const email = "browser-voicemail@example.test";
+    const admin = await signup(email);
+    const extension = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: admin.token,
+        data: { number: "101", displayName: "Front desk", assignedUserId: admin.actor.userId },
+      })
+    ).json()) as { id: string };
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: admin.token })).json(),
+      ).toMatchObject([{ id: extension.id }]),
+    );
+    const deposit = await producerUpload(
+      `/internal/voicemail-messages?businessId=${admin.actor.businessId}&mailboxId=${extension.id}&producerMessageId=${randomUUID()}&caller=%2B12015550101&receivedAt=2026-11-12T12:00:00Z`,
+    );
+    expect(deposit.status).toBe(201);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email, password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/greetings`);
+      await page.getByLabel("Greeting name").fill("Main greeting");
+      await page.getByLabel("Greeting WAV file").setInputFiles({
+        name: "greeting.wav",
+        mimeType: "audio/x-wav",
+        buffer: wav(),
+      });
+      await page.getByRole("button", { name: "Upload greeting" }).click();
+      await page.getByRole("cell", { name: "Main greeting", exact: true }).waitFor();
+
+      await page.goto(`${origin}/voicemail`);
+      await page.getByLabel("Greeting", { exact: true }).click();
+      await page.getByRole("option", { name: "Main greeting" }).click();
+      await eventually(async () =>
+        expect(
+          await (await request("calls-media", "/api/v1/mailboxes", { token: admin.token })).json(),
+        ).toMatchObject([{ greetingAssetId: expect.any(String) }]),
+      );
+      const player = page.getByLabel("Voicemail from +12015550101");
+      const audio = await page
+        .context()
+        .request.get(`${origin}${await player.getAttribute("src")}`);
+      expect(audio.headers()["content-type"]).toMatch(/^audio\/wav/);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByText("No messages.").waitFor();
+      await page.getByRole("tab", { name: "Saved" }).click();
+      await page.getByRole("button", { name: "Delete" }).click();
+      await page.getByRole("tabpanel").getByText("No messages.").waitFor();
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: admin.token })).json(),
+      ).toMatchObject([{ newCount: 0, savedCount: 0 }]);
     } finally {
       await browser.close();
     }

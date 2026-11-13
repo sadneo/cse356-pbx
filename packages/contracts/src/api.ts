@@ -552,7 +552,7 @@ export const voicemailMessageSchema = z.object({
   durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
 });
 const mailboxSchema = z.object({
-  id,
+  id: id.describe("Mailbox identifier; the same as its extension's identifier."),
   extensionNumber: z.string().describe("Mailbox extension number."),
   displayName: z.string().describe("Mailbox display name."),
   greetingAssetId: id
@@ -576,7 +576,7 @@ export const callsApi = {
     list: operation(
       "GET",
       "/mailboxes",
-      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes.",
+      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes. Each extension has one mailbox whose id is the extension id.",
     )
       .input(empty)
       .output(z.array(mailboxSchema)),
@@ -597,7 +597,7 @@ export const callsApi = {
     messages: operation(
       "GET",
       "/mailboxes/{id}/messages",
-      "List accessible mailbox messages, newest first, independently of heard state.",
+      "List an extension's voicemail messages, newest first, independently of heard state. The mailbox id is the extension id.",
     )
       .input(mediaPageInput.extend({ id, folder: voicemailFolder.default("new") }))
       .output(
@@ -634,14 +634,14 @@ export const callsApi = {
     list: operation(
       "GET",
       "/recordings",
-      "List business recordings as an administrator, newest first.",
+      "List business recordings as an administrator, newest first. Only recordings whose audio is ready to play are listed.",
     )
       .input(
         mediaPageInput.extend({ sessionId: id.optional().describe("Filter by call session.") }),
       )
       .output(
         z.object({
-          items: z.array(recordingSchema).describe("Live recordings."),
+          items: z.array(recordingSchema).describe("Recordings ready to play."),
           nextCursor: nextMediaCursor,
         }),
       ),

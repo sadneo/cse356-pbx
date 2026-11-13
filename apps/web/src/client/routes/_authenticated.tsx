@@ -69,6 +69,11 @@ function Authenticated() {
         </Link>
       ),
     },
+    { key: "/voicemail", label: <Link to="/voicemail">Voicemail</Link> },
+    { key: "/greetings", label: <Link to="/greetings">Greetings</Link> },
+    ...(actor.role === "admin"
+      ? [{ key: "/recordings", label: <Link to="/recordings">Recordings</Link> }]
+      : []),
   ];
   return (
     <Layout className="shell">
