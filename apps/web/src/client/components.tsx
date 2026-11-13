@@ -36,17 +36,17 @@ export function AuthPage({ children }: { children: ReactNode }) {
 }
 
 /**
- * Destinations a call can be sent to: extensions by number, ring groups and IVR menus by id (so
- * numberless features work and references survive renumbering).
+ * Destinations a call can be sent to: extensions and their voicemail boxes by number, ring groups
+ * and IVR menus by id (so numberless features work and references survive renumbering).
  */
 export function useDialTargets() {
   const extensions = useQuery(orpc.extensions.list.queryOptions({ input: {} }));
   const features = useQuery(orpc.callFeatures.list.queryOptions({ input: {} }));
   const options = [
-    ...(extensions.data ?? []).map((e) => ({
-      value: e.number,
-      label: `${e.number} - ${e.displayName}`,
-    })),
+    ...(extensions.data ?? []).flatMap((e) => [
+      { value: e.number, label: `${e.number} - ${e.displayName}` },
+      { value: `vm:${e.number}`, label: `${e.number} - ${e.displayName} (voicemail)` },
+    ]),
     ...(features.data ?? []).map((f) => ({
       value: f.id,
       label: `${f.number ?? "No number"} - ${f.name} (${f.config.kind === "ring_group" ? "ring group" : "IVR menu"})`,
@@ -56,3 +56,18 @@ export function useDialTargets() {
     value === null ? "hang up" : (options.find((option) => option.value === value)?.label ?? value);
   return { options, label, error: extensions.error ?? features.error };
 }
+
+/** Uploaded greetings as select options; the empty value means the default prompt. */
+export function useGreetings(fallback: string) {
+  const greetings = useQuery(orpc.audioAssets.list.queryOptions({ input: { limit: 100 } }));
+  const options = [
+    { value: "", label: fallback },
+    ...(greetings.data?.items ?? []).map((g) => ({
+      value: g.id,
+      label: `${g.name ?? "Untitled"} (${seconds(g.durationMs)})`,
+    })),
+  ];
+  return { options, error: greetings.error };
+}
+
+export const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;

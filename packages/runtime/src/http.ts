@@ -24,10 +24,12 @@ export interface RequestContext {
   responseHeaders: Headers;
 }
 
+// FreeSWITCH modules (xml_curl, json_cdr, httapi) can only send Basic credentials.
 export function requireInternal(headers: Headers) {
-  if (
-    !equalSecrets(headers.get("authorization") ?? "", `Bearer ${requiredEnv("INTERNAL_TOKEN")}`)
-  ) {
+  const token = requiredEnv("INTERNAL_TOKEN");
+  const given = headers.get("authorization") ?? "";
+  const basic = `Basic ${Buffer.from(`freeswitch:${token}`).toString("base64")}`;
+  if (!equalSecrets(given, `Bearer ${token}`) && !equalSecrets(given, basic)) {
     throw new ORPCError("UNAUTHORIZED");
   }
 }

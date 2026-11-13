@@ -92,8 +92,8 @@ async function freePort() {
   return address.port;
 }
 
-async function eventually(check: () => Promise<void>) {
-  await vi.waitFor(check, { timeout: 15_000, interval: 100 });
+async function eventually<T>(check: () => Promise<T>): Promise<T> {
+  return vi.waitFor(check, { timeout: 15_000, interval: 100 });
 }
 
 async function startService(name: Application) {
@@ -327,6 +327,7 @@ admin_token = "${garageToken}"
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
       PROVISIONING_URL: required(urls, "provisioning"),
+      CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
@@ -529,20 +530,26 @@ describe("deployed workspace slice", () => {
     try {
       await eventually(async () => {
         const rows =
-          await adapter`SELECT number, username, forward_no_answer FROM telephony.kamailio_dial WHERE business_id=${businessId} ORDER BY number`;
-        expect(rows.map((row) => [row.number, row.username === "", row.forward_no_answer])).toEqual(
-          [
-            ["101", false, 1],
-            ["102", false, 0],
-            ["200", true, 0],
-            ["300", true, 0],
-          ],
-        );
+          await adapter`SELECT number, username, forward_always, record FROM telephony.kamailio_dial WHERE business_id=${businessId} ORDER BY number`;
+        expect(
+          rows.map((row) => [row.number, row.username === "", row.forward_always, row.record]),
+        ).toEqual([
+          ["101", false, 0, 0],
+          ["102", false, 0, 0],
+          ["200", true, 0, 0],
+          ["300", true, 0, 0],
+        ]);
       });
     } finally {
       await adapter.end();
     }
+    await eventually(async () =>
+      expect(
+        await sql`SELECT forward_no_answer, forward_busy FROM telephony.sip_directory WHERE id = ${ext101.id}`,
+      ).toEqual([{ forward_no_answer: "200", forward_busy: menuId }]),
+    );
 
+    // FreeSWITCH carries pbx_business_id from the first Telephony step into later transfers.
     const dialplan = async (params: Record<string, string>) =>
       (
         await fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
@@ -551,7 +558,13 @@ describe("deployed workspace slice", () => {
             authorization: `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`,
             "content-type": "application/x-www-form-urlencoded",
           },
-          body: new URLSearchParams({ section: "dialplan", ...params }),
+          body: new URLSearchParams({
+            section: "dialplan",
+            ...(params["Caller-Context"] === "public"
+              ? {}
+              : { variable_pbx_business_id: businessId }),
+            ...params,
+          }),
         })
       ).text();
     const business = `business_${businessId}`;
@@ -577,6 +590,13 @@ describe("deployed workspace slice", () => {
     });
     expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
     expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
+    expect(
+      await dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": "200",
+        variable_pbx_business_id: randomUUID(),
+      }),
+    ).toContain("CALL_REJECTED");
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -629,6 +649,139 @@ describe("deployed workspace slice", () => {
         "Caller-Destination-Number": `feature_${groupId}`,
       }),
     ).toContain("not found");
+  });
+
+  test("FreeSWITCH plays stored greetings and runs voicemail through Telephony", async () => {
+    const owner = await signup("voicemail-flow@example.test");
+    const businessId = owner.actor.businessId;
+    const basic = `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`;
+    const telephony = required(urls, "telephony");
+    const freeswitch = async (path: string, params: Record<string, string>) =>
+      (
+        await fetch(`${telephony}${path}`, {
+          method: "POST",
+          headers: {
+            authorization: basic,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams(params),
+        })
+      ).text();
+    const dialplan = (params: Record<string, string>) =>
+      freeswitch("/internal/freeswitch/xml", {
+        section: "dialplan",
+        ...(params["Caller-Context"] === "public" ? {} : { variable_pbx_business_id: businessId }),
+        ...params,
+      });
+    const greeting = wav({ dataBytes: 8000 });
+    const uploaded = await upload("/api/v1/audio-assets?name=Welcome", owner.token, greeting);
+    expect(uploaded.status).toBe(201);
+    const { id: greetingId } = (await uploaded.json()) as { id: string };
+    const extension = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: owner.token,
+        data: { number: "101", displayName: "Front desk" },
+      })
+    ).json()) as { id: string; sipUsername: string };
+    const menu = await request("pbx", "/api/v1/call-features", {
+      token: owner.token,
+      data: {
+        number: "300",
+        name: "Main menu",
+        config: {
+          kind: "ivr_menu",
+          entries: { "9": "vm:101" },
+          timeoutSeconds: 5,
+          repeats: 0,
+          timeoutDestination: null,
+          invalidDestination: null,
+          greetingAssetId: greetingId,
+        },
+      },
+    });
+    expect(menu.status).toBe(201);
+    const { id: menuId } = (await menu.json()) as { id: string };
+
+    // The menu greeting is a signed Telephony URL that streams the uploaded WAV.
+    const entry = await eventually(async () => {
+      const xml = await dialplan({
+        "Caller-Context": "public",
+        "Caller-Destination-Number": "300",
+        "variable_sip_h_X-PBX-Business": businessId,
+      });
+      expect(xml).toContain("play_and_get_digits");
+      return xml;
+    });
+    const greetingUrl = /(http:\/\/[^ ]+\/asset\/[^ ]+\.wav)/.exec(entry)?.[1];
+    expect(greetingUrl).toBeDefined();
+    const played = await fetch(greetingUrl!);
+    expect(played.status).toBe(200);
+    expect(Buffer.from(await played.arrayBuffer())).toEqual(greeting);
+    expect((await fetch(greetingUrl!.replace("/asset/", "/message/"))).status).toBe(401);
+    // Digit 9 leaves a message for 101, whose box plays the stock prompt without a greeting.
+    expect(
+      await dialplan({
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": `ivr_${menuId}_result`,
+        variable_pbx_digit: "9",
+      }),
+    ).toContain(`data="vm_101 XML business_${businessId}"`);
+    const deposit = await eventually(async () => {
+      const xml = await dialplan({
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": "vm_101",
+        "Caller-Caller-ID-Number": "+1 555",
+      });
+      expect(xml).toContain("vm-person.wav");
+      return xml;
+    });
+    expect(deposit).toContain(
+      `/var/spool/pbx/voicemail-messages/businessId=${businessId}&amp;mailboxId=${extension.id}&amp;`,
+    );
+    expect(deposit).toContain("caller=%2B1%20555");
+
+    // *98 opens the caller's own mailbox and walks it through the httapi conversation.
+    const message = await producerUpload(
+      `/internal/voicemail-messages?businessId=${businessId}&mailboxId=${extension.id}&producerMessageId=${randomUUID()}&caller=102&receivedAt=2026-11-12T12:00:00Z`,
+    );
+    expect(message.status).toBe(201);
+    const { id: messageId } = (await message.json()) as { id: string };
+    const check = await dialplan({
+      "Caller-Context": "public",
+      "Caller-Destination-Number": "*98",
+      "variable_sip_h_X-PBX-Business": businessId,
+      "variable_sip_h_X-PBX-Caller": extension.sipUsername,
+    });
+    expect(check).toContain(`pbx_mailbox_id=${extension.id}`);
+    const session = { pbx_business_id: businessId, pbx_mailbox_id: extension.id };
+    const params = (xml: string) =>
+      Object.fromEntries(
+        [
+          ...(/<params>(.*?)<\/params>/s.exec(xml)?.[1] ?? "").matchAll(/<(\w+)>([^<]*)<\/\1>/g),
+        ].map(([, key = "", value = ""]) => [key, value]),
+      );
+    const greeted = await freeswitch("/internal/freeswitch/voicemail", session);
+    expect(greeted).toContain("vm-you_have.wav!digits/1.wav!");
+    const playing = await freeswitch("/internal/freeswitch/voicemail", {
+      ...session,
+      ...params(greeted),
+      menu: "1",
+    });
+    const messageUrl = /file="(http:[^"]+\/message\/[^"]+\.wav)"/.exec(playing)?.[1];
+    expect(messageUrl).toContain(messageId);
+    expect((await fetch(messageUrl!)).status).toBe(200);
+    await freeswitch("/internal/freeswitch/voicemail", {
+      ...session,
+      ...params(playing),
+      during: "3",
+    });
+    expect(
+      await (
+        await request("calls-media", `/api/v1/mailboxes/${extension.id}/messages?folder=deleted`, {
+          token: owner.token,
+        })
+      ).json(),
+    ).toMatchObject({ items: [{ id: messageId, folder: "deleted" }] });
   });
 
   test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
@@ -2180,6 +2333,7 @@ describe("deployed workspace slice", () => {
       await page.locator("audio").evaluate((audio) => audio.setAttribute("data-probe", "kept"));
       for (const [item, path] of [
         ["Extensions", "/extensions"],
+        ["Voicemail", "/voicemail"],
         ["Members", "/members"],
         ["Call history", "/calls"],
         ["Billing", "/billing"],

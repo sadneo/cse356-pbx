@@ -1,0 +1,29 @@
+<configuration name="httapi.conf" description="Telephony-driven voicemail and stored audio">
+  <settings>
+    <!-- Stored audio is immutable except mailbox greetings, which may change at any time. -->
+    <param name="file-cache-ttl" value="30" />
+    <param name="file-not-found-expires" value="5" />
+  </settings>
+  <profiles>
+    <!-- http:// playback also uses the default profile, so it is the only one. -->
+    <profile name="default">
+      <permissions>
+        <permission name="set-params" value="true" />
+        <permission name="set-vars" value="false" />
+        <permission name="extended-data" value="false" />
+        <permission name="execute-apps" value="false" />
+        <permission name="expand-vars" value="false" />
+        <permission name="dial" value="false" />
+        <permission name="conference" value="false" />
+      </permissions>
+      <params>
+        <param name="gateway-url" value="$${fs_xml_curl_url}" />
+        <param name="gateway-credentials" value="freeswitch:$${fs_xml_curl_password}" />
+        <param name="auth-scheme" value="basic" />
+        <param name="method" value="POST" />
+        <param name="timeout" value="5" />
+        <param name="connect-timeout" value="2" />
+      </params>
+    </profile>
+  </profiles>
+</configuration>

@@ -19,6 +19,7 @@ import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
 import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticated.members";
 import { Route as AuthenticatedSupportRouteImport } from "./routes/_authenticated.support";
+import { Route as AuthenticatedVoicemailRouteImport } from "./routes/_authenticated.voicemail";
 import { Route as OperatorSupportRouteImport } from "./routes/operator.support";
 
 const AuthenticatedRoute = AuthenticatedRouteImport.update({
@@ -71,6 +72,11 @@ const AuthenticatedSupportRoute = AuthenticatedSupportRouteImport.update({
   path: "/support",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedVoicemailRoute = AuthenticatedVoicemailRouteImport.update({
+  id: "/voicemail",
+  path: "/voicemail",
+  getParentRoute: () => AuthenticatedRoute,
+} as any);
 const OperatorSupportRoute = OperatorSupportRouteImport.update({
   id: "/operator/support",
   path: "/operator/support",
@@ -87,6 +93,7 @@ export interface FileRoutesByFullPath {
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
   "/support": typeof AuthenticatedSupportRoute;
+  "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
 }
 export interface FileRoutesByTo {
@@ -98,6 +105,7 @@ export interface FileRoutesByTo {
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
   "/support": typeof AuthenticatedSupportRoute;
+  "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/": typeof AuthenticatedIndexRoute;
 }
@@ -112,6 +120,7 @@ export interface FileRoutesById {
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
   "/_authenticated/members": typeof AuthenticatedMembersRoute;
   "/_authenticated/support": typeof AuthenticatedSupportRoute;
+  "/_authenticated/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/_authenticated/": typeof AuthenticatedIndexRoute;
 }
@@ -127,6 +136,7 @@ export interface FileRouteTypes {
     | "/extensions"
     | "/members"
     | "/support"
+    | "/voicemail"
     | "/operator/support";
   fileRoutesByTo: FileRoutesByTo;
   to:
@@ -138,6 +148,7 @@ export interface FileRouteTypes {
     | "/extensions"
     | "/members"
     | "/support"
+    | "/voicemail"
     | "/operator/support"
     | "/";
   id:
@@ -151,6 +162,7 @@ export interface FileRouteTypes {
     | "/_authenticated/extensions"
     | "/_authenticated/members"
     | "/_authenticated/support"
+    | "/_authenticated/voicemail"
     | "/operator/support"
     | "/_authenticated/";
   fileRoutesById: FileRoutesById;
@@ -234,6 +246,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedSupportRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
+    "/_authenticated/voicemail": {
+      id: "/_authenticated/voicemail";
+      path: "/voicemail";
+      fullPath: "/voicemail";
+      preLoaderRoute: typeof AuthenticatedVoicemailRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
     "/operator/support": {
       id: "/operator/support";
       path: "/operator/support";
@@ -251,6 +270,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
   AuthenticatedMembersRoute: typeof AuthenticatedMembersRoute;
   AuthenticatedSupportRoute: typeof AuthenticatedSupportRoute;
+  AuthenticatedVoicemailRoute: typeof AuthenticatedVoicemailRoute;
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute;
 }
 
@@ -261,6 +281,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,
   AuthenticatedMembersRoute: AuthenticatedMembersRoute,
   AuthenticatedSupportRoute: AuthenticatedSupportRoute,
+  AuthenticatedVoicemailRoute: AuthenticatedVoicemailRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
 };
 

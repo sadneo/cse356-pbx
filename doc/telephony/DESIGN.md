@@ -52,25 +52,44 @@ echo call.
 
 ## Feature calls
 
-Extension forwarding (always, busy, no answer), ring groups, and IVR menus run in a FreeSWITCH
-container in the sip-edge pod, listening on `127.0.0.1:5080`.
+Extension forwarding (always, busy, no answer), ring groups, IVR menus, voicemail, and call
+recording run in a FreeSWITCH container in the sip-edge pod, listening on `127.0.0.1:5080`.
 
 - Kamailio's `telephony.kamailio_dial` view resolves a dialed number to an extension or a feature.
-  Kamailio sends a call to FreeSWITCH only for a feature number, forward-always, or a busy,
-  offline, or unanswered (20 s) extension with a matching target. Plain extension calls stay direct.
-- Kamailio adds trusted `X-PBX-Business` and `X-PBX-Reason` headers. It trusts requests from
-  FreeSWITCH only on its loopback listener; FreeSWITCH skips digest auth only for loopback.
+  Kamailio sends a call to FreeSWITCH only for a feature number, `*98`, forward-always, a business
+  with the recording add-on, or a busy, offline, or unanswered (20 s) extension. Other extension
+  calls stay direct. If FreeSWITCH does not answer within 2 s, a diverted call gets its original
+  busy or offline reply.
+- Kamailio adds trusted `X-PBX-Business`, `X-PBX-Reason`, and (for `*98`) `X-PBX-Caller` headers.
+  It trusts requests from FreeSWITCH only on its loopback listener; FreeSWITCH skips digest auth
+  only for loopback.
 - FreeSWITCH fetches each step's dialplan from Telephony
   ([xml.ts](../../services/telephony/src/xml.ts)). Call state lives in channel variables, so any
   Telephony replica can answer. Extension legs return through Kamailio.
-- Destinations are internal numbers or feature ids. Features may have no number (such as nested
-  submenus). Forwarded and ring group legs never forward again, and transfer chains stop after 20
-  hops.
-- IVR greetings are a placeholder tone; voicemail and external destinations are not implemented.
+- Destinations are internal numbers, extension voicemail boxes (`vm:<number>`), or feature ids.
+  Features may have no number (such as nested submenus). Forwarded and ring group legs never
+  forward again; a diverted call without a forward target, or at the end of a forwarding chain,
+  reaches the extension's voicemail. Transfer chains stop after 20 hops.
+- FreeSWITCH plays stored audio (IVR greetings, mailbox greetings, messages) from signed Telephony
+  URLs that proxy Calls/media ([media.ts](../../services/telephony/src/media.ts)). Its `http://`
+  file reader can only send credentials in the URL, which FreeSWITCH logs, so each signature grants
+  one file.
+- `*98` runs the Unity conversation through `mod_httapi`. Each step posts to Telephony, which keeps
+  conversation state in httapi params and calls Calls/media's idempotent voicemail routes
+  ([voicemail.ts](../../services/telephony/src/voicemail.ts)).
+- Messages and recordings are written to a spool on the SIP host (`/var/spool/pbx`). An uploader
+  sidecar (Telephony's `--upload-spool` mode) delivers them to Calls/media and replays CDRs that
+  `mod_json_cdr` could not post, deleting each file only once it is accepted
+  ([spool.ts](../../services/telephony/src/spool.ts)). Each file name carries its upload metadata
+  and must fit in 255 bytes, so recordings omit their source leg and voicemail omits its session.
+- A recording business's calls pass through FreeSWITCH, which bridges back to the extension and
+  records the whole call; busy and no-answer outcomes of that bridge divert like Kamailio's.
+- External destinations are not implemented.
 
 The [feature-call VM suite](../../flake/tests/features/default.nix) places real SIPp calls through
-Kamailio, FreeSWITCH, RTPEngine, and Telephony: a ring group, an IVR digit, and busy and offline
-diversion, each with two-way audio and session cleanup.
+Kamailio, FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage: a ring group, an IVR digit,
+busy and offline diversion, a voicemail deposit, `*98` deleting a message, CDR delivery, and a
+recorded call.
 
 ## Configuration and deployment
 
@@ -129,10 +148,10 @@ required policy results. Use an XML serialization library, validate routing targ
 generated structure alongside real call behavior. FreeSWITCH owns menu traversal, branching, DTMF,
 timers, and bridge progress through native applications.
 
-Use small local scripts where the required conversation needs custom behavior, especially the
-Unity-style voicemail menus. Scripts keep conversation progress on FreeSWITCH and use short-lived
-HTTP requests for backend operations. Calls/media owns shared message metadata and media so web and
-phone actions observe the same state. Keep business policy and durable state in the backend.
+The Unity-style voicemail conversation runs through `mod_httapi`: conversation progress travels
+with each request, and Telephony answers with short documents after short-lived requests to
+Calls/media. Calls/media owns shared message metadata and media so web and phone actions observe
+the same state. Keep business policy and durable state in the backend.
 
 Capture the configuration revision at call admission and carry it through later menu/configuration
 lookups. Retain revisions long enough for ongoing calls to resolve them. Financial authorization
@@ -270,16 +289,14 @@ The [Kamailio VM suite](../../flake/tests/kamailio/default.nix) checks tenant-lo
 rejection, cancellation, hangup, unknown/offline/disabled destinations, identity spoofing, forged
 hangups, and relay failure. A PCMU pattern and echo endpoint verify media in both directions.
 Blocking the relay's media ports must produce SIPp's RTP-specific failure; completed and failed
-calls leave no relay sessions. Real-call history and duration accounting still need producer wiring.
+calls leave no relay sessions. Calls that pass through FreeSWITCH reach call history through
+`mod_json_cdr`; direct calls still need Kamailio accounting.
 
 ## 4. Connect FreeSWITCH and durable accounting
 
-- Wire FreeSWITCH XML callbacks to Telephony with authentication compatible with the adapter.
-  Directory callbacks use native HTTP Basic authentication and the shared internal secret.
-  Define the callback bindings needed for directory, dialplan, and IVR menu configuration. Render
-  feature execution from versioned snapshots and fail closed on unknown feature routes. The image's
-  `mod_cdr_csv` output needs a durable delivery path to the CDR adapter; an alternative HTTP CDR
-  producer must provide equivalent spooling and retries.
+- FreeSWITCH callbacks (XML, httapi, CDRs) use HTTP Basic authentication with the shared internal
+  secret. Render feature execution from versioned snapshots and fail closed on unknown feature
+  routes.
 - Add Kamailio accounting ingestion for direct calls alongside the FreeSWITCH CDR adapter. Assign
   stable session and source-leg identities and trusted business attribution at call creation.
 - Persist/spool records at producers and retry delivery. Acknowledge ingestion after the receipt and

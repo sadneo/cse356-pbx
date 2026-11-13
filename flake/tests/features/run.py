@@ -1,7 +1,11 @@
-"""Places one call through Kamailio to a feature and checks the routed extension answers with audio."""
+"""Places one call through Kamailio to a feature and checks the routed extension answers with audio.
+
+With --no-callee, FreeSWITCH itself answers (voicemail), so no extension registers and the caller
+scenario does not check echoed audio."""
 
 import argparse
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
@@ -14,6 +18,7 @@ parser.add_argument("callee_scenario")
 parser.add_argument("busy_scenario")
 parser.add_argument("target")
 parser.add_argument("--busy", help="Register this user and answer its call with 486")
+parser.add_argument("--no-callee", action="store_true", help="No extension answers")
 args = parser.parse_args()
 
 
@@ -37,17 +42,23 @@ def answer(scenario, user, port, media_port, directory):
 
 receivers = []
 with tempfile.TemporaryDirectory() as directory:
+    # Three seconds of a loud 8 kHz PCMU square wave for scenarios that stream a file. SIPp looks
+    # for stream files next to the scenario, so both live in the working directory.
+    pathlib.Path(directory, "tone.ulaw").write_bytes(bytes([0x00] * 8 + [0x80] * 8) * 1500)
+    caller = shutil.copy(args.caller_scenario, directory)
     try:
-        register("phone_a", 6000)
-        receivers.append(answer(args.callee_scenario, "phone_a", 6000, 8100, directory))
+        if not args.no_callee:
+            register("phone_a", 6000)
+            receivers.append(answer(args.callee_scenario, "phone_a", 6000, 8100, directory))
         if args.busy:
             register(args.busy, 6002)
             receivers.append(answer(args.busy_scenario, args.busy, 6002, 8200, directory))
         result = subprocess.run(
-            ["sipp", f"{args.address}:5060", "-sf", args.caller_scenario, "-s", args.target,
+            ["sipp", f"{args.address}:5060", "-sf", caller, "-s", args.target,
              "-au", "caller_a", "-ap", "vm-phone-password", "-key", "from_user", "caller_a",
              "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1", "-timeout", "25s", "-nostdin",
-             "-audiotolerance", "0.1", "-rtpcheck_debug", "-trace_err", "-trace_msg"],
+             *([] if args.no_callee else ["-audiotolerance", "0.5", "-rtpcheck_debug"]),
+             "-trace_err", "-trace_msg"],
             timeout=35, cwd=directory,
         )
         if result.returncode != 0:

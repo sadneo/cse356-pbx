@@ -293,10 +293,14 @@ const dialNumber = z
   .string()
   .regex(/^\d{2,8}$/)
   .describe("Internal number of an extension, ring group, or IVR menu in the same business.");
+const voicemailBox = z
+  .string()
+  .regex(/^vm:\d{2,8}$/)
+  .describe("Voicemail box of the extension with this number, written vm:<number>.");
 const destination = z
-  .union([dialNumber, id])
+  .union([dialNumber, voicemailBox, id])
   .describe(
-    "Where the call goes: an internal number, or the id of a ring group or IVR menu in the same business (which may have no number).",
+    "Where the call goes: an internal number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business (which may have no number).",
   );
 
 export const extensionSchema = z
@@ -406,8 +410,14 @@ const ivrMenuConfig = z
     invalidDestination: destination
       .nullable()
       .describe("Destination after repeated invalid digits, or null to hang up."),
+    greetingAssetId: id
+      .nullable()
+      .default(null)
+      .describe(
+        "Uploaded greeting (audio asset id) played before collecting a digit; null plays a tone.",
+      ),
   })
-  .describe("IVR menu settings. The greeting is a placeholder tone until greeting upload exists.");
+  .describe("IVR menu settings.");
 
 export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
   ringGroupConfig,

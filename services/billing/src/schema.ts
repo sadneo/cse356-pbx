@@ -49,6 +49,8 @@ export const accounts = billing.table(
     nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
     pastDueAt: timestamp("past_due_at", { withTimezone: true }),
     policyPublished: boolean("policy_published").notNull().default(false),
+    // Last published call-recording entitlement.
+    recording: boolean("recording").notNull().default(false),
     revision: integer("revision").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

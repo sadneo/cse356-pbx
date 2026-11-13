@@ -6,7 +6,9 @@ CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio;
 SET ROLE pbx_telephony;
 \i /etc/sip-test-tables.sql
 \i /etc/sip-test-view.sql
+\i /etc/sip-test-billing.sql
 \i /etc/sip-test-features.sql
+\i /etc/sip-test-recording.sql
 GRANT USAGE ON SCHEMA telephony TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_dial TO pbx_kamailio;

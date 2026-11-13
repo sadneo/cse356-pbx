@@ -5,6 +5,7 @@ import { z } from "zod";
 import { orpc } from "../api.ts";
 import { ErrorNotice, Page } from "../components.tsx";
 import { useAppForm } from "../forms.tsx";
+import { Recordings } from "../media.tsx";
 
 export const Route = createFileRoute("/_authenticated/calls")({
   validateSearch: z.object({ q: z.string().max(100).catch("") }),
@@ -17,6 +18,7 @@ function CallsPage() {
 }
 
 function Calls({ q }: { q: string }) {
+  const { actor } = Route.useRouteContext();
   const navigate = Route.useNavigate();
   const calls = useQuery(orpc.calls.list.queryOptions({ input: { q } }));
   const form = useAppForm({
@@ -63,6 +65,7 @@ function Calls({ q }: { q: string }) {
           },
         ]}
       />
+      {actor.role === "admin" && <Recordings />}
     </Page>
   );
 }

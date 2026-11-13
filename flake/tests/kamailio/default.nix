@@ -49,8 +49,12 @@ pkgs.testers.runNixOSTest (
       environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
       environment.etc."sip-test-view.sql".source =
         ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
+      environment.etc."sip-test-billing.sql".source =
+        ../../../services/telephony/drizzle/0002_billing_accounts.sql;
       environment.etc."sip-test-features.sql".source =
         ../../../services/telephony/drizzle/0003_call_features.sql;
+      environment.etc."sip-test-recording.sql".source =
+        ../../../services/telephony/drizzle/0004_recording.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl

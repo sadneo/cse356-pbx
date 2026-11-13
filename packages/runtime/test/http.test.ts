@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ORPCError, os } from "@orpc/server";
 import { z } from "zod";
-import { createApp, mountApi } from "../src/http.ts";
+import { createApp, mountApi, requireInternal } from "../src/http.ts";
 
 beforeEach(() => vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example.test"));
 afterEach(() => vi.unstubAllEnvs());
@@ -260,4 +260,16 @@ test("a body without Content-Type still obeys the request size limit", async () 
       })
     ).status,
   ).toBe(413);
+});
+
+test("internal routes accept the token as Bearer or as FreeSWITCH Basic credentials", () => {
+  vi.stubEnv("INTERNAL_TOKEN", "secret");
+  const auth = (value: string) => () => requireInternal(new Headers({ authorization: value }));
+  const basic = (user: string, token: string) =>
+    `Basic ${Buffer.from(`${user}:${token}`).toString("base64")}`;
+  expect(auth("Bearer secret")).not.toThrow();
+  expect(auth(basic("freeswitch", "secret"))).not.toThrow();
+  expect(auth(basic("other", "secret"))).toThrow();
+  expect(auth(basic("freeswitch", "wrong"))).toThrow();
+  expect(auth("Bearer wrong")).toThrow();
 });

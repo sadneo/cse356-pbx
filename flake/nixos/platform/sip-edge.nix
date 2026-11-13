@@ -16,6 +16,12 @@ let
     log = "/var/log/freeswitch";
     tmp = "/tmp";
   };
+  # Recordings, voicemail, and undelivered CDRs outlive the pod until the uploader delivers them.
+  spoolPath = "/var/lib/pbx-sip-edge/spool";
+  spoolMount = {
+    name = "spool";
+    mountPath = "/var/spool/pbx";
+  };
   containerSecurity = {
     allowPrivilegeEscalation = false;
     readOnlyRootFilesystem = true;
@@ -134,6 +140,8 @@ in
         message = "The SIP edge requires a TLS Secret for SIPS and WSS.";
       }
     ];
+
+    systemd.tmpfiles.rules = lib.optional local "d ${spoolPath} 0700 1000 1000 -";
 
     networking.firewall = lib.mkIf local {
       allowedUDPPorts = [ 5060 ];
@@ -304,10 +312,41 @@ in
                         "-c"
                         ''[[ $(fs_cli --password="$FS_EVENT_SOCKET_PASSWORD" --execute="sofia status") == *internal*RUNNING* ]]''
                       ];
-                      volumeMounts = lib.mapAttrsToList (name: mountPath: {
+                      volumeMounts = [
+                        spoolMount
+                      ]
+                      ++ lib.mapAttrsToList (name: mountPath: {
                         name = "freeswitch-${name}";
                         inherit mountPath;
                       }) freeswitchMounts;
+                    }
+                    {
+                      name = "spool-uploader";
+                      image = platform.imageRefs.telephony;
+                      args = [ "--upload-spool" ];
+                      env =
+                        lib.mapAttrsToList (name: value: { inherit name value; }) {
+                          CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";
+                          TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local:3000";
+                        }
+                        ++ [
+                          {
+                            name = "INTERNAL_TOKEN";
+                            valueFrom.secretKeyRef = {
+                              name = "pbx-internal";
+                              key = "token";
+                            };
+                          }
+                        ];
+                      securityContext = containerSecurity;
+                      resources = {
+                        requests = {
+                          cpu = "10m";
+                          memory = "48Mi";
+                        };
+                        limits.memory = "128Mi";
+                      };
+                      volumeMounts = [ spoolMount ];
                     }
                   ];
                   volumes = [
@@ -321,6 +360,13 @@ in
                     {
                       name = "run";
                       emptyDir.medium = "Memory";
+                    }
+                    {
+                      name = "spool";
+                      hostPath = {
+                        path = spoolPath;
+                        type = "Directory";
+                      };
                     }
                   ]
                   ++ map (name: {

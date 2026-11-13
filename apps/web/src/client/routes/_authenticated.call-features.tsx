@@ -4,7 +4,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Button, Popconfirm, Space, Table, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Page, useDialTargets } from "../components.tsx";
+import { ErrorNotice, Page, useDialTargets, useGreetings } from "../components.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/call-features")({ component: CallFeatures });
@@ -139,6 +139,7 @@ function CallFeatures() {
 function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone: () => void }) {
   const queryClient = useQueryClient();
   const targets = useDialTargets();
+  const greetings = useGreetings("Tone");
   const { error, submit } = useSubmission();
   const config = feature?.config;
   const group = config?.kind === "ring_group" ? config : undefined;
@@ -159,6 +160,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
       repeats: String(menu?.repeats ?? 2),
       timeoutDestination: menu?.timeoutDestination ?? "",
       invalidDestination: menu?.invalidDestination ?? "",
+      greetingAssetId: menu?.greetingAssetId ?? "",
     },
     onSubmit: ({ value }) =>
       submit(async () => {
@@ -181,6 +183,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                 repeats: Number(value.repeats),
                 timeoutDestination: value.timeoutDestination || null,
                 invalidDestination: value.invalidDestination || null,
+                greetingAssetId: value.greetingAssetId || null,
               };
         const body = { number: value.number || null, name: value.name, config };
         if (feature) await api.callFeatures.update({ id: feature.id, ...body });
@@ -199,7 +202,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
       <Typography.Title level={3}>
         {feature ? `Edit ${feature.name}` : "Add ring group or menu"}
       </Typography.Title>
-      <ErrorNotice error={error ?? targets.error} />
+      <ErrorNotice error={error ?? targets.error ?? greetings.error} />
       <form.AppForm>
         <form.Form submit="Save" pending="Saving...">
           <form.AppField name="kind">
@@ -245,6 +248,9 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                 </>
               ) : (
                 <>
+                  <form.AppField name="greetingAssetId">
+                    {(field) => <field.Select label="Greeting" options={greetings.options} />}
+                  </form.AppField>
                   {digits.map((digit) => (
                     <form.AppField key={digit} name={digitField(digit)}>
                       {(field) => (

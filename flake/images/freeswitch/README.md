@@ -23,6 +23,9 @@ Startup requires `SIP_REALM`, `FS_SIP_IP`, `FS_XML_CURL_URL`, an event-socket pa
 callback password. Supply `FS_EVENT_SOCKET_PASSWORD` and `FS_XML_CURL_PASSWORD`, or their respective
 `_FILE` variants pointing to mounted Secrets. Set the XML password to Telephony's `INTERNAL_TOKEN`
 and the URL to its private `/internal/freeswitch/xml` endpoint.
+The same password authenticates httapi voicemail requests and CDR posts. `FS_CDR_URL` defaults to
+the `/cdr` endpoint next to the XML one. `FS_SOUND_PREFIX` is set by the image to its bundled 8 kHz
+prompts.
 `FS_SIP_PORT` defaults to 5060. `FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
 `FS_EXTERNAL_RTP_IP` default to their respective bind addresses. Set advertised addresses explicitly
 when they differ.
@@ -36,8 +39,11 @@ dollar expressions because FreeSWITCH preprocesses XML before parsing it.
 
 The image runs as UID/GID 1000 and supports a read-only root filesystem. Supply writable mounts
 owned by that user at `/run/freeswitch`, `/var/lib/freeswitch`, and `/var/log/freeswitch`, plus
-`/tmp`. Treat FreeSWITCH's preprocessed XML and logs as sensitive. Choose persistent storage for
-recordings or other state before deploying the media service.
+`/tmp`. Treat FreeSWITCH's preprocessed XML and logs as sensitive.
+
+`/var/spool/pbx` holds recordings, voicemail, and CDRs that could not be posted until Telephony's
+spool uploader delivers them, so it must outlive the container. The entrypoint creates its
+subdirectories.
 
 ## Connections
 

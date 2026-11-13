@@ -17,6 +17,7 @@ const account = {
   nextBillingAt: new Date("2026-11-19T05:00:00Z"),
   pastDueAt: null,
   policyPublished: false,
+  recording: false,
   revision: 1,
   createdAt: new Date("2026-11-12T12:00:00Z"),
 } satisfies typeof accounts.$inferSelect;

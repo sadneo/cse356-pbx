@@ -18,6 +18,7 @@ export const billingAccounts = telephony.table("billing_accounts", {
   businessId: uuid("business_id").primaryKey(),
   status: text("status").$type<"pending" | "active" | "past_due">().notNull(),
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
+  recording: boolean("recording").notNull().default(false),
   revision: integer("revision").notNull(),
 });
 

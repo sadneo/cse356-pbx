@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
@@ -8,7 +8,6 @@ import {
   createApp,
   listen,
   mountApi,
-  equalSecrets,
   requiredEnv,
   requireInternal,
   type RequestContext,
@@ -23,10 +22,28 @@ import {
   directoryXml,
   divertReasons,
   notFound,
+  spoolDir,
 } from "./xml.ts";
+import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
+import { voicemailStep } from "./voicemail.ts";
+import { drainSpool, spoolUpload } from "./spool.ts";
 import { parseFreeSwitchCdr } from "./cdr.ts";
 import { authorizeExternalLeg } from "./policy.ts";
 
+// The SIP edge runs this beside FreeSWITCH; it needs no database.
+if (process.argv.includes("--upload-spool")) {
+  const upload = spoolUpload(
+    requiredEnv("CALLS_MEDIA_URL"),
+    requiredEnv("TELEPHONY_URL"),
+    requiredEnv("INTERNAL_TOKEN"),
+  );
+  for (;;) {
+    await drainSpool(spoolDir, upload).catch((error: unknown) =>
+      console.error("Spool upload pass failed", error),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+  }
+}
 const { sql, db } = await database(
   "telephony",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
@@ -49,9 +66,10 @@ const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
   if (message.type !== "billing.account.updated") return;
   const b = message.payload;
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.revision})
-    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at, revision = EXCLUDED.revision
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.revision})
+    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
+      recording = EXCLUDED.recording, revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
@@ -85,7 +103,7 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
 // FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address.
-async function dialplan(input: Record<string, unknown>): Promise<string> {
+async function dialplan(input: Record<string, unknown>, origin: string): Promise<string> {
   const value = (key: string) => (typeof input[key] === "string" ? input[key] : "");
   const context = value("Caller-Context");
   const isPublic = context === "public";
@@ -94,18 +112,29 @@ async function dialplan(input: Record<string, unknown>): Promise<string> {
     : context.slice("business_".length);
   if (!uuidPattern.test(businessId) || (!isPublic && context !== `business_${businessId}`))
     return notFound;
-  const reason = isPublic ? value("variable_sip_h_X-PBX-Reason") : "";
+  // Public calls carry Kamailio's reason; FreeSWITCH's own failed bridges set pbx_divert.
+  const divert = value("variable_pbx_divert");
+  const reason = isPublic
+    ? value("variable_sip_h_X-PBX-Reason")
+    : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
   if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
   const destination = value("Caller-Destination-Number");
-  const match = /^(?:(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(destination);
+  const match =
+    /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
+      destination,
+    );
   if (
     !match ||
-    (isPublic && !match[1]) ||
-    (match[3] && !uuidPattern.test(match[3])) ||
-    (match[2] === "feature" && destination.endsWith("_result"))
+    (isPublic && !match[1] && !match[2]) ||
+    (!isPublic && match[2]) ||
+    (match[5] && !uuidPattern.test(match[5])) ||
+    (match[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
   const count = (key: string) => Math.max(0, Number.parseInt(value(key), 10) || 0);
+  const [policy] = isPublic
+    ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
+    : [];
   const call: CallContext = {
     businessId,
     context,
@@ -115,23 +144,45 @@ async function dialplan(input: Record<string, unknown>): Promise<string> {
     digit: /^[0-9*#]$/.test(value("variable_pbx_digit")) ? value("variable_pbx_digit") : "",
     tries: count("variable_pbx_ivr_tries"),
     hops: count("variable_pbx_hops"),
+    recording: policy?.recording ?? false,
+    caller: encodeURIComponent(value("Caller-Caller-ID-Number").slice(0, 16)),
+    now: new Date(),
+    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
   };
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match.slice(1);
+  const extensionBy = async (condition: SQL | undefined) =>
+    (
+      await db
+        .select()
+        .from(sipDirectory)
+        .where(
+          and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
+        )
+    )[0];
   let target: DialTarget | undefined;
-  const [number, prefix, featureId] = [match[1], match[2], match[3]];
-  if (number) {
-    const [extension] = await db
-      .select()
-      .from(sipDirectory)
-      .where(
-        and(
-          eq(sipDirectory.businessId, businessId),
-          eq(sipDirectory.number, number),
-          eq(sipDirectory.enabled, true),
-        ),
-      );
+  if (voicemailCheck) {
+    const owner = await extensionBy(
+      eq(sipDirectory.sipUsername, value("variable_sip_h_X-PBX-Caller")),
+    );
+    if (owner)
+      target = {
+        voicemail: { mailboxId: owner.id, httapiUrl: `${origin}/internal/freeswitch/voicemail` },
+      };
+  } else if (mailboxNumber) {
+    const owner = await extensionBy(eq(sipDirectory.number, mailboxNumber));
+    if (owner)
+      target = {
+        mailbox: {
+          id: owner.id,
+          number: owner.number,
+          greeting: await hasGreeting(businessId, owner.id),
+        },
+      };
+  } else if (number) {
+    const extension = await extensionBy(eq(sipDirectory.number, number));
     if (extension) target = { extension };
   }
-  if (!target && !call.reason) {
+  if (!target && !call.reason && !voicemailCheck && !mailboxNumber) {
     const [feature] = await db
       .select()
       .from(callFeatures)
@@ -208,10 +259,7 @@ app.post("/internal/calls/authorize", async (c) => {
   return c.json(authorizeExternalLeg(parsed.data.external, policy));
 });
 app.post("/internal/freeswitch/xml", async (c) => {
-  const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
-  if (!equalSecrets(c.req.header("authorization") ?? "", `Basic ${credentials}`)) {
-    requireInternal(c.req.raw.headers);
-  }
+  requireInternal(c.req.raw.headers);
   const input = await c.req.parseBody();
   let xml = notFound;
   if (
@@ -225,10 +273,39 @@ app.post("/internal/freeswitch/xml", async (c) => {
       .where(and(eq(sipDirectory.sipUsername, input.user), eq(sipDirectory.enabled, true)));
     if (extension) xml = directoryXml(extension, requiredEnv("SIP_REALM"));
   } else if (input.section === "dialplan") {
-    xml = (await deniedBusinessCall(input)) ?? (await dialplan(input));
+    xml = (await deniedBusinessCall(input)) ?? (await dialplan(input, new URL(c.req.url).origin));
   }
   // Unknown routes fail closed: FreeSWITCH falls back to the static public context, which rejects.
   return c.body(xml, 200, { "content-type": "application/xml" });
+});
+app.get("/internal/freeswitch/media/:signature/:businessId/:kind/:file", async (c) => {
+  const { signature, businessId, kind, file } = c.req.param();
+  verifyMedia(signature, businessId, kind, file);
+  const id = file.replace(/\.wav$/, "");
+  const known = mediaKinds.find((candidate) => candidate === kind);
+  if (!known || !uuidPattern.test(businessId) || !uuidPattern.test(id)) return c.notFound();
+  const upstream = await mediaContent(businessId, known, id);
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: { "content-type": upstream.headers.get("content-type") ?? "audio/wav" },
+  });
+});
+// mod_httapi posts each step of the *98 conversation (see voicemail.ts).
+app.post("/internal/freeswitch/voicemail", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const form = await c.req.parseBody();
+  const params = Object.fromEntries(
+    Object.entries(form).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+  const businessId = params.pbx_business_id ?? "";
+  const mailboxId = params.pbx_mailbox_id ?? "";
+  if (!uuidPattern.test(businessId) || !uuidPattern.test(mailboxId))
+    throw new ORPCError("BAD_REQUEST", { message: "Missing mailbox" });
+  const origin = new URL(c.req.url).origin;
+  const xml = await voicemailStep(params, mailbox(businessId, mailboxId), (id) =>
+    mediaUrl(origin, businessId, "message", id),
+  );
+  return c.body(xml, 200, { "content-type": "text/xml" });
 });
 app.post("/internal/freeswitch/cdr", async (c) => {
   requireInternal(c.req.raw.headers);

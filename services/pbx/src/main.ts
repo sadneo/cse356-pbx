@@ -55,7 +55,8 @@ async function claimNumber(
     throw new ORPCError("CONFLICT", { message: `Number ${number} is already in use` });
 }
 
-// Destinations are internal numbers or feature ids. Call after claimNumber (see the lock above).
+// Destinations are internal numbers, extension voicemail boxes, or feature ids. Call after
+// claimNumber (see the lock above).
 async function requireDestinations(
   tx: Transaction,
   businessId: string,
@@ -67,7 +68,8 @@ async function requireDestinations(
   if (wanted.some((target) => target === self.id || target === self.number))
     throw new ORPCError("BAD_REQUEST", { message: "A destination cannot point at itself" });
   const numbers = wanted.filter((target) => /^\d+$/.test(target));
-  const ids = wanted.filter((target) => !/^\d+$/.test(target));
+  const mailboxes = wanted.filter((target) => target.startsWith("vm:"));
+  const ids = wanted.filter((target) => !/^\d+$/.test(target) && !target.startsWith("vm:"));
   const found = new Set<string>();
   if (numbers.length) {
     for (const table of extensionsOnly ? [extensions] : [extensions, callFeatures]) {
@@ -77,6 +79,21 @@ async function requireDestinations(
         .where(and(eq(table.businessId, businessId), inArray(table.number, numbers)));
       for (const row of rows) if (row.number) found.add(row.number);
     }
+  }
+  if (mailboxes.length && !extensionsOnly) {
+    const rows = await tx
+      .select({ number: extensions.number })
+      .from(extensions)
+      .where(
+        and(
+          eq(extensions.businessId, businessId),
+          inArray(
+            extensions.number,
+            mailboxes.map((target) => target.slice(3)),
+          ),
+        ),
+      );
+    for (const row of rows) found.add(`vm:${row.number}`);
   }
   if (ids.length && !extensionsOnly) {
     const rows = await tx
