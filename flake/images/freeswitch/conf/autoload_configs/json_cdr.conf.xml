@@ -1,0 +1,16 @@
+<configuration name="json_cdr.conf" description="Call legs to Telephony">
+  <settings>
+    <param name="log-b-leg" value="true" />
+    <param name="prefix-a-leg" value="true" />
+    <param name="encode-values" value="false" />
+    <param name="encode" value="false" />
+    <param name="url" value="$${fs_cdr_url}" />
+    <param name="cred" value="freeswitch:$${fs_xml_curl_password}" />
+    <param name="auth-scheme" value="basic" />
+    <param name="timeout" value="5" />
+    <param name="retries" value="2" />
+    <param name="delay" value="2" />
+    <!-- Undelivered CDRs wait in the spool; Telephony's uploader replays them. -->
+    <param name="err-log-dir" value="/var/spool/pbx/cdr" />
+  </settings>
+</configuration>

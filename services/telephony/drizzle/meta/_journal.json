@@ -22,6 +22,20 @@
       "when": 1794541325910,
       "tag": "0002_billing_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794563135666,
+      "tag": "0003_call_features",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794563897943,
+      "tag": "0004_recording",
+      "breakpoints": true
     }
   ]
 }

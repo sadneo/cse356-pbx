@@ -57,6 +57,13 @@
       "when": 1794560655993,
       "tag": "0007_accepted_plan_coverage",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794588099204,
+      "tag": "0008_account_recording",
+      "breakpoints": true
     }
   ]
 }

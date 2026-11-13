@@ -8,6 +8,25 @@ let
   platform = config.services.pbx.platform;
   cfg = platform.sipEdge;
   media = pkgs.callPackage ../../images/rtpengine { };
+  freeswitch = pkgs.callPackage ../../images/freeswitch { };
+  # FreeSWITCH's writable state is per-process: live calls die with the container anyway.
+  freeswitchMounts = {
+    run = "/run/freeswitch";
+    state = "/var/lib/freeswitch";
+    log = "/var/log/freeswitch";
+    tmp = "/tmp";
+  };
+  # Recordings, voicemail, and undelivered CDRs outlive the pod until the uploader delivers them.
+  spoolPath = "/var/lib/pbx-sip-edge/spool";
+  spoolMount = {
+    name = "spool";
+    mountPath = "/var/spool/pbx";
+  };
+  containerSecurity = {
+    allowPrivilegeEscalation = false;
+    readOnlyRootFilesystem = true;
+    capabilities.drop = [ "ALL" ];
+  };
   local =
     (
       if config.services.k3s.nodeName == null then
@@ -81,6 +100,23 @@ in
       default = "";
       description = "Public IPv4 address advertised in SIP signaling.";
     };
+    mediaPorts = lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          from = lib.mkOption { type = lib.types.port; };
+          to = lib.mkOption { type = lib.types.port; };
+        };
+      };
+      # Each relayed call leg holds an RTP/RTCP pair on both sides (4 ports), so this range carries
+      # about 2,500 direct calls or 1,250 calls bridged through FreeSWITCH. It stays clear of the
+      # k3s NodePort range (30000-32767), the kernel's ephemeral ports (32768+), and FreeSWITCH's
+      # loopback-side range (16384-19999).
+      default = {
+        from = 20000;
+        to = 29999;
+      };
+      description = "Public UDP port range RTPEngine relays media on; the cloud firewall must allow it.";
+    };
     image = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ../../images/kamailio { };
@@ -105,14 +141,11 @@ in
       }
     ];
 
+    systemd.tmpfiles.rules = lib.optional local "d ${spoolPath} 0700 1000 1000 -";
+
     networking.firewall = lib.mkIf local {
       allowedUDPPorts = [ 5060 ];
-      allowedUDPPortRanges = [
-        {
-          from = 30000;
-          to = 30199;
-        }
-      ];
+      allowedUDPPortRanges = [ cfg.mediaPorts ];
       allowedTCPPorts = [
         5060
         5061
@@ -124,6 +157,7 @@ in
       images = lib.optionals local [
         cfg.image
         media
+        freeswitch
       ];
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
@@ -173,7 +207,11 @@ in
                       name = "rtpengine";
                       image = media.imageRef;
                       imagePullPolicy = "Never";
-                      args = media.defaultArgs ++ [ "--interface=${cfg.privateAddress}!${cfg.publicAddress}" ];
+                      args = media.defaultArgs ++ [
+                        "--interface=${cfg.privateAddress}!${cfg.publicAddress}"
+                        "--port-min=${toString cfg.mediaPorts.from}"
+                        "--port-max=${toString cfg.mediaPorts.to}"
+                      ];
                       readinessProbe.exec.command = media.readinessCommand;
                       securityContext = {
                         allowPrivilegeEscalation = false;
@@ -231,6 +269,85 @@ in
                         }
                       ];
                     }
+                    {
+                      name = "freeswitch";
+                      image = freeswitch.imageRef;
+                      imagePullPolicy = "Never";
+                      # Kamailio hands calls over on loopback; RTPEngine reaches media on the private address.
+                      env =
+                        lib.mapAttrsToList (name: value: { inherit name value; }) {
+                          SIP_REALM = platform.sipRealm;
+                          FS_SIP_IP = "127.0.0.1";
+                          FS_SIP_PORT = "5080";
+                          FS_RTP_IP = cfg.privateAddress;
+                          FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local:3000/internal/freeswitch/xml";
+                        }
+                        ++ [
+                          {
+                            name = "FS_XML_CURL_PASSWORD";
+                            valueFrom.secretKeyRef = {
+                              name = "pbx-internal";
+                              key = "token";
+                            };
+                          }
+                          {
+                            name = "FS_EVENT_SOCKET_PASSWORD";
+                            valueFrom.secretKeyRef = {
+                              name = "pbx-freeswitch";
+                              key = "eventSocketPassword";
+                            };
+                          }
+                        ];
+                      securityContext = containerSecurity;
+                      resources = {
+                        requests = {
+                          cpu = "100m";
+                          memory = "128Mi";
+                        };
+                        limits.memory = "512Mi";
+                      };
+                      # Probes skip $(VAR) expansion; the entrypoint already puts bash in the image.
+                      readinessProbe.exec.command = [
+                        pkgs.runtimeShell
+                        "-c"
+                        ''[[ $(fs_cli --password="$FS_EVENT_SOCKET_PASSWORD" --execute="sofia status") == *internal*RUNNING* ]]''
+                      ];
+                      volumeMounts = [
+                        spoolMount
+                      ]
+                      ++ lib.mapAttrsToList (name: mountPath: {
+                        name = "freeswitch-${name}";
+                        inherit mountPath;
+                      }) freeswitchMounts;
+                    }
+                    {
+                      name = "spool-uploader";
+                      image = platform.imageRefs.telephony;
+                      args = [ "--upload-spool" ];
+                      env =
+                        lib.mapAttrsToList (name: value: { inherit name value; }) {
+                          CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";
+                          TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local:3000";
+                        }
+                        ++ [
+                          {
+                            name = "INTERNAL_TOKEN";
+                            valueFrom.secretKeyRef = {
+                              name = "pbx-internal";
+                              key = "token";
+                            };
+                          }
+                        ];
+                      securityContext = containerSecurity;
+                      resources = {
+                        requests = {
+                          cpu = "10m";
+                          memory = "48Mi";
+                        };
+                        limits.memory = "128Mi";
+                      };
+                      volumeMounts = [ spoolMount ];
+                    }
                   ];
                   volumes = [
                     {
@@ -244,7 +361,18 @@ in
                       name = "run";
                       emptyDir.medium = "Memory";
                     }
-                  ];
+                    {
+                      name = "spool";
+                      hostPath = {
+                        path = spoolPath;
+                        type = "Directory";
+                      };
+                    }
+                  ]
+                  ++ map (name: {
+                    name = "freeswitch-${name}";
+                    emptyDir = { };
+                  }) (builtins.attrNames freeswitchMounts);
                 };
               };
             };

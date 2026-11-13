@@ -20,12 +20,21 @@ done
 : "${SIP_REALM:?SIP_REALM is required}"
 : "${FS_SIP_IP:?FS_SIP_IP is required}"
 : "${FS_XML_CURL_URL:?FS_XML_CURL_URL is required}"
+# CDRs go to Telephony next to its XML callback unless set explicitly.
+FS_CDR_URL=${FS_CDR_URL:-${FS_XML_CURL_URL%/xml}/cdr}
+# The image sets this to its bundled prompts.
+FS_SOUND_PREFIX=${FS_SOUND_PREFIX:-}
 
+FS_SIP_PORT=${FS_SIP_PORT:-5060}
+if [[ ! $FS_SIP_PORT =~ ^[0-9]{1,5}$ ]]; then
+  echo "FS_SIP_PORT must be a port number" >&2
+  exit 1
+fi
 FS_RTP_IP=${FS_RTP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_SIP_IP=${FS_EXTERNAL_SIP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_RTP_IP=${FS_EXTERNAL_RTP_IP:-$FS_RTP_IP}
 
-for name in SIP_REALM FS_SIP_IP FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
+for name in SIP_REALM FS_SIP_IP FS_SIP_PORT FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_CDR_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD FS_SOUND_PREFIX; do
   value=${!name}
   if [[ $value == *'$'* || $value == *[![:print:]]* ]]; then
     echo "$name must contain printable ASCII without dollar expressions" >&2
@@ -39,5 +48,11 @@ for name in SIP_REALM FS_SIP_IP FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP 
   value=${value//\'/\&apos;}
   export "$name=$value"
 done
+
+# Recordings, voicemail, and undelivered CDRs wait here for Telephony's uploader. Without a
+# mounted spool the image's read-only copy stays in place and nothing is recorded.
+if [[ -w /var/spool/pbx ]]; then
+  mkdir -p /var/spool/pbx/recordings /var/spool/pbx/voicemail-messages /var/spool/pbx/cdr
+fi
 
 exec "$@"

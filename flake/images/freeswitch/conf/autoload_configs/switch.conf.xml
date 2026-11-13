@@ -11,7 +11,8 @@
     <param name="loglevel" value="notice"/>
 
     <!-- RTP port range -->
+    <!-- Two ports per channel; clear of RTPEngine's range and the kernel's ephemeral ports. -->
     <param name="rtp-start-port" value="16384"/>
-    <param name="rtp-end-port" value="32768"/>
+    <param name="rtp-end-port" value="19999"/>
   </settings>
 </configuration>

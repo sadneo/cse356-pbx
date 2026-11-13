@@ -629,3 +629,29 @@ test("invoice captures one pricing instant after acquiring its account lock", as
     { created_at: "2026-11-11 20:09:00+00", total_cents: 908 },
   ]);
 });
+
+test("policy publishes the recording entitlement while a paid add-on period is current", async () => {
+  const policy = billingPolicyService(drizzle(sql));
+  expect(await billing.complete(businessId, await verified())).toEqual({ status: "active" });
+  const published = async () =>
+    (
+      await sql`SELECT payload FROM billing.outbox WHERE type = 'billing.account.updated' AND aggregate_id = ${businessId} ORDER BY aggregate_version DESC LIMIT 1`
+    )[0]?.payload.recording;
+  await policy.refresh(businessId);
+  expect(await published()).toBe(false);
+
+  const item = randomUUID();
+  await sql`INSERT INTO billing.invoices (id, business_id, kind, period_start, period_end, created_at, total_cents, status, gateway_customer_id, setup_intent_id, payment_method_id)
+    SELECT ${item}, business_id, 'purchase', now() - interval '1 day', now() + interval '1 day', now(), 199, 'paid', gateway_customer_id, setup_intent_id, payment_method_id
+    FROM billing.invoices WHERE business_id = ${businessId} LIMIT 1`;
+  await sql`INSERT INTO billing.subscription_items (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
+    VALUES (${item}, ${businessId}, 'call_recording', 'call_recording', 1, '1.99', ${item}, now(), now() - interval '1 day', now() + interval '1 day')`;
+  await sql`INSERT INTO billing.subscription_periods (subscription_id, period_start, period_end, invoice_id)
+    VALUES (${item}, now() - interval '1 day', now() + interval '1 day', ${item})`;
+  await policy.recover();
+  expect(await published()).toBe(true);
+
+  await sql`UPDATE billing.subscription_periods SET period_end = now() WHERE subscription_id = ${item}`;
+  await policy.recover();
+  expect(await published()).toBe(false);
+});

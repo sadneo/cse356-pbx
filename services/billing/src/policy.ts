@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { event } from "@pbx/runtime/messaging";
 import { pastDueGrace } from "./period.ts";
 import { coverageInvoiceStatuses } from "./account.ts";
@@ -46,6 +46,24 @@ export function billingPolicyService(db: Database) {
             inArray(invoices.status, coverageInvoiceStatuses),
           ),
         );
+      const now = new Date();
+      const [recordingPeriod] = await tx
+        .select({ id: subscriptionItems.id })
+        .from(subscriptionPeriods)
+        .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
+        .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
+        .where(
+          and(
+            eq(subscriptionItems.businessId, businessId),
+            eq(subscriptionItems.product, "call_recording"),
+            isNull(subscriptionItems.retiredAt),
+            eq(invoices.status, "paid"),
+            lte(subscriptionPeriods.periodStart, now),
+            gt(subscriptionPeriods.periodEnd, now),
+          ),
+        )
+        .limit(1);
+      const recording = recordingPeriod !== undefined;
       const paidThrough =
         coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
           ? new Date(coverage.end)
@@ -62,19 +80,21 @@ export function billingPolicyService(db: Database) {
         account.policyPublished &&
         status === account.status &&
         paidThrough?.getTime() === account.paidThrough?.getTime() &&
-        pastDueAt?.getTime() === account.pastDueAt?.getTime()
+        pastDueAt?.getTime() === account.pastDueAt?.getTime() &&
+        recording === account.recording
       )
         return;
       const revision = account.revision + 1;
       await tx
         .update(accounts)
-        .set({ status, pastDueAt, paidThrough, policyPublished: true, revision })
+        .set({ status, pastDueAt, paidThrough, policyPublished: true, recording, revision })
         .where(eq(accounts.businessId, businessId));
       await tx.insert(outbox).values(
         event("billing.account.updated", businessId, revision, {
           businessId,
           status,
           pastDueAt: pastDueAt?.toISOString() ?? null,
+          recording,
           revision,
         }),
       );
@@ -84,12 +104,23 @@ export function billingPolicyService(db: Database) {
     refresh,
     async recover() {
       const rows = await db
-        .select({ businessId: accounts.businessId })
+        .selectDistinct({ businessId: accounts.businessId })
         .from(accounts)
+        // Recording starts and ends with paid periods, so live add-ons are re-checked each scan.
+        .leftJoin(
+          subscriptionItems,
+          and(
+            eq(subscriptionItems.businessId, accounts.businessId),
+            eq(subscriptionItems.product, "call_recording"),
+            isNull(subscriptionItems.retiredAt),
+          ),
+        )
         .where(
           or(
             eq(accounts.policyPublished, false),
             and(ne(accounts.status, "past_due"), lte(accounts.pastDueAt, new Date())),
+            eq(accounts.recording, true),
+            isNotNull(subscriptionItems.id),
           ),
         );
       for (const row of rows) {
