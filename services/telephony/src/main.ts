@@ -17,7 +17,7 @@ import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
 import { billingAccounts, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
 import { directoryXml, notFound } from "./xml.ts";
 import { parseFreeSwitchCdr } from "./cdr.ts";
-import { authorizeExternalLeg } from "./policy.ts";
+import { authorizeCall } from "./policy.ts";
 import { deniedDialplanXml } from "./xml.ts";
 
 const { sql, db } = await database(
@@ -41,9 +41,10 @@ const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
   if (message.type !== "billing.account.updated") return;
   const b = message.payload;
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.revision})
-    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at, revision = EXCLUDED.revision
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, call_recording_through, international_calling_through, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.addOns.callRecording}, ${b.addOns.internationalCalling}, ${b.revision})
+    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
+      call_recording_through = EXCLUDED.call_recording_through, international_calling_through = EXCLUDED.international_calling_through, revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
@@ -90,7 +91,7 @@ app.post("/internal/calls/authorize", async (c) => {
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, parsed.data.businessId));
-  return c.json(authorizeExternalLeg(parsed.data.external, policy));
+  return c.json(authorizeCall(parsed.data, policy));
 });
 app.post("/internal/freeswitch/xml", async (c) => {
   const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
@@ -121,7 +122,7 @@ app.post("/internal/freeswitch/xml", async (c) => {
         .select()
         .from(billingAccounts)
         .where(eq(billingAccounts.businessId, extension.businessId));
-      if (!authorizeExternalLeg(true, policy).allowed) xml = deniedDialplanXml(context);
+      if (!authorizeCall({ external: true }, policy).allowed) xml = deniedDialplanXml(context);
     }
   }
   if (

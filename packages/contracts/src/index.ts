@@ -16,6 +16,13 @@ export const billingAccountUpdatedSchema = z.object({
   businessId: z.uuid(),
   status: z.enum(["pending", "active", "past_due"]),
   pastDueAt: z.iso.datetime().nullable(),
+  // End of the latest paid period of each add-on; telephony compares it with the call time.
+  addOns: z
+    .object({
+      callRecording: z.iso.datetime().nullable(),
+      internationalCalling: z.iso.datetime().nullable(),
+    })
+    .default({ callRecording: null, internationalCalling: null }),
   revision: z.int().positive(),
 });
 

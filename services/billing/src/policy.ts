@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import {
@@ -50,6 +50,28 @@ export function billingPolicyService(db: Database) {
         coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
           ? new Date(coverage.end)
           : account.paidThrough;
+      const addOns = await tx
+        .select({
+          product: subscriptionItems.product,
+          end: sql<string>`max(${subscriptionPeriods.periodEnd})`,
+        })
+        .from(subscriptionPeriods)
+        .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
+        .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
+        .where(
+          and(
+            eq(subscriptionItems.businessId, businessId),
+            inArray(subscriptionItems.product, ["call_recording", "international_calling"]),
+            eq(invoices.status, "paid"),
+          ),
+        )
+        .groupBy(subscriptionItems.product);
+      const through = (product: string) => {
+        const end = addOns.find((row) => row.product === product)?.end;
+        return end ? new Date(end) : null;
+      };
+      const callRecordingThrough = through("call_recording");
+      const internationalCallingThrough = through("international_calling");
       const boundary = debt?.boundary ?? paidThrough;
       const pastDueAt = boundary ? new Date(boundary.getTime() + 24 * 60 * 60_000) : null;
       const status =
@@ -62,19 +84,33 @@ export function billingPolicyService(db: Database) {
         account.policyPublished &&
         status === account.status &&
         paidThrough?.getTime() === account.paidThrough?.getTime() &&
-        pastDueAt?.getTime() === account.pastDueAt?.getTime()
+        pastDueAt?.getTime() === account.pastDueAt?.getTime() &&
+        callRecordingThrough?.getTime() === account.callRecordingThrough?.getTime() &&
+        internationalCallingThrough?.getTime() === account.internationalCallingThrough?.getTime()
       )
         return;
       const revision = account.revision + 1;
       await tx
         .update(accounts)
-        .set({ status, pastDueAt, paidThrough, policyPublished: true, revision })
+        .set({
+          status,
+          pastDueAt,
+          paidThrough,
+          callRecordingThrough,
+          internationalCallingThrough,
+          policyPublished: true,
+          revision,
+        })
         .where(eq(accounts.businessId, businessId));
       await tx.insert(outbox).values(
         event("billing.account.updated", businessId, revision, {
           businessId,
           status,
           pastDueAt: pastDueAt?.toISOString() ?? null,
+          addOns: {
+            callRecording: callRecordingThrough?.toISOString() ?? null,
+            internationalCalling: internationalCallingThrough?.toISOString() ?? null,
+          },
           revision,
         }),
       );

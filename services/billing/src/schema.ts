@@ -43,6 +43,10 @@ export const accounts = billing.table(
     signedUpAt: timestamp("signed_up_at", { withTimezone: true }),
     nextBillingAt: timestamp("next_billing_at", { withTimezone: true }),
     pastDueAt: timestamp("past_due_at", { withTimezone: true }),
+    callRecordingThrough: timestamp("call_recording_through", { withTimezone: true }),
+    internationalCallingThrough: timestamp("international_calling_through", {
+      withTimezone: true,
+    }),
     policyPublished: boolean("policy_published").notNull().default(false),
     revision: integer("revision").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

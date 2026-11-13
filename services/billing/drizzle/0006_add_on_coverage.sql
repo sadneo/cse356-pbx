@@ -1,0 +1,2 @@
+ALTER TABLE "billing"."accounts" ADD COLUMN "call_recording_through" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "billing"."accounts" ADD COLUMN "international_calling_through" timestamp with time zone;

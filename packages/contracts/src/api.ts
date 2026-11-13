@@ -753,6 +753,10 @@ export const callAuthorizationSchema = z
     external: z
       .boolean()
       .describe("True for every new placed external leg, including forwarded or transferred legs."),
+    international: z
+      .boolean()
+      .default(false)
+      .describe("True when the leg's destination needs the international calling add-on."),
   })
   .strict()
   .describe("Internal call authorization input; requires the internal service token.");
