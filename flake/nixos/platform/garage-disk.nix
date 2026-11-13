@@ -49,6 +49,17 @@ in
         '';
       };
 
+      # On a running host the mount can start after tmpfiles already ran, hiding its directories.
+      systemd.services.garage-disk-dirs = {
+        wantedBy = [ "srv-garage.mount" ];
+        after = [ "srv-garage.mount" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${config.systemd.package}/bin/systemd-tmpfiles --create --prefix=/srv/garage";
+        };
+      };
+
       # A systemd unit instead of fileSystems, which VM builds replace. requiredBy blocks boot
       # without the disk, so Garage never starts with its directories on the root disk.
       systemd.mounts = [
