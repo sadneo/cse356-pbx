@@ -1,12 +1,12 @@
 import { fileURLToPath } from "node:url";
-import { and, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, lte, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
-import { callLegs } from "./schema.ts";
+import { callLegs, callSessions } from "./schema.ts";
 
 const { sql, db } = await database(
   "calls_media",
@@ -18,9 +18,8 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
   const c = message.payload;
   await tx`INSERT INTO calls_media.call_sessions (id, business_id, started_at, ended_at)
     VALUES (${c.sessionId}, ${c.businessId}, ${c.startedAt}, ${c.endedAt})
-    ON CONFLICT (id) DO UPDATE SET started_at = LEAST(calls_media.call_sessions.started_at, EXCLUDED.started_at),
-      ended_at = GREATEST(calls_media.call_sessions.ended_at, EXCLUDED.ended_at)
-    WHERE calls_media.call_sessions.business_id = EXCLUDED.business_id`;
+    ON CONFLICT (business_id, id) DO UPDATE SET started_at = LEAST(calls_media.call_sessions.started_at, EXCLUDED.started_at),
+      ended_at = GREATEST(calls_media.call_sessions.ended_at, EXCLUDED.ended_at)`;
   await tx`INSERT INTO calls_media.call_legs
     (session_id, business_id, source, source_leg_id, direction, caller, callee, extension_id, did,
      external, vendor, started_at, answered_at, ended_at, answered_seconds, outcome)
@@ -32,6 +31,13 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
 const base = implement(callsApi).$context<RequestContext>();
 const router = base.router({
   calls: {
+    get: base.calls.get.handler(async ({ input, context }) => {
+      const who = await paidActor(context.headers);
+      const [session] = await db.select().from(callSessions).where(and(eq(callSessions.businessId, who.businessId), eq(callSessions.id, input.sessionId)));
+      if (!session) throw new ORPCError("NOT_FOUND", { message: "Call not found" });
+      const legs = await db.select().from(callLegs).where(and(eq(callLegs.businessId, who.businessId), eq(callLegs.sessionId, input.sessionId))).orderBy(asc(callLegs.startedAt), asc(callLegs.id));
+      return { id: session.id, startedAt: session.startedAt.toISOString(), endedAt: session.endedAt.toISOString(), legs: legs.map(legItem) };
+    }),
     list: base.calls.list.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers);
       const filters = [eq(callLegs.businessId, who.businessId)];
@@ -64,17 +70,7 @@ const router = base.router({
         .where(and(...filters))
         .orderBy(desc(callLegs.endedAt), desc(callLegs.id))
         .limit(input.limit + 1);
-      const items = rows.slice(0, input.limit).map((row) => ({
-        ...callLegSchema.parse({
-          ...row,
-          startedAt: row.startedAt.toISOString(),
-          answeredAt: row.answeredAt?.toISOString() ?? null,
-          endedAt: row.endedAt.toISOString(),
-        }),
-        id: row.id,
-        costCents: row.costCents,
-        chargeCents: row.chargeCents,
-      }));
+      const items = rows.slice(0, input.limit).map(legItem);
       const last = items.at(-1);
       const nextCursor =
         rows.length > input.limit && last
@@ -88,3 +84,7 @@ const router = base.router({
 const app = createApp(sql);
 mountApi(app, router);
 listen(app);
+
+function legItem(row: typeof callLegs.$inferSelect) {
+  return { ...callLegSchema.parse({ ...row, startedAt: row.startedAt.toISOString(), answeredAt: row.answeredAt?.toISOString() ?? null, endedAt: row.endedAt.toISOString() }), id: row.id, costCents: row.costCents, chargeCents: row.chargeCents };
+}

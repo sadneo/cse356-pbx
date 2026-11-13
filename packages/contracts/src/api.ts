@@ -444,8 +444,24 @@ export const callLegSchema = z
 
 export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
 
+export const callLegItemSchema = callLegSchema.extend({
+  id,
+  costCents: centsAmount.nullable().describe('Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.'),
+  chargeCents: centsAmount.nullable().describe('Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.'),
+});
+
+export const callSessionSchema = z.object({
+  id: id.describe("Call session correlation identifier."),
+  startedAt: z.iso.datetime().describe("Earliest leg start time in UTC."),
+  endedAt: z.iso.datetime().describe("Latest leg end time in UTC."),
+  legs: z.array(callLegItemSchema).describe("Session legs ordered by start time and identifier."),
+});
+
 export const callsApi = {
   calls: {
+    get: operation("GET", "/calls/{sessionId}", "Read a business call session and its legs.")
+      .input(z.object({ sessionId: id.describe("Call session correlation identifier.") }))
+      .output(callSessionSchema),
     list: operation(
       "GET",
       "/calls",
@@ -481,19 +497,7 @@ export const callsApi = {
         z.object({
           items: z
             .array(
-              callLegSchema.extend({
-                id,
-                costCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Vendor cost in USD cents as an exact decimal string (may be fractional, e.g. "0.508"), null while unrated.',
-                  ),
-                chargeCents: centsAmount
-                  .nullable()
-                  .describe(
-                    'Customer charge in USD cents as an exact decimal string (may be fractional, e.g. "6.6"), null while unrated. Only invoice totals are rounded to whole cents.',
-                  ),
-              }),
+              callLegItemSchema,
             )
             .describe("Matching call legs."),
           nextCursor: z

@@ -3,7 +3,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -249,6 +249,31 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
+    const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
+    await sql`CREATE DATABASE ${sql(database)}`;
+    const url = new URL(pg.getConnectionUri());
+    url.pathname = `/${database}`;
+    const legacy = postgres(url.toString(), { max: 1 });
+    try {
+      await legacy`CREATE EXTENSION pg_trgm`;
+      await legacy`CREATE SCHEMA calls_media`;
+      for (const name of ["0000_initial", "0001_numeric_amounts"])
+        await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
+      const session = randomUUID(), a = randomUUID(), b = randomUUID();
+      await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
+      for (const [business, start, end] of [[a, "2026-01-01", "2026-01-02"], [b, "2026-02-01", "2026-02-02"]])
+        await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
+          VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
+      await legacy.unsafe(await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"));
+      expect(await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`).toEqual([
+        { business_id: a, started_at: "2026-01-01 00:00:00+00", ended_at: "2026-01-02 00:00:00+00" },
+        { business_id: b, started_at: "2026-02-01 00:00:00+00", ended_at: "2026-02-02 00:00:00+00" },
+      ]);
+      await expect(legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`).rejects.toMatchObject({ code: "23503" });
+    } finally { await legacy.end(); }
+  });
+
   test("support is shared across business users, payment-independent, and tenant-scoped", async () => {
     const admin = await signup("support-admin@example.test");
     const other = await signup("support-other@example.test", false);
@@ -1010,6 +1035,42 @@ describe("deployed workspace slice", () => {
     expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
   });
 
+  test("session detail separates reused tenant IDs, orders legs, and rejects inaccessible sessions", async () => {
+    const a = await signup("session-a@example.test");
+    const b = await signup("session-b@example.test");
+    const c = await signup("session-c@example.test");
+    const sessionId = randomUUID();
+    for (const [businessId, start, end] of [
+      [a.actor.businessId, 1700000010, 1700000030],
+      [a.actor.businessId, 1700000000, 1700000020],
+      [b.actor.businessId, 1700000100, 1700000120],
+    ] as const) {
+      expect((await request("telephony", "/internal/freeswitch/cdr", {
+        token: internalToken,
+        data: { variables: {
+          uuid: randomUUID(), pbx_session_id: sessionId, pbx_business_id: businessId,
+          pbx_direction: "internal", pbx_external: "false", sip_from_user: "101",
+          destination_number: "102", start_epoch: String(start), end_epoch: String(end), billsec: "0",
+        } },
+      })).status).toBe(202);
+    }
+    await eventually(async () => {
+      const response = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        id: sessionId, startedAt: "2023-11-14T22:13:20.000Z", endedAt: "2023-11-14T22:13:50.000Z",
+        legs: [ { startedAt: "2023-11-14T22:13:20.000Z" }, { startedAt: "2023-11-14T22:13:30.000Z" } ],
+      });
+      const other = await request("calls-media", `/api/v1/calls/${sessionId}`, { token: b.token });
+      expect(other.status).toBe(200);
+      expect(await other.json()).toMatchObject({ legs: [ { businessId: b.actor.businessId } ] });
+      expect(await sql`SELECT count(*)::int AS count FROM calls_media.call_sessions WHERE id = ${sessionId}`).toMatchObject([{ count: 2 }]);
+    });
+    for (const path of [sessionId, randomUUID()])
+      expect((await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status).toBe(404);
+    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(400);
+  });
+
   test("CDR acknowledgement is durable, every external leg is retained, retries deduplicate, and history searches/page correctly", async () => {
     const admin = await signup("calls@example.test");
     const sessionId = randomUUID();
@@ -1080,7 +1141,7 @@ describe("deployed workspace slice", () => {
       costCents: "0.508",
       chargeCents: "6.6",
     });
-    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts`).toMatchObject([
+    expect(await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`).toMatchObject([
       { count: 2 },
     ]);
     // Billing receives the same accounting independently and keeps each external leg once.

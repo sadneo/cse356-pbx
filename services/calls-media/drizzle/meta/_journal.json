@@ -15,6 +15,13 @@
       "when": 1794385633344,
       "tag": "0001_numeric_amounts",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794529575850,
+      "tag": "0002_tenant_sessions",
+      "breakpoints": true
     }
   ]
 }
