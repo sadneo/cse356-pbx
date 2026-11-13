@@ -24,8 +24,6 @@ const retryError = () =>
   new ORPCError("SERVICE_UNAVAILABLE", {
     message: "Payment state could not be established; retry reconciliation later.",
   });
-const blockedCard = () =>
-  new ORPCError("BAD_REQUEST", { message: "Test cards are not accepted. Add a different card." });
 const setupIs = (id: string | null) =>
   id === null ? isNull(accounts.setupIntentId) : eq(accounts.setupIntentId, id);
 const signup = (businessId: string) =>
@@ -39,7 +37,6 @@ export class Billing {
     private business: (id: string) => Promise<{ timezone: string }>,
     private now = () => new Date(),
     private changed?: (businessId: string) => Promise<void>,
-    private blockedCards: ReadonlySet<string> = new Set(),
   ) {}
 
   private async stored(businessId: string): Promise<Account | undefined> {
@@ -158,13 +155,6 @@ export class Billing {
     const method = await this.gateway.getMethod(setup.payment_method);
     if (method.id !== setup.payment_method || method.customer !== row.gatewayCustomerId)
       throw retryError();
-    if (method.fingerprint !== null && this.blockedCards.has(method.fingerprint)) {
-      await this.db
-        .update(accounts)
-        .set({ setupIntentId: null, setupIntentAt: null, nextCheckAt: this.deadline(row) })
-        .where(and(eq(accounts.businessId, row.businessId), eq(accounts.setupIntentId, setup.id)));
-      throw blockedCard();
-    }
     return setup;
   }
   /** The future past-due deadline to check at, if any. */
@@ -371,8 +361,7 @@ export class Billing {
     await this.schedule(row, new Date(this.now().getTime() + 15_000));
     try {
       return await this.advance(row);
-    } catch (error) {
-      if (error instanceof ORPCError && error.code === "BAD_REQUEST") throw error;
+    } catch {
       await this.schedule(row, new Date(this.now().getTime() + 60_000));
       throw retryError();
     }
