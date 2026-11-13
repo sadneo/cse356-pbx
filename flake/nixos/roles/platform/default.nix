@@ -120,8 +120,8 @@ in
     };
     stripePublicKey = lib.mkOption {
       type = lib.types.str;
-      default = "";
-      description = "Publishable course gateway key; configure before enabling billing.";
+      default = "pk_test_b90c7f81fd90bdee65bc2c296331cc3ec7a2e5af0e635bc6";
+      description = "Publishable course gateway key.";
     };
   };
 

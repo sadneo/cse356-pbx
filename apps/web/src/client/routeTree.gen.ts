@@ -17,6 +17,8 @@ import { Route as AuthenticatedBillingRouteImport } from "./routes/_authenticate
 import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.calls";
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
 import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticated.members";
+import { Route as AuthenticatedSupportRouteImport } from "./routes/_authenticated.support";
+import { Route as OperatorSupportRouteImport } from "./routes/operator.support";
 
 const AuthenticatedRoute = AuthenticatedRouteImport.update({
   id: "/_authenticated",
@@ -57,6 +59,16 @@ const AuthenticatedMembersRoute = AuthenticatedMembersRouteImport.update({
   path: "/members",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedSupportRoute = AuthenticatedSupportRouteImport.update({
+  id: "/support",
+  path: "/support",
+  getParentRoute: () => AuthenticatedRoute,
+} as any);
+const OperatorSupportRoute = OperatorSupportRouteImport.update({
+  id: "/operator/support",
+  path: "/operator/support",
+  getParentRoute: () => rootRouteImport,
+} as any);
 
 export interface FileRoutesByFullPath {
   "/": typeof AuthenticatedIndexRoute;
@@ -66,6 +78,8 @@ export interface FileRoutesByFullPath {
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
+  "/support": typeof AuthenticatedSupportRoute;
+  "/operator/support": typeof OperatorSupportRoute;
 }
 export interface FileRoutesByTo {
   "/login": typeof LoginRoute;
@@ -74,6 +88,8 @@ export interface FileRoutesByTo {
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
   "/members": typeof AuthenticatedMembersRoute;
+  "/support": typeof AuthenticatedSupportRoute;
+  "/operator/support": typeof OperatorSupportRoute;
   "/": typeof AuthenticatedIndexRoute;
 }
 export interface FileRoutesById {
@@ -85,6 +101,8 @@ export interface FileRoutesById {
   "/_authenticated/calls": typeof AuthenticatedCallsRoute;
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
   "/_authenticated/members": typeof AuthenticatedMembersRoute;
+  "/_authenticated/support": typeof AuthenticatedSupportRoute;
+  "/operator/support": typeof OperatorSupportRoute;
   "/_authenticated/": typeof AuthenticatedIndexRoute;
 }
 export interface FileRouteTypes {
@@ -96,7 +114,9 @@ export interface FileRouteTypes {
     | "/billing"
     | "/calls"
     | "/extensions"
-    | "/members";
+    | "/members"
+    | "/support"
+    | "/operator/support";
   fileRoutesByTo: FileRoutesByTo;
   to:
     | "/login"
@@ -105,6 +125,8 @@ export interface FileRouteTypes {
     | "/calls"
     | "/extensions"
     | "/members"
+    | "/support"
+    | "/operator/support"
     | "/";
   id:
     | "__root__"
@@ -115,6 +137,8 @@ export interface FileRouteTypes {
     | "/_authenticated/calls"
     | "/_authenticated/extensions"
     | "/_authenticated/members"
+    | "/_authenticated/support"
+    | "/operator/support"
     | "/_authenticated/";
   fileRoutesById: FileRoutesById;
 }
@@ -122,6 +146,7 @@ export interface RootRouteChildren {
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren;
   LoginRoute: typeof LoginRoute;
   SignupRoute: typeof SignupRoute;
+  OperatorSupportRoute: typeof OperatorSupportRoute;
 }
 
 declare module "@tanstack/react-router" {
@@ -182,6 +207,20 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedMembersRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
+    "/_authenticated/support": {
+      id: "/_authenticated/support";
+      path: "/support";
+      fullPath: "/support";
+      preLoaderRoute: typeof AuthenticatedSupportRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/operator/support": {
+      id: "/operator/support";
+      path: "/operator/support";
+      fullPath: "/operator/support";
+      preLoaderRoute: typeof OperatorSupportRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
   }
 }
 
@@ -190,6 +229,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedCallsRoute: typeof AuthenticatedCallsRoute;
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
   AuthenticatedMembersRoute: typeof AuthenticatedMembersRoute;
+  AuthenticatedSupportRoute: typeof AuthenticatedSupportRoute;
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute;
 }
 
@@ -198,6 +238,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedCallsRoute: AuthenticatedCallsRoute,
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,
   AuthenticatedMembersRoute: AuthenticatedMembersRoute,
+  AuthenticatedSupportRoute: AuthenticatedSupportRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
 };
 
@@ -209,6 +250,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   LoginRoute: LoginRoute,
   SignupRoute: SignupRoute,
+  OperatorSupportRoute: OperatorSupportRoute,
 };
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

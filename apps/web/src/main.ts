@@ -16,7 +16,7 @@ const spec = await new OpenAPIGenerator({
     title: "PBX API",
     version: "0.1.0",
     description:
-      "Identity, extension provisioning, call history, billing, and phone number provisioning. All monetary amounts use USD. Fields ending in Cents contain USD cents and may include fractional cents unless otherwise specified.",
+      "Identity, extension provisioning, call history, billing, phone number provisioning, and customer/provider support tickets. All monetary amounts use USD. Fields ending in Cents contain USD cents and may include fractional cents unless otherwise specified.",
   },
   servers: [{ url: "/api/v1" }],
   components: {
@@ -31,6 +31,18 @@ const spec = await new OpenAPIGenerator({
         type: "http",
         scheme: "bearer",
         description: "The same opaque session token returned by login, not a separate API key.",
+      },
+      operatorCookie: {
+        type: "apiKey",
+        in: "cookie",
+        name: "pbx_operator_session",
+        description: "Provider-only cookie set by operator login.",
+      },
+      operatorBearer: {
+        type: "http",
+        scheme: "bearer",
+        description:
+          "Operator session token returned by operator login; customer tokens are not accepted.",
       },
     },
   },
