@@ -62,6 +62,25 @@ function Input({ label, type, ...props }: InputProps) {
   );
 }
 
+function TextArea({ label }: { label: string }) {
+  const field = useFieldContext<string>();
+  const value = useSelector(field.store, (state) => state.value);
+  return (
+    <Item label={label}>
+      {(id) => (
+        <AntInput.TextArea
+          id={id}
+          name={field.name}
+          rows={5}
+          value={value}
+          onBlur={field.handleBlur}
+          onChange={(event) => field.handleChange(event.target.value)}
+        />
+      )}
+    </Item>
+  );
+}
+
 type SelectProps = {
   label: string;
   disabled?: boolean;
@@ -114,7 +133,7 @@ function Form({ children, submit, pending = submit, submitTestId }: FormProps) {
 export const { useAppForm } = createFormHook({
   fieldContext,
   formContext,
-  fieldComponents: { Input, Select },
+  fieldComponents: { Input, Select, TextArea },
   formComponents: { Form },
 });
 

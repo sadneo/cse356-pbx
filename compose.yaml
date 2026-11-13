@@ -62,6 +62,7 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://pbx_identity:pbx-local-dev@postgres/pbx
+      OPERATOR_PASSWORD_HASH: ${OPERATOR_PASSWORD_HASH:-}
 
   pbx:
     <<: *service

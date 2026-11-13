@@ -45,6 +45,16 @@ let
     ++ lib.optionals (name == "billing") [
       (secretEnv "STRIPE_SECRET_KEY" "pbx-billing-gateway" "STRIPE_SECRET_KEY")
     ]
+    ++ lib.optionals (name == "identity") [
+      {
+        name = "OPERATOR_PASSWORD_HASH";
+        valueFrom.secretKeyRef = {
+          name = "pbx-operator";
+          key = "passwordHash";
+          optional = true;
+        };
+      }
+    ]
     ++ lib.optionals (name == "provisioning") [ (secretEnv "DIDWW_API_KEY" "pbx-didww" "apiKey") ];
 
   httpGet = path: {
@@ -186,6 +196,8 @@ in
           http.paths = [
             (route "/api/v1/auth" "identity")
             (route "/api/v1/users" "identity")
+            (route "/api/v1/support" "identity")
+            (route "/api/v1/operator" "identity")
             (route "/api/v1/extensions" "pbx")
             (route "/api/v1/me/softphone" "pbx")
             (route "/api/v1/runtime" "telephony")

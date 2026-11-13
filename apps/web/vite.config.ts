@@ -8,6 +8,8 @@ import { gatewayConfig } from "./src/config.ts";
 const routes = {
   "/api/v1/auth": "identity",
   "/api/v1/users": "identity",
+  "/api/v1/support": "identity",
+  "/api/v1/operator": "identity",
   "/api/v1/extensions": "pbx",
   "/api/v1/me/softphone": "pbx",
   "/api/v1/runtime": "telephony",

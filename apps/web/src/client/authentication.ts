@@ -7,7 +7,11 @@ export function useAuthentication() {
   const { error, submit } = useSubmission();
   return {
     error,
-    authenticate: (work: () => Promise<unknown>, reset: () => void, to: "/" | "/billing" = "/") =>
+    authenticate: (
+      work: () => Promise<unknown>,
+      reset: () => void,
+      to: "/" | "/billing" | "/operator/support" = "/",
+    ) =>
       submit(async () => {
         // Discard session tokens; only HttpOnly cookies survive authentication.
         await work();

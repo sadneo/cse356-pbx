@@ -21,6 +21,58 @@ const ok = z
   .object({ ok: z.literal(true).describe("Whether the operation succeeded.") })
   .describe("Operation result.");
 
+export const supportTicketInput = z
+  .object({
+    subject: z.string().trim().min(1).max(200).describe("Short description of the problem."),
+    description: z.string().trim().min(1).max(4000).describe("Details of the problem."),
+  })
+  .strict();
+const ticketStatus = z.enum(["open", "closed"]).describe("Whether the ticket remains open.");
+export const ticketListInput = z
+  .object({
+    status: z
+      .enum(["open", "closed", "all"])
+      .default("all")
+      .describe("Ticket status filter; all includes open and closed."),
+    limit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .default(50)
+      .describe("Page size, from 1 to 100."),
+    cursor: z
+      .string()
+      .max(500)
+      .optional()
+      .describe("Opaque continuation cursor from the previous page."),
+  })
+  .strict();
+export const ticketCursor = z.tuple([z.iso.datetime(), id]);
+const ticketSummary = z
+  .object({
+    id,
+    businessId: id.describe("Business that owns the ticket."),
+    businessName: z.string().describe("Business display name."),
+    openedBy: z
+      .object({ id, name: z.string().describe("Opening user's display name.") })
+      .describe("User who opened the ticket."),
+    subject: supportTicketInput.shape.subject,
+    status: ticketStatus,
+    createdAt: z.iso.datetime().describe("When the ticket was opened, in UTC."),
+    closedAt: z.iso
+      .datetime()
+      .nullable()
+      .describe("When the ticket was closed, or null while open."),
+    closedByUserId: id.nullable().describe("User who closed the ticket, or null while open."),
+  })
+  .describe("Support ticket summary.");
+const ticketDetail = ticketSummary.extend({ description: supportTicketInput.shape.description });
+const ticketPage = z.object({
+  items: z.array(ticketSummary).describe("Visible tickets, newest first."),
+  nextCursor: z.string().nullable().describe("Next-page cursor, or null at the end."),
+});
+
 export const actorSchema = z
   .object({
     userId: id.describe("Authenticated user identifier."),
@@ -62,7 +114,11 @@ const operation = (
     description,
     successStatus,
     spec: (spec) =>
-      path === "/auth/login" || path === "/auth/signup" ? { ...spec, security: [] } : spec,
+      path === "/auth/login" || path === "/auth/signup" || path === "/operator/auth/login"
+        ? { ...spec, security: [] }
+        : path.startsWith("/operator/")
+          ? { ...spec, security: [{ operatorCookie: [] }, { operatorBearer: [] }] }
+          : spec,
   });
 
 export const identityApi = {
@@ -70,7 +126,7 @@ export const identityApi = {
     signup: operation(
       "POST",
       "/auth/signup",
-      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Identity remains login-capable throughout onboarding; other authenticated operations outside /auth and /billing return HTTP 402 until the first payment is confirmed.",
+      "Create a business and its administrator, then complete billing card setup and the prorated first payment through /billing/setup-intents. Authentication, billing, and support remain available throughout onboarding; other customer operations return HTTP 402 until the first payment is confirmed.",
       201,
     )
       .input(
@@ -124,6 +180,108 @@ export const identityApi = {
     )
       .input(z.object({ name: text.describe("Member display name."), email, password }).strict())
       .output(userSchema),
+  },
+  support: {
+    tickets: {
+      create: operation(
+        "POST",
+        "/support/tickets",
+        "Open a support ticket in the authenticated user's business. Available before payment. All users in the business can view and close it.",
+        201,
+      )
+        .input(supportTicketInput)
+        .output(ticketDetail),
+      list: operation(
+        "GET",
+        "/support/tickets",
+        "List the authenticated business's support tickets, including tickets opened by other users. Available before payment.",
+      )
+        .input(ticketListInput)
+        .output(ticketPage),
+      get: operation(
+        "GET",
+        "/support/tickets/{id}",
+        "Read a support ticket in the authenticated user's business. Inaccessible and missing tickets return 404.",
+      )
+        .input(z.object({ id }).strict())
+        .output(ticketDetail),
+      close: operation(
+        "POST",
+        "/support/tickets/{id}/close",
+        "Close a ticket in the authenticated user's business. Any business user may close it. Repeating preserves the original closer and closure time.",
+      )
+        .input(z.object({ id }).strict())
+        .output(ticketDetail),
+    },
+  },
+};
+
+export const operatorApi = {
+  operator: {
+    auth: {
+      login: operation(
+        "POST",
+        "/operator/auth/login",
+        "Log in with the reserved operator username and deployment-managed password. Creates a separate eight-hour operator session; does not grant business-user access.",
+      )
+        .input(
+          z
+            .object({
+              username: z.literal("operator").describe("Reserved provider username."),
+              password: z
+                .string()
+                .min(1)
+                .max(256)
+                .describe("Deployment-managed operator password."),
+            })
+            .strict(),
+        )
+        .output(
+          z.object({
+            token: z
+              .string()
+              .describe(
+                "Operator session token for Bearer authentication; also set in an HttpOnly operator cookie.",
+              ),
+          }),
+        ),
+      me: operation(
+        "GET",
+        "/operator/auth/me",
+        "Check the operator session. Customer sessions are not accepted.",
+      )
+        .input(empty)
+        .output(
+          z.object({
+            username: z.literal("operator").describe("Authenticated provider username."),
+          }),
+        ),
+      logout: operation(
+        "POST",
+        "/operator/auth/logout",
+        "Revoke the supplied operator session and clear its cookie, including expired or already-revoked sessions.",
+      )
+        .input(empty)
+        .output(ok),
+    },
+    support: {
+      tickets: {
+        list: operation(
+          "GET",
+          "/operator/support/tickets",
+          "List support tickets across all businesses. Operator session required; read-only provider access. Defaults to open tickets.",
+        )
+          .input(ticketListInput.extend({ status: ticketListInput.shape.status.default("open") }))
+          .output(ticketPage),
+        get: operation(
+          "GET",
+          "/operator/support/tickets/{id}",
+          "Read a support ticket from any business. Operator session required.",
+        )
+          .input(z.object({ id }).strict())
+          .output(ticketDetail),
+      },
+    },
   },
 };
 
@@ -616,6 +774,7 @@ export const provisioningApi = {
 
 export const publicApi = {
   ...identityApi,
+  ...operatorApi,
   ...pbxApi,
   ...telephonyApi,
   ...callsApi,

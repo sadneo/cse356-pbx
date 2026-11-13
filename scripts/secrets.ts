@@ -35,6 +35,16 @@ const databaseSecret = (service: string, username: string) => {
   };
 };
 const items = [
+  ...(process.env.OPERATOR_PASSWORD_HASH
+    ? [
+        {
+          apiVersion: "v1",
+          kind: "Secret",
+          metadata: { name: "pbx-operator", namespace: "pbx" },
+          stringData: { passwordHash: process.env.OPERATOR_PASSWORD_HASH },
+        },
+      ]
+    : []),
   {
     apiVersion: "v1",
     kind: "Secret",
