@@ -113,18 +113,22 @@ export function usageService(db: Database) {
       const period = periodFor(account, row.endedAt);
       const planRows = await plans(tx, row.businessId, row.endedAt);
       const plan = accepted(planRows);
+      const renewalPending = account.nextBillingAt !== null && row.endedAt >= account.nextBillingAt;
       if (
-        !plan &&
-        leg.external &&
-        leg.vendor === "us" &&
-        leg.answeredSeconds > 0 &&
-        planRows.some((item) => item.invoices.status === "open")
+        renewalPending ||
+        (!plan &&
+          leg.external &&
+          leg.vendor === "us" &&
+          leg.answeredSeconds > 0 &&
+          planRows.some((item) => item.invoices.status === "open"))
       ) {
         await tx
           .update(usageLegs)
           .set({
             nextRatingAt: new Date(Date.now() + 5_000),
-            ratingError: "Waiting for plan payment",
+            ratingError: renewalPending
+              ? "Waiting for billing period renewal"
+              : "Waiting for plan payment",
           })
           .where(eq(usageLegs.id, id));
         return;
@@ -147,10 +151,6 @@ export function usageService(db: Database) {
               gt(subscriptionPeriods.periodEnd, row.endedAt),
             ),
           )
-          .innerJoin(
-            invoices,
-            sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-          )
           .where(
             and(
               eq(subscriptionItems.businessId, row.businessId),
@@ -159,12 +159,12 @@ export function usageService(db: Database) {
               lte(subscriptionItems.effectiveAt, row.endedAt),
               sql`coalesce(${subscriptionPeriods.periodEnd}, ${subscriptionItems.periodEnd}) > ${row.endedAt.toISOString()}::timestamptz`,
               or(isNull(subscriptionItems.retiredAt), gt(subscriptionItems.retiredAt, row.endedAt)),
-              inArray(invoices.status, ["paid", "deferred", "carried_forward"]),
+              lte(subscriptionItems.numberFulfilledAt, row.endedAt),
             ),
           )
           .orderBy(desc(subscriptionItems.effectiveAt))
           .limit(1);
-        if (!number) return review("Incoming DID has no accepted number subscription");
+        if (!number) return review("Incoming DID has no fulfilled number subscription");
         didTollFree = number.subscription_items.product === "toll_free_number";
       }
       await tx

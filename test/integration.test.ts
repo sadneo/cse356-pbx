@@ -2250,19 +2250,32 @@ describe("billing and number lifecycle regression", () => {
     ).toBe(200);
     // Use a small purchased allowance to exercise its exact exhaustion without long fixtures.
     await sql`UPDATE billing.subscription_items SET included_us_minutes = 1 WHERE id = ${planId}`;
-    const rpc = (product: string, resourceRef: string) =>
-      request("billing", "/internal/rpc/purchaseSubscription", {
+    const rpc = async (product: string, resourceRef: string) => {
+      const requestId = randomUUID();
+      const purchase = await request("billing", "/internal/rpc/purchaseSubscription", {
         headers: { authorization: `Bearer ${internalToken}` },
         data: {
           json: {
             businessId: admin.actor.businessId,
-            requestId: randomUUID(),
+            requestId,
             product,
             quantity: 1,
             resourceRef,
           },
         },
       });
+      expect(purchase.status).toBe(200);
+      return request("billing", "/internal/rpc/activateNumberSubscription", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: {
+          json: {
+            businessId: admin.actor.businessId,
+            subscriptionId: requestId,
+            number: resourceRef,
+          },
+        },
+      });
+    };
     expect((await rpc("toll_free_number", "+18005550901")).status).toBe(200);
     expect((await rpc("local_number", "+16315550901")).status).toBe(200);
     const { entry, env } = required(commands, "billing");

@@ -134,8 +134,15 @@ export function subscriptionService(
           throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
         return;
       }
-      if (account.status === "past_due")
-        throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      if (account.status === "past_due") {
+        const [debt] = await tx
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "open")))
+          .limit(1);
+        if (input.product !== "plan" || debt)
+          throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+      }
       if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", {
           message: "Billing period renewal is pending; retry shortly",

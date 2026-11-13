@@ -375,7 +375,11 @@ export function paymentGateway({
     try {
       return await work();
     } catch (error) {
-      if (error instanceof Stripe.errors.StripeError || error instanceof z.ZodError)
+      if (
+        error instanceof Stripe.errors.StripeError ||
+        error instanceof z.ZodError ||
+        error instanceof GatewayError
+      )
         throw new ORPCError("BAD_GATEWAY", { message: "Payment gateway request failed" });
       throw error;
     }
@@ -445,12 +449,17 @@ export function paymentGateway({
         ),
       ),
     findRefund: (id: string, purchaseId: string) =>
-      request(async () => {
-        for await (const value of stripe.refunds.list({ payment_intent: id, limit: 100 })) {
-          const refund = refundResult.parse(value);
-          if (refund.metadata.purchaseId === purchaseId) return refund;
-        }
-        return null;
-      }),
+      request(() =>
+        find(
+          (cursor) =>
+            stripe.refunds.list({
+              payment_intent: id,
+              limit: 100,
+              ...(cursor ? { starting_after: cursor } : {}),
+            }),
+          (value) => refundResult.parse(value),
+          (value) => value.metadata.purchaseId === purchaseId,
+        ),
+      ),
   };
 }

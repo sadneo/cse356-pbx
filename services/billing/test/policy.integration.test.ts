@@ -14,6 +14,8 @@ import { subscriptionService } from "../src/subscriptions.ts";
 import { compensationService } from "../src/compensations.ts";
 import { cycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
+import { usageService } from "../src/usage.ts";
+import { usageLegs } from "../src/schema.ts";
 
 const stripe = stripeFixture();
 let pg: StartedPostgreSqlContainer;
@@ -98,6 +100,18 @@ test("an unpaid renewal can stop future charges while its debt and reactivation 
   const subscriptions = subscriptionService(drizzle(sql), collection);
   const before = await collection.get(businessId, invoiceId);
   expect(before.invoice).toMatchObject({ status: "open", amountCents: "999" });
+  await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE business_id = ${businessId}`;
+  await billingPolicyService(drizzle(sql)).refresh(businessId);
+  expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "past_due" }]);
+  await expect(
+    subscriptions.purchase({
+      businessId,
+      requestId: randomUUID(),
+      product: "plan",
+      quantity: 1,
+      resourceRef: null,
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" });
   expect(await subscriptions.update(businessId, planId, false)).toMatchObject({ renew: false });
   expect(await subscriptions.update(businessId, planId, false)).toMatchObject({ renew: false });
   await expect(subscriptions.update(businessId, planId, true)).rejects.toMatchObject({
@@ -179,3 +193,152 @@ test("number compensation durably schedules policy recovery", async () => {
     { status: "active", policy_published: true },
   ]);
 });
+async function shiftPeriod(days: number) {
+  await sql`UPDATE billing.accounts SET signed_up_at = signed_up_at - ${days} * interval '1 day', next_billing_at = next_billing_at - ${days} * interval '1 day', paid_through = paid_through - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_items SET effective_at = effective_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_periods SET period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE subscription_id IN (SELECT id FROM billing.subscription_items WHERE business_id = ${businessId})`;
+  await sql`UPDATE billing.invoices SET created_at = created_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
+}
+
+async function insertUsageLeg(incoming = false) {
+  const id = randomUUID();
+  const endedAt = new Date();
+  const leg = {
+    source: "freeswitch" as const,
+    sourceLegId: id,
+    sessionId: id,
+    businessId,
+    direction: incoming ? ("incoming" as const) : ("outgoing" as const),
+    caller: "+12015550100",
+    callee: "+12015550101",
+    extensionId: null,
+    did: incoming ? "+18005550999" : null,
+    external: !incoming,
+    vendor: incoming ? null : ("us" as const),
+    startedAt: new Date(endedAt.getTime() - 31000).toISOString(),
+    answeredAt: new Date(endedAt.getTime() - 30000).toISOString(),
+    endedAt: endedAt.toISOString(),
+    answeredSeconds: 30,
+    outcome: "answered" as const,
+  };
+  await drizzle(sql)
+    .insert(usageLegs)
+    .values({
+      ...leg,
+      id,
+      endedAt,
+      startedAt: new Date(leg.startedAt),
+      answeredAt: new Date(leg.answeredAt),
+      payload: leg,
+    });
+  return id;
+}
+
+test("restarting a cancelled account without any debt", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await shiftPeriod(9);
+  await cycleService(db, invoiceService(db)).recover();
+  await billingPolicyService(db).recover();
+  expect(
+    await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND status = 'open'`,
+  ).toEqual([{ n: 0 }]);
+  const result = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "plan",
+    quantity: 1,
+    resourceRef: null,
+  });
+  expect(result.billing.invoice.status).toBe("paid");
+  await billingPolicyService(db).recover();
+  expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "active" }]);
+});
+
+test("included US minutes survive rating before the renewal scan", async () => {
+  const db = drizzle(sql);
+  await shiftPeriod(7);
+  const id = await insertUsageLeg();
+  await usageService(db).recover();
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "pending" },
+  ]);
+  await cycleService(db, invoiceService(db)).recover();
+  await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+  await usageService(db).recover();
+  const actual =
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`;
+  expect(actual).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+});
+
+test("incoming toll-free usage survives an unpaid renewal", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const purchaseId = randomUUID();
+  await subscriptions.purchase({
+    businessId,
+    requestId: purchaseId,
+    product: "toll_free_number",
+    quantity: 1,
+    resourceRef: "+18005550999",
+  });
+  await subscriptions.activateNumber(businessId, purchaseId, "+18005550999");
+  await shiftPeriod(7);
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.declinedMethods.add(account!.payment_method_id);
+  await cycleService(db, collection).recover();
+  const id = await insertUsageLeg(true);
+  await usageService(db).recover();
+  expect(await sql`SELECT charge_cents FROM billing.usage_charges WHERE id = ${id}`).toEqual([
+    { charge_cents: "2" },
+  ]);
+  stripe.declinedMethods.clear();
+  const [cycle] =
+    await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+  expect((await collection.collect(businessId, cycle!.invoice_id)).invoice.status).toBe("paid");
+  await usageService(db).recover();
+  const actual =
+    await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE id = ${id}`;
+  expect(actual[0]?.rating_status).toBe("rated");
+});
+
+test("included minutes work when renewal runs first", async () => {
+  const db = drizzle(sql);
+  await shiftPeriod(7);
+  await cycleService(db, invoiceService(db)).recover();
+  expect(
+    await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE business_id = ${businessId} AND status = 'open'`,
+  ).toEqual([{ n: 0 }]);
+  const id = await insertUsageLeg();
+  await usageService(db).recover();
+  expect(
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+  ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+});
+
+test.each([false, true])(
+  "incoming usage requires a fulfilled number: purchased=%s",
+  async (purchased) => {
+    const db = drizzle(sql);
+    if (purchased)
+      await subscriptionService(db, invoiceService(db)).purchase({
+        businessId,
+        requestId: randomUUID(),
+        product: "toll_free_number",
+        quantity: 1,
+        resourceRef: "+18005550999",
+      });
+    const id = await insertUsageLeg(true);
+    await usageService(db).recover();
+    expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+      { rating_status: "needs_review" },
+    ]);
+    expect(
+      await sql`SELECT count(*)::int AS n FROM billing.usage_charges WHERE id = ${id}`,
+    ).toEqual([{ n: 0 }]);
+  },
+);
