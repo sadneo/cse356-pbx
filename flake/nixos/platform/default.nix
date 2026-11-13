@@ -271,6 +271,7 @@ in
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             PROVISIONING_URL = "http://provisioning.pbx.svc.cluster.local";
             CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";
+            TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
         };

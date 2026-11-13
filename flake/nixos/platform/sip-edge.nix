@@ -280,7 +280,7 @@ in
                           FS_SIP_IP = "127.0.0.1";
                           FS_SIP_PORT = "5080";
                           FS_RTP_IP = cfg.privateAddress;
-                          FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local:3000/internal/freeswitch/xml";
+                          FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
                         }
                         ++ [
                           {
@@ -323,21 +323,21 @@ in
                     {
                       name = "spool-uploader";
                       image = platform.imageRefs.telephony;
+                      command = [
+                        "node"
+                        "/app/main.mjs"
+                      ];
                       args = [ "--upload-spool" ];
-                      env =
-                        lib.mapAttrsToList (name: value: { inherit name value; }) {
-                          CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";
-                          TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local:3000";
+                      envFrom = [ { configMapRef.name = "pbx-config"; } ];
+                      env = [
+                        {
+                          name = "INTERNAL_TOKEN";
+                          valueFrom.secretKeyRef = {
+                            name = "pbx-internal";
+                            key = "token";
+                          };
                         }
-                        ++ [
-                          {
-                            name = "INTERNAL_TOKEN";
-                            valueFrom.secretKeyRef = {
-                              name = "pbx-internal";
-                              key = "token";
-                            };
-                          }
-                        ];
+                      ];
                       securityContext = containerSecurity;
                       resources = {
                         requests = {

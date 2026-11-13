@@ -121,6 +121,7 @@ pkgs.testers.runNixOSTest (
               server.wait_for_open_port(5060, addr="${serverIP}", timeout=startup_timeout)
               server.wait_until_succeeds(cli + " -x 'module_exists mod_bcg729' | grep -qx true", timeout=startup_timeout)
               server.succeed(cli + " -x 'module_exists mod_xml_curl' | grep -qx true")
+              server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
               server.succeed(cli + " -x 'global_getvar domain' | grep -qx pbx.test")
               server.succeed(cli + " -x 'global_getvar fs_sip_ip' | grep -qx ${serverIP}")
               assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
