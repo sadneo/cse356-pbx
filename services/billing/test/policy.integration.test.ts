@@ -553,6 +553,85 @@ test.each(["deferred", "carried_forward"] as const)(
   },
 );
 
+test.each(["failed", "processing"] as const)(
+  "expired plan purchases stop blocking usage only after a definitive %s payment result",
+  async (payment) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    const [plan] =
+      await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+    await subscriptions.update(businessId, plan!.id, false);
+    await shiftPeriod(7);
+    await cycleService(db, collection).recover();
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    const methods = payment === "failed" ? stripe.declinedMethods : stripe.processingMethods;
+    methods.add(account!.payment_method_id);
+    try {
+      const requestId = randomUUID();
+      const purchase = await subscriptions.purchase({
+        businessId,
+        requestId,
+        product: "plan",
+        quantity: 1,
+        resourceRef: null,
+      });
+      const id = await insertUsageLeg();
+      const usage = usageService(db);
+      await usage.recover();
+      expect(
+        await sql`SELECT rating_status, rating_error FROM billing.usage_legs WHERE id = ${id}`,
+      ).toEqual([{ rating_status: "pending", rating_error: "Waiting for plan payment" }]);
+      methods.clear();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(new Date(purchase.subscription.periodEnd).getTime() + 7_200_000));
+      await cycleService(db, collection).recover();
+      await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+      await usage.recover();
+      if (payment === "processing") {
+        expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+          { rating_status: "pending" },
+        ]);
+        const intent = [...stripe.payments.values()].find(
+          (p) => p.metadata.invoice_id === requestId,
+        )!;
+        intent.status = "succeeded";
+        intent.amount_received = intent.amount;
+        await collection.collect(businessId, requestId);
+        await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
+        await usage.recover();
+      } else {
+        await expect(collection.collect(businessId, requestId)).rejects.toMatchObject({
+          code: "CONFLICT",
+        });
+        const next = await subscriptions.purchase({
+          businessId,
+          requestId: randomUUID(),
+          product: "plan",
+          quantity: 1,
+          resourceRef: null,
+        });
+        expect(next.subscription.status).toBe("active");
+      }
+      expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+        { rating_status: "rated" },
+      ]);
+      expect(
+        await sql`SELECT included_seconds, charged_seconds FROM billing.usage_charges WHERE id = ${id}`,
+      ).toEqual([
+        {
+          included_seconds: payment === "failed" ? 0 : 30,
+          charged_seconds: payment === "failed" ? 30 : 0,
+        },
+      ]);
+    } finally {
+      methods.clear();
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("an unpaid purchase invoice does not block a past-due plan repurchase", async () => {
   const db = drizzle(sql);
   const collection = invoiceService(db);

@@ -11,6 +11,7 @@ import {
   accounts,
   invoices,
   outbox,
+  paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
   usageCharges,
@@ -34,6 +35,18 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
       ),
     )
     .innerJoin(invoices, periodInvoice)
+    .leftJoin(
+      paymentAttempts,
+      eq(
+        paymentAttempts.id,
+        tx
+          .select({ id: paymentAttempts.id })
+          .from(paymentAttempts)
+          .where(eq(paymentAttempts.invoiceId, invoices.id))
+          .orderBy(desc(paymentAttempts.sequence))
+          .limit(1),
+      ),
+    )
     .where(
       and(
         eq(subscriptionItems.businessId, businessId),
@@ -101,7 +114,13 @@ export function usageService(db: Database) {
           leg.external &&
           leg.vendor === "us" &&
           leg.answeredSeconds > 0 &&
-          planRows.some((item) => item.invoices.status === "open"))
+          planRows.some(
+            (item) =>
+              item.invoices.status === "open" &&
+              (item.invoices.kind !== "purchase" ||
+                item.subscription_items.periodEnd.getTime() > Date.now() ||
+                (item.payment_attempts !== null && item.payment_attempts.status !== "failed")),
+          ))
       ) {
         await tx
           .update(usageLegs)
