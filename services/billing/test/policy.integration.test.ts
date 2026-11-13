@@ -249,7 +249,9 @@ test("undoing a plan cancellation keeps phone numbers renewing", async () => {
   const [plan] =
     await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
   await subscriptions.update(businessId, plan!.id, false);
+  expect((await subscriptions.get(businessId, numberId)).status).toBe("cancel_scheduled");
   await subscriptions.update(businessId, plan!.id, true);
+  expect((await subscriptions.get(businessId, numberId)).status).toBe("active");
   await shiftPeriod(7);
   await cycleService(db, invoiceService(db)).recover();
   expect(

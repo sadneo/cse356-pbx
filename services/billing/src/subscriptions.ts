@@ -22,8 +22,37 @@ import {
 } from "./schema.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
+
+function current(reader: Database | Transaction) {
+  return reader
+    .select()
+    .from(subscriptionItems)
+    .leftJoin(
+      subscriptionPeriods,
+      and(
+        eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
+        eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
+      ),
+    )
+    .innerJoin(invoices, periodInvoice);
+}
+
+async function planRenews(reader: Database | Transaction, businessId: string) {
+  const [plan] = await reader
+    .select({ renew: subscriptionItems.renew })
+    .from(subscriptionItems)
+    .where(
+      and(
+        eq(subscriptionItems.businessId, businessId),
+        eq(subscriptionItems.product, "plan"),
+        isNull(subscriptionItems.retiredAt),
+      ),
+    );
+  return plan?.renew ?? false;
+}
 
 export function subscriptionQuote(
   product: SubscriptionProduct,
@@ -47,13 +76,13 @@ export function subscriptionQuote(
   };
 }
 
-function view(item: Item, invoice: Invoice): SubscriptionView {
+function view(item: Item, invoice: Invoice, planRenews: boolean): SubscriptionView {
   const ended = item.retiredAt !== null || item.periodEnd.getTime() <= Date.now();
   const status = ended
     ? "ended"
     : invoice.status === "open"
       ? "pending_payment"
-      : item.renew
+      : item.renew && planRenews
         ? "active"
         : "cancel_scheduled";
   return {
@@ -79,20 +108,11 @@ export function subscriptionService(
   billingInvoices: ReturnType<typeof invoiceService>,
 ) {
   async function get(businessId: string, id: string) {
-    const [row] = await db
-      .select()
-      .from(subscriptionItems)
-      .leftJoin(
-        subscriptionPeriods,
-        and(
-          eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-          eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-        ),
-      )
-      .innerJoin(invoices, periodInvoice)
-      .where(and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)));
+    const [row] = await current(db).where(
+      and(eq(subscriptionItems.businessId, businessId), eq(subscriptionItems.id, id)),
+    );
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
-    return view(row.subscription_items, row.invoices);
+    return view(row.subscription_items, row.invoices, await planRenews(db, businessId));
   }
 
   async function purchase(input: PurchaseSubscriptionInput) {
@@ -153,23 +173,12 @@ export function subscriptionService(
             lte(subscriptionItems.periodEnd, at),
           ),
         );
-      const live = await tx
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(invoices, periodInvoice)
-        .where(
-          and(
-            eq(subscriptionItems.businessId, input.businessId),
-            isNull(subscriptionItems.retiredAt),
-          ),
-        );
+      const live = await current(tx).where(
+        and(
+          eq(subscriptionItems.businessId, input.businessId),
+          isNull(subscriptionItems.retiredAt),
+        ),
+      );
       if (
         live.some(
           (row) =>
@@ -244,18 +253,9 @@ export function subscriptionService(
   async function update(businessId: string, id: string, renew: boolean, providerManaged = false) {
     await db.transaction(async (tx) => {
       await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
-      const [row] = await tx
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(invoices, periodInvoice)
-        .where(and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)));
+      const [row] = await current(tx).where(
+        and(eq(subscriptionItems.id, id), eq(subscriptionItems.businessId, businessId)),
+      );
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Subscription not found" });
       const item = row.subscription_items;
       if (numberProduct(item.product) && !providerManaged)
@@ -329,20 +329,11 @@ export function subscriptionService(
     purchase,
     update,
     list: async (businessId: string) => {
-      const rows = await db
-        .select()
-        .from(subscriptionItems)
-        .leftJoin(
-          subscriptionPeriods,
-          and(
-            eq(subscriptionPeriods.subscriptionId, subscriptionItems.id),
-            eq(subscriptionPeriods.periodStart, subscriptionItems.periodStart),
-          ),
-        )
-        .innerJoin(invoices, periodInvoice)
+      const rows = await current(db)
         .where(eq(subscriptionItems.businessId, businessId))
         .orderBy(asc(subscriptionItems.effectiveAt), asc(subscriptionItems.id));
-      return { items: rows.map((row) => view(row.subscription_items, row.invoices)) };
+      const renews = await planRenews(db, businessId);
+      return { items: rows.map((row) => view(row.subscription_items, row.invoices, renews)) };
     },
   };
 }
