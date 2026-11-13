@@ -15,6 +15,7 @@ import {
   currentSubscriptions,
   usageCharges,
   usageLegs,
+  isDue,
   type Database,
 } from "./schema.ts";
 
@@ -162,7 +163,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         and(
           eq(invoices.status, "open"),
           eq(invoices.collectionBlocked, false),
-          lte(billingCycles.nextAttemptAt, new Date()),
+          isDue(billingCycles.nextAttemptAt),
         ),
       )
       .orderBy(asc(billingCycles.nextAttemptAt))
@@ -171,7 +172,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       const [claim] = await db
         .update(billingCycles)
         .set({ nextAttemptAt: new Date(Date.now() + 30_000) })
-        .where(and(eq(billingCycles.id, row.id), lte(billingCycles.nextAttemptAt, new Date())))
+        .where(and(eq(billingCycles.id, row.id), isDue(billingCycles.nextAttemptAt)))
         .returning();
       if (!claim) continue;
       try {

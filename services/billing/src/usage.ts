@@ -18,6 +18,7 @@ import {
   usageLegs,
   usagePeriods,
   periodInvoice,
+  isDue,
   type Database,
   type Transaction,
 } from "./schema.ts";
@@ -244,7 +245,7 @@ export function usageService(db: Database) {
     const due = await db
       .select({ id: usageLegs.id })
       .from(usageLegs)
-      .where(and(eq(usageLegs.ratingStatus, "pending"), lte(usageLegs.nextRatingAt, new Date())))
+      .where(and(eq(usageLegs.ratingStatus, "pending"), isDue(usageLegs.nextRatingAt)))
       .orderBy(asc(usageLegs.nextRatingAt), asc(usageLegs.id))
       .limit(100);
     for (const row of due) {

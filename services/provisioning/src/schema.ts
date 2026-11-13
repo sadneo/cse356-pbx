@@ -1,5 +1,13 @@
 import { sql } from "drizzle-orm";
-import { index, pgSchema, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  type AnyPgColumn,
+  index,
+  pgSchema,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import type { database } from "@pbx/runtime/database";
 import { numberKinds, numberStatuses, numberOrderStatuses } from "@pbx/contracts/api";
 
@@ -72,3 +80,6 @@ export const numbers = provisioning.table(
     index("numbers_lifecycle_idx").on(table.status, table.nextAttemptAt),
   ],
 );
+
+export const isDue = (column: AnyPgColumn) =>
+  sql`${column} <= greatest(now(), ${new Date().toISOString()}::timestamptz)`;

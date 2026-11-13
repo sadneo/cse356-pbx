@@ -919,3 +919,19 @@ test("an unpaid purchase invoice does not block a past-due plan repurchase", asy
     vi.useRealTimers();
   }
 });
+
+test("a usage leg due by the database clock is rated within the same millisecond", async () => {
+  const id = await insertUsageLeg();
+  const at = new Date();
+  await sql`UPDATE billing.usage_legs SET next_rating_at = ${at.toISOString()}::timestamptz + interval '500 microseconds' WHERE id = ${id}`;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(at);
+  try {
+    await usageService(drizzle(sql)).recover();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "rated" },
+  ]);
+});

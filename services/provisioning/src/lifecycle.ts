@@ -3,7 +3,7 @@ import { and, asc, eq, gt, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { numberOrders, numbers, type Database } from "./schema.ts";
+import { isDue, numberOrders, numbers, type Database } from "./schema.ts";
 
 type NumberRow = typeof numbers.$inferSelect;
 
@@ -178,7 +178,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
         .where(
           and(
             ne(numbers.status, "released"),
-            lte(numbers.nextAttemptAt, new Date()),
+            isDue(numbers.nextAttemptAt),
             or(isNull(numbers.leaseUntil), lte(numbers.leaseUntil, new Date())),
           ),
         )
@@ -194,7 +194,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
             and(
               eq(numbers.id, row.id),
               ne(numbers.status, "released"),
-              lte(numbers.nextAttemptAt, new Date()),
+              isDue(numbers.nextAttemptAt),
               or(isNull(numbers.leaseUntil), lte(numbers.leaseUntil, new Date())),
             ),
           )
