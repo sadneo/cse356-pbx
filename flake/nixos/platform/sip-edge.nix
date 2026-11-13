@@ -71,6 +71,11 @@ in
       default = "";
       description = "Host IPv4 address on which Kamailio binds.";
     };
+    extraSourceAddresses = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Additional host IPv4 source addresses allowed to reach PostgreSQL, including the Flannel interface address.";
+    };
     publicAddress = lib.mkOption {
       type = lib.types.str;
       default = "";

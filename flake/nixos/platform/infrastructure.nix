@@ -4,7 +4,7 @@
   rabbitmqReplicas,
   storageClass,
   sipEdgeEnabled ? false,
-  sipEdgeAddress ? "",
+  sipEdgeAddresses ? [ ],
 }:
 let
   namespace = "pbx";
@@ -129,7 +129,7 @@ in
         (traefikIngress 3000)
       ]
       ++ lib.optional sipEdgeEnabled {
-        from = [ { ipBlock.cidr = "${sipEdgeAddress}/32"; } ];
+        from = map (address: { ipBlock.cidr = "${address}/32"; }) sipEdgeAddresses;
         ports = [
           {
             protocol = "TCP";

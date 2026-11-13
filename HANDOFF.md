@@ -38,8 +38,10 @@ test verifies dynamic directory authentication and plain PCMU RTP against the re
 service. Its feature call path is unfinished. Voicemail/recording producers and their web pages,
 PSTN integration, number activation, and support remain product work.
 
-The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
-separate deployment; local VM verification does not establish public SIP reachability or audio.
+The OpenStack cluster has three k3s servers and one agent. It runs the HTTP/event slice, Garage on
+dedicated disks, and the fixed-host Kamailio/RTPEngine edge. Public WSS and authenticated SIP
+registration have live verification; browser audio has manual verification. Desk-phone interworking,
+public hold/resume, and failover require separate verification.
 Preserve existing deployed data and secrets. Confirm destructive changes and live deployment scope
 with the user. The floating IP belongs to `cluster-1`; use the deployment runbook rather than
 repeating first-time setup.

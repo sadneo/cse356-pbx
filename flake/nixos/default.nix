@@ -126,6 +126,7 @@ let
               enable = true;
               nodeName = "cluster-1";
               privateAddress = nodes.cluster-1.config.services.k3s.nodeIP;
+              extraSourceAddresses = [ "10.42.0.0" ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
             };

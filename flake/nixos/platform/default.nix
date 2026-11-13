@@ -209,7 +209,7 @@ in
           inherit lib;
           inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
           sipEdgeEnabled = cfg.sipEdge.enable;
-          sipEdgeAddress = cfg.sipEdge.privateAddress;
+          sipEdgeAddresses = [ cfg.sipEdge.privateAddress ] ++ cfg.sipEdge.extraSourceAddresses;
         };
         "25-pbx-garage".content = import ./garage.nix {
           nodes = cfg.garageNodes;
