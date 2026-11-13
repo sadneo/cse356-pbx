@@ -94,6 +94,7 @@ let
     services.pbx.platform = {
       postgresInstances = 3;
       rabbitmqReplicas = 3;
+      garageReplicas = 3;
       publicOrigin = "https://${publicHostname}";
       sipRealm = publicHostname;
       sipWebSocketUrl = "wss://${publicHostname}:8443";

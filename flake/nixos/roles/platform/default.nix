@@ -60,10 +60,19 @@ in
       description = "RabbitMQ members; use three for quorum queue availability.";
     };
 
+    garageReplicas = lib.mkOption {
+      type = lib.types.enum [
+        1
+        3
+      ];
+      default = 1;
+      description = "Garage object storage nodes and replication factor; use three on the three-node cluster.";
+    };
+
     storageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
-      description = "Persistent storage class for PostgreSQL and RabbitMQ.";
+      description = "Persistent storage class for PostgreSQL, RabbitMQ, and Garage.";
     };
 
     secretsFile = lib.mkOption {
@@ -177,6 +186,11 @@ in
         "20-pbx-infrastructure".content = import ./infrastructure.nix {
           inherit lib;
           inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
+        };
+        "25-pbx-garage".content = import ./garage.nix {
+          inherit (cfg) storageClass;
+          replicas = cfg.garageReplicas;
+          callsMediaImage = cfg.imageRefs.calls-media;
         };
         "30-pbx-config".content = {
           apiVersion = "v1";

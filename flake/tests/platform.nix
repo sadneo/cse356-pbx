@@ -49,6 +49,20 @@ let
         };
         stringData.apiKey = "vm-test-didww-key";
       }
+      {
+        apiVersion = "v1";
+        kind = "Secret";
+        metadata = {
+          name = "pbx-garage";
+          namespace = "pbx";
+        };
+        stringData = {
+          rpcSecret = "0000000000000000000000000000000000000000000000000000000000000001";
+          adminToken = "vm-test-garage-admin-token";
+          accessKeyId = "GK000000000000000000000001";
+          secretAccessKey = "0000000000000000000000000000000000000000000000000000000000000002";
+        };
+      }
     ]
     ++ lib.mapAttrsToList (name: username: {
       apiVersion = "v1";
@@ -118,6 +132,8 @@ pkgs.testers.runNixOSTest {
             server.succeed("k3s kubectl wait --for=jsonpath='{.status.applied}'=true database.postgresql.cnpg.io/pbx -n pbx --timeout=120s")
             server.succeed("k3s kubectl wait --for=condition=AllReplicasReady rabbitmqcluster/rabbitmq -n pbx --timeout=600s")
             server.succeed("k3s kubectl exec -n pbx rabbitmq-server-0 -- rabbitmq-diagnostics -q ping")
+            server.succeed("k3s kubectl wait --for=condition=Complete job -l app=garage-configure -n pbx --timeout=300s")
+            server.succeed("k3s kubectl rollout status statefulset/garage -n pbx --timeout=120s")
             for name in ${builtins.toJSON names}:
                 server.succeed(f"k3s kubectl rollout status deployment/{name} -n pbx --timeout=120s")
             server.wait_for_open_port(443, timeout=startup_timeout)
@@ -146,7 +162,8 @@ pkgs.testers.runNixOSTest {
             "journalctl -u k3s --no-pager -n 100",
         ]:
             print(server.execute(command))
-        for name in ["statefulset/rabbitmq-server"] + [f"deployment/{name}" for name in ${builtins.toJSON names}]:
+        print(server.execute("k3s kubectl logs -n pbx -l app=garage-configure --tail=60"))
+        for name in ["statefulset/rabbitmq-server", "statefulset/garage"] + [f"deployment/{name}" for name in ${builtins.toJSON names}]:
             print(server.execute(f"k3s kubectl logs -n pbx {name} --all-containers --tail=60"))
         raise
   '';
