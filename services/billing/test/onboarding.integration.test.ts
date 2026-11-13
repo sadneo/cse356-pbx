@@ -100,11 +100,15 @@ class GatewayFixture implements Gateway {
       payment.status = "canceled";
     if (this.failure === "cancel_lost") throw new Error("Cancel response lost");
   }
-  verify(id: string) {
+  verify(id: string, fingerprint: string | null = null) {
     const setup = this.required(this.setups, id);
     setup.status = "succeeded";
     setup.payment_method = `pm_${id}`;
-    this.methods.set(setup.payment_method, { id: setup.payment_method, customer: setup.customer });
+    this.methods.set(setup.payment_method, {
+      id: setup.payment_method,
+      customer: setup.customer,
+      fingerprint,
+    });
   }
   required<T>(map: Map<string, T>, id: string): T {
     const value = map.get(id);
@@ -355,6 +359,34 @@ test("decline is canceled and verified before requesting another card", async ()
   expect(await billing.complete(businessId, replacement)).toEqual({ status: "active" });
   expect(gateway.charges).toBe(1);
 });
+test("a blocked test card is rejected before any signup charge and a new card can follow", async () => {
+  billing = new Billing(
+    drizzle(sql),
+    gateway,
+    "pk_test",
+    async () => ({ timezone: "America/New_York" }),
+    () => now,
+    undefined,
+    new Set(["fp_test_card"]),
+  );
+  const setup = await billing.setup(businessId);
+  gateway.verify(setup.setupIntentId, "fp_test_card");
+  await expect(billing.complete(businessId, setup.setupIntentId)).rejects.toMatchObject({
+    code: "BAD_REQUEST",
+  });
+  expect(
+    await sql`SELECT status, setup_intent_id, payment_method_id FROM billing.accounts`,
+  ).toEqual([{ status: "pending", setup_intent_id: null, payment_method_id: null }]);
+  expect(await sql`SELECT id FROM billing.invoices`).toEqual([]);
+  expect(gateway.charges).toBe(0);
+  const replacement = await billing.setup(businessId);
+  expect(replacement.setupIntentId).not.toBe(setup.setupIntentId);
+  gateway.verify(replacement.setupIntentId, "fp_course_customer");
+  expect(await billing.complete(businessId, replacement.setupIntentId)).toEqual({
+    status: "active",
+  });
+  expect(gateway.charges).toBe(1);
+});
 test("processing remains open even beyond expiry", async () => {
   const { setup } = await openPayment();
   now = new Date("2026-11-12T20:00:00Z");
@@ -596,4 +628,30 @@ test("invoice captures one pricing instant after acquiring its account lock", as
   expect(await sql`SELECT created_at, total_cents FROM billing.invoices`).toEqual([
     { created_at: "2026-11-11 20:09:00+00", total_cents: 908 },
   ]);
+});
+
+test("policy publishes the recording entitlement while a paid add-on period is current", async () => {
+  const policy = billingPolicyService(drizzle(sql));
+  expect(await billing.complete(businessId, await verified())).toEqual({ status: "active" });
+  const published = async () =>
+    (
+      await sql`SELECT payload FROM billing.outbox WHERE type = 'billing.account.updated' AND aggregate_id = ${businessId} ORDER BY aggregate_version DESC LIMIT 1`
+    )[0]?.payload.recording;
+  await policy.refresh(businessId);
+  expect(await published()).toBe(false);
+
+  const item = randomUUID();
+  await sql`INSERT INTO billing.invoices (id, business_id, kind, period_start, period_end, created_at, total_cents, status, gateway_customer_id, setup_intent_id, payment_method_id)
+    SELECT ${item}, business_id, 'purchase', now() - interval '1 day', now() + interval '1 day', now(), 199, 'paid', gateway_customer_id, setup_intent_id, payment_method_id
+    FROM billing.invoices WHERE business_id = ${businessId} LIMIT 1`;
+  await sql`INSERT INTO billing.subscription_items (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end)
+    VALUES (${item}, ${businessId}, 'call_recording', 'call_recording', 1, '1.99', ${item}, now(), now() - interval '1 day', now() + interval '1 day')`;
+  await sql`INSERT INTO billing.subscription_periods (subscription_id, period_start, period_end, invoice_id)
+    VALUES (${item}, now() - interval '1 day', now() + interval '1 day', ${item})`;
+  await policy.recover();
+  expect(await published()).toBe(true);
+
+  await sql`UPDATE billing.subscription_periods SET period_end = now() WHERE subscription_id = ${item}`;
+  await policy.recover();
+  expect(await published()).toBe(false);
 });

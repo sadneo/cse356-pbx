@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, eq } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
@@ -8,18 +8,42 @@ import {
   createApp,
   listen,
   mountApi,
-  equalSecrets,
   requiredEnv,
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
-import { billingAccounts, cdrReceipts, kamailioCdrs, outbox, sipDirectory } from "./schema.ts";
-import { directoryXml, notFound } from "./xml.ts";
-import { kamailioLeg, parseFreeSwitchCdr } from "./cdr.ts";
-import { authorizeCall } from "./policy.ts";
-import { deniedDialplanXml } from "./xml.ts";
+import { billingAccounts, callFeatures, cdrReceipts, outbox, sipDirectory } from "./schema.ts";
+import {
+  type CallContext,
+  type DialTarget,
+  dialplanXml,
+  deniedDialplanXml,
+  directoryXml,
+  divertReasons,
+  notFound,
+  spoolDir,
+} from "./xml.ts";
+import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
+import { voicemailStep } from "./voicemail.ts";
+import { drainSpool, spoolUpload } from "./spool.ts";
+import { parseFreeSwitchCdr } from "./cdr.ts";
+import { authorizeExternalLeg } from "./policy.ts";
 
+// The SIP edge runs this beside FreeSWITCH; it needs no database.
+if (process.argv.includes("--upload-spool")) {
+  const upload = spoolUpload(
+    requiredEnv("CALLS_MEDIA_URL"),
+    requiredEnv("TELEPHONY_URL"),
+    requiredEnv("INTERNAL_TOKEN"),
+  );
+  for (;;) {
+    await drainSpool(spoolDir, upload).catch((error: unknown) =>
+      console.error("Spool upload pass failed", error),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+  }
+}
 const { sql, db } = await database(
   "telephony",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
@@ -31,7 +55,7 @@ if (process.argv.includes("--configure-kamailio")) {
     await sql.begin(async (tx) => {
       await tx`GRANT USAGE ON SCHEMA telephony TO pbx_kamailio`;
       await tx`GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio`;
-      await tx`GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio`;
+      await tx`GRANT SELECT ON telephony.kamailio_dial TO pbx_kamailio`;
     });
   } finally {
     await sql.end();
@@ -42,55 +66,164 @@ const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
   if (message.type !== "billing.account.updated") return;
   const b = message.payload;
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, call_recording_through, international_calling_through, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.addOns.callRecording}, ${b.addOns.internationalCalling}, ${b.revision})
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.revision})
     ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      call_recording_through = EXCLUDED.call_recording_through, international_calling_through = EXCLUDED.international_calling_through, revision = EXCLUDED.revision
+      recording = EXCLUDED.recording, revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
   if (message.type !== "extension.upserted") return;
   const e = message.payload;
   // Full snapshots, not deltas: a newer revision can safely supersede an older one.
-  await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled, revision)
-    VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled}, ${e.revision})
+  await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
+      forward_always, forward_busy, forward_no_answer, revision)
+    VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled},
+      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.revision})
     ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
       display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
-      enabled = EXCLUDED.enabled, revision = EXCLUDED.revision
+      enabled = EXCLUDED.enabled, forward_always = EXCLUDED.forward_always, forward_busy = EXCLUDED.forward_busy,
+      forward_no_answer = EXCLUDED.forward_no_answer, revision = EXCLUDED.revision
     WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
+});
+await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
+  if (message.type !== "call_feature.upserted") return;
+  const f = message.payload;
+  // A tombstone releases its number for reuse.
+  const number = f.deleted ? null : f.number;
+  await tx`INSERT INTO telephony.call_features (id, business_id, number, name, config, revision, deleted)
+    VALUES (${f.id}, ${f.businessId}, ${number}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
+    ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, name = EXCLUDED.name, config = EXCLUDED.config,
+      revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
+    WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
 });
 startOutbox(sql, "telephony", channel);
 
-// Kamailio writes direct-call records to a table; turn them into the same receipts and events.
-async function importKamailioCdrs() {
-  await db.transaction(async (tx) => {
-    const rows = await tx
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
+// FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address.
+async function dialplan(input: Record<string, unknown>, origin: string): Promise<string> {
+  const value = (key: string) => (typeof input[key] === "string" ? input[key] : "");
+  const context = value("Caller-Context");
+  const isPublic = context === "public";
+  const businessId = isPublic
+    ? value("variable_sip_h_X-PBX-Business")
+    : context.slice("business_".length);
+  if (!uuidPattern.test(businessId) || (!isPublic && context !== `business_${businessId}`))
+    return notFound;
+  // Public calls carry Kamailio's reason; FreeSWITCH's own failed bridges set pbx_divert.
+  const divert = value("variable_pbx_divert");
+  const reason = isPublic
+    ? value("variable_sip_h_X-PBX-Reason")
+    : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
+  if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
+  const destination = value("Caller-Destination-Number");
+  const match =
+    /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
+      destination,
+    );
+  if (
+    !match ||
+    (isPublic && !match[1] && !match[2]) ||
+    (!isPublic && match[2]) ||
+    (match[5] && !uuidPattern.test(match[5])) ||
+    (match[4] === "feature" && destination.endsWith("_result"))
+  )
+    return notFound;
+  const count = (key: string) => Math.max(0, Number.parseInt(value(key), 10) || 0);
+  const [policy] = isPublic
+    ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
+    : [];
+  const call: CallContext = {
+    businessId,
+    context,
+    destination,
+    reason: (reason || null) as CallContext["reason"],
+    forwarded: value("variable_pbx_forwarded") === "true",
+    digit: /^[0-9*#]$/.test(value("variable_pbx_digit")) ? value("variable_pbx_digit") : "",
+    tries: count("variable_pbx_ivr_tries"),
+    hops: count("variable_pbx_hops"),
+    recording: policy?.recording ?? false,
+    caller: encodeURIComponent(value("Caller-Caller-ID-Number").slice(0, 16)),
+    now: new Date(),
+    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
+  };
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match.slice(1);
+  const extensionBy = async (condition: SQL | undefined) =>
+    (
+      await db
+        .select()
+        .from(sipDirectory)
+        .where(
+          and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
+        )
+    )[0];
+  let target: DialTarget | undefined;
+  if (voicemailCheck) {
+    const owner = await extensionBy(
+      eq(sipDirectory.sipUsername, value("variable_sip_h_X-PBX-Caller")),
+    );
+    if (owner)
+      target = {
+        voicemail: { mailboxId: owner.id, httapiUrl: `${origin}/internal/freeswitch/voicemail` },
+      };
+  } else if (mailboxNumber) {
+    const owner = await extensionBy(eq(sipDirectory.number, mailboxNumber));
+    if (owner)
+      target = {
+        mailbox: {
+          id: owner.id,
+          number: owner.number,
+          greeting: await hasGreeting(businessId, owner.id),
+        },
+      };
+  } else if (number) {
+    const extension = await extensionBy(eq(sipDirectory.number, number));
+    if (extension) target = { extension };
+  }
+  if (!target && !call.reason && !voicemailCheck && !mailboxNumber) {
+    const [feature] = await db
       .select()
-      .from(kamailioCdrs)
-      .limit(100)
-      .for("update", { skipLocked: true });
-    for (const row of rows) {
-      const leg = kamailioLeg(row);
-      const [receipt] = await tx
-        .insert(cdrReceipts)
-        .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })
-        .onConflictDoNothing()
-        .returning();
-      if (receipt) await tx.insert(outbox).values(event("call.leg.ended", leg.sessionId, 1, leg));
-      await tx.delete(kamailioCdrs).where(eq(kamailioCdrs.id, row.id));
-    }
-  });
+      .from(callFeatures)
+      .where(
+        and(
+          eq(callFeatures.businessId, businessId),
+          eq(callFeatures.deleted, false),
+          number ? eq(callFeatures.number, number) : eq(callFeatures.id, featureId!),
+        ),
+      );
+    if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")) target = { feature };
+  }
+  return dialplanXml(call, target);
 }
-let importing = false;
-setInterval(() => {
-  if (importing) return;
-  importing = true;
-  importKamailioCdrs()
-    .catch((error: unknown) => console.error("Kamailio call record import failed", error))
-    .finally(() => {
-      importing = false;
-    });
-}, 1_000).unref();
+
+// An unauthenticated call reaches a business context only by a transfer from an earlier Telephony
+// step, which set pbx_business_id. Otherwise the authenticated SIP identity must match.
+async function deniedBusinessCall(input: Record<string, unknown>): Promise<string | undefined> {
+  const context = typeof input["Caller-Context"] === "string" ? input["Caller-Context"] : "public";
+  if (!context.startsWith("business_")) return undefined;
+  const username = input["variable_sip_auth_username"];
+  if (
+    username === undefined &&
+    input["variable_pbx_business_id"] === context.slice("business_".length)
+  )
+    return undefined;
+  const [extension] =
+    typeof username === "string"
+      ? await db
+          .select()
+          .from(sipDirectory)
+          .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
+      : [];
+  if (!extension || context !== `business_${extension.businessId}`)
+    return deniedDialplanXml(context);
+  const [policy] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, extension.businessId));
+  return authorizeExternalLeg(true, policy).allowed ? undefined : deniedDialplanXml(context);
+}
 
 const base = implement(telephonyApi).$context<RequestContext>();
 const router = base.router({
@@ -123,43 +256,12 @@ app.post("/internal/calls/authorize", async (c) => {
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, parsed.data.businessId));
-  return c.json(authorizeCall(parsed.data, policy));
+  return c.json(authorizeExternalLeg(parsed.data.external, policy));
 });
-// FreeSWITCH's curl modules send HTTP Basic; other internal callers use the Bearer token.
-function requireFreeSwitch(headers: Headers) {
-  const credentials = Buffer.from(`freeswitch:${requiredEnv("INTERNAL_TOKEN")}`).toString("base64");
-  if (!equalSecrets(headers.get("authorization") ?? "", `Basic ${credentials}`))
-    requireInternal(headers);
-}
 app.post("/internal/freeswitch/xml", async (c) => {
-  requireFreeSwitch(c.req.raw.headers);
+  requireInternal(c.req.raw.headers);
   const input = await c.req.parseBody();
   let xml = notFound;
-  if (input.section === "dialplan") {
-    // The authenticated SIP identity is authoritative; tenant variables supplied by a phone are not.
-    const username = input["variable_sip_auth_username"];
-    const [extension] =
-      typeof username === "string"
-        ? await db
-            .select()
-            .from(sipDirectory)
-            .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
-        : [];
-    const context =
-      typeof input["Caller-Context"] === "string" ? input["Caller-Context"] : "public";
-    if (
-      context.startsWith("business_") &&
-      (!extension || context !== `business_${extension.businessId}`)
-    )
-      xml = deniedDialplanXml(context);
-    else if (extension && context === `business_${extension.businessId}`) {
-      const [policy] = await db
-        .select()
-        .from(billingAccounts)
-        .where(eq(billingAccounts.businessId, extension.businessId));
-      if (!authorizeCall({ external: true }, policy).allowed) xml = deniedDialplanXml(context);
-    }
-  }
   if (
     input.section === "directory" &&
     input.domain === requiredEnv("SIP_REALM") &&
@@ -170,12 +272,43 @@ app.post("/internal/freeswitch/xml", async (c) => {
       .from(sipDirectory)
       .where(and(eq(sipDirectory.sipUsername, input.user), eq(sipDirectory.enabled, true)));
     if (extension) xml = directoryXml(extension, requiredEnv("SIP_REALM"));
+  } else if (input.section === "dialplan") {
+    xml = (await deniedBusinessCall(input)) ?? (await dialplan(input, new URL(c.req.url).origin));
   }
-  // Unknown feature routes fail closed; internal calls will be handled directly by Kamailio.
+  // Unknown routes fail closed: FreeSWITCH falls back to the static public context, which rejects.
   return c.body(xml, 200, { "content-type": "application/xml" });
 });
+app.get("/internal/freeswitch/media/:signature/:businessId/:kind/:file", async (c) => {
+  const { signature, businessId, kind, file } = c.req.param();
+  verifyMedia(signature, businessId, kind, file);
+  const id = file.replace(/\.wav$/, "");
+  const known = mediaKinds.find((candidate) => candidate === kind);
+  if (!known || !uuidPattern.test(businessId) || !uuidPattern.test(id)) return c.notFound();
+  const upstream = await mediaContent(businessId, known, id);
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: { "content-type": upstream.headers.get("content-type") ?? "audio/wav" },
+  });
+});
+// mod_httapi posts each step of the *98 conversation (see voicemail.ts).
+app.post("/internal/freeswitch/voicemail", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const form = await c.req.parseBody();
+  const params = Object.fromEntries(
+    Object.entries(form).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+  const businessId = params.pbx_business_id ?? "";
+  const mailboxId = params.pbx_mailbox_id ?? "";
+  if (!uuidPattern.test(businessId) || !uuidPattern.test(mailboxId))
+    throw new ORPCError("BAD_REQUEST", { message: "Missing mailbox" });
+  const origin = new URL(c.req.url).origin;
+  const xml = await voicemailStep(params, mailbox(businessId, mailboxId), (id) =>
+    mediaUrl(origin, businessId, "message", id),
+  );
+  return c.body(xml, 200, { "content-type": "text/xml" });
+});
 app.post("/internal/freeswitch/cdr", async (c) => {
-  requireFreeSwitch(c.req.raw.headers);
+  requireInternal(c.req.raw.headers);
   let input: Record<string, unknown>;
   try {
     input = c.req.header("content-type")?.startsWith("application/json")

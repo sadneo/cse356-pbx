@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import type { database } from "@pbx/runtime/database";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { event } from "@pbx/runtime/messaging";
+import { pastDueGrace } from "./period.ts";
+import { coverageInvoiceStatuses } from "./account.ts";
 import {
   accounts,
   billingCycles,
@@ -8,9 +9,8 @@ import {
   outbox,
   subscriptionItems,
   subscriptionPeriods,
+  type Database,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
 
 export function billingPolicyService(db: Database) {
   async function refresh(businessId: string) {
@@ -43,37 +43,33 @@ export function billingPolicyService(db: Database) {
           and(
             eq(subscriptionItems.businessId, businessId),
             eq(subscriptionItems.product, "plan"),
-            eq(invoices.status, "paid"),
+            inArray(invoices.status, coverageInvoiceStatuses),
           ),
         );
-      const paidThrough =
-        coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
-          ? new Date(coverage.end)
-          : account.paidThrough;
-      const addOns = await tx
-        .select({
-          product: subscriptionItems.product,
-          end: sql<string>`max(${subscriptionPeriods.periodEnd})`,
-        })
+      const now = new Date();
+      const [recordingPeriod] = await tx
+        .select({ id: subscriptionItems.id })
         .from(subscriptionPeriods)
         .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
         .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
         .where(
           and(
             eq(subscriptionItems.businessId, businessId),
-            inArray(subscriptionItems.product, ["call_recording", "international_calling"]),
+            eq(subscriptionItems.product, "call_recording"),
+            isNull(subscriptionItems.retiredAt),
             eq(invoices.status, "paid"),
+            lte(subscriptionPeriods.periodStart, now),
+            gt(subscriptionPeriods.periodEnd, now),
           ),
         )
-        .groupBy(subscriptionItems.product);
-      const through = (product: string) => {
-        const end = addOns.find((row) => row.product === product)?.end;
-        return end ? new Date(end) : null;
-      };
-      const callRecordingThrough = through("call_recording");
-      const internationalCallingThrough = through("international_calling");
+        .limit(1);
+      const recording = recordingPeriod !== undefined;
+      const paidThrough =
+        coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
+          ? new Date(coverage.end)
+          : account.paidThrough;
       const boundary = debt?.boundary ?? paidThrough;
-      const pastDueAt = boundary ? new Date(boundary.getTime() + 24 * 60 * 60_000) : null;
+      const pastDueAt = boundary ? new Date(boundary.getTime() + pastDueGrace) : null;
       const status =
         !paidThrough && !debt
           ? account.status
@@ -85,32 +81,20 @@ export function billingPolicyService(db: Database) {
         status === account.status &&
         paidThrough?.getTime() === account.paidThrough?.getTime() &&
         pastDueAt?.getTime() === account.pastDueAt?.getTime() &&
-        callRecordingThrough?.getTime() === account.callRecordingThrough?.getTime() &&
-        internationalCallingThrough?.getTime() === account.internationalCallingThrough?.getTime()
+        recording === account.recording
       )
         return;
       const revision = account.revision + 1;
       await tx
         .update(accounts)
-        .set({
-          status,
-          pastDueAt,
-          paidThrough,
-          callRecordingThrough,
-          internationalCallingThrough,
-          policyPublished: true,
-          revision,
-        })
+        .set({ status, pastDueAt, paidThrough, policyPublished: true, recording, revision })
         .where(eq(accounts.businessId, businessId));
       await tx.insert(outbox).values(
         event("billing.account.updated", businessId, revision, {
           businessId,
           status,
           pastDueAt: pastDueAt?.toISOString() ?? null,
-          addOns: {
-            callRecording: callRecordingThrough?.toISOString() ?? null,
-            internationalCalling: internationalCallingThrough?.toISOString() ?? null,
-          },
+          recording,
           revision,
         }),
       );
@@ -122,13 +106,21 @@ export function billingPolicyService(db: Database) {
       const rows = await db
         .selectDistinct({ businessId: accounts.businessId })
         .from(accounts)
-        .leftJoin(billingCycles, eq(billingCycles.businessId, accounts.businessId))
-        .leftJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
+        // Recording starts and ends with paid periods, so live add-ons are re-checked each scan.
+        .leftJoin(
+          subscriptionItems,
+          and(
+            eq(subscriptionItems.businessId, accounts.businessId),
+            eq(subscriptionItems.product, "call_recording"),
+            isNull(subscriptionItems.retiredAt),
+          ),
+        )
         .where(
           or(
             eq(accounts.policyPublished, false),
-            isNotNull(accounts.pastDueAt),
-            eq(invoices.status, "open"),
+            and(ne(accounts.status, "past_due"), lte(accounts.pastDueAt, new Date())),
+            eq(accounts.recording, true),
+            isNotNull(subscriptionItems.id),
           ),
         );
       for (const row of rows) {

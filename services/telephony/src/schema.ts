@@ -9,6 +9,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { CallFeatureSnapshot } from "@pbx/contracts";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const telephony = pgSchema("telephony");
@@ -17,29 +18,9 @@ export const billingAccounts = telephony.table("billing_accounts", {
   businessId: uuid("business_id").primaryKey(),
   status: text("status").$type<"pending" | "active" | "past_due">().notNull(),
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
-  callRecordingThrough: timestamp("call_recording_through", { withTimezone: true }),
-  internationalCallingThrough: timestamp("international_calling_through", { withTimezone: true }),
+  recording: boolean("recording").notNull().default(false),
   revision: integer("revision").notNull(),
 });
-
-// Kamailio inserts one row per finished dialog; Telephony imports and deletes them.
-export const kamailioCdrs = telephony.table(
-  "kamailio_cdrs",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    callId: text("call_id").notNull(),
-    fromTag: text("from_tag").notNull(),
-    businessId: uuid("business_id").notNull(),
-    extensionId: uuid("extension_id"),
-    caller: text("caller").notNull(),
-    callee: text("callee").notNull(),
-    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
-    answeredAt: timestamp("answered_at", { withTimezone: true }),
-    endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
-    sipCode: integer("sip_code").notNull(),
-  },
-  (table) => [unique("kamailio_cdrs_dialog_unique").on(table.callId, table.fromTag)],
-);
 
 // Consumer-owned projection: never import the PBX module's tables.
 export const sipDirectory = telephony.table(
@@ -53,6 +34,9 @@ export const sipDirectory = telephony.table(
     sipUsername: text("sip_username").notNull().unique(),
     sipHa1: text("sip_ha1").notNull(),
     enabled: boolean("enabled").notNull(),
+    forwardAlways: text("forward_always"),
+    forwardBusy: text("forward_busy"),
+    forwardNoAnswer: text("forward_no_answer"),
     revision: integer("revision").notNull(),
   },
   (table) => [
@@ -70,4 +54,20 @@ export const cdrReceipts = telephony.table(
     payload: jsonb("payload").notNull(),
   },
   (table) => [unique("cdr_source_leg_unique").on(table.source, table.sourceLegId)],
+);
+
+// Consumer-owned projection of PBX ring groups and IVR menus.
+export const callFeatures = telephony.table(
+  "call_features",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    number: text("number"), // Null for features reached only from other destinations.
+    name: text("name").notNull(),
+    config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
+    revision: integer("revision").notNull(),
+    // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
+    deleted: boolean("deleted").notNull().default(false),
+  },
+  (table) => [unique("call_feature_business_number_unique").on(table.businessId, table.number)],
 );

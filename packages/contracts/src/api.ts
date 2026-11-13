@@ -289,6 +289,20 @@ export const operatorApi = {
   },
 };
 
+const dialNumber = z
+  .string()
+  .regex(/^\d{2,8}$/)
+  .describe("Internal number of an extension, ring group, or IVR menu in the same business.");
+const voicemailBox = z
+  .string()
+  .regex(/^vm:\d{2,8}$/)
+  .describe("Voicemail box of the extension with this number, written vm:<number>.");
+const destination = z
+  .union([dialNumber, voicemailBox, id])
+  .describe(
+    "Where the call goes: an internal number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business (which may have no number).",
+  );
+
 export const extensionSchema = z
   .object({
     id,
@@ -303,6 +317,15 @@ export const extensionSchema = z
     displayName: text.describe("Extension display name."),
     sipUsername: z.string().describe("Globally unique SIP authentication username."),
     enabled: z.boolean().describe("Whether this extension may authenticate."),
+    forwardAlways: destination
+      .nullable()
+      .describe("Destination that receives every call, or null to ring this extension."),
+    forwardBusy: destination
+      .nullable()
+      .describe("Destination that receives calls while every device is busy, or null."),
+    forwardNoAnswer: destination
+      .nullable()
+      .describe("Destination that receives unanswered or offline calls, or null."),
     revision: z
       .int()
       .positive()
@@ -313,6 +336,10 @@ export const extensionSchema = z
   .describe("Extension configuration without SIP authentication secrets.");
 
 export const extensionSnapshotSchema = extensionSchema.extend({
+  // Snapshots published before forwarding existed omit these fields.
+  forwardAlways: extensionSchema.shape.forwardAlways.default(null),
+  forwardBusy: extensionSchema.shape.forwardBusy.default(null),
+  forwardNoAnswer: extensionSchema.shape.forwardNoAnswer.default(null),
   sipHa1: z
     .string()
     .regex(/^[0-9a-f]{32}$/)
@@ -333,7 +360,121 @@ export const softphoneSchema = z
   })
   .describe("Sensitive browser softphone bootstrap for the caller's assigned extension only.");
 
+const ringGroupConfig = z
+  .object({
+    kind: z.literal("ring_group").describe("Ring group: rings member extensions."),
+    strategy: z
+      .enum(["simultaneous", "sequential"])
+      .describe("Ring all members at once, or one after another in list order."),
+    members: z
+      .array(
+        z
+          .object({
+            number: dialNumber.describe("Extension number to ring."),
+            seconds: z.int().min(5).max(120).describe("How long this member rings."),
+          })
+          .describe("Ring group member."),
+      )
+      .min(1)
+      .max(20)
+      .describe("Members in ring order."),
+    noAnswerDestination: destination
+      .nullable()
+      .describe("Destination when no member answers, or null to hang up."),
+  })
+  .describe("Ring group settings.");
+
+const ivrMenuConfig = z
+  .object({
+    kind: z.literal("ivr_menu").describe("IVR menu: routes the caller by keypad digit."),
+    entries: z
+      .record(z.string().regex(/^[0-9*#]$/), destination)
+      .describe(
+        "Map from a single keypad digit (0-9, *, #) to its destination; a menu id nests that menu.",
+      ),
+    timeoutSeconds: z
+      .int()
+      .min(1)
+      .max(30)
+      .describe("Seconds to wait for a digit after the greeting."),
+    repeats: z
+      .int()
+      .min(0)
+      .max(5)
+      .describe(
+        "Times the menu replays after a timeout or invalid digit before taking the action.",
+      ),
+    timeoutDestination: destination
+      .nullable()
+      .describe("Destination when the caller never presses a digit, or null to hang up."),
+    invalidDestination: destination
+      .nullable()
+      .describe("Destination after repeated invalid digits, or null to hang up."),
+    greetingAssetId: id
+      .nullable()
+      .default(null)
+      .describe(
+        "Uploaded greeting (audio asset id) played before collecting a digit; null plays a tone.",
+      ),
+  })
+  .describe("IVR menu settings.");
+
+export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
+  ringGroupConfig,
+  ivrMenuConfig,
+]);
+
+const callFeatureFields = {
+  number: dialNumber
+    .nullable()
+    .describe(
+      "Internal number that dials this feature, unique in the business, or null for a feature reached only from other destinations (such as a nested menu).",
+    ),
+  name: text.describe("Feature display name."),
+  config: callFeatureConfigSchema,
+};
+
+export const callFeatureSchema = z
+  .object({
+    id,
+    businessId: id.describe("Owning business identifier."),
+    ...callFeatureFields,
+    revision: z.int().positive().describe("Configuration revision."),
+  })
+  .describe("Ring group or IVR menu, reached by internal number or from other destinations.");
+
+export const callFeatureSnapshotSchema = callFeatureSchema.extend({
+  deleted: z.boolean().describe("Whether this snapshot removes the feature."),
+});
+
 export const pbxApi = {
+  callFeatures: {
+    list: operation("GET", "/call-features", "List the business's ring groups and IVR menus.")
+      .input(empty)
+      .output(z.array(callFeatureSchema).describe("Business call features.")),
+    create: operation(
+      "POST",
+      "/call-features",
+      "Create a ring group or IVR menu. Its number, if any, must be free among the business's extensions and features, and every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      201,
+    )
+      .input(z.object(callFeatureFields).strict())
+      .output(callFeatureSchema),
+    update: operation(
+      "PATCH",
+      "/call-features/{id}",
+      "Replace a ring group or IVR menu's number, name, and settings. Administrator only.",
+    )
+      .input(z.object({ id, ...callFeatureFields }).strict())
+      .output(callFeatureSchema),
+    delete: operation(
+      "DELETE",
+      "/call-features/{id}",
+      "Delete a ring group or IVR menu. Destinations that dialed its number stop connecting. Administrator only.",
+    )
+      .input(z.object({ id }).strict())
+      .output(ok),
+  },
   extensions: {
     list: operation(
       "GET",
@@ -370,7 +511,7 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/extensions/{id}",
-      "Change extension display name, assignment, or enabled state. Administrator only; changes reach telephony asynchronously.",
+      "Change extension display name, assignment, enabled state, or forwarding. Forward targets must exist in the business. Administrator only; changes reach telephony asynchronously.",
     )
       .input(
         extensionSchema
@@ -382,6 +523,18 @@ export const pbxApi = {
               .optional()
               .describe("New assigned business user, or null to unassign."),
             enabled: z.boolean().optional().describe("Whether the extension should be enabled."),
+            forwardAlways: destination
+              .nullable()
+              .optional()
+              .describe("New always-forward destination, or null to clear."),
+            forwardBusy: destination
+              .nullable()
+              .optional()
+              .describe("New busy-forward destination, or null to clear."),
+            forwardNoAnswer: destination
+              .nullable()
+              .optional()
+              .describe("New no-answer forward destination, or null to clear."),
           })
           .strict(),
       )
@@ -768,10 +921,6 @@ export const callAuthorizationSchema = z
     external: z
       .boolean()
       .describe("True for every new placed external leg, including forwarded or transferred legs."),
-    international: z
-      .boolean()
-      .default(false)
-      .describe("True when the leg's destination needs the international calling add-on."),
   })
   .strict()
   .describe("Internal call authorization input; requires the internal service token.");
@@ -865,6 +1014,8 @@ export const invoiceSchema = z
     amountCents: centsAmount.describe(
       "Total payable cents, rounded down once at invoice finalization.",
     ),
+    periodStart: z.iso.datetime().describe("Inclusive start of the billing period."),
+    periodEnd: z.iso.datetime().describe("Exclusive end of the billing period."),
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
     creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
     collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
@@ -929,10 +1080,10 @@ export const publicSubscriptionProducts = [
   "international_calling",
   "call_recording",
 ] as const;
+export const numberSubscriptionProducts = ["local_number", "toll_free_number"] as const;
 export const subscriptionProducts = [
   ...publicSubscriptionProducts,
-  "local_number",
-  "toll_free_number",
+  ...numberSubscriptionProducts,
 ] as const;
 export type SubscriptionProduct = (typeof subscriptionProducts)[number];
 const purchaseFields = {
@@ -959,7 +1110,8 @@ export const purchaseSubscriptionSchema = z
   .refine(singleUnit, "Only extensions allow multiple units")
   .refine(
     (input) =>
-      !["local_number", "toll_free_number"].includes(input.product) || input.resourceRef !== null,
+      !numberSubscriptionProducts.some((product) => product === input.product) ||
+      input.resourceRef !== null,
     "Number purchases require a resource reference",
   );
 export type PurchaseSubscriptionInput = z.infer<typeof purchaseSubscriptionSchema>;
@@ -994,7 +1146,11 @@ export const subscriptionSchema = z
       .datetime()
       .describe("Account-local midnight beginning the seven-day period."),
     periodEnd: z.iso.datetime().describe("Coverage ends here unless successfully renewed."),
-    renew: z.boolean().describe("Whether to renew at the next period boundary."),
+    renew: z
+      .boolean()
+      .describe(
+        "This item's renewal preference; non-plan items renew only while the base plan also renews.",
+      ),
     includedExtensions: z
       .int()
       .nullable()
@@ -1011,6 +1167,15 @@ const subscriptionPurchaseResult = z
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
 export const billingRpc = {
+  entitlements: oc.input(z.object({ businessId: id })).output(
+    z.object({
+      extensionLimit: z.int().nonnegative().describe("Included and purchased extension capacity."),
+      internationalCalling: z
+        .boolean()
+        .describe("Whether current coverage includes international calling."),
+      callRecording: z.boolean().describe("Whether current coverage includes call recording."),
+    }),
+  ),
   status: oc
     .input(z.object({ businessId: id }))
     .output(billingAccountSchema.pick({ status: true })),
@@ -1148,12 +1313,16 @@ export const billingApi = {
     update: operation(
       "PATCH",
       "/billing/subscriptions/{id}",
-      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan stops renewal of all items; resuming it resumes only the plan. Administrator only.",
+      "Enable or stop renewal without changing current coverage or refunding the paid period. Stopping the base plan pauses renewal of its items without changing their individual renew settings. Resuming the plan before period end restores renewal for items whose own renew setting is enabled. Administrator only.",
     )
       .input(
         z.object({
           id,
-          renew: z.boolean().describe("Whether this item should renew at period end."),
+          renew: z
+            .boolean()
+            .describe(
+              "Set this item's renewal preference. Non-plan items also require the base plan to renew.",
+            ),
         }),
       )
       .output(subscriptionSchema),
@@ -1203,7 +1372,7 @@ export const billingApi = {
   catalog: operation(
     "GET",
     "/billing/catalog",
-    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. No authentication required.",
+    "Return the public price list: plan, extensions, phone numbers, add-ons, usage prices, and per-minute prices by destination prefix. Recurring items are paid in advance; call usage is postpaid and invoiced after each billing period. No authentication required.",
   )
     .input(empty)
     .output(catalogSchema),
@@ -1317,6 +1486,18 @@ export const phoneNumberSchema = z
     createdAt: z.iso.datetime().describe("When the number was bought, in UTC."),
   })
   .describe("A phone number owned by the business.");
+
+const numberLookupSchema = z.object({
+  numberId: id.describe("Provisioning phone number identifier."),
+  businessId: id.describe("Business that owns the number."),
+  number: e164,
+  status: numberStatus,
+});
+
+export const provisioningRpc = {
+  ownedNumber: oc.input(z.object({ businessId: id, numberId: id })).output(numberLookupSchema),
+  lookupNumber: oc.input(z.object({ number: e164 })).output(numberLookupSchema.nullable()),
+};
 
 export const availableNumberSchema = z
   .object({

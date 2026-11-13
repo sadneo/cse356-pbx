@@ -8,7 +8,6 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
   export SIP_REALM=sip.example.test
   export FS_SIP_IP=192.0.2.1
   export FS_XML_CURL_URL='http://backend/xml?one=1&two=2'
-  export FS_CDR_URL='http://backend/cdr'
   export FS_EVENT_SOCKET_PASSWORD='test<&"password'
   export FS_XML_CURL_PASSWORD='xml<&"password'
 
@@ -18,13 +17,17 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
     grep -qx "$name=192.0.2.1" values
   done
   grep -qx 'FS_XML_CURL_URL=http://backend/xml?one=1&amp;two=2' values
-  grep -qx 'FS_CDR_URL=http://backend/cdr' values
   grep -qx 'FS_EVENT_SOCKET_PASSWORD=test&lt;&amp;&quot;password' values
   grep -qx 'FS_XML_CURL_PASSWORD=xml&lt;&amp;&quot;password' values
 
   FS_RTP_IP=192.0.2.2 FS_EXTERNAL_SIP_IP=198.51.100.1 ${entrypoint} env > values
   grep -qx 'FS_EXTERNAL_SIP_IP=198.51.100.1' values
   grep -qx 'FS_EXTERNAL_RTP_IP=192.0.2.2' values
+  grep -qx 'FS_SIP_PORT=5060' values
+  if FS_SIP_PORT='5060;x' ${entrypoint} true > error 2>&1; then
+    echo "Invalid FS_SIP_PORT was accepted" >&2
+    exit 1
+  fi
 
   printf 'file-password\n' > password
   env -u FS_EVENT_SOCKET_PASSWORD FS_EVENT_SOCKET_PASSWORD_FILE="$PWD/password" ${entrypoint} env > values
@@ -33,7 +36,7 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
   env -u FS_XML_CURL_PASSWORD FS_XML_CURL_PASSWORD_FILE="$PWD/password" ${entrypoint} env > values
   grep -qx 'FS_XML_CURL_PASSWORD=file-password' values
 
-  for name in SIP_REALM FS_SIP_IP FS_XML_CURL_URL FS_CDR_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
+  for name in SIP_REALM FS_SIP_IP FS_XML_CURL_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD; do
     if env -u "$name" ${entrypoint} true > error 2>&1; then
       echo "Missing $name was accepted" >&2
       exit 1

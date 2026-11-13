@@ -1,2 +1,0 @@
-ALTER TABLE "telephony"."billing_accounts" ADD COLUMN "call_recording_through" timestamp with time zone;--> statement-breakpoint
-ALTER TABLE "telephony"."billing_accounts" ADD COLUMN "international_calling_through" timestamp with time zone;

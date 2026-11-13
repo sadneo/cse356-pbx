@@ -38,9 +38,9 @@ The full design, including decisions, completion rules, and observed gateway beh
 - Paid-through plus 24 elapsed hours determines grace expiry. Saving a replacement card preserves
   that deadline and never charges signup again.
 
-The first invoice currently anchors its period to the pricing instant after the account lock is
-acquired. An authoritative business-signup anchor still needs resolution. The signup payment creates
-the base-plan subscription. Recurring collection uses its price and allowance snapshots.
+An account remains pending until its first payment is verified. The first invoice fixes the signup
+billing period; verified settlement activates the account and creates its base-plan subscription.
+Recurring collection uses the subscription's price and allowance snapshots.
 
 ## Configuration
 
@@ -48,6 +48,14 @@ Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` 
 secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
 the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options. Existing deployments
 should add the gateway Secret without regenerating their database or internal credentials.
+
+`BLOCKED_CARD_FINGERPRINTS` is a comma-separated list of gateway card fingerprints that Billing
+rejects with 400 when it verifies a saved card, before any signup charge; the customer can then add
+a different card. Cards saved earlier are not rechecked. The platform role's
+`blockedCardFingerprints` option defaults to the Stripe test cards the course gateway accepts, so
+deployments reject them. The local cluster, Compose, and tests leave the list empty and accept test
+cards. Fingerprints are specific to the gateway account, so changing the Stripe keys requires
+rebuilding the list.
 
 Compose needs the gateway variables in a protected environment or ignored `.env`. The database
 bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
@@ -98,6 +106,8 @@ Why big.js over decimal.js (same author):
 
 `pricing` in `src/catalog.ts`, per seven-day period unless noted:
 
+Recurring items are paid in advance. Call usage is postpaid and billed after each period.
+
 | Item                            | Price                              | Course ceiling                     |
 | ------------------------------- | ---------------------------------- | ---------------------------------- |
 | Plan (2 extensions, 500 US min) | $9.99                              | $11.50 per included extension      |
@@ -126,6 +136,11 @@ incoming toll-free $0.025/min, and each card charge 2.9% + $0.30.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
 - US minutes use the plan's shared included minutes first, then the per-minute price.
   International and incoming toll-free time is always per minute.
+- The plan includes 500 US minutes per account per seven-day period. An unpaid renewal retains
+  that period's allowance, so rating deducts included seconds immediately and charges only excess
+  usage. Late payment settles the plan invoice without resetting the allowance or rewriting charges.
+  Historical calls retain their allowance after the subscription ends. Overdue calling restrictions
+  and stopping the next unpaid renewal are enforced separately from usage rating.
 - Legs without a vendor, without a route, or whose vendor disagrees with the route are returned as
   `unrateable` rather than guessed.
 
@@ -145,7 +160,7 @@ Routing rules from the instructor on Piazza:
   are 167 or 169 hours long.
 - Proration is linear over real elapsed time, rounded down to whole cents.
 - The course payment gateway rejects charges below $0.50 with `amount_too_small` (verified
-  2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next invoice; the
+  2026-11-10). `chargeableNow` tells callers to add smaller amounts to the next renewal invoice; the
   customer must be told when this happens.
 
 ## Subscriptions
@@ -164,13 +179,41 @@ and real elapsed time across DST changes, multiplying unit price by quantity bef
 The subscription and initial invoice are finalized in the same transaction. Failed payments leave
 coverage pending; paying the invoice activates coverage without a separate status update. Small
 balances explicitly deferred by Billing grant credit through period end and remain distinguishable
-from paid invoices. Expired purchase quotes cannot start a new charge; existing payment results
+from paid invoices. Accepted plan coverage includes deferred balances and balances carried to another
+invoice; unpaid overdue renewal invoices still determine past-due status.
+Expired purchase quotes cannot start a new charge; existing payment results
 can still be reconciled.
 
 `PATCH /billing/subscriptions/{id}` changes `renew`. Stopping renewal preserves coverage through
-period end and does not refund the period. Stopping the plan stops all item renewals. Resuming the
-plan resumes only that item. Current coverage expires unless renewed by the scheduled billing
+period end and does not refund the period. Stopping the plan pauses its items' renewals without
+changing their individual `renew` settings. Resuming the plan before period end restores renewal for
+items whose own `renew` setting is enabled. Individually stopped items remain stopped.
+Current coverage expires unless renewed by the scheduled billing
 feature. Prices and included plan allowances are snapshotted on each purchased item.
+Current subscriptions can stop renewal while their invoice is unpaid; the existing debt remains
+payable. Resuming renewal requires current accepted coverage.
+
+Renewal requires the ending subscription period's invoice to be paid, deferred, or carried forward.
+An unpaid period expires at its boundary; its items stop renewing, and Provisioning releases its
+numbers through the lifecycle worker. Existing invoices remain payable. Paying after expiry settles
+the debt without restoring retired subscriptions or released numbers; a new plan purchase is required.
+Collection-blocked invoices awaiting compensation do not prevent purchasing a replacement plan.
+
+Trusted services call `billingClient().entitlements({ businessId })` with the internal token to read
+current purchased access. `extensionLimit` is the covered plan's included extensions plus covered
+additional extension quantities. `internationalCalling` and `callRecording` report covered add-ons.
+New purchases require a paid, deferred, or carried-forward invoice and a covered base plan.
+Renewed items retain access while their renewal invoice is open; overdue outgoing-call restrictions
+are enforced through account status. Renewing accepted items also retain access during the period-close
+scan delay, bounded by the account's 24-hour grace interval. Scheduled cancellation preserves access
+until period end. Unpaid items stop renewing at the next boundary. Missing coverage returns zero
+capacity and disabled add-ons.
+
+PBX must enforce `extensionLimit` when creating or enabling extensions, including concurrent requests.
+Telephony must check `internationalCalling` for every external leg outside the US and `callRecording`
+before recording. These checks are consumer integration work; the RPC does not enforce them by itself.
+Account status and overdue calling restrictions remain separate. The RPC computes access at request
+time; consumers must refresh it as coverage changes rather than retaining a snapshot indefinitely.
 
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
@@ -187,10 +230,13 @@ Trusted services finalize invoices through `billingRpc.createInvoice` and collec
 `billingRpc.collectInvoice`, authenticated with the internal token. Public clients can list and
 read their business's invoices and request collection through `POST /billing/invoices/{id}/pay`.
 All public invoice operations require an administrator. Clients cannot supply charge amounts.
+Invoice list and detail responses include `periodStart` and `periodEnd`, the inclusive start and
+exclusive end of the stored billing period. Renewal invoices cover the new recurring period and
+also itemize usage from ended periods.
 
 Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
 returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive
-balances below the gateway minimum remain deferred. The next invoice incorporates those exact
+balances below the gateway minimum remain deferred. The next renewal invoice incorporates those exact
 balances and links the original invoices to it; original invoices are no longer independently
 payable. Zero-total invoices are paid without a gateway request.
 
@@ -204,6 +250,9 @@ The account cursor, coverage changes, invoice, and usage references commit toget
 lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
+
+Scheduled recovery also reconciles pending payment attempts for public subscription purchases.
+Declined purchase attempts require an explicit retry. Number purchase recovery belongs to Provisioning.
 
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
 An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
@@ -223,7 +272,12 @@ gateway charge can recover without waiting for the full decline retry delay.
 a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
 a cycle deadline is preserved until an associated debt transition establishes the financial state.
 The policy, account revision, and `billing.account.updated` outbox event commit together. The
-periodic worker also initializes policy snapshots for existing accounts.
+periodic worker also initializes policy snapshots for existing accounts. Invoice creation, settlement,
+and compensation mark the account's policy unpublished in the same transaction. The worker reads
+those accounts and newly expired deadlines, so stable active and past-due accounts avoid repeated
+locking. An interrupted publication remains discoverable after a restart.
+Migration `0006_policy_recovery` marks existing accounts unpublished once so deployment recalculates
+their financial policy from stored invoices and coverage history.
 
 Telephony stores the latest snapshot per business and ignores older revisions. Its local policy
 checks the deadline directly, so the 24-hour cutoff also applies before the next status event.
@@ -237,8 +291,8 @@ must come from authenticated routing context. The FreeSWITCH XML handler also re
 dialplan for blocked authenticated business contexts, using the SIP authentication identity rather
 than a phone-supplied business ID. Public/incoming contexts retain their existing lookup behavior.
 
-Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change and starts a
-targeted collector. Registering the card alone does not restore permission. Successful collection updates
+Completing a replacement SetupIntent queues cycle retries in the same transaction as the card change.
+Registering the card alone does not restore permission. Successful collection updates
 the invoice; policy reconciliation and outbox delivery restore permission afterward. Pending gateway
 results reuse their PaymentIntent, including after a restart. Telephony performs no per-leg Billing RPC.
 If the old card's intent requires additional authentication, replacement first cancels that intent

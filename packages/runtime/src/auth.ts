@@ -4,7 +4,7 @@ import { createORPCClient, ORPCError, type NestedClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
-import type { billingRpc, identityRpc } from "@pbx/contracts/api";
+import type { billingRpc, identityRpc, provisioningRpc } from "@pbx/contracts/api";
 import { parse as parseCookie } from "hono/utils/cookie";
 import { equalSecrets, requiredEnv } from "./http.ts";
 
@@ -54,6 +54,8 @@ export const identityClient = (): ContractRouterClient<typeof identityRpc> =>
   internalClient("IDENTITY_URL");
 export const billingClient = (): ContractRouterClient<typeof billingRpc> =>
   internalClient("BILLING_URL", 30_000);
+export const provisioningClient = (): ContractRouterClient<typeof provisioningRpc> =>
+  internalClient("PROVISIONING_URL");
 
 function internalClient<T extends NestedClient<Record<never, never>>>(
   urlVariable: string,

@@ -4,6 +4,8 @@
   </aliases>
   <settings>
     <param name="auth-calls" value="true" />
+    <!-- Kamailio shares the host and hands calls over on loopback; everyone else authenticates. -->
+    <param name="apply-inbound-acl" value="loopback.auto" />
     <!-- Force subscription requests to require authentication -->
     <param name="auth-subscriptions" value="true" />
     <param name="inbound-reg-force-matching-username" value="true" />
@@ -17,6 +19,8 @@
 
     <param name="dialplan" value="XML" />
     <param name="context" value="public" />
+    <!-- The web phone sends INFO digits even when SDP advertises RTP DTMF. -->
+    <param name="liberal-dtmf" value="true" />
     <param name="inbound-codec-prefs" value="$${global_codec_prefs}" />
     <param name="outbound-codec-prefs" value="$${global_codec_prefs}" />
 

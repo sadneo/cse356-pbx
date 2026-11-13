@@ -1,8 +1,8 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
-import { paymentGateway } from "./gateway.ts";
+import { checkIntent, paymentGateway } from "./gateway.ts";
+import { numberProduct } from "./catalog.ts";
 import { chargeableNow } from "./period.ts";
 import {
   accounts,
@@ -11,10 +11,10 @@ import {
   invoices,
   paymentAttempts,
   subscriptionItems,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
 
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 const retentionMs = 23 * 60 * 60 * 1000;
 
 async function chain(tx: Transaction, businessId: string, invoiceId: string) {
@@ -59,11 +59,7 @@ export function compensationService(db: Database) {
         .select()
         .from(subscriptionItems)
         .where(eq(subscriptionItems.id, purchaseId));
-      if (
-        purchase &&
-        (purchase.businessId !== businessId ||
-          !["local_number", "toll_free_number"].includes(purchase.product))
-      )
+      if (purchase && (purchase.businessId !== businessId || !numberProduct(purchase.product)))
         throw new ORPCError("CONFLICT", { message: "Only a number purchase can be compensated" });
       if (!purchase) {
         await tx
@@ -84,6 +80,10 @@ export function compensationService(db: Database) {
         throw new ORPCError("INTERNAL_SERVER_ERROR");
       const path = await chain(tx, businessId, purchase.initialInvoiceId);
       const target = path.at(-1)!;
+      await tx
+        .update(accounts)
+        .set({ policyPublished: false })
+        .where(eq(accounts.businessId, businessId));
       await tx.insert(compensations).values({
         businessId,
         purchaseId,
@@ -107,6 +107,10 @@ export function compensationService(db: Database) {
         .for("update");
       if (!note || note.businessId !== businessId) throw new ORPCError("NOT_FOUND");
       if (note.status !== "pending" || !note.invoiceId) return { status: note.status };
+      await tx
+        .update(accounts)
+        .set({ policyPublished: false })
+        .where(eq(accounts.businessId, businessId));
       const path = await chain(tx, businessId, note.invoiceId);
       const target = path.at(-1)!;
       const [attempt] = await tx
@@ -140,16 +144,7 @@ export function compensationService(db: Database) {
             .where(eq(paymentAttempts.id, attempt.id));
         }
         let intent = await provider().retrievePaymentIntent(intentId);
-        const verify = () => {
-          if (
-            intent.id !== intentId ||
-            intent.customer !== attempt.customerId ||
-            !new Decimal(String(intent.amount)).eq(attempt.amountCents)
-          )
-            throw new ORPCError("BAD_GATEWAY", {
-              message: "Compensation payment does not match invoice",
-            });
-        };
+        const verify = () => checkIntent(intent, intentId, attempt);
         verify();
         if (
           [

@@ -251,6 +251,11 @@ export class Phone {
     const call =
       this.consultation?.state === SessionState.Established ? this.consultation : this.current;
     if (call?.state !== SessionState.Established) throw new Error("No active call");
+    const handler = call.sessionDescriptionHandler;
+    if (handler instanceof Web.SessionDescriptionHandler) {
+      const pending = handler.peerConnection?.getSenders()[0]?.dtmf?.toneBuffer ?? "";
+      if (handler.sendDtmf(pending + digit, { duration: 160, interToneGap: 70 })) return;
+    }
     await call.info({
       requestOptions: {
         body: {

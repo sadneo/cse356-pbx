@@ -13,8 +13,6 @@ let
     "--table=-1"
     "--listen-ng=127.0.0.1:2223"
     "--listen-cli=127.0.0.1:9900"
-    "--port-min=30000"
-    "--port-max=30199"
     "--timeout=60"
     "--silent-timeout=120"
     "--delete-delay=0"

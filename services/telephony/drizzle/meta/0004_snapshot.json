@@ -1,6 +1,6 @@
 {
-  "id": "98292fe1-ad1e-41c0-9a2e-323e72a04c9b",
-  "prevId": "20558e9d-252c-46fd-9343-bf69d7fe9ebe",
+  "id": "9064be48-b09a-4c33-b528-83c1a1d60fc7",
+  "prevId": "109b48b7-346f-4ad4-8ba7-f19cd94bd1cb",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -26,17 +26,12 @@
           "primaryKey": false,
           "notNull": false
         },
-        "call_recording_through": {
-          "name": "call_recording_through",
-          "type": "timestamp with time zone",
+        "recording": {
+          "name": "recording",
+          "type": "boolean",
           "primaryKey": false,
-          "notNull": false
-        },
-        "international_calling_through": {
-          "name": "international_calling_through",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
+          "notNull": true,
+          "default": false
         },
         "revision": {
           "name": "revision",
@@ -49,6 +44,68 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "telephony.call_features": {
+      "name": "call_features",
+      "schema": "telephony",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "number": {
+          "name": "number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config": {
+          "name": "config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deleted": {
+          "name": "deleted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "call_feature_business_number_unique": {
+          "name": "call_feature_business_number_unique",
+          "nullsNotDistinct": false,
+          "columns": ["business_id", "number"]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -119,92 +176,6 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "telephony.kamailio_cdrs": {
-      "name": "kamailio_cdrs",
-      "schema": "telephony",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "call_id": {
-          "name": "call_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "from_tag": {
-          "name": "from_tag",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "business_id": {
-          "name": "business_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "extension_id": {
-          "name": "extension_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "caller": {
-          "name": "caller",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "callee": {
-          "name": "callee",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "answered_at": {
-          "name": "answered_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "ended_at": {
-          "name": "ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sip_code": {
-          "name": "sip_code",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "kamailio_cdrs_dialog_unique": {
-          "name": "kamailio_cdrs_dialog_unique",
-          "nullsNotDistinct": false,
-          "columns": ["call_id", "from_tag"]
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -340,6 +311,24 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
+        },
+        "forward_always": {
+          "name": "forward_always",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "forward_busy": {
+          "name": "forward_busy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "forward_no_answer": {
+          "name": "forward_no_answer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "revision": {
           "name": "revision",

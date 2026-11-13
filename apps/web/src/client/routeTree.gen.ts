@@ -14,11 +14,10 @@ import { Route as LoginRouteImport } from "./routes/login";
 import { Route as SignupRouteImport } from "./routes/signup";
 import { Route as AuthenticatedIndexRouteImport } from "./routes/_authenticated.index";
 import { Route as AuthenticatedBillingRouteImport } from "./routes/_authenticated.billing";
+import { Route as AuthenticatedCallFeaturesRouteImport } from "./routes/_authenticated.call-features";
 import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.calls";
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
-import { Route as AuthenticatedGreetingsRouteImport } from "./routes/_authenticated.greetings";
 import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticated.members";
-import { Route as AuthenticatedRecordingsRouteImport } from "./routes/_authenticated.recordings";
 import { Route as AuthenticatedSupportRouteImport } from "./routes/_authenticated.support";
 import { Route as AuthenticatedVoicemailRouteImport } from "./routes/_authenticated.voicemail";
 import { Route as OperatorSupportRouteImport } from "./routes/operator.support";
@@ -47,6 +46,12 @@ const AuthenticatedBillingRoute = AuthenticatedBillingRouteImport.update({
   path: "/billing",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedCallFeaturesRoute =
+  AuthenticatedCallFeaturesRouteImport.update({
+    id: "/call-features",
+    path: "/call-features",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
 const AuthenticatedCallsRoute = AuthenticatedCallsRouteImport.update({
   id: "/calls",
   path: "/calls",
@@ -57,19 +62,9 @@ const AuthenticatedExtensionsRoute = AuthenticatedExtensionsRouteImport.update({
   path: "/extensions",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
-const AuthenticatedGreetingsRoute = AuthenticatedGreetingsRouteImport.update({
-  id: "/greetings",
-  path: "/greetings",
-  getParentRoute: () => AuthenticatedRoute,
-} as any);
 const AuthenticatedMembersRoute = AuthenticatedMembersRouteImport.update({
   id: "/members",
   path: "/members",
-  getParentRoute: () => AuthenticatedRoute,
-} as any);
-const AuthenticatedRecordingsRoute = AuthenticatedRecordingsRouteImport.update({
-  id: "/recordings",
-  path: "/recordings",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
 const AuthenticatedSupportRoute = AuthenticatedSupportRouteImport.update({
@@ -93,11 +88,10 @@ export interface FileRoutesByFullPath {
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
+  "/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
-  "/greetings": typeof AuthenticatedGreetingsRoute;
   "/members": typeof AuthenticatedMembersRoute;
-  "/recordings": typeof AuthenticatedRecordingsRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
@@ -106,11 +100,10 @@ export interface FileRoutesByTo {
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
+  "/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
-  "/greetings": typeof AuthenticatedGreetingsRoute;
   "/members": typeof AuthenticatedMembersRoute;
-  "/recordings": typeof AuthenticatedRecordingsRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
@@ -122,11 +115,10 @@ export interface FileRoutesById {
   "/login": typeof LoginRoute;
   "/signup": typeof SignupRoute;
   "/_authenticated/billing": typeof AuthenticatedBillingRoute;
+  "/_authenticated/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/_authenticated/calls": typeof AuthenticatedCallsRoute;
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
-  "/_authenticated/greetings": typeof AuthenticatedGreetingsRoute;
   "/_authenticated/members": typeof AuthenticatedMembersRoute;
-  "/_authenticated/recordings": typeof AuthenticatedRecordingsRoute;
   "/_authenticated/support": typeof AuthenticatedSupportRoute;
   "/_authenticated/voicemail": typeof AuthenticatedVoicemailRoute;
   "/operator/support": typeof OperatorSupportRoute;
@@ -139,11 +131,10 @@ export interface FileRouteTypes {
     | "/login"
     | "/signup"
     | "/billing"
+    | "/call-features"
     | "/calls"
     | "/extensions"
-    | "/greetings"
     | "/members"
-    | "/recordings"
     | "/support"
     | "/voicemail"
     | "/operator/support";
@@ -152,11 +143,10 @@ export interface FileRouteTypes {
     | "/login"
     | "/signup"
     | "/billing"
+    | "/call-features"
     | "/calls"
     | "/extensions"
-    | "/greetings"
     | "/members"
-    | "/recordings"
     | "/support"
     | "/voicemail"
     | "/operator/support"
@@ -167,11 +157,10 @@ export interface FileRouteTypes {
     | "/login"
     | "/signup"
     | "/_authenticated/billing"
+    | "/_authenticated/call-features"
     | "/_authenticated/calls"
     | "/_authenticated/extensions"
-    | "/_authenticated/greetings"
     | "/_authenticated/members"
-    | "/_authenticated/recordings"
     | "/_authenticated/support"
     | "/_authenticated/voicemail"
     | "/operator/support"
@@ -222,6 +211,13 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedBillingRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
+    "/_authenticated/call-features": {
+      id: "/_authenticated/call-features";
+      path: "/call-features";
+      fullPath: "/call-features";
+      preLoaderRoute: typeof AuthenticatedCallFeaturesRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
     "/_authenticated/calls": {
       id: "/_authenticated/calls";
       path: "/calls";
@@ -236,25 +232,11 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof AuthenticatedExtensionsRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
-    "/_authenticated/greetings": {
-      id: "/_authenticated/greetings";
-      path: "/greetings";
-      fullPath: "/greetings";
-      preLoaderRoute: typeof AuthenticatedGreetingsRouteImport;
-      parentRoute: typeof AuthenticatedRoute;
-    };
     "/_authenticated/members": {
       id: "/_authenticated/members";
       path: "/members";
       fullPath: "/members";
       preLoaderRoute: typeof AuthenticatedMembersRouteImport;
-      parentRoute: typeof AuthenticatedRoute;
-    };
-    "/_authenticated/recordings": {
-      id: "/_authenticated/recordings";
-      path: "/recordings";
-      fullPath: "/recordings";
-      preLoaderRoute: typeof AuthenticatedRecordingsRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
     "/_authenticated/support": {
@@ -283,11 +265,10 @@ declare module "@tanstack/react-router" {
 
 interface AuthenticatedRouteChildren {
   AuthenticatedBillingRoute: typeof AuthenticatedBillingRoute;
+  AuthenticatedCallFeaturesRoute: typeof AuthenticatedCallFeaturesRoute;
   AuthenticatedCallsRoute: typeof AuthenticatedCallsRoute;
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
-  AuthenticatedGreetingsRoute: typeof AuthenticatedGreetingsRoute;
   AuthenticatedMembersRoute: typeof AuthenticatedMembersRoute;
-  AuthenticatedRecordingsRoute: typeof AuthenticatedRecordingsRoute;
   AuthenticatedSupportRoute: typeof AuthenticatedSupportRoute;
   AuthenticatedVoicemailRoute: typeof AuthenticatedVoicemailRoute;
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute;
@@ -295,11 +276,10 @@ interface AuthenticatedRouteChildren {
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedBillingRoute: AuthenticatedBillingRoute,
+  AuthenticatedCallFeaturesRoute: AuthenticatedCallFeaturesRoute,
   AuthenticatedCallsRoute: AuthenticatedCallsRoute,
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,
-  AuthenticatedGreetingsRoute: AuthenticatedGreetingsRoute,
   AuthenticatedMembersRoute: AuthenticatedMembersRoute,
-  AuthenticatedRecordingsRoute: AuthenticatedRecordingsRoute,
   AuthenticatedSupportRoute: AuthenticatedSupportRoute,
   AuthenticatedVoicemailRoute: AuthenticatedVoicemailRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,

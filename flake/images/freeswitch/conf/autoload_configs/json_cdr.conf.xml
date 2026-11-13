@@ -1,19 +1,16 @@
-<configuration name="json_cdr.conf" description="Call records to Telephony">
+<configuration name="json_cdr.conf" description="Call legs to Telephony">
   <settings>
-    <!-- External B-legs are billed separately, so every leg is posted. -->
     <param name="log-b-leg" value="true" />
-    <param name="prefix-a-leg" value="false" />
+    <param name="prefix-a-leg" value="true" />
     <param name="encode-values" value="false" />
     <param name="encode" value="false" />
     <param name="url" value="$${fs_cdr_url}" />
-    <param name="auth-scheme" value="basic" />
     <param name="cred" value="freeswitch:$${fs_xml_curl_password}" />
+    <param name="auth-scheme" value="basic" />
     <param name="timeout" value="5" />
-    <param name="retries" value="3" />
+    <param name="retries" value="2" />
     <param name="delay" value="2" />
-    <!-- shortcut: undelivered records stay in this directory and are not resent automatically; add a resend job before production calls. -->
-    <param name="err-log-dir" value="/var/lib/freeswitch" />
-    <param name="enable-cacert-check" value="true" />
-    <param name="enable-ssl-verifyhost" value="true" />
+    <!-- Undelivered CDRs wait in the spool; Telephony's uploader replays them. -->
+    <param name="err-log-dir" value="/var/spool/pbx/cdr" />
   </settings>
 </configuration>

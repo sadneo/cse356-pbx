@@ -18,6 +18,7 @@ x-service: &service
     PUBLIC_ORIGIN: http://localhost:5173
     IDENTITY_URL: http://identity:3000
     BILLING_URL: http://billing:3000
+    CALLS_MEDIA_URL: http://calls-media:3000
     INTERNAL_TOKEN: pbx-local-dev
     AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq
     # Compose has no SIP edge; these only fill the softphone settings.

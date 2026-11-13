@@ -23,7 +23,7 @@ pkgs.testers.runNixOSTest (
       networking.firewall.allowedUDPPortRanges = [
         {
           from = 16384;
-          to = 32768;
+          to = 19999;
         }
       ];
       services.postgresql = {
@@ -115,13 +115,13 @@ pkgs.testers.runNixOSTest (
                   "-e FS_XML_CURL_PASSWORD_FILE=/secrets/xml-password "
                   "-e SIP_REALM=pbx.test -e FS_SIP_IP=${serverIP} "
                   "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml "
-                  "-e FS_CDR_URL=http://127.0.0.1:3000/internal/freeswitch/cdr "
                   "${image.imageRef}"
               )
               server.wait_for_open_port(8021, timeout=startup_timeout)
               server.wait_for_open_port(5060, addr="${serverIP}", timeout=startup_timeout)
               server.wait_until_succeeds(cli + " -x 'module_exists mod_bcg729' | grep -qx true", timeout=startup_timeout)
               server.succeed(cli + " -x 'module_exists mod_xml_curl' | grep -qx true")
+              server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
               server.succeed(cli + " -x 'global_getvar domain' | grep -qx pbx.test")
               server.succeed(cli + " -x 'global_getvar fs_sip_ip' | grep -qx ${serverIP}")
               assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
@@ -138,20 +138,13 @@ pkgs.testers.runNixOSTest (
                   # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
                   echo = "sipp ${serverIP}:5060 -sf ${./echo.xml} -s 9196 -au phone_a -ap vm-phone-password -m 1 -l 1 -timeout 15s -nostdin -audiotolerance 0.5"
                   client.succeed(echo)
-                  server.succeed("iptables -I INPUT -p udp --dport 16384:32768 -j DROP")
+                  server.succeed("iptables -I INPUT -p udp --dport 16384:19999 -j DROP")
                   try:
                       status, output = client.execute(echo)
                       assert status == 253, (status, output)  # SIPp's RTP validation failure.
                   finally:
-                      server.succeed("iptables -D INPUT -p udp --dport 16384:32768 -j DROP")
+                      server.succeed("iptables -D INPUT -p udp --dport 16384:19999 -j DROP")
                   client.succeed(echo)
-
-              with subtest("completed calls deliver call records with Basic authentication"):
-                  server.wait_until_succeeds(
-                      "sudo -u postgres psql -d pbx -tAc \"SELECT count(*) FROM telephony.cdr_receipts\" | grep -qv '^0$'",
-                      timeout=30,
-                  )
-                  server.succeed(cli + " -x 'module_exists mod_json_cdr' | grep -qx true")
 
               with subtest("disabled users and unavailable directory fail closed"):
                   server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")

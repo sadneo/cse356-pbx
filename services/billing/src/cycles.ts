@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
-import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
-import { periodContaining } from "./period.ts";
+import { periodDates } from "./period.ts";
+import { coveredBy } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
-import { subscriptionCatalog } from "./catalog.ts";
+import { numberProduct, subscriptionCatalog } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
@@ -13,11 +12,12 @@ import {
   paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
+  currentSubscriptions,
   usageCharges,
   usageLegs,
+  isDue,
+  type Database,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
 
 export function cycleService(db: Database, billing: ReturnType<typeof invoiceService>) {
   async function close(businessId: string) {
@@ -46,39 +46,28 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         );
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
-      const period = periodContaining(
-        Temporal.Instant.from(account.signedUpAt.toISOString()),
-        account.timezone,
-        Temporal.Instant.from(boundary.toISOString()),
+      const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
+      const items = await currentSubscriptions(tx).where(
+        and(
+          eq(subscriptionItems.businessId, businessId),
+          isNull(subscriptionItems.retiredAt),
+          lte(subscriptionItems.periodEnd, boundary),
+        ),
       );
-      const end = new Date(period.end.toString());
-      const items = await tx
-        .select()
-        .from(subscriptionItems)
-        .innerJoin(invoices, eq(invoices.id, subscriptionItems.initialInvoiceId))
-        .where(
-          and(
-            eq(subscriptionItems.businessId, businessId),
-            isNull(subscriptionItems.retiredAt),
-            lte(subscriptionItems.periodEnd, boundary),
-          ),
-        );
       const renewPlan = items.some(
         (row) =>
           row.subscription_items.product === "plan" &&
           row.subscription_items.renew &&
-          row.invoices.status !== "open" &&
-          row.invoices.status !== "credited",
+          coveredBy(row.invoices.status),
       );
       const renewing = items
         .filter(
           (row) =>
             renewPlan &&
             row.subscription_items.renew &&
-            (!["local_number", "toll_free_number"].includes(row.subscription_items.product) ||
+            (!numberProduct(row.subscription_items.product) ||
               row.subscription_items.numberFulfilledAt !== null) &&
-            row.invoices.status !== "open" &&
-            row.invoices.status !== "credited",
+            coveredBy(row.invoices.status),
         )
         .map((row) => row.subscription_items);
       const usage = await tx
@@ -174,7 +163,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         and(
           eq(invoices.status, "open"),
           eq(invoices.collectionBlocked, false),
-          lte(billingCycles.nextAttemptAt, new Date()),
+          isDue(billingCycles.nextAttemptAt),
         ),
       )
       .orderBy(asc(billingCycles.nextAttemptAt))
@@ -183,7 +172,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       const [claim] = await db
         .update(billingCycles)
         .set({ nextAttemptAt: new Date(Date.now() + 30_000) })
-        .where(and(eq(billingCycles.id, row.id), lte(billingCycles.nextAttemptAt, new Date())))
+        .where(and(eq(billingCycles.id, row.id), isDue(billingCycles.nextAttemptAt)))
         .returning();
       if (!claim) continue;
       try {
@@ -235,6 +224,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         }
       }
       await collectDue();
+      await billing.recoverPurchases();
     },
   };
 }

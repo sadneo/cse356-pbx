@@ -2,13 +2,27 @@
   lib,
   dockerTools,
   writeShellApplication,
+  runCommand,
+  fetchurl,
+  coreutils,
   cacert,
   freeswitch-custom,
 }:
 let
   name = "docker.io/library/pbx-freeswitch";
+  # Stock 8 kHz voicemail, digit, and number prompts.
+  sounds = runCommand "freeswitch-sounds-en-us-callie-8000-1.0.53" { } ''
+    mkdir -p $out
+    tar -xzf ${
+      fetchurl {
+        url = "https://files.freeswitch.org/releases/sounds/freeswitch-sounds-en-us-callie-8000-1.0.53.tar.gz";
+        hash = "sha256-JKK6rYhpYWmVDITK/CNhJLK/pjEUx8isfTMP2YDI2wU=";
+      }
+    } -C $out
+  '';
   entrypoint = writeShellApplication {
     name = "freeswitch-entrypoint";
+    runtimeInputs = [ coreutils ];
     text = builtins.readFile ./entrypoint.sh;
   };
   image = dockerTools.buildLayeredImage {
@@ -19,15 +33,15 @@ let
       entrypoint
     ];
     extraCommands = ''
-      mkdir -p etc run/freeswitch var/lib/freeswitch var/log/freeswitch
+      mkdir -p etc run/freeswitch var/lib/freeswitch var/log/freeswitch var/spool/pbx
       cp -r ${./conf} etc/pbx-freeswitch
       echo 'freeswitch:x:1000:1000:FreeSWITCH:/var/lib/freeswitch:/sbin/nologin' > etc/passwd
       echo 'freeswitch:x:1000:' > etc/group
-      chmod 0700 run/freeswitch var/lib/freeswitch var/log/freeswitch
+      chmod 0700 run/freeswitch var/lib/freeswitch var/log/freeswitch var/spool/pbx
       mkdir -m 1777 tmp
     '';
     fakeRootCommands = ''
-      chown 1000:1000 run/freeswitch var/lib/freeswitch var/log/freeswitch
+      chown 1000:1000 run/freeswitch var/lib/freeswitch var/log/freeswitch var/spool/pbx
     '';
     enableFakechroot = true;
     config = {
@@ -52,7 +66,10 @@ let
       ];
       User = "1000:1000";
       WorkingDir = "/var/lib/freeswitch";
-      Env = [ "SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt" ];
+      Env = [
+        "SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt"
+        "FS_SOUND_PREFIX=${sounds}/en/us/callie"
+      ];
       ExposedPorts = {
         "5060/udp" = { };
         "5060/tcp" = { };

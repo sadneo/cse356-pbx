@@ -26,6 +26,8 @@
     <load module="mod_expr" />
     <load module="mod_hash" />
     <load module="mod_esf" />
+    <!-- Voicemail conversations and http:// playback of stored audio, served by Telephony. -->
+    <load module="mod_httapi" />
 
     <!-- Dialplan Interfaces -->
     <load module="mod_dialplan_xml" />
@@ -36,6 +38,11 @@
     <!-- File Format Interfaces -->
     <load module="mod_sndfile" />
     <load module="mod_native_file" />
+    <!-- tone_stream:// for IVR menus without an uploaded greeting and the voicemail beep. -->
+    <load module="mod_tone_stream" />
+
+    <!-- Say Interfaces -->
+    <load module="mod_say_en" />
 
     <!-- Third party modules -->
 

@@ -2,45 +2,11 @@
 
 {
   perSystem = { pkgs, lib, ... }: {
-    checks.freeswitch = pkgs.runCommand "freeswitch-module-check" { } ''
-      test -x ${pkgs.freeswitch-custom}/bin/freeswitch
-      test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_xml_curl.so
-      test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_bcg729.so
-      test -f ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_json_cdr.so
-      test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so
-
-      ${lib.getExe pkgs.python3} - <<'PY'
-      import ctypes
-      import os
-
-      ctypes.CDLL("${pkgs.freeswitch-custom.core}/lib/libfreeswitch.so", mode=os.RTLD_NOW | os.RTLD_GLOBAL)
-      for name in ("mod_xml_curl", "mod_bcg729", "mod_json_cdr"):
-          ctypes.CDLL("${pkgs.freeswitch-custom}/lib/freeswitch/mod/" + name + ".so", mode=os.RTLD_NOW)
-      PY
-
-      touch "$out"
-    '';
-
     checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch { };
     checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch/entrypoint.nix { };
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
+    checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
-    checks.kamailio-config =
-      let
-        kamailio = pkgs.callPackage ./packages/kamailio/package.nix { };
-      in
-      pkgs.runCommand "kamailio-config-check"
-        {
-          KAM_SIP_IP = "127.0.0.1";
-          KAM_PUBLIC_IP = "127.0.0.1";
-          SIP_REALM = "pbx.test";
-          PUBLIC_ORIGIN = "https://pbx.test";
-          KAM_DATABASE_URL = "postgres://pbx_kamailio@127.0.0.1:5432/pbx";
-        }
-        ''
-          ${kamailio}/sbin/kamailio -c -Y "$PWD" -f ${./images/kamailio/kamailio.cfg}
-          touch "$out"
-        '';
     packages.platform-vm = pkgs.callPackage ./tests/platform { };
     checks.registry-release =
       let

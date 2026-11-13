@@ -3,10 +3,10 @@ import { and, desc, eq, lt, or, sql, type AnyColumn } from "drizzle-orm";
 import type { PgDatabase } from "drizzle-orm/pg-core";
 import type { PostgresJsQueryResultHKT } from "drizzle-orm/postgres-js";
 import { implement, ORPCError } from "@orpc/server";
-import { callsApi, id as uuid, mediaCursorInput } from "@pbx/contracts/api";
+import { callsApi, id as uuid, internalBusinessInput, mediaCursorInput } from "@pbx/contracts/api";
 import { paidActor } from "@pbx/runtime/auth";
 import type { database } from "@pbx/runtime/database";
-import type { createApp, RequestContext } from "@pbx/runtime/http";
+import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
 import { parseWav } from "./wav.ts";
 import type { ObjectStore } from "./storage.ts";
 import { audioAssets, callRecordings, voicemailMailboxes, voicemailMessages } from "./schema.ts";
@@ -216,6 +216,14 @@ export function registerAssetContent(app: ReturnType<typeof createApp>, deps: De
       { id: asset.id, objectKey: asset.objectKey },
       c.req.raw.signal,
     );
+  }); // IVR greetings played by FreeSWITCH through Telephony.
+  app.get("/internal/audio-assets/:id/content", async (c) => {
+    requireInternal(c.req.raw.headers);
+    const query = internalBusinessInput.safeParse(c.req.query());
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!query.success || !id.success) throw new ORPCError("BAD_REQUEST");
+    const asset = await greeting(deps, query.data.businessId, id.data);
+    return assetResponse(deps.store, asset, c.req.raw.signal);
   });
 }
 const sweepable = or(

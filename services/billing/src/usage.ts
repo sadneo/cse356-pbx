@@ -1,26 +1,27 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import { Temporal } from "temporal-polyfill";
-import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
-import { callLegSchema } from "@pbx/contracts/api";
-import { pricing, rateDecks } from "./catalog.ts";
+import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
+import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
-import { periodContaining } from "./period.ts";
+import { periodDates } from "./period.ts";
+import { coveredBy } from "./account.ts";
 import { rateLeg } from "./rating.ts";
 import {
   accounts,
   invoices,
   outbox,
+  paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
   usageCharges,
   usageLegs,
   usagePeriods,
+  periodInvoice,
+  isDue,
+  type Database,
+  type Transaction,
 } from "./schema.ts";
-
-type Database = Awaited<ReturnType<typeof database>>["db"];
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 async function plans(tx: Database | Transaction, businessId: string, at: Date) {
   return tx
@@ -34,9 +35,18 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
         gt(subscriptionPeriods.periodEnd, at),
       ),
     )
-    .innerJoin(
-      invoices,
-      sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
+    .innerJoin(invoices, periodInvoice)
+    .leftJoin(
+      paymentAttempts,
+      eq(
+        paymentAttempts.id,
+        tx
+          .select({ id: paymentAttempts.id })
+          .from(paymentAttempts)
+          .where(eq(paymentAttempts.invoiceId, invoices.id))
+          .orderBy(desc(paymentAttempts.sequence))
+          .limit(1),
+      ),
     )
     .where(
       and(
@@ -52,22 +62,10 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
 }
 
 function accepted(rows: Awaited<ReturnType<typeof plans>>) {
-  return rows.find((row) => ["paid", "deferred", "carried_forward"].includes(row.invoices.status))
-    ?.subscription_items;
-}
-
-function periodFor(account: typeof accounts.$inferSelect, at: Date) {
-  if (!account.signedUpAt)
-    throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-  const period = periodContaining(
-    Temporal.Instant.from(account.signedUpAt.toISOString()),
-    account.timezone,
-    Temporal.Instant.from(at.toISOString()),
-  );
-  return {
-    periodStart: new Date(period.start.toString()),
-    periodEnd: new Date(period.end.toString()),
-  };
+  return rows.find(
+    ({ invoices: invoice }) =>
+      coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open"),
+  )?.subscription_items;
 }
 
 export function usageService(db: Database) {
@@ -110,21 +108,31 @@ export function usageService(db: Database) {
         return review("Accounting payload does not match its stored identity");
       if (row.endedAt.getTime() < account.signedUpAt.getTime())
         return review("Call ended before account signup");
-      const period = periodFor(account, row.endedAt);
+      const period = periodDates(account.signedUpAt, account.timezone, row.endedAt);
       const planRows = await plans(tx, row.businessId, row.endedAt);
       const plan = accepted(planRows);
+      const renewalPending = account.nextBillingAt !== null && row.endedAt >= account.nextBillingAt;
       if (
-        !plan &&
-        leg.external &&
-        leg.vendor === "us" &&
-        leg.answeredSeconds > 0 &&
-        planRows.some((item) => item.invoices.status === "open")
+        renewalPending ||
+        (!plan &&
+          leg.external &&
+          leg.vendor === "us" &&
+          leg.answeredSeconds > 0 &&
+          planRows.some(
+            (item) =>
+              item.invoices.kind === "purchase" &&
+              item.invoices.status === "open" &&
+              (item.subscription_items.periodEnd.getTime() > Date.now() ||
+                (item.payment_attempts !== null && item.payment_attempts.status !== "failed")),
+          ))
       ) {
         await tx
           .update(usageLegs)
           .set({
             nextRatingAt: new Date(Date.now() + 5_000),
-            ratingError: "Waiting for plan payment",
+            ratingError: renewalPending
+              ? "Waiting for billing period renewal"
+              : "Waiting for plan payment",
           })
           .where(eq(usageLegs.id, id));
         return;
@@ -147,24 +155,20 @@ export function usageService(db: Database) {
               gt(subscriptionPeriods.periodEnd, row.endedAt),
             ),
           )
-          .innerJoin(
-            invoices,
-            sql`${invoices.id} = coalesce(${subscriptionPeriods.invoiceId}, ${subscriptionItems.initialInvoiceId})`,
-          )
           .where(
             and(
               eq(subscriptionItems.businessId, row.businessId),
               eq(subscriptionItems.resourceRef, leg.did),
-              inArray(subscriptionItems.product, ["local_number", "toll_free_number"]),
+              inArray(subscriptionItems.product, [...numberSubscriptionProducts]),
               lte(subscriptionItems.effectiveAt, row.endedAt),
               sql`coalesce(${subscriptionPeriods.periodEnd}, ${subscriptionItems.periodEnd}) > ${row.endedAt.toISOString()}::timestamptz`,
               or(isNull(subscriptionItems.retiredAt), gt(subscriptionItems.retiredAt, row.endedAt)),
-              inArray(invoices.status, ["paid", "deferred", "carried_forward"]),
+              lte(subscriptionItems.numberFulfilledAt, row.endedAt),
             ),
           )
           .orderBy(desc(subscriptionItems.effectiveAt))
           .limit(1);
-        if (!number) return review("Incoming DID has no accepted number subscription");
+        if (!number) return review("Incoming DID has no fulfilled number subscription");
         didTollFree = number.subscription_items.product === "toll_free_number";
       }
       await tx
@@ -191,7 +195,7 @@ export function usageService(db: Database) {
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         prices: pricing.usage,
-        tollFreeInCostPerMinute: "0.025",
+        tollFreeInCostPerMinute,
       });
       if (result.kind === "unrateable") return review(result.reason);
       const included = result.kind === "free" ? 0 : result.includedSeconds;
@@ -241,8 +245,8 @@ export function usageService(db: Database) {
     const due = await db
       .select({ id: usageLegs.id })
       .from(usageLegs)
-      .where(and(eq(usageLegs.ratingStatus, "pending"), lte(usageLegs.nextRatingAt, new Date())))
-      .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
+      .where(and(eq(usageLegs.ratingStatus, "pending"), isDue(usageLegs.nextRatingAt)))
+      .orderBy(asc(usageLegs.nextRatingAt), asc(usageLegs.id))
       .limit(100);
     for (const row of due) {
       try {
@@ -269,7 +273,7 @@ export function usageService(db: Database) {
         if (!account?.signedUpAt)
           throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
         const at = new Date();
-        const period = periodFor(account, at);
+        const period = periodDates(account.signedUpAt, account.timezone, at);
         const [balance] = await tx
           .select()
           .from(usagePeriods)

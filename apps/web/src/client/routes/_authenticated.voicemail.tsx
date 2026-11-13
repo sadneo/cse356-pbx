@@ -1,162 +1,153 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Button, Flex, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Button, Popconfirm, Segmented, Select, Space, Table, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Page } from "../components.tsx";
+import { ErrorNotice, Page, seconds, useGreetings } from "../components.tsx";
 import { useSubmission } from "../forms.tsx";
-import { seconds } from "../media.ts";
+import { Greetings } from "../media.tsx";
 
 export const Route = createFileRoute("/_authenticated/voicemail")({ component: Voicemail });
 
-type Mailbox = PublicApiOutputs["mailboxes"]["list"][number];
+type Message = PublicApiOutputs["mailboxes"]["messages"]["items"][number];
+type Folder = "new" | "saved";
 
 function Voicemail() {
+  const queryClient = useQueryClient();
   const mailboxes = useQuery(orpc.mailboxes.list.queryOptions({ input: {} }));
+  const greetings = useGreetings("Default prompt");
   const [selected, setSelected] = useState<string>();
+  const [folder, setFolder] = useState<Folder>("new");
   const mailbox = mailboxes.data?.find((box) => box.id === selected) ?? mailboxes.data?.[0];
+  // shortcut: shows the newest 100 messages per folder; add paging if boxes grow larger.
+  const messages = useQuery({
+    ...orpc.mailboxes.messages.queryOptions({
+      input: { id: mailbox?.id ?? "", folder, limit: 100 },
+    }),
+    enabled: mailbox !== undefined,
+  });
+  const { error, submit } = useSubmission();
+  const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.mailboxes.key() });
+  const change = (work: () => Promise<unknown>) =>
+    submit(async () => {
+      await work();
+      await refresh();
+    });
   return (
     <Page>
       <Typography.Title level={2}>Voicemail</Typography.Title>
-      <ErrorNotice error={mailboxes.error} />
+      <Typography.Paragraph>
+        Dial *98 from your phone to hear messages there. Changes show in both places.
+      </Typography.Paragraph>
+      <ErrorNotice error={mailboxes.error ?? messages.error ?? greetings.error ?? error} />
       {mailboxes.data?.length === 0 && (
-        <Typography.Paragraph>
-          No voicemail boxes. Each extension assigned to you has one.
-        </Typography.Paragraph>
+        <Typography.Paragraph>No voicemail boxes are assigned to you.</Typography.Paragraph>
       )}
       {mailbox && (
         <>
-          <Select
-            aria-label="Mailbox"
-            virtual={false}
-            value={mailbox.id}
-            onChange={setSelected}
-            options={(mailboxes.data ?? []).map((box) => ({
-              value: box.id,
-              label: `${box.extensionNumber} ${box.displayName} (${box.newCount} new, ${box.savedCount} saved)`,
-            }))}
+          <Space wrap>
+            <Select
+              aria-label="Mailbox"
+              virtual={false}
+              value={mailbox.id}
+              onChange={setSelected}
+              options={(mailboxes.data ?? []).map((box) => ({
+                value: box.id,
+                label: `${box.extensionNumber} - ${box.displayName} (${box.newCount} new)`,
+              }))}
+              style={{ minWidth: 260 }}
+            />
+            <Select
+              aria-label="Greeting"
+              virtual={false}
+              value={mailbox.greetingAssetId ?? ""}
+              onChange={(value: string) =>
+                change(() =>
+                  api.mailboxes.update({ id: mailbox.id, greetingAssetId: value || null }),
+                )
+              }
+              options={greetings.options}
+              style={{ minWidth: 220 }}
+            />
+          </Space>
+          <Segmented<Folder>
+            value={folder}
+            onChange={setFolder}
+            options={[
+              { value: "new", label: `New (${mailbox.newCount})` },
+              { value: "saved", label: `Saved (${mailbox.savedCount})` },
+            ]}
           />
-          <Greeting mailbox={mailbox} />
-          <Tabs
-            items={(["new", "saved"] as const).map((folder) => ({
-              key: folder,
-              label: folder === "new" ? "New" : "Saved",
-              children: <Messages mailboxId={mailbox.id} folder={folder} />,
-            }))}
+          <Table
+            rowKey="id"
+            pagination={false}
+            loading={messages.isPending}
+            dataSource={messages.data?.items ?? []}
+            locale={{ emptyText: messages.isPending ? "Loading..." : "No messages." }}
+            columns={[
+              {
+                title: "Received",
+                dataIndex: "receivedAt",
+                render: (at: string) => new Date(at).toLocaleString(),
+              },
+              { title: "From", dataIndex: "caller" },
+              { title: "Length", dataIndex: "durationMs", render: seconds },
+              {
+                title: "Heard",
+                dataIndex: "heard",
+                render: (heard: boolean) => (heard ? "Yes" : "No"),
+              },
+              {
+                title: "Play",
+                key: "play",
+                render: (_, message: Message) => (
+                  <audio
+                    controls
+                    preload="none"
+                    src={`/api/v1/voicemail-messages/${message.id}/content`}
+                    onPlay={() => {
+                      if (!message.heard)
+                        void change(() =>
+                          api.voicemailMessages.update({ id: message.id, heard: true }),
+                        );
+                    }}
+                  />
+                ),
+              },
+              {
+                title: "Actions",
+                key: "actions",
+                render: (_, message: Message) => (
+                  <Space>
+                    {folder === "new" && (
+                      <Button
+                        onClick={() =>
+                          change(() =>
+                            api.voicemailMessages.update({ id: message.id, folder: "saved" }),
+                          )
+                        }
+                      >
+                        Save
+                      </Button>
+                    )}
+                    <Popconfirm
+                      title="Delete this message?"
+                      okText="Delete"
+                      onConfirm={() =>
+                        change(() => api.voicemailMessages.delete({ id: message.id }))
+                      }
+                    >
+                      <Button danger>Delete</Button>
+                    </Popconfirm>
+                  </Space>
+                ),
+              },
+            ]}
           />
         </>
       )}
+      <Greetings />
     </Page>
-  );
-}
-
-function Greeting({ mailbox }: { mailbox: Mailbox }) {
-  const queryClient = useQueryClient();
-  // shortcut: lists the newest 100 greetings; add paging when businesses keep more.
-  const greetings = useQuery(orpc.audioAssets.list.queryOptions({ input: { limit: 100 } }));
-  const { error, submit } = useSubmission();
-  return (
-    <Flex vertical gap="small">
-      <ErrorNotice error={error ?? greetings.error} />
-      <Typography.Text>Greeting callers hear</Typography.Text>
-      <Select
-        aria-label="Greeting"
-        virtual={false}
-        disabled={!greetings.isSuccess}
-        value={mailbox.greetingAssetId ?? ""}
-        onChange={(value: string) =>
-          void submit(async () => {
-            await api.mailboxes.update({ id: mailbox.id, greetingAssetId: value || null });
-            await queryClient.invalidateQueries({ queryKey: orpc.mailboxes.key() });
-          })
-        }
-        options={[
-          { value: "", label: "Default prompt" },
-          ...(greetings.data?.items ?? []).map((greeting) => ({
-            value: greeting.id,
-            label:
-              greeting.name ?? `Greeting from ${new Date(greeting.createdAt).toLocaleString()}`,
-          })),
-        ]}
-      />
-    </Flex>
-  );
-}
-
-function Messages({ mailboxId, folder }: { mailboxId: string; folder: "new" | "saved" }) {
-  const queryClient = useQueryClient();
-  // shortcut: shows the newest 100 messages; add paging when mailboxes grow larger.
-  const messages = useQuery(
-    orpc.mailboxes.messages.queryOptions({ input: { id: mailboxId, folder, limit: 100 } }),
-  );
-  const { error, submit } = useSubmission();
-  const change = (work: () => Promise<unknown>) =>
-    void submit(async () => {
-      await work();
-      await queryClient.invalidateQueries({ queryKey: orpc.mailboxes.key() });
-    });
-  return (
-    <>
-      <ErrorNotice error={error ?? messages.error} />
-      <Table
-        rowKey="id"
-        pagination={false}
-        loading={messages.isPending}
-        dataSource={messages.data?.items ?? []}
-        locale={{ emptyText: messages.isPending ? "Loading messages..." : "No messages." }}
-        columns={[
-          {
-            title: "Received",
-            dataIndex: "receivedAt",
-            render: (receivedAt: string) => new Date(receivedAt).toLocaleString(),
-          },
-          { title: "Caller", dataIndex: "caller" },
-          { title: "Length", dataIndex: "durationMs", render: seconds },
-          {
-            title: "Status",
-            dataIndex: "heard",
-            render: (heard: boolean) =>
-              heard ? <Tag>Heard</Tag> : <Tag color="blue">Unheard</Tag>,
-          },
-          {
-            title: "Message",
-            key: "actions",
-            render: (_, message) => (
-              <Space wrap>
-                <audio
-                  controls
-                  preload="none"
-                  aria-label={`Voicemail from ${message.caller}`}
-                  src={`/api/v1/voicemail-messages/${message.id}/content`}
-                  onPlay={() =>
-                    !message.heard &&
-                    change(() => api.voicemailMessages.update({ id: message.id, heard: true }))
-                  }
-                />
-                <Button
-                  onClick={() =>
-                    change(() =>
-                      api.voicemailMessages.update({
-                        id: message.id,
-                        folder: folder === "new" ? "saved" : "new",
-                      }),
-                    )
-                  }
-                >
-                  {folder === "new" ? "Save" : "Move to new"}
-                </Button>
-                <Button
-                  danger
-                  onClick={() => change(() => api.voicemailMessages.delete({ id: message.id }))}
-                >
-                  Delete
-                </Button>
-              </Space>
-            ),
-          },
-        ]}
-      />
-    </>
   );
 }

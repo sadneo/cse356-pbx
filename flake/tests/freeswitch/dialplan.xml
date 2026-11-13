@@ -3,7 +3,6 @@
   <context name="business_10000000-0000-4000-8000-000000000001">
     <extension name="rtp-echo">
       <condition field="destination_number" expression="^9196$">
-        <action application="set" data="pbx_direction=internal"/>
         <action application="answer"/>
         <action application="echo"/>
       </condition>
