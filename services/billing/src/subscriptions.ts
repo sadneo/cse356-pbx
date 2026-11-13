@@ -285,14 +285,7 @@ export function subscriptionService(
         if (!base?.renew || base.periodEnd.getTime() <= Date.now())
           throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
       }
-      await tx
-        .update(subscriptionItems)
-        .set({ renew })
-        .where(
-          item.product === "plan" && !renew
-            ? and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt))
-            : eq(subscriptionItems.id, id),
-        );
+      await tx.update(subscriptionItems).set({ renew }).where(eq(subscriptionItems.id, id));
     });
     return get(businessId, id);
   }

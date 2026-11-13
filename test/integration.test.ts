@@ -2985,8 +2985,8 @@ describe("billing and number lifecycle regression", () => {
     await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE order_id = ${purchaseId}`;
     await eventually(async () => {
       const [row] =
-        await sql`SELECT status FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
-      expect(row?.status).toBe("release_scheduled");
+        await sql`SELECT status, lease_until FROM provisioning.numbers WHERE order_id = ${purchaseId}`;
+      expect(row).toMatchObject({ status: "active", lease_until: null });
     });
   });
 });

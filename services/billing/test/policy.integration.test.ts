@@ -234,6 +234,29 @@ async function insertUsageLeg(incoming = false) {
   return id;
 }
 
+test("undoing a plan cancellation keeps phone numbers renewing", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const numberId = randomUUID();
+  await subscriptions.purchase({
+    businessId,
+    requestId: numberId,
+    product: "local_number",
+    quantity: 1,
+    resourceRef: "+16315550998",
+  });
+  await subscriptions.activateNumber(businessId, numberId, "+16315550998");
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE business_id = ${businessId} AND product = 'plan'`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await subscriptions.update(businessId, plan!.id, true);
+  await shiftPeriod(7);
+  await cycleService(db, invoiceService(db)).recover();
+  expect(
+    await sql`SELECT renew, retired_at FROM billing.subscription_items WHERE id = ${numberId}`,
+  ).toEqual([{ renew: true, retired_at: null }]);
+});
+
 test("restarting a cancelled account without any debt", async () => {
   const db = drizzle(sql);
   const subscriptions = subscriptionService(db, invoiceService(db));
