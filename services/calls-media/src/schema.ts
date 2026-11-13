@@ -12,9 +12,34 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { messagingTables } from "@pbx/runtime/messaging";
+import { sql } from "drizzle-orm";
 
 const callsMedia = pgSchema("calls_media");
 export const { outbox, inbox } = messagingTables(callsMedia);
+
+export const audioAssets = callsMedia.table(
+  "audio_assets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    kind: text("kind", { enum: ["greeting", "recording", "voicemail"] }).notNull(),
+    name: text("name"),
+    objectKey: text("object_key").notNull().unique(),
+    byteSize: integer("byte_size").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    sha256: text("sha256").notNull(),
+    status: text("status", { enum: ["pending", "ready", "deleted"] }).notNull(),
+    createdByUserId: uuid("created_by_user_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("assets_business_kind_created_idx")
+      .on(t.businessId, t.kind, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.status} = 'ready'`),
+    index("assets_sweep_idx").on(t.status, t.updatedAt),
+  ],
+);
 
 export const callSessions = callsMedia.table(
   "call_sessions",

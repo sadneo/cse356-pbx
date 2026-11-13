@@ -8,6 +8,8 @@ import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/h
 import { broker, consume } from "@pbx/runtime/messaging";
 import { callLegs, callSessions } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
+import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
+import { objectStore } from "./storage.ts";
 
 if (process.argv.includes("--configure-storage")) {
   try {
@@ -40,7 +42,9 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
 });
 
 const base = implement(callsApi).$context<RequestContext>();
+const deps = { sql, db, store: objectStore() };
 const router = base.router({
+  audioAssets: assetHandlers(deps),
   calls: {
     get: base.calls.get.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers);
@@ -108,8 +112,12 @@ const router = base.router({
   },
 });
 
-const app = createApp(sql);
+const app = createApp(sql, { "/api/v1/audio-assets": 10 * 1024 * 1024 }, async (_path, headers) => {
+  await paidActor(headers);
+});
+registerAssetContent(app, deps);
 mountApi(app, router);
+startSweep(deps);
 listen(app);
 
 function legItem(row: typeof callLegs.$inferSelect) {

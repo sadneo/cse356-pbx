@@ -16,6 +16,10 @@ import { chromium } from "playwright";
 import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts";
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
+import { wav } from "../services/calls-media/test/wav-fixture.ts";
+import { database } from "../packages/runtime/src/database.ts";
+import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
+import { objectStore } from "../services/calls-media/src/storage.ts";
 
 const run = promisify(execFile);
 const internalToken = "integration-only-internal-token";
@@ -110,7 +114,9 @@ async function request(
   return fetch(`${required(urls, service)}${path}`, {
     method: options.method ?? (options.data ? "POST" : "GET"),
     headers: {
-      ...(options.data ? { "content-type": "application/json" } : {}),
+      ...(options.data || options.method === "DELETE"
+        ? { "content-type": "application/json" }
+        : {}),
       ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
       ...options.headers,
     },
@@ -139,6 +145,22 @@ async function signup(email: string, paid = true) {
   const session = (await response.json()) as PublicApiOutputs["auth"]["signup"];
   if (paid) await activate(session.actor.businessId);
   return session;
+}
+
+async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
+  return fetch(`${required(urls, "calls-media")}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: bytes,
+  });
+}
+
+async function restartService(name: Application) {
+  const child = required(running, name);
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+  await startService(name);
 }
 
 beforeAll(async () => {
@@ -259,7 +281,7 @@ admin_token = "${garageToken}"
       ? "identity"
       : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
-        : /^\/api\/v1\/calls(?:\/|\?|$)/.test(path)
+        : /^\/api\/v1\/(calls|audio-assets)(?:\/|\?|$)/.test(path)
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
@@ -309,6 +331,208 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("failed asset uploads stay hidden and cleanup retries without racing locked intents", async () => {
+    vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
+    const { sql: client, db } = await database("calls_media", "unused");
+    vi.unstubAllEnvs();
+    const objects = new Map<string, Uint8Array>();
+    const store = {
+      put: async (key: string, bytes: Uint8Array) => {
+        objects.set(key, bytes);
+      },
+      get: async () => null,
+      remove: async (key: string) => {
+        objects.delete(key);
+      },
+    };
+    const deps = { sql: client, db, store };
+    const businessId = randomUUID();
+    const input = {
+      businessId,
+      kind: "greeting" as const,
+      name: null,
+      bytes: wav(),
+      createdByUserId: null,
+    };
+    try {
+      await expect(
+        storeAsset(
+          {
+            ...deps,
+            store: {
+              ...store,
+              put: async () => {
+                throw new Error("storage down");
+              },
+            },
+          },
+          input,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        storeAsset(deps, input, async () => {
+          throw new Error("finalization failed");
+        }),
+      ).rejects.toThrow();
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(1);
+      await client`UPDATE calls_media.audio_assets SET updated_at = now() - interval '16 minutes' WHERE business_id = ${businessId}`;
+      const pending =
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+      let unlock!: () => void, locked!: () => void;
+      const held = new Promise<void>((r) => {
+          unlock = r;
+        }),
+        entered = new Promise<void>((r) => {
+          locked = r;
+        });
+      const lock = client.begin(async (tx) => {
+        await tx`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id} FOR UPDATE`;
+        locked();
+        await held;
+      });
+      await entered;
+      await sweepAssets({
+        ...deps,
+        store: {
+          ...store,
+          remove: async () => {
+            throw new Error("remove failed");
+          },
+        },
+      });
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(2);
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE id = ${pending[0]!.id}`,
+      ).toHaveLength(1);
+      unlock();
+      await lock;
+      await sweepAssets(deps);
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets WHERE business_id = ${businessId}`,
+      ).toHaveLength(0);
+      expect(objects.size).toBe(0);
+    } finally {
+      await client.end();
+    }
+  });
+  test("call history and readiness survive an audio storage outage", async () => {
+    const a = await signup("storage-outage@example.test");
+    const response = await upload("/api/v1/audio-assets", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(object).not.toBeNull();
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await run("docker", ["stop", "--time", "1", garage.getId()]);
+    try {
+      expect((await request("calls-media", "/api/v1/calls", { token: a.token })).status).toBe(200);
+      expect((await request("calls-media", "/readyz")).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }))
+          .status,
+      ).toBe(503);
+    } finally {
+      await run("docker", ["start", garage.getId()]);
+      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+    }
+  }, 60000);
+  test("greeting audio round-trip is tenant scoped, persists, and soft deletes", async () => {
+    const a = await signup("audio-a@example.test"),
+      b = await signup("audio-b@example.test");
+    const response = await upload("/api/v1/audio-assets?name=Greeting", a.token);
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    const store = objectStore();
+    try {
+      const object = await store.get(`${a.actor.businessId}/${id}.wav`);
+      expect(Buffer.from(await new Response(object!.body).arrayBuffer())).toEqual(wav());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(
+      await (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).json(),
+    ).toMatchObject({ id, name: "Greeting", durationMs: 1000, byteSize: 16044 });
+    for (const token of [a.token]) {
+      const content = await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token });
+      expect(content.status).toBe(200);
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    }
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: a.token })).json(),
+    ).toMatchObject({ items: [{ id }] });
+    expect(
+      await (await request("calls-media", "/api/v1/audio-assets", { token: b.token })).json(),
+    ).toMatchObject({ items: [] });
+    for (const suffix of ["", "/content"])
+      expect(
+        (await request("calls-media", `/api/v1/audio-assets/${id}${suffix}`, { token: b.token }))
+          .status,
+      ).toBe(404);
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: b.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      Buffer.from(
+        await (
+          await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token })
+        ).arrayBuffer(),
+      ),
+    ).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).status,
+    ).toBe(404);
+    await restartService("calls-media");
+    await eventually(async () =>
+      expect(await sql`SELECT id FROM calls_media.audio_assets WHERE id = ${id}`).toHaveLength(0),
+    );
+    expect(await store.get(`${a.actor.businessId}/${id}.wav`)).toBeNull();
+  });
+  test("greeting uploads reject malformed WAV, wrong MIME, and oversized bodies", async () => {
+    const a = await signup("audio-invalid@example.test");
+    for (const [bytes, type, status] of [
+      [wav({ channels: 2 }), "audio/wav", 400],
+      [Buffer.from("text"), "audio/wav", 400],
+      [wav(), "application/octet-stream", 415],
+      [Buffer.alloc(10 * 1024 * 1024 + 1), "audio/wav", 413],
+    ] as const)
+      expect((await upload("/api/v1/audio-assets", a.token, bytes, type)).status).toBe(status);
+  });
   test("garage bootstrap is repeatable and grants the bucket", async () => {
     const admin = async (operation: string) =>
       (

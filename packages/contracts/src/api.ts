@@ -465,7 +465,70 @@ export const callSessionSchema = z.object({
   legs: z.array(callLegItemSchema).describe("Session legs ordered by start time and identifier."),
 });
 
+export const mediaPageInput = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50).describe("Page size, at most 100."),
+  cursor: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("Opaque continuation cursor from the previous page."),
+});
+const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
+const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
+export const audioAssetSchema = z.object({
+  id,
+  name: z.string().nullable().describe("Greeting name, if supplied."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  sha256: z.string().describe("SHA-256 digest of the completed WAV."),
+  createdAt: z.iso.datetime().describe("Upload time in UTC."),
+  createdByUserId: id.nullable().describe("Uploading user, or null for a producer."),
+});
+
 export const callsApi = {
+  audioAssets: {
+    upload: operation(
+      "POST",
+      "/audio-assets",
+      "Upload a greeting as 16-bit PCM mono, 8 kHz WAV (at most 10 MiB).",
+      201,
+    )
+      .route({ inputStructure: "detailed" })
+      .input(
+        z.object({
+          query: z.object({
+            name: z.string().min(1).max(200).optional().describe("Optional greeting name."),
+          }),
+          body: z.file().mime("audio/wav").describe("Completed 16-bit PCM mono, 8 kHz WAV."),
+        }),
+      )
+      .output(z.object({ id })),
+    list: operation("GET", "/audio-assets", "List ready business greetings, newest first.")
+      .input(mediaPageInput)
+      .output(
+        z.object({
+          items: z.array(audioAssetSchema).describe("Ready greeting assets."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    get: operation("GET", "/audio-assets/{id}", "Read metadata for a ready greeting.")
+      .input(z.object({ id }))
+      .output(audioAssetSchema),
+    content: operation(
+      "GET",
+      "/audio-assets/{id}/content",
+      "Play a greeting as 16-bit PCM mono, 8 kHz WAV; returns full content.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/audio-assets/{id}",
+      "Delete a greeting as its uploader or an administrator; referenced greetings return 409.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
   calls: {
     get: operation("GET", "/calls/{sessionId}", "Read a business call session and its legs.")
       .input(z.object({ sessionId: id.describe("Call session correlation identifier.") }))

@@ -193,6 +193,7 @@ in
             (route "/api/v1/me/softphone" "pbx")
             (route "/api/v1/runtime" "telephony")
             (route "/api/v1/calls" "calls-media")
+            (route "/api/v1/audio-assets" "calls-media")
             (route "/api/v1/billing" "billing")
             (route "/api/v1/numbers" "provisioning")
             (route "/" "web")
