@@ -4,7 +4,7 @@ import { Temporal } from "temporal-polyfill";
 import type { database } from "@pbx/runtime/database";
 import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
-import { pricing, rateDecks } from "./catalog.ts";
+import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
 import { periodContaining } from "./period.ts";
 import { rateLeg } from "./rating.ts";
@@ -189,7 +189,7 @@ export function usageService(db: Database) {
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         prices: pricing.usage,
-        tollFreeInCostPerMinute: "0.025",
+        tollFreeInCostPerMinute,
       });
       if (result.kind === "unrateable") return review(result.reason);
       const included = result.kind === "free" ? 0 : result.includedSeconds;

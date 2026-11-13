@@ -6,7 +6,7 @@ import { publicSubscriptionProducts, type CreateInvoiceInput } from "@pbx/contra
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodContaining } from "./period.ts";
 import { Temporal } from "temporal-polyfill";
-import { paymentGateway } from "./gateway.ts";
+import { checkIntent, paymentGateway } from "./gateway.ts";
 import { accounts, invoices, invoiceLines, paymentAttempts, subscriptionItems } from "./schema.ts";
 import { settledAccount } from "./account.ts";
 
@@ -256,14 +256,7 @@ export function invoiceService(
       if (!paymentIntentId) throw new ORPCError("INTERNAL_SERVER_ERROR");
     }
     let intent = await provider().retrievePaymentIntent(paymentIntentId);
-    const verify = () => {
-      if (
-        intent.id !== paymentIntentId ||
-        intent.customer !== attempt.customerId ||
-        !new Decimal(String(intent.amount)).eq(attempt.amountCents)
-      )
-        throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
-    };
+    const verify = () => checkIntent(intent, paymentIntentId, attempt);
     verify();
     if (intent.status === "requires_action") {
       const [account] = await db

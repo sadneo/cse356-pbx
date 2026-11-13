@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
-import { paymentGateway } from "./gateway.ts";
+import { checkIntent, paymentGateway } from "./gateway.ts";
 import { numberProduct } from "./catalog.ts";
 import { chargeableNow } from "./period.ts";
 import {
@@ -145,16 +145,7 @@ export function compensationService(db: Database) {
             .where(eq(paymentAttempts.id, attempt.id));
         }
         let intent = await provider().retrievePaymentIntent(intentId);
-        const verify = () => {
-          if (
-            intent.id !== intentId ||
-            intent.customer !== attempt.customerId ||
-            !new Decimal(String(intent.amount)).eq(attempt.amountCents)
-          )
-            throw new ORPCError("BAD_GATEWAY", {
-              message: "Compensation payment does not match invoice",
-            });
-        };
+        const verify = () => checkIntent(intent, intentId, attempt);
         verify();
         if (
           [

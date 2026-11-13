@@ -24,6 +24,9 @@ export const pricing = {
 
 export type Pricing = typeof pricing;
 
+/** What the DID provider charges us per minute for answered incoming toll-free time. */
+export const tollFreeInCostPerMinute = "0.025";
+
 export const numberProduct = (product: string) =>
   numberSubscriptionProducts.some((value) => value === product);
 

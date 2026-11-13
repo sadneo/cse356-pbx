@@ -30,7 +30,6 @@ const signup = (businessId: string) =>
   and(eq(invoices.businessId, businessId), eq(invoices.kind, "signup"));
 
 export class Billing {
-  private resuming = false;
   constructor(
     private db: PostgresJsDatabase,
     private gateway: Gateway,
@@ -526,38 +525,32 @@ export class Billing {
   }
 
   async resume(): Promise<void> {
-    if (this.resuming) return;
-    this.resuming = true;
-    try {
-      const due = this.db
-        .select({ businessId: accounts.businessId })
-        .from(accounts)
-        .where(lte(accounts.nextCheckAt, this.now()))
-        .orderBy(accounts.nextCheckAt)
-        .limit(25)
-        .for("update", { skipLocked: true });
-      const rows = await this.db
-        .update(accounts)
-        .set({ nextCheckAt: new Date(this.now().getTime() + 15_000) })
-        .where(inArray(accounts.businessId, due))
-        .returning();
-      let index = 0;
-      await Promise.all(
-        Array.from({ length: 2 }, async () => {
-          while (index < rows.length) {
-            const row = rows[index++];
-            if (!row) break;
-            try {
-              if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
-              else await this.paidCard(row);
-            } catch {
-              console.error("billing_reconciliation_deferred", { businessId: row.businessId });
-            }
+    const due = this.db
+      .select({ businessId: accounts.businessId })
+      .from(accounts)
+      .where(lte(accounts.nextCheckAt, this.now()))
+      .orderBy(accounts.nextCheckAt)
+      .limit(25)
+      .for("update", { skipLocked: true });
+    const rows = await this.db
+      .update(accounts)
+      .set({ nextCheckAt: new Date(this.now().getTime() + 15_000) })
+      .where(inArray(accounts.businessId, due))
+      .returning();
+    let index = 0;
+    await Promise.all(
+      Array.from({ length: 2 }, async () => {
+        while (index < rows.length) {
+          const row = rows[index++];
+          if (!row) break;
+          try {
+            if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
+            else await this.paidCard(row);
+          } catch {
+            console.error("billing_reconciliation_deferred", { businessId: row.businessId });
           }
-        }),
-      );
-    } finally {
-      this.resuming = false;
-    }
+        }
+      }),
+    );
   }
 }

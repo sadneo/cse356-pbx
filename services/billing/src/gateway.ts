@@ -365,6 +365,20 @@ const refundResult = z.object({
   metadata: z.record(z.string(), z.string()),
 });
 
+/** Rejects a PaymentIntent that is not the one this payment attempt created. */
+export function checkIntent(
+  intent: { id: string; customer: string; amount: number },
+  intentId: string | null,
+  attempt: { customerId: string; amountCents: string },
+) {
+  if (
+    intent.id !== intentId ||
+    intent.customer !== attempt.customerId ||
+    !new Decimal(String(intent.amount)).eq(attempt.amountCents)
+  )
+    throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
+}
+
 export function paymentGateway({
   baseUrl = requiredEnv("STRIPE_API_URL"),
   secretKey = requiredEnv("STRIPE_SECRET_KEY"),
