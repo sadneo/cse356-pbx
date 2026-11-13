@@ -49,6 +49,14 @@ secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; publi
 the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options. Existing deployments
 should add the gateway Secret without regenerating their database or internal credentials.
 
+`BLOCKED_CARD_FINGERPRINTS` is a comma-separated list of gateway card fingerprints that Billing
+rejects with 400 when it verifies a saved card, before any signup charge; the customer can then add
+a different card. Cards saved earlier are not rechecked. The platform role's
+`blockedCardFingerprints` option defaults to the Stripe test cards the course gateway accepts, so
+deployments reject them. The local cluster, Compose, and tests leave the list empty and accept test
+cards. Fingerprints are specific to the gateway account, so changing the Stripe keys requires
+rebuilding the list.
+
 Compose needs the gateway variables in a protected environment or ignored `.env`. The database
 bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
 schema provisioned deliberately, without deleting their data.
