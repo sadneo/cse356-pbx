@@ -1,6 +1,6 @@
 # Calls/media handoff
 
-Last updated: 2026-11-12.
+Last updated: 2026-11-13.
 
 This covers the Calls/media service (`services/calls-media/`) and the parts of Telephony
 (`services/telephony/`) that feed it. Read the root `HANDOFF.md` first for workspace conventions,
@@ -10,22 +10,21 @@ course requirements this service must meet. Paths are relative to the repository
 ## 1. Summary
 
 Calls/media owns call history, recordings, voicemail, and audio assets. The backend for all four
-exists and is integration-tested against real PostgreSQL, RabbitMQ, and Garage. Nothing outside the
-tests produces data for it yet: no telephone system sends CDRs, recordings, or voicemail, and
-Garage is not deployed.
+exists and is integration-tested against real PostgreSQL, RabbitMQ, and Garage. Garage runs in
+Compose and on k3s. No telephone system sends CDRs, recordings, or voicemail yet.
 
 | Area                              | State                                                                         |
 | --------------------------------- | ----------------------------------------------------------------------------- |
 | Call sessions/legs persistence    | Implemented, integration-tested with simulated CDRs                           |
 | Call history search API           | Implemented (`GET /api/v1/calls`), returns legs, not sessions                 |
 | Session detail API                | Implemented (`GET /api/v1/calls/{sessionId}`), legs plus recordings           |
-| Rated cost/charge on history rows | Columns exist, always null; nothing writes them                               |
-| Object storage                    | S3 client and Garage bootstrap implemented; Garage not in compose or k3s      |
+| Rated cost/charge on history rows | Written from Billing's `call.leg.rated` events                                |
+| Object storage                    | Garage in Compose (one node) and k3s (`garageReplicas` nodes)                 |
 | Greeting uploads                  | Implemented (`/api/v1/audio-assets`)                                          |
 | Call recordings                   | API and internal upload route implemented; no producer                        |
 | Voicemail                         | Mailboxes, messages, folders, and `*98` internal routes implemented; no flows |
 | Web pages                         | Call history only; no greeting, voicemail, or recording pages                 |
-| Real CDR producers                | Missing (no Kamailio; FreeSWITCH config targets a removed API)                |
+| Real CDR producers                | Missing (no Kamailio accounting; FreeSWITCH writes CSV CDRs only)             |
 
 ## 2. Code map
 
@@ -47,7 +46,8 @@ Garage is not deployed.
 | `services/telephony/src/cdr.ts`                       | FreeSWITCH CDR normalization (the `pbx_*` variable contract)      |
 | `test/integration.test.ts`                            | Media tests run against a real Garage container                   |
 | `apps/web/src/client/routes/_authenticated.calls.tsx` | Call history page                                                 |
-| `flake/nixos/roles/telephony/freeswitch/`             | FreeSWITCH config for the old backend; not wired to this one      |
+| `flake/nixos/platform/garage.nix`                     | Garage StatefulSet, discovery CRD/Role, and bootstrap Job         |
+| `flake/images/freeswitch/`                            | FreeSWITCH image; directory via Telephony, no CDR posting         |
 
 ## 3. Data flow
 
@@ -56,7 +56,8 @@ FreeSWITCH (not connected)
   -> POST /internal/freeswitch/cdr      Telephony: validate, dedupe, receipt + outbox in one tx
   -> RabbitMQ pbx.events "call.leg.ended"
        -> calls_media.legs   Calls/media: inbox + session upsert + leg insert in one tx
-       -> billing.legs       Billing: stores billable legs in billing.usage_legs
+       -> billing.legs       Billing: rates the leg, publishes "call.leg.rated"
+            -> calls_media.ratings   Calls/media: stores the leg if missing, sets cost/charge once
 
 PBX "extension.upserted" -> calls_media.extensions -> voicemail_mailboxes (one per extension)
 
@@ -82,10 +83,11 @@ See `services/calls-media/src/schema.ts` for exact columns.
 - `call_legs`: one row per producer leg, with a composite foreign key to its session. Extension and
   DID are references to other services (no foreign keys).
   - `cost_cents` and `charge_cents` are `numeric` and come out of the API as exact decimal strings.
-    Never convert them with `Number()`. Null means unrated, not free.
+    Never convert them with `Number()`. Null means unrated, not free. A rating only fills
+    legs whose `charge_cents` is still null, so a replayed rating cannot overwrite it.
   - Indexes: `(business_id, ended_at desc, id desc)` for newest-first pages, `(business_id,
 session_id)`, and trigram GIN indexes on `caller`/`callee` for substring search. `pg_trgm` is
-    installed by `dev/bootstrap.sql` and the platform bootstrap.
+    installed by `dev/postgres.sql` and the platform bootstrap.
 - `audio_assets`: one row per stored WAV. `kind` is `greeting`, `recording`, or `voicemail`;
   `status` moves `pending` -> `ready` -> `deleted`. Object keys are `<business_id>/<asset_id>.wav`.
 - `call_recordings`: asset, session ID, optional source/leg identity, and a unique
@@ -156,7 +158,7 @@ parameter:
 Producer uploads are idempotent by producer ID. A retry with the same metadata and bytes returns
 the original ID with HTTP 200; a retry with different metadata or bytes returns 409.
 
-The public route prefixes are published through Traefik (`flake/nixos/roles/platform/services.nix`)
+The public route prefixes are published through Traefik (`flake/nixos/platform/services.nix`)
 and the Vite dev proxy (`apps/web/vite.config.ts`). A new public route prefix must be added in both
 places.
 
@@ -165,10 +167,14 @@ places.
 - `storage.ts` reads `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, and
   `S3_SECRET_ACCESS_KEY` on first use. If any is missing, audio routes return 503 while startup,
   readiness, and call history keep working.
-- `node dist/main.js --configure-storage` bootstraps Garage through its v2 admin API
+- `node main.mjs --configure-storage` bootstraps Garage through its v2 admin API
   (`GARAGE_ADMIN_URL`, `GARAGE_ADMIN_TOKEN`, `GARAGE_LAYOUT`) and then exits. It applies the layout
   only on a fresh cluster, imports the key, creates the bucket, and grants read/write without owner
   rights. It refuses to touch an unexpected or already-different layout; that needs an operator.
+- Compose runs single-node Garage with `--default-bucket` and fixed development keys, so it needs
+  no bootstrap step. On k3s, `flake/nixos/platform/garage.nix` runs one node per server (pod
+  anti-affinity), a Job that runs `--configure-storage`, and Kubernetes peer discovery through a
+  shipped `GarageNode` CRD. Credentials come from the `pbx-garage` Secret (`scripts/secrets.ts`).
 - Writes insert a `pending` asset row first, upload the object, then mark the row `ready` in the
   same transaction as the domain row. Deletes mark the row `deleted` first.
 - A sweep runs every 60 seconds. It removes objects for `deleted` assets and for `pending` assets
@@ -197,24 +203,18 @@ places.
 
 ### 7.2 Missing
 
-- **No Kamailio, RTPEngine, or new-path FreeSWITCH deployment.** No real REGISTER, call, or RTP
-  has gone through this stack.
-- **The FreeSWITCH config does not match this API.** `flake/nixos/roles/telephony/freeswitch/`
-  loads `mod_cdr_csv`, not `mod_json_cdr`. Its `xml_curl` points at
-  `http://127.0.0.1:8080/fs/xml`, the removed Rust backend, without the Bearer token. Nothing
-  sets `pbx_session_id`, `pbx_direction`, `pbx_external`, or `pbx_vendor` on bridged legs.
-- **No Kamailio accounting.** Same-business extension calls are meant to go through Kamailio
-  directly, without FreeSWITCH, so they would produce no CDR at all. The contract already allows
+- **No Kamailio accounting.** Kamailio and RTPEngine carry same-business calls directly (see
+  `doc/telephony/DESIGN.md`), so those calls produce no CDR at all. The contract already allows
   `source: "kamailio"`, but nothing produces it.
-- **Auth mismatch.** `mod_json_cdr` and `mod_xml_curl` authenticate with libcurl schemes such as
-  Basic. The adapters require Bearer. Fix this with a supported mechanism (a header option if the
-  module offers one, Basic accepted on the internal route, or mTLS). Do not remove auth.
+- **FreeSWITCH does not post CDRs.** `flake/images/freeswitch/` loads `mod_cdr_csv`, not
+  `mod_json_cdr`, and nothing sets `pbx_session_id`, `pbx_direction`, `pbx_external`, or
+  `pbx_vendor` on bridged legs. Its `mod_xml_curl` directory lookups already reach Telephony.
+- **CDR auth mismatch.** `/internal/freeswitch/xml` accepts Basic `freeswitch:<INTERNAL_TOKEN>`,
+  which `mod_xml_curl` can send. `/internal/freeswitch/cdr` still requires Bearer, which
+  `mod_json_cdr` cannot send. Accept the same Basic credentials there; do not remove auth.
 
 ## 8. Known issues
 
-- **Rating is never written back.** Billing stores usage legs but publishes no rated-leg event,
-  and nothing updates `cost_cents`/`charge_cents`. Wiring this needs a Billing event and a
-  consumer here.
 - **The time filter and the index use different columns.** `from`/`to` filter on `started_at`,
   while pagination and the main index use `ended_at`. This is correct, but it may be slow for
   narrow time ranges at millions of rows. Measure before changing anything.
@@ -275,23 +275,16 @@ From `doc/requirements/PROJECT.md`:
   (or a default prompt on 404), records to the spool, and uploads to
   `POST /internal/voicemail-messages` the same way.
 
-Which machine runs these, and whether SIP/media run on hosts or in k3s, is still open (root
-`HANDOFF.md` section 14, milestone A).
+Placement of the remaining telephony producers follows `doc/telephony/DESIGN.md`.
 
 ## 12. Remaining work
 
-**A. Local Garage**
-
-- `compose.yaml` points Calls/media at `http://garage:3900` but defines no Garage service. Add a
-  single-node Garage (replication factor 1, persistent volume) and a one-shot service that runs
-  `--configure-storage`, so local development has working audio.
-
-**B. Web pages**
+**A. Web pages**
 
 - Greeting upload/list/delete, voicemail list with play/delete, and an admin recordings list.
   Browser recording must produce the required WAV format client-side.
 
-**C. Telephony integration** (shared with the telephony runtime owner)
+**B. Telephony integration** (shared with the telephony runtime owner)
 
 - FreeSWITCH `mod_json_cdr` + variables + auth; Kamailio `acc` importer; recording spool and
   uploader; voicemail deposit and `*98` calling the internal routes.
@@ -299,11 +292,10 @@ Which machine runs these, and whether SIP/media run on hosts or in k3s, is still
   `GET /calls` with correct tenant, direction, and legs; a recorded call plays in the browser;
   replayed CDRs and uploads do not duplicate.
 
-**D. Garage on k3s**
+**C. Garage on the three-node cluster**
 
-- One Garage node per server with node-local persistent volumes and stable identity, replication
-  factor 3, secrets for credentials, the `S3_*` env on the Calls/media Deployment, and a Job that
-  runs `--configure-storage`. Check memory headroom on the 4 GB nodes first.
+- The VM test covers one node only. Verify that three nodes discover each other, the bootstrap Job
+  completes, and memory fits on the 4 GB nodes.
 - Acceptance: losing one node keeps reads and writes working; a backup and restore procedure
   exists, since replication is not a backup.
 
