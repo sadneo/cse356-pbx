@@ -19,6 +19,8 @@
 
     <param name="dialplan" value="XML" />
     <param name="context" value="public" />
+    <!-- The web phone sends INFO digits even when SDP advertises RTP DTMF. -->
+    <param name="liberal-dtmf" value="true" />
     <param name="inbound-codec-prefs" value="$${global_codec_prefs}" />
     <param name="outbound-codec-prefs" value="$${global_codec_prefs}" />
 

@@ -17,8 +17,10 @@
     s=Voicemail check
     c=IN IP4 [local_ip]
     t=0 0
-    m=audio [media_port] RTP/AVP 0
+    m=audio [media_port] RTP/AVP 0 101
     a=rtpmap:0 PCMU/8000
+    a=rtpmap:101 telephone-event/8000
+    a=fmtp:101 0-15
     a=sendrecv
   ]]></send>
   <recv response="100" optional="true"/>
@@ -52,8 +54,10 @@
     s=Voicemail check
     c=IN IP4 [local_ip]
     t=0 0
-    m=audio [media_port] RTP/AVP 0
+    m=audio [media_port] RTP/AVP 0 101
     a=rtpmap:0 PCMU/8000
+    a=rtpmap:101 telephone-event/8000
+    a=fmtp:101 0-15
     a=sendrecv
   ]]></send>
   <recv response="100" optional="true"/>
@@ -75,6 +79,7 @@
   <!-- Phones send RTP from the start; FreeSWITCH playback paces itself on inbound media. -->
   <nop><action><exec rtp_stream="tone.ulaw,-1,0"/></action></nop>
   <pause milliseconds="2000"/>
+  <!-- Send SIP INFO even though SDP also advertises RTP DTMF, as the web phone does. -->
   <send retrans="500"><![CDATA[
     INFO [next_url] SIP/2.0
     Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
