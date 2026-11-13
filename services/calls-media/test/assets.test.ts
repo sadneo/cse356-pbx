@@ -1,5 +1,13 @@
 import { expect, test } from "vitest";
-import { assetResponse } from "../src/assets.ts";
+import { assetResponse, mediaCursor } from "../src/assets.ts";
+
+test("media cursors preserve PostgreSQL submillisecond precision", () => {
+  const id = "b9e1d498-f997-47b1-854f-257cecc9c56a";
+  const cursor = Buffer.from(JSON.stringify(["2026-11-12 12:00:00.123456+00", id])).toString(
+    "base64url",
+  );
+  expect(mediaCursor(cursor)).toEqual(["2026-11-12 12:00:00.123456+00", id]);
+});
 
 test("playback returns a stream without buffering the complete object", async () => {
   const signal = new AbortController().signal;

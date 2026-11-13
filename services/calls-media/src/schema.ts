@@ -18,6 +18,66 @@ import { sql } from "drizzle-orm";
 const callsMedia = pgSchema("calls_media");
 export const { outbox, inbox } = messagingTables(callsMedia);
 
+export const voicemailMailboxes = callsMedia.table(
+  "voicemail_mailboxes",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    extensionNumber: text("extension_number").notNull(),
+    displayName: text("display_name").notNull(),
+    assignedUserId: uuid("assigned_user_id"),
+    greetingAssetId: uuid("greeting_asset_id"),
+    enabled: boolean("enabled").notNull(),
+    revision: integer("revision").notNull(),
+  },
+  (t) => [
+    unique("mailboxes_business_id_unique").on(t.businessId, t.id),
+    index("mailboxes_business_idx").on(t.businessId),
+    foreignKey({
+      columns: [t.businessId, t.greetingAssetId],
+      foreignColumns: [audioAssets.businessId, audioAssets.id],
+    }),
+  ],
+);
+
+export const voicemailMessages = callsMedia.table(
+  "voicemail_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    mailboxId: uuid("mailbox_id").notNull(),
+    assetId: uuid("asset_id").notNull().unique(),
+    producerMessageId: text("producer_message_id").notNull().unique(),
+    uploadSha256: text("upload_sha256").notNull(),
+    caller: text("caller").notNull(),
+    sessionId: uuid("session_id"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    folder: text("folder", { enum: ["new", "saved", "deleted"] })
+      .notNull()
+      .default("new"),
+    heardAt: timestamp("heard_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.businessId, t.mailboxId],
+      foreignColumns: [voicemailMailboxes.businessId, voicemailMailboxes.id],
+    }),
+    foreignKey({
+      columns: [t.businessId, t.assetId],
+      foreignColumns: [audioAssets.businessId, audioAssets.id],
+    }),
+    check("voicemail_folder_valid", sql`${t.folder} IN ('new', 'saved', 'deleted')`),
+    index("messages_mailbox_folder_received_idx").on(
+      t.mailboxId,
+      t.folder,
+      t.receivedAt.desc(),
+      t.id.desc(),
+    ),
+  ],
+);
+
 export const audioAssets = callsMedia.table(
   "audio_assets",
   {

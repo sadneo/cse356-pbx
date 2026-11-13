@@ -498,6 +498,49 @@ export const mediaPageInput = z.object({
 });
 const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
 const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
+export const voicemailFolder = z
+  .enum(["new", "saved", "deleted"])
+  .describe("Message folder, independently of heard state.");
+export const voicemailPatchInput = z
+  .object({
+    folder: voicemailFolder.optional(),
+    heard: z.boolean().optional().describe("Whether the message has been heard."),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0);
+export const internalBusinessInput = z.object({ businessId: id }).strict();
+export const internalMailboxListInput = mediaPageInput
+  .extend({ businessId: id, folder: voicemailFolder.default("new") })
+  .strict();
+export const internalVoicemailInput = z
+  .object({
+    businessId: id,
+    mailboxId: id,
+    producerMessageId: z.string().min(1).max(200),
+    caller: z.string().min(1).max(200),
+    receivedAt: z.iso.datetime(),
+    sessionId: id.optional(),
+  })
+  .strict();
+export const voicemailMessageSchema = z.object({
+  id,
+  caller: z.string().describe("Calling number or SIP user."),
+  sessionId: id.nullable().describe("Related call session, if known."),
+  receivedAt: z.iso.datetime().describe("Deposit time in UTC."),
+  folder: voicemailFolder,
+  heard: z.boolean().describe("Whether the message has been heard."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+});
+const mailboxSchema = z.object({
+  id,
+  extensionNumber: z.string().describe("Mailbox extension number."),
+  displayName: z.string().describe("Mailbox display name."),
+  greetingAssetId: id
+    .nullable()
+    .describe("Assigned greeting asset, or null for the default prompt."),
+  newCount: z.int().nonnegative().describe("Messages in the new folder, including heard messages."),
+  savedCount: z.int().nonnegative().describe("Messages in the saved folder."),
+});
 export const audioAssetSchema = z.object({
   id,
   name: z.string().nullable().describe("Greeting name, if supplied."),
@@ -509,6 +552,64 @@ export const audioAssetSchema = z.object({
 });
 
 export const callsApi = {
+  mailboxes: {
+    list: operation(
+      "GET",
+      "/mailboxes",
+      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes.",
+    )
+      .input(empty)
+      .output(z.array(mailboxSchema)),
+    update: operation(
+      "PATCH",
+      "/mailboxes/{id}",
+      "Assign a ready business greeting to an accessible mailbox, or clear it for the default prompt.",
+    )
+      .input(
+        z.object({
+          id,
+          greetingAssetId: id
+            .nullable()
+            .describe("Ready greeting asset, or null for the default prompt."),
+        }),
+      )
+      .output(ok),
+    messages: operation(
+      "GET",
+      "/mailboxes/{id}/messages",
+      "List accessible mailbox messages, newest first, independently of heard state.",
+    )
+      .input(mediaPageInput.extend({ id, folder: voicemailFolder.default("new") }))
+      .output(
+        z.object({
+          items: z.array(voicemailMessageSchema).describe("Messages in the requested folder."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+  },
+  voicemailMessages: {
+    content: operation(
+      "GET",
+      "/voicemail-messages/{id}/content",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted content returns 404.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    update: operation(
+      "PATCH",
+      "/voicemail-messages/{id}",
+      "Change an accessible voicemail folder or heard state independently.",
+    )
+      .input(voicemailPatchInput.safeExtend({ id }))
+      .output(voicemailMessageSchema),
+    delete: operation(
+      "DELETE",
+      "/voicemail-messages/{id}",
+      "Move an accessible voicemail to deleted and hide its content; audio is retained pending retention policy.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
   recordings: {
     list: operation(
       "GET",

@@ -31,6 +31,8 @@ export default defineConfig({
       "/api/v1/calls": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
       "/api/v1/audio-assets": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
       "/api/v1/recordings": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
+      "/api/v1/mailboxes": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
+      "/api/v1/voicemail-messages": process.env.CALLS_MEDIA_URL ?? "http://localhost:3004",
       "/api/v1/billing": process.env.BILLING_URL ?? "http://localhost:3005",
       "/api/v1/numbers": process.env.PROVISIONING_URL ?? "http://localhost:3006",
       "/openapi.json": process.env.WEB_URL ?? "http://localhost:3000",

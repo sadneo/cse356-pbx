@@ -50,5 +50,6 @@ export type Event = z.infer<typeof eventSchema>;
 export const subscriptions = {
   "telephony.extensions": "extension.upserted",
   "calls_media.legs": "call.leg.ended",
+  "calls_media.extensions": "extension.upserted",
   "billing.legs": "call.leg.ended",
 } as const;

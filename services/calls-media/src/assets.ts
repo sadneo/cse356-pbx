@@ -28,7 +28,12 @@ export async function storeAsset(
   await sql`INSERT INTO calls_media.audio_assets (id, business_id, kind, name, object_key, byte_size, duration_ms, sha256, status, created_by_user_id)
     VALUES (${id}, ${input.businessId}, ${input.kind}, ${input.name}, ${key}, ${input.bytes.length}, ${durationMs}, ${sha}, 'pending', ${input.createdByUserId})`;
   return sql.begin(async (tx) => {
-    await tx`SELECT id FROM calls_media.audio_assets WHERE id = ${id} FOR UPDATE`;
+    const [intent] =
+      await tx`SELECT id FROM calls_media.audio_assets WHERE id = ${id} AND status = 'pending' FOR UPDATE`;
+    if (!intent)
+      throw new ORPCError("SERVICE_UNAVAILABLE", {
+        message: "Upload intent expired; retry the upload",
+      });
     await store.put(key, input.bytes);
     const result = finish ? await finish(tx, id) : { id, created: true };
     await tx`UPDATE calls_media.audio_assets SET status = ${result.created ? "ready" : "deleted"}, updated_at = now() WHERE id = ${id}`;
@@ -63,10 +68,11 @@ export function mediaCursor(cursor?: string): [string, string] | null {
       !Array.isArray(value) ||
       value.length !== 2 ||
       typeof value[0] !== "string" ||
+      !/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d(?::\d\d)?)$/.test(value[0]) ||
       !Number.isFinite(new Date(value[0]).getTime())
     )
       throw new Error();
-    return [new Date(value[0]).toISOString(), uuid.parse(value[1])];
+    return [value[0], uuid.parse(value[1])];
   } catch {
     throw new ORPCError("BAD_REQUEST", { message: "Invalid cursor" });
   }
@@ -146,6 +152,10 @@ export function assetHandlers(deps: Deps) {
           await tx`SELECT * FROM calls_media.audio_assets WHERE id = ${input.id} AND business_id = ${who.businessId} AND kind = 'greeting' AND status = 'ready' FOR UPDATE`;
         if (!row || (who.role !== "admin" && row.created_by_user_id !== who.userId))
           throw new ORPCError("NOT_FOUND", { message: "Greeting not found" });
+        const references =
+          await tx`SELECT 1 FROM calls_media.voicemail_mailboxes WHERE greeting_asset_id = ${input.id} LIMIT 1`;
+        if (references.length)
+          throw new ORPCError("CONFLICT", { message: "Greeting is assigned to a mailbox" });
         await discardAsset(tx, input.id);
       });
       return { ok: true };
@@ -174,8 +184,9 @@ export async function sweepAssets(deps: Deps) {
         const [row] =
           await tx`SELECT * FROM calls_media.audio_assets WHERE id = ${id} AND (status = 'deleted' OR (status = 'pending' AND updated_at < now() - interval '15 minutes')) FOR UPDATE SKIP LOCKED`;
         if (!row) return;
-        const references =
-          await tx`SELECT 1 FROM calls_media.call_recordings WHERE asset_id = ${id} LIMIT 1`;
+        const references = await tx`SELECT 1 FROM calls_media.call_recordings WHERE asset_id = ${id}
+            UNION ALL SELECT 1 FROM calls_media.voicemail_mailboxes WHERE greeting_asset_id = ${id}
+            UNION ALL SELECT 1 FROM calls_media.voicemail_messages WHERE asset_id = ${id} LIMIT 1`;
         if (references.length) return;
         await deps.store.remove(row.object_key);
         await tx`DELETE FROM calls_media.audio_assets WHERE id = ${id}`;

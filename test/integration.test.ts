@@ -17,7 +17,8 @@ import { hashPassword, sipHa1, tokenHash } from "../packages/runtime/src/auth.ts
 import type { PublicApiOutputs } from "../packages/contracts/src/api.ts";
 import catalog from "../services/catalog.json" with { type: "json" };
 import { wav } from "../services/calls-media/test/wav-fixture.ts";
-import { database } from "../packages/runtime/src/database.ts";
+import { database, type Transaction } from "../packages/runtime/src/database.ts";
+import { broker } from "../packages/runtime/src/messaging.ts";
 import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
 
@@ -316,7 +317,9 @@ admin_token = "${garageToken}"
       ? "identity"
       : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
-        : /^\/api\/v1\/(calls|audio-assets|recordings)(?:\/|\?|$)/.test(path)
+        : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
+              path,
+            )
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
@@ -366,6 +369,358 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("mailbox backfill covers extensions published before queue creation and stale snapshots cannot undo assignment", async () => {
+    const a = await signup("vm-backfill@example.test");
+    const consumer = required(running, "calls-media"),
+      stopped = once(consumer, "exit");
+    consumer.kill("SIGTERM");
+    await stopped;
+    vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
+    const { connection, channel } = await broker();
+    vi.unstubAllEnvs();
+    connection.removeAllListeners("close");
+    try {
+      await channel.deleteQueue("calls_media.extensions");
+      const ext = (await (
+        await request("pbx", "/api/v1/extensions", {
+          token: a.token,
+          data: { number: "101", displayName: "Backfill" },
+        })
+      ).json()) as { id: string; revision: number };
+      let snapshot: unknown;
+      await eventually(async () => {
+        const [row] =
+          await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
+        expect(row?.published).toBe(true);
+        snapshot = row!.payload;
+      });
+      await channel.assertQueue("calls_media.extensions", {
+        durable: true,
+        arguments: { "x-queue-type": "quorum" },
+      });
+      await channel.bindQueue("calls_media.extensions", "pbx.events", "extension.upserted");
+      expect(
+        await sql`SELECT id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+      ).toHaveLength(0);
+      const pbx = required(commands, "pbx");
+      await run(process.execPath, [pbx.entry, "--backfill-mailboxes"], {
+        env: { DATABASE_URL: pbx.env.DATABASE_URL },
+      });
+      await startService("calls-media");
+      await eventually(async () =>
+        expect(
+          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+        ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]),
+      );
+      await request("pbx", `/api/v1/extensions/${ext.id}`, {
+        token: a.token,
+        method: "PATCH",
+        data: { assignedUserId: a.actor.userId },
+      });
+      await eventually(async () =>
+        expect(
+          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+        ).toMatchObject([{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }]),
+      );
+      const replays = [randomUUID(), randomUUID(), randomUUID()];
+      for (const [index, id] of replays.entries())
+        await new Promise<void>((resolve, reject) =>
+          channel.publish(
+            "pbx.events",
+            "extension.upserted",
+            Buffer.from(
+              JSON.stringify({
+                id,
+                type: "extension.upserted",
+                contractVersion: 1,
+                aggregateId: ext.id,
+                aggregateVersion: index === 2 ? 99 : ext.revision,
+                occurredAt: new Date().toISOString(),
+                payload:
+                  index === 2
+                    ? { ...(snapshot as object), businessId: randomUUID(), revision: 99 }
+                    : snapshot,
+              }),
+            ),
+            { persistent: true },
+            (error) => (error ? reject(error) : resolve()),
+          ),
+        );
+      await eventually(async () =>
+        expect(
+          await sql`SELECT id FROM calls_media.inbox WHERE id IN ${sql(replays)}`,
+        ).toHaveLength(3),
+      );
+      await run(process.execPath, [pbx.entry, "--backfill-mailboxes"], {
+        env: { DATABASE_URL: pbx.env.DATABASE_URL },
+      });
+      await eventually(async () =>
+        expect(
+          await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
+        ).toMatchObject([{ revision: ext.revision + 1, assigned_user_id: a.actor.userId }]),
+      );
+      expect(
+        await sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'calls_media' AND column_name LIKE '%ha1%'`,
+      ).toHaveLength(0);
+      expect(await sql`SELECT revision FROM pbx.extensions WHERE id = ${ext.id}`).toMatchObject([
+        { revision: ext.revision + 1 },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+  test("voicemail mailbox permissions, greetings, deposits, and phone/web state stay consistent", async () => {
+    const a = await signup("vm-a@example.test"),
+      b = await signup("vm-b@example.test");
+    const members = [];
+    for (const email of ["vm-owner@example.test", "vm-other@example.test"]) {
+      await request("identity", "/api/v1/users", {
+        token: a.token,
+        data: { name: "Member", email, password: "member-password" },
+      });
+      members.push(
+        (await (
+          await request("identity", "/api/v1/auth/login", {
+            data: { email, password: "member-password" },
+          })
+        ).json()) as PublicApiOutputs["auth"]["login"],
+      );
+    }
+    const owner = members[0]!,
+      stranger = members[1]!;
+    const extension = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Mailbox", assignedUserId: owner.actor.userId },
+      })
+    ).json()) as { id: string };
+    const mailbox = extension.id;
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: owner.token })).json(),
+      ).toMatchObject([{ id: mailbox, extensionNumber: "101", newCount: 0, savedCount: 0 }]),
+    );
+    expect(
+      await (await request("calls-media", "/api/v1/mailboxes", { token: stranger.token })).json(),
+    ).toEqual([]);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, {
+          token: stranger.token,
+        })
+      ).status,
+    ).toBe(404);
+    const deposit = `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=12015550101&receivedAt=2026-11-12T12:00:00.123456Z`;
+    const first = await producerUpload(deposit);
+    expect(first.status).toBe(201);
+    const { id } = (await first.json()) as { id: string };
+    expect(await (await producerUpload(deposit)).json()).toEqual({ id });
+    expect((await producerUpload(deposit.replace(".123456Z", ".123457Z"))).status).toBe(409);
+    expect(
+      (await producerUpload(deposit.replace("caller=12015550101", "caller=other"))).status,
+    ).toBe(409);
+    expect((await producerUpload(deposit, wav({ dataBytes: 32000 }))).status).toBe(409);
+    const list = async (internal = false, folder = "new") =>
+      (
+        await request(
+          "calls-media",
+          internal
+            ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}&folder=${folder}`
+            : `/api/v1/mailboxes/${mailbox}/messages?folder=${folder}`,
+          { token: internal ? internalToken : owner.token },
+        )
+      ).json();
+    expect(await list()).toMatchObject({
+      items: [{ id, folder: "new", heard: false, durationMs: 1000 }],
+    });
+    const internalPath = `/internal/voicemail-messages/${id}?businessId=${a.actor.businessId}`;
+    expect(
+      (
+        await request("calls-media", internalPath, {
+          token: internalToken,
+          method: "PATCH",
+          data: { heard: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list()).toMatchObject({ items: [{ id, folder: "new", heard: true }] });
+    expect(
+      (
+        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { folder: "saved" },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({
+      items: [{ id, folder: "saved", heard: true }],
+    });
+    const content = await request("calls-media", `/api/v1/voicemail-messages/${id}/content`, {
+      token: owner.token,
+    });
+    expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+    const greeting = (await (await upload("/api/v1/audio-assets", a.token)).json()) as {
+      id: string;
+    };
+    const foreign = (await (await upload("/api/v1/audio-assets", b.token)).json()) as {
+      id: string;
+    };
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: foreign.id },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+          token: owner.token,
+          method: "PATCH",
+          data: { greetingAssetId: greeting.id },
+        })
+      ).status,
+    ).toBe(200);
+    const phoneGreeting = await request(
+      "calls-media",
+      `/internal/mailboxes/${mailbox}/greeting?businessId=${a.actor.businessId}`,
+      { token: internalToken },
+    );
+    expect(phoneGreeting.headers.get("content-type")).toMatch(/^audio\/wav/);
+    expect(Buffer.from(await phoneGreeting.arrayBuffer())).toEqual(wav());
+    expect(
+      (
+        await request("calls-media", `/api/v1/audio-assets/${greeting.id}`, {
+          token: a.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(409);
+    for (const [path, method, data] of [
+      [`/api/v1/mailboxes/${mailbox}/messages`, "GET", undefined],
+      [`/api/v1/mailboxes/${mailbox}`, "PATCH", { greetingAssetId: null }],
+      [`/api/v1/voicemail-messages/${id}/content`, "GET", undefined],
+      [`/api/v1/voicemail-messages/${id}`, "PATCH", { heard: true }],
+      [`/api/v1/voicemail-messages/${id}`, "DELETE", undefined],
+    ] as const)
+      expect((await request("calls-media", path, { token: b.token, method, data })).status).toBe(
+        404,
+      );
+    expect(
+      (
+        await request(
+          "calls-media",
+          `/internal/mailboxes/${mailbox}/messages?businessId=${b.actor.businessId}`,
+          { token: internalToken },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
+        .status,
+    ).toBe(200);
+    expect((await producerUpload(deposit)).status).toBe(200);
+    expect(await list(true, "saved")).toMatchObject({ items: [] });
+    expect(await list(false, "deleted")).toMatchObject({
+      items: [{ id, folder: "deleted", heard: true }],
+    });
+    for (const path of [
+      `/api/v1/voicemail-messages/${id}/content`,
+      `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
+    ])
+      expect(
+        (
+          await request("calls-media", path, {
+            token: path.startsWith("/internal/") ? internalToken : owner.token,
+          })
+        ).status,
+      ).toBe(404);
+    await restartService("calls-media");
+    expect(
+      await sql`SELECT a.id FROM calls_media.audio_assets a JOIN calls_media.voicemail_messages m ON m.asset_id = a.id WHERE m.id = ${id}`,
+    ).toHaveLength(1);
+    expect(
+      (
+        await producerUpload(
+          deposit
+            .replace(mailbox, randomUUID())
+            .replace(/producerMessageId=[^&]+/, `producerMessageId=${randomUUID()}`),
+        )
+      ).status,
+    ).toBe(404);
+  });
+  test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
+    const a = await signup("vm-paging@example.test");
+    const { id: mailbox } = (await (
+      await request("pbx", "/api/v1/extensions", {
+        token: a.token,
+        data: { number: "101", displayName: "Paged" },
+      })
+    ).json()) as { id: string };
+    await eventually(async () =>
+      expect(
+        await (await request("calls-media", "/api/v1/mailboxes", { token: a.token })).json(),
+      ).toMatchObject([{ id: mailbox }]),
+    );
+    for (let i = 0; i < 105; i++)
+      expect(
+        (
+          await producerUpload(
+            `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+          )
+        ).status,
+      ).toBe(201);
+    const lists: string[][] = [];
+    for (const internal of [false, true]) {
+      let cursor: string | null = null;
+      const ids: string[] = [];
+      do {
+        const path = internal
+          ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}`
+          : `/api/v1/mailboxes/${mailbox}/messages?folder=new`;
+        const page = (await (
+          await request("calls-media", `${path}&limit=37${cursor ? `&cursor=${cursor}` : ""}`, {
+            token: internal ? internalToken : a.token,
+          })
+        ).json()) as { items: { id: string }[]; nextCursor: string | null };
+        ids.push(...page.items.map((r) => r.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(ids).toHaveLength(105);
+      expect(new Set(ids).size).toBe(105);
+      lists.push(ids);
+    }
+    expect(lists[0]).toEqual(lists[1]!.toReversed());
+    await request("pbx", `/api/v1/extensions/${mailbox}`, {
+      token: a.token,
+      method: "PATCH",
+      data: { enabled: false },
+    });
+    await eventually(async () =>
+      expect(
+        await sql`SELECT enabled FROM calls_media.voicemail_mailboxes WHERE id = ${mailbox}`,
+      ).toMatchObject([{ enabled: false }]),
+    );
+    expect(
+      (
+        await producerUpload(
+          `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, { token: a.token }))
+        .status,
+    ).toBe(200);
+  }, 90000);
   test("recordings can arrive before legs, deduplicate across processes, and retain deletion tombstones", async () => {
     const a = await signup("recording-a@example.test"),
       b = await signup("recording-b@example.test");
@@ -405,6 +760,18 @@ describe("deployed workspace slice", () => {
       ).toBe(409);
       expect((await producerUpload(path, wav({ dataBytes: 32000 }))).status).toBe(409);
       expect((await producerUpload(path.replace("12:00:00", "12:00:01"))).status).toBe(409);
+      const precise = path.replace(producer, randomUUID()).replace("12:00:00Z", "12:00:00.123456Z");
+      expect((await producerUpload(precise)).status).toBe(201);
+      expect((await producerUpload(precise.replace(".123456Z", ".123457Z"))).status).toBe(409);
+      const preciseRow = (await (await producerUpload(precise)).json()) as { id: string };
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${preciseRow.id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
       expect(
         await (await request("calls-media", "/api/v1/recordings", { token: a.token })).json(),
       ).toMatchObject({ items: [{ id, sessionId, byteSize: 16044 }] });
@@ -523,6 +890,20 @@ describe("deployed workspace slice", () => {
       createdByUserId: null,
     };
     try {
+      const paused = new Proxy(client, {
+        get(target, property, receiver) {
+          if (property === "begin")
+            return async (fn: (tx: Transaction) => Promise<unknown>) => {
+              await client`DELETE FROM calls_media.audio_assets WHERE business_id = ${businessId}`;
+              return client.begin(fn);
+            };
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      await expect(storeAsset({ ...deps, sql: paused }, input)).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(objects.size).toBe(0);
       await expect(
         storeAsset(
           {

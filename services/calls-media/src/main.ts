@@ -17,6 +17,7 @@ import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
 import { recordingHandlers, registerRecordingRoutes, sessionRecordings } from "./recordings.ts";
+import { registerVoicemailRoutes, upsertMailbox, voicemailHandlers } from "./voicemail.ts";
 
 if (process.argv.includes("--configure-storage")) {
   try {
@@ -50,7 +51,11 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
 
 const base = implement(callsApi).$context<RequestContext>();
 const deps = { sql, db, store: objectStore() };
+await consume(sql, "calls_media", connection, "calls_media.extensions", async (tx, message) => {
+  if (message.type === "extension.upserted") await upsertMailbox(tx, message.payload);
+});
 const router = base.router({
+  ...voicemailHandlers(deps),
   audioAssets: assetHandlers(deps),
   recordings: recordingHandlers(deps),
   calls: {
@@ -126,7 +131,11 @@ const router = base.router({
 
 const app = createApp(
   sql,
-  { "/api/v1/audio-assets": 10 * 1024 * 1024, "/internal/recordings": 32 * 1024 * 1024 },
+  {
+    "/api/v1/audio-assets": 10 * 1024 * 1024,
+    "/internal/recordings": 32 * 1024 * 1024,
+    "/internal/voicemail-messages": 16 * 1024 * 1024,
+  },
   async (path, headers) => {
     if (path.startsWith("/internal/")) requireInternal(headers);
     else await paidActor(headers);
@@ -134,6 +143,7 @@ const app = createApp(
 );
 registerAssetContent(app, deps);
 registerRecordingRoutes(app, deps);
+registerVoicemailRoutes(app, deps);
 mountApi(app, router);
 startSweep(deps);
 listen(app);

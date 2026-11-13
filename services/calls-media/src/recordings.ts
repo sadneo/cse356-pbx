@@ -83,14 +83,14 @@ export function recordingHandlers(deps: Deps) {
 type Upload = ReturnType<typeof internalRecordingInput.parse>;
 async function existing(sql: Sql | Transaction, input: Upload, sha: string) {
   const [row] =
-    await sql`SELECT * FROM calls_media.call_recordings WHERE producer_recording_id = ${input.producerRecordingId}`;
+    await sql`SELECT *, started_at = ${input.startedAt}::timestamptz AS same_time FROM calls_media.call_recordings WHERE producer_recording_id = ${input.producerRecordingId}`;
   if (!row) return null;
   if (
     row.business_id !== input.businessId ||
     row.session_id !== input.sessionId ||
     row.source !== (input.source ?? null) ||
     row.source_leg_id !== (input.sourceLegId ?? null) ||
-    new Date(row.started_at).toISOString() !== new Date(input.startedAt).toISOString() ||
+    !row.same_time ||
     row.upload_sha256 !== sha
   )
     throw new ORPCError("CONFLICT", { message: "Producer recording identity conflicts" });

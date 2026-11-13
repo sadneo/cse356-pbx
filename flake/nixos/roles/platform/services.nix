@@ -204,6 +204,8 @@ in
             (route "/api/v1/calls" "calls-media")
             (route "/api/v1/audio-assets" "calls-media")
             (route "/api/v1/recordings" "calls-media")
+            (route "/api/v1/mailboxes" "calls-media")
+            (route "/api/v1/voicemail-messages" "calls-media")
             (route "/api/v1/billing" "billing")
             (route "/api/v1/numbers" "provisioning")
             (route "/" "web")
