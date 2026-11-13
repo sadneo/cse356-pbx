@@ -16,7 +16,7 @@ const spec = await new OpenAPIGenerator({
     title: "PBX API",
     version: "0.1.0",
     description:
-      "Identity, extension provisioning, call history, billing card onboarding, and customer/provider support tickets. Recurring collection, calling restrictions, carrier purchasing, IVR, and voicemail remain unfinished.",
+      "Identity, extension provisioning, call history, greeting audio, recordings, voicemail, billing card onboarding, and customer/provider support tickets. Calling restrictions, carrier purchasing, IVR, and telephony media wiring remain unfinished.",
   },
   servers: [{ url: "/api/v1" }],
   components: {

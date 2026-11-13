@@ -496,6 +496,7 @@ export const mediaPageInput = z.object({
     .optional()
     .describe("Opaque continuation cursor from the previous page."),
 });
+export const mediaCursorInput = z.tuple([z.iso.datetime({ offset: true }), id]);
 const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
 const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
 export const voicemailFolder = z

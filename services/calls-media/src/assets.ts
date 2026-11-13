@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { implement, ORPCError } from "@orpc/server";
-import { callsApi, id as uuid } from "@pbx/contracts/api";
+import { callsApi, id as uuid, mediaCursorInput } from "@pbx/contracts/api";
 import { paidActor } from "@pbx/runtime/auth";
 import type { database, Transaction } from "@pbx/runtime/database";
 import type { createApp, RequestContext } from "@pbx/runtime/http";
@@ -64,15 +64,13 @@ export function mediaCursor(cursor?: string): [string, string] | null {
   if (!cursor) return null;
   try {
     const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString());
-    if (
-      !Array.isArray(value) ||
-      value.length !== 2 ||
-      typeof value[0] !== "string" ||
-      !/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d(?::\d\d)?)$/.test(value[0]) ||
-      !Number.isFinite(new Date(value[0]).getTime())
-    )
+    if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== "string")
       throw new Error();
-    return [value[0], uuid.parse(value[1])];
+    const parsed = mediaCursorInput.parse([
+      value[0].replace(" ", "T").replace(/([+-]\d\d)$/, "$1:00"),
+      value[1],
+    ]);
+    return [value[0], parsed[1]];
   } catch {
     throw new ORPCError("BAD_REQUEST", { message: "Invalid cursor" });
   }

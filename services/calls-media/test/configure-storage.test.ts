@@ -13,6 +13,8 @@ function fixture({
   interrupted = false,
   extra = false,
   down = false,
+  removed = false,
+  owner = false,
 } = {}) {
   for (const [key, value] of Object.entries({
     GARAGE_ADMIN_URL: "http://garage.test",
@@ -33,7 +35,7 @@ function fixture({
   };
   let roles = existing ? [role] : [];
   let changes = staged ? [role] : [];
-  let version = existing ? 1 : 0;
+  let version = existing || removed ? 1 : 0;
   let key = existing,
     bucket = existing,
     permitted = false,
@@ -74,14 +76,25 @@ function fixture({
       return Response.json({});
     }
     if (path.endsWith("GetBucketInfo"))
-      return Response.json({ id: "bucket-1" }, { status: bucket ? 200 : 404 });
+      return Response.json(
+        {
+          id: "bucket-1",
+          keys: [
+            {
+              accessKeyId: "GK" + "a".repeat(24),
+              permissions: { read: permitted, write: permitted, owner },
+            },
+          ],
+        },
+        { status: bucket ? 200 : 404 },
+      );
     if (path.endsWith("CreateBucket")) {
       bucket = true;
       if (failOnce) {
         failOnce = false;
         throw new Error("interrupted secret-response");
       }
-      return Response.json({ id: "bucket-1" });
+      return Response.json({ id: "bucket-1", keys: [] });
     }
     if (path.endsWith("AllowBucketKey")) {
       permitted = body.permissions.read && body.permissions.write && !body.permissions.owner;
@@ -107,13 +120,16 @@ test.each([{}, { existing: true }, { staged: true }, { interrupted: true }])(
     });
   },
 );
-test.each([{ existing: true, mismatch: true }, { staged: true, mismatch: true }, { extra: true }])(
-  "refuses unexpected identity or placement: %j",
-  async (options) => {
-    fixture(options);
-    await expect(configureStorage()).rejects.toThrow();
-  },
-);
+test.each([
+  { existing: true, mismatch: true },
+  { staged: true, mismatch: true },
+  { extra: true },
+  { removed: true },
+  { existing: true, owner: true },
+])("refuses unexpected identity or placement: %j", async (options) => {
+  fixture(options);
+  await expect(configureStorage()).rejects.toThrow();
+});
 test("bounds polling for absent nodes", async () => {
   vi.useFakeTimers();
   fixture({ down: true });

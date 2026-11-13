@@ -108,7 +108,7 @@ export async function configureStorage(): Promise<void> {
   const layout = (await request<Layout>("GetClusterLayout"))!;
   if (layout.stagedParameters || !matches(layout.stagedRoleChanges, false))
     throw new Error("Unexpected staged Garage layout");
-  if (layout.roles.length) {
+  if (layout.roles.length || layout.version !== 0) {
     if (!matches(layout.roles, true) || layout.stagedRoleChanges.length)
       throw new Error("Garage layout requires operator review");
   } else {
@@ -117,12 +117,15 @@ export async function configureStorage(): Promise<void> {
   }
   if (!(await request(`GetKeyInfo?id=${encodeURIComponent(key)}`, undefined, true)))
     await request("ImportKey", { accessKeyId: key, secretAccessKey: secret, name: "calls-media" });
+  type Bucket = { id: string; keys: { accessKeyId: string; permissions: { owner: boolean } }[] };
   const info =
-    (await request<{ id: string }>(
+    (await request<Bucket>(
       `GetBucketInfo?globalAlias=${encodeURIComponent(bucket)}`,
       undefined,
       true,
-    )) ?? (await request<{ id: string }>("CreateBucket", { globalAlias: bucket }));
+    )) ?? (await request<Bucket>("CreateBucket", { globalAlias: bucket }));
+  if (info!.keys.some((entry) => entry.accessKeyId === key && entry.permissions.owner))
+    throw new Error("Garage key owner permissions require operator review");
   await request("AllowBucketKey", {
     bucketId: info!.id,
     accessKeyId: key,

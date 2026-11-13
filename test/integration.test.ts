@@ -369,6 +369,111 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
+    const a = await signup("audio-unconfigured@example.test");
+    const command = required(commands, "calls-media"),
+      port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const child = spawn(process.execPath, [command.entry], {
+      env: {
+        ...command.env,
+        PORT: String(port),
+        S3_ENDPOINT: "",
+        S3_REGION: "",
+        S3_BUCKET: "",
+        S3_ACCESS_KEY_ID: "",
+        S3_SECRET_ACCESS_KEY: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(child);
+    child.stderr?.on("data", (chunk) => logs.push(`unconfigured-calls-media: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const headers = { authorization: `Bearer ${a.token}` };
+      expect((await fetch(`${endpoint}/api/v1/calls`, { headers })).status).toBe(200);
+      expect((await fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers })).status).toBe(
+        404,
+      );
+      expect(
+        (
+          await fetch(`${endpoint}/api/v1/audio-assets`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "audio/wav" },
+            body: wav(),
+          })
+        ).status,
+      ).toBe(503);
+      expect(
+        await (await fetch(`${endpoint}/api/v1/audio-assets`, { headers })).json(),
+      ).toMatchObject({ items: [] });
+    } finally {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
+  });
+  test("calls/media OpenAPI describes every operation, parameter, and field and declares WAV binaries", async () => {
+    type Node = {
+      description?: string;
+      properties?: Record<string, Node>;
+      $ref?: string;
+      [key: string]: unknown;
+    };
+    type Operation = {
+      description?: string;
+      parameters?: Node[];
+      requestBody?: { content: Record<string, { schema: Node }> };
+      responses: Record<string, { content?: Record<string, { schema: Node }> }>;
+    };
+    const response = await request("web", "/openapi.json");
+    expect(response.status).toBe(200);
+    const spec = (await response.json()) as {
+      paths: Record<string, Record<string, Operation>>;
+      components?: { schemas?: Record<string, Node> };
+    };
+    function description(node: Node) {
+      return (
+        node.description ??
+        (node.$ref
+          ? spec.components?.schemas?.[node.$ref.split("/").at(-1)!]?.description
+          : undefined)
+      );
+    }
+    function fields(value: unknown, path: string) {
+      if (!value || typeof value !== "object") return;
+      const node = value as Node;
+      for (const [name, property] of Object.entries(node.properties ?? {}))
+        expect(description(property), `${path}.${name}`).toBeTruthy();
+      for (const [name, child] of Object.entries(node))
+        if (name !== "$ref") fields(child, `${path}.${name}`);
+      if (node.$ref) fields(spec.components?.schemas?.[node.$ref.split("/").at(-1)!], path);
+    }
+    let operations = 0;
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!/^\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|$)/.test(path))
+        continue;
+      for (const [method, operation] of Object.entries(methods)) {
+        operations++;
+        expect(operation.description, `${method} ${path}`).toBeTruthy();
+        for (const parameter of operation.parameters ?? [])
+          expect(
+            description(parameter) ?? description(parameter.schema as Node),
+            `${method} ${path} parameter`,
+          ).toBeTruthy();
+        fields(operation.requestBody, `${method} ${path} input`);
+        fields(operation.responses, `${method} ${path} output`);
+      }
+    }
+    expect(operations).toBe(16);
+    expect(spec.paths["/audio-assets"]!.post!.requestBody!.content).toHaveProperty("audio/wav");
+    for (const path of [
+      "/audio-assets/{id}/content",
+      "/recordings/{id}/content",
+      "/voicemail-messages/{id}/content",
+    ])
+      expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
+  });
   test("mailbox backfill covers extensions published before queue creation and stale snapshots cannot undo assignment", async () => {
     const a = await signup("vm-backfill@example.test");
     const consumer = required(running, "calls-media"),
@@ -972,6 +1077,13 @@ describe("deployed workspace slice", () => {
   });
   test("call history and readiness survive an audio storage outage", async () => {
     const a = await signup("storage-outage@example.test");
+    const sessionId = randomUUID();
+    await postCall(a.actor.businessId, sessionId);
+    await eventually(async () =>
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200),
+    );
     const response = await upload("/api/v1/audio-assets", a.token);
     expect(response.status).toBe(201);
     const { id } = (await response.json()) as { id: string };
@@ -991,6 +1103,9 @@ describe("deployed workspace slice", () => {
     await run("docker", ["stop", "--time", "1", garage.getId()]);
     try {
       expect((await request("calls-media", "/api/v1/calls", { token: a.token })).status).toBe(200);
+      expect(
+        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+      ).toBe(200);
       expect((await request("calls-media", "/readyz")).status).toBe(200);
       expect(
         (await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }))

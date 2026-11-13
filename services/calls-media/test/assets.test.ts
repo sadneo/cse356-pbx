@@ -8,6 +8,12 @@ test("media cursors preserve PostgreSQL submillisecond precision", () => {
   );
   expect(mediaCursor(cursor)).toEqual(["2026-11-12 12:00:00.123456+00", id]);
 });
+test("media cursors reject impossible calendar dates before SQL casts", () => {
+  const cursor = Buffer.from(
+    JSON.stringify(["2026-02-30T12:00:00Z", "b9e1d498-f997-47b1-854f-257cecc9c56a"]),
+  ).toString("base64url");
+  expect(() => mediaCursor(cursor)).toThrow(expect.objectContaining({ status: 400 }));
+});
 
 test("playback returns a stream without buffering the complete object", async () => {
   const signal = new AbortController().signal;
