@@ -5,7 +5,7 @@ import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
-import { coverageInvoiceStatuses } from "./account.ts";
+import { coveredBy } from "./account.ts";
 import { rateLeg } from "./rating.ts";
 import {
   accounts,
@@ -48,9 +48,7 @@ async function plans(tx: Database | Transaction, businessId: string, at: Date) {
 }
 
 function accepted(rows: Awaited<ReturnType<typeof plans>>) {
-  return rows.find((row) =>
-    coverageInvoiceStatuses.some((status) => status === row.invoices.status),
-  )?.subscription_items;
+  return rows.find((row) => coveredBy(row.invoices.status))?.subscription_items;
 }
 
 export function usageService(db: Database) {

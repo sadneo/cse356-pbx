@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
+import { coveredBy } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import { numberProduct, subscriptionCatalog } from "./catalog.ts";
 import {
@@ -59,8 +60,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         (row) =>
           row.subscription_items.product === "plan" &&
           row.subscription_items.renew &&
-          row.invoices.status !== "open" &&
-          row.invoices.status !== "credited",
+          coveredBy(row.invoices.status),
       );
       const renewing = items
         .filter(
@@ -69,8 +69,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
             row.subscription_items.renew &&
             (!numberProduct(row.subscription_items.product) ||
               row.subscription_items.numberFulfilledAt !== null) &&
-            row.invoices.status !== "open" &&
-            row.invoices.status !== "credited",
+            coveredBy(row.invoices.status),
         )
         .map((row) => row.subscription_items);
       const usage = await tx
