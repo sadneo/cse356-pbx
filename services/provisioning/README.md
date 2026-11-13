@@ -5,25 +5,34 @@ Served at `/api/v1/numbers`.
 
 ## Status
 
-| Feature                          | State           |
-| -------------------------------- | --------------- |
-| Search available numbers         | Implemented     |
-| List the business's numbers      | Implemented     |
-| Purchase                         | Not implemented |
-| Release and scheduled release    | Not implemented |
-| Trunk setup and inbound routing  | Not implemented |
-| Events (e.g. `number.activated`) | Not implemented |
+| Feature                           | State           |
+| --------------------------------- | --------------- |
+| Search available numbers          | Implemented     |
+| List the business's numbers       | Implemented     |
+| Purchase and durable order status | Implemented     |
+| Order recovery and compensation   | Implemented     |
+| Release and scheduled release     | Implemented     |
+| Assign an existing inbound trunk  | Implemented     |
+| Events (e.g. `number.activated`)  | Not implemented |
 
 ## API
 
-Both routes require a session.
+Search and number lists require a session. Purchases and order status require an administrator.
 
 - `GET /numbers/available?country=US&kind=local&areaCode=631&city=york&limit=20`: numbers that can
   be bought now. `country` defaults to `US`, `kind` to `local` (`local` or `toll_free`), `limit` to
   20 (1-50). `areaCode` and `city` are optional; `city` matches part of the area name,
   case-insensitively. Numbers are not reserved; another buyer may take one first. Prices are in
-  `GET /billing/catalog`.
+  `GET /billing/catalog`. Each result includes `availableDidId` for purchase.
 - `GET /numbers`: the business's numbers that are `active` or `release_scheduled`, oldest first.
+
+- `POST /numbers` with `requestId` (UUID) and `availableDidId` buys the provider-verified
+  number through Billing. Reuse both values to retry the same purchase. The response contains the
+  durable order state, invoice reference, coverage end, and owned number after routing completes.
+- `GET /numbers/orders/{id}` reads local order status without charging or contacting the provider.
+- `DELETE /numbers/{id}` with an empty JSON body stops renewal in Billing and returns the number
+  and `releaseAt`. Coverage continues until that time. Repeated requests preserve the schedule.
+  Public subscription renewal changes for numbers remain owned by Provisioning.
 
 Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 
@@ -31,7 +40,14 @@ Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 
 Schema `provisioning`, role `pbx_provisioning`.
 
-`numbers`: one row per DID bought for a business.
+`number_orders` persists the provider inventory ID, number, kind, SKU, trunk, Billing invoice,
+provider order/DID IDs, coverage end, and progress. A live-number unique index prevents competing
+local purchases from collecting for the same number. `closed_at` releases the claim after a
+completed compensation; number release must also close the originating claim. Recovery uses
+expiring database leases shared by HTTP requests and background workers.
+
+`numbers`: one row per DID bought for a business, linked to its originating order when available.
+Coverage, release time, recovery lease, next attempt, and last error support durable lifecycle work.
 
 - `status`: `active` -> `release_scheduled` -> `released`. A number the customer releases keeps
   working until its paid billing period ends, and only then is it released at the provider.
@@ -52,13 +68,63 @@ Schema `provisioning`, role `pbx_provisioning`.
   numbers are the course's real phones and are not sold.
 - Country and group type ids are cached per process. Failed lookups are not cached.
 
+## Purchase processing
+
+Provider inventory details determine number kind and SKU; customers cannot select a price or sell
+National numbers through this API. The configured existing inbound trunk is verified before
+Billing is called. Billing owns proration, card collection, and the number subscription. Paid or
+explicitly deferred coverage permits fulfillment; a pending payment never starts a provider order.
+
+A compare-and-set transition reserves submission before `POST /orders`. The purchase UUID is sent
+as `external_reference_id`. An uncertain response stays `submitting` without blindly repeating
+the provider POST. A stored provider order ID permits status polling on repeated purchase requests.
+Completed orders become owned numbers only after the exact DID is verified and assigned to the
+configured trunk. Routing retries reuse the existing provider order. PBX destination configuration
+is owned by PBX.
+
+A background worker resumes unfinished orders after process restarts. Unknown submissions are
+looked up by their exact external reference; one matching order is adopted. The worker never
+repeats an uncertain provider POST. Multiple matches or an outcome that remains unknown require
+review and preserve the number claim. Pending payments expire after the order deadline; background
+reconciliation does not start another attempt after a card decline. Timing is defined in `src/orders.ts`.
+
+Definitive provider failures request Billing compensation. The order becomes `compensated` and
+releases its number claim after Billing confirms the credit or refund. Pending compensation keeps
+the claim reserved. Failed refunds or ambiguous financial outcomes become `needs_review`.
+Routing errors keep the existing DID and retry its trunk assignment. A canceled provider order
+that still owns DIDs requires review before any refund.
+
+## Renewal and release
+
+Verified provider routing records fulfillment in Billing before number activation. Recurring
+invoices renew only fulfilled number purchases. The lifecycle worker also synchronizes existing
+active numbers' fulfillment and coverage with Billing. A number without a linked purchase requires
+review rather than a guessed release deadline.
+
+`src/lifecycle.ts` uses expiring database leases to reconcile active and scheduled numbers across
+workers and restarts. Provider renewal is enabled with `terminated: false` and
+`billing_cycles_count: null`. These are desired-state updates; no new number order is submitted.
+Stopping the base plan also stops number renewal in Billing and is reflected by this worker.
+
+At `releaseAt`, the worker disconnects the inbound trunk and disables provider renewal. DIDWW
+termination takes effect at the provider's billing boundary, which can differ from the customer's
+coverage boundary. The local number stays `release_scheduled` until provider expiration or a
+missing DID confirms reclamation. A blocked DID alone does not confirm release. The originating number claim is closed in the same
+transaction that marks it released. Uncertain PATCH responses are reconciled by reading the DID
+before retrying, preserving idempotence. Provider failures retain the claim and schedule another
+attempt. A mismatched DID identity or unexpected schema leaves the record for retry and review.
+
+Lifecycle attributes and semantics follow the [DIDWW Update DID API](https://doc.didww.com/api3/2026-04-16/inventory-resources/did/update-did.html).
+
 ## Configuration
 
-| Variable        | Source                                                           |
-| --------------- | ---------------------------------------------------------------- |
-| `DIDWW_URL`     | Platform option `didwwUrl` (ConfigMap). No trailing slash.       |
-| `DIDWW_API_KEY` | Secret `pbx-didww`, key `apiKey`. Only provisioning receives it. |
-| `DATABASE_URL`  | Secret `pbx-provisioning-database`.                              |
+| Variable         | Source                                                                       |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `DIDWW_URL`      | Platform option `didwwUrl` (ConfigMap). No trailing slash.                   |
+| `DIDWW_API_KEY`  | Secret `pbx-didww`, key `apiKey`. Only provisioning receives it.             |
+| `DIDWW_TRUNK_ID` | Existing owned inbound trunk ID; empty disables purchases before collection. |
+| `BILLING_URL`    | Internal Billing HTTP origin for authenticated RPC.                          |
+| `DATABASE_URL`   | Secret `pbx-provisioning-database`.                                          |
 
 `scripts/secrets.ts` requires `DIDWW_API_KEY` (the api-key from the Course Services tab) when
 generating cluster secrets.
@@ -75,5 +141,6 @@ number is charged to the team's provider balance every 7 days.
 ## Tests
 
 - Unit: `services/provisioning/test/didww.test.ts`, against a fake DIDWW.
-- Integration: `test/integration.test.ts` checks that the list route requires a session and starts
-  empty. It points `DIDWW_URL` at a closed port and never calls the course provider.
+- Integration: `test/integration.test.ts` runs a fake DIDWW and payment gateway. It covers payment
+  gating, duplicate requests, unsupported inventory, trunk validation, routing retries, and unknown
+  submission outcomes. It never calls the course provider.

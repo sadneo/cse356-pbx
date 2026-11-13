@@ -6,6 +6,9 @@ import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { Billing } from "../src/onboarding.ts";
+import { billingPolicyService } from "../src/policy.ts";
+import { cycleService } from "../src/cycles.ts";
+import { invoiceService } from "../src/invoices.ts";
 import type { Customer, Gateway, Method, Payment, PaymentInput, Setup } from "../src/gateway.ts";
 
 // Only the external gateway is replaced: transactions, locks, CAS and invoice math use real Postgres.
@@ -157,6 +160,44 @@ async function openPayment(status = "processing") {
   return { setup, invoice, payment };
 }
 
+test("policy preserves main account status when coverage history is unavailable", async () => {
+  const policy = billingPolicyService(drizzle(sql));
+  for (const status of ["pending", "active", "past_due"] as const) {
+    const id = randomUUID();
+    await sql`INSERT INTO billing.accounts (business_id, status, timezone) VALUES (${id}, ${status}, 'America/New_York')`;
+    await policy.refresh(id);
+    expect(
+      await sql`SELECT status, policy_published FROM billing.accounts WHERE business_id = ${id}`,
+    ).toEqual([{ status, policy_published: true }]);
+  }
+});
+
+test("a cancelled base plan stops coverage at its period end despite empty renewals", async () => {
+  const db = drizzle(sql);
+  expect(await billing.complete(businessId, await verified())).toEqual({ status: "active" });
+  await sql`UPDATE billing.subscription_items SET renew = false WHERE business_id = ${businessId}`;
+  const [signup] =
+    await sql`SELECT paid_through FROM billing.accounts WHERE business_id = ${businessId}`;
+  if (!signup) throw new Error("Expected billing account");
+  const days = Math.ceil((new Date(signup.paid_through).getTime() - Date.now()) / 86_400_000) + 2;
+  const shift = `${days} days`;
+  await sql`UPDATE billing.accounts SET signed_up_at = signed_up_at - ${shift}::interval, next_billing_at = next_billing_at - ${shift}::interval, paid_through = paid_through - ${shift}::interval WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_items SET effective_at = effective_at - ${shift}::interval, period_start = period_start - ${shift}::interval, period_end = period_end - ${shift}::interval WHERE business_id = ${businessId}`;
+  await sql`UPDATE billing.subscription_periods SET period_start = period_start - ${shift}::interval, period_end = period_end - ${shift}::interval WHERE subscription_id IN (SELECT id FROM billing.subscription_items WHERE business_id = ${businessId})`;
+  await sql`UPDATE billing.invoices SET created_at = created_at - ${shift}::interval, period_start = period_start - ${shift}::interval, period_end = period_end - ${shift}::interval WHERE business_id = ${businessId}`;
+  const [ended] =
+    await sql`SELECT paid_through FROM billing.accounts WHERE business_id = ${businessId}`;
+
+  await cycleService(db, invoiceService(db)).recover();
+  expect(
+    await sql`SELECT i.status, i.total_cents::text AS total FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`,
+  ).toEqual([{ status: "paid", total: "0" }]);
+  await billingPolicyService(db).refresh(businessId);
+
+  expect(
+    await sql`SELECT status, paid_through FROM billing.accounts WHERE business_id = ${businessId}`,
+  ).toEqual([{ status: "past_due", paid_through: ended?.paid_through }]);
+});
 test("GET missing account is read-only pending", async () => {
   expect(await billing.account(businessId)).toEqual({
     businessId,
@@ -197,6 +238,15 @@ test("simultaneous completions freeze and charge one prorated invoice", async ()
   expect(await sql`SELECT paid_through FROM billing.accounts`).toEqual([
     { paid_through: "2026-11-18 05:00:00+00" },
   ]);
+  expect(
+    await sql`SELECT product, quantity, included_extensions, included_us_minutes FROM billing.subscription_items`,
+  ).toEqual([{ product: "plan", quantity: 1, included_extensions: 2, included_us_minutes: 500 }]);
+  expect(await sql`SELECT count(*)::int AS total FROM billing.subscription_periods`).toEqual([
+    { total: 1 },
+  ]);
+  expect(
+    await sql`SELECT next_billing_at = paid_through AS scheduled, signed_up_at IS NOT NULL AS anchored FROM billing.accounts`,
+  ).toEqual([{ scheduled: true, anchored: true }]);
 });
 test("lost unconfirmed create recovers by metadata without replaying creation", async () => {
   const setup = await verified();

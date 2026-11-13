@@ -22,10 +22,11 @@ and browser softphone bootstrap. The React/TanStack/Ant Design website uses thei
 Telephony consumes revisioned extension snapshots into its own directory. It exposes FreeSWITCH
 directory XML, deduplicated CDR intake, runtime revision status, and an enabled-only SQL credential
 view for Kamailio. Calls/media persists completed call legs and searchable keyset-paginated history.
-Billing implements signup invoices, verified card/payment operations, first-payment activation,
-reconciliation, account-status lookup, catalog and usage intake, and pure rating/period/proration
-functions. Provisioning searches available provider numbers and lists business numbers; purchase,
-release, and trunk activation remain unfinished. Their service guides define the remaining work.
+Billing implements accounts, card onboarding, invoices, exact usage rating, shared included
+minutes, recurring billing, payment retries, and overdue policy. Provisioning implements number
+search, provider-verified purchases, trunk assignment, order recovery, compensation, scheduled
+release, and renewal reconciliation; purchases stay disabled until an inbound DIDWW trunk is
+configured. Their service guides define the remaining work.
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
 and DB-only contact storage. Direct same-business calls select one registered contact and use
@@ -33,7 +34,7 @@ the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browse
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
 service. Its feature call path is unfinished. Voicemail, recordings, object storage, PSTN
-integration, number activation, recurring invoicing, and support remain product work.
+integration, number activation, and support remain product work.
 
 The three-node OpenStack cluster runs the HTTP/event slice. SIP changes in this checkout require a
 separate deployment; local VM verification does not establish public SIP reachability or audio.
@@ -94,7 +95,10 @@ repeating first-time setup.
   table versions, separate from application Drizzle tables.
 - Application access uses Billing's status RPC through `paidActor`/`requirePaid`. Pending accounts
   receive HTTP 402; past-due accounts retain application access. Outbound-call authorization must
-  separately reject past-due accounts. Preserve server-verified first-payment activation.
+  separately reject past-due accounts: Telephony's `POST /internal/calls/authorize` (internal
+  token; `businessId`, `external`) answers from a revisioned Billing policy projection, and every
+  new external B-leg must honor its `allowed` result. Preserve server-verified first-payment
+  activation.
 
 ## Build and verification
 

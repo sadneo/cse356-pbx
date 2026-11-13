@@ -103,6 +103,7 @@ services:
       DATABASE_URL: postgresql://pbx_provisioning:pbx-local-dev@postgres/pbx
       DIDWW_URL: https://didww.cse356.compas.cs.stonybrook.edu/v3
       DIDWW_API_KEY: ${DIDWW_API_KEY:-}
+      DIDWW_TRUNK_ID: ${DIDWW_TRUNK_ID:-}
 
   # The Vite dev server serves the client and proxies the API (see apps/web/vite.config.ts).
   web:

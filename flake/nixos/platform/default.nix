@@ -93,6 +93,12 @@ in
       description = "Browser-facing Kamailio WSS URL.";
     };
 
+    didwwTrunkId = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Existing DIDWW inbound trunk ID; number purchases remain disabled until configured.";
+    };
+
     didwwUrl = lib.mkOption {
       type = lib.types.str;
       default = "https://didww.cse356.compas.cs.stonybrook.edu/v3";
@@ -198,8 +204,9 @@ in
             STRIPE_JS_URL = cfg.stripeJsUrl;
             STRIPE_PUBLIC_KEY = cfg.stripePublicKey;
             DIDWW_URL = cfg.didwwUrl;
-            IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
+            DIDWW_TRUNK_ID = cfg.didwwTrunkId;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
+            IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
         };

@@ -1,0 +1,354 @@
+{
+  "id": "377bfae6-04d3-4ee4-a654-8a01199e5a01",
+  "prevId": "368285d4-f308-4176-a6d0-5847b601b9ac",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "provisioning.number_orders": {
+      "name": "number_orders",
+      "schema": "provisioning",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "available_did_id": {
+          "name": "available_did_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "e164": {
+          "name": "e164",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "number_kind",
+          "typeSchema": "provisioning",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sku_id": {
+          "name": "sku_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "trunk_id": {
+          "name": "trunk_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "number_order_status",
+          "typeSchema": "provisioning",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending_payment'"
+        },
+        "billing_invoice_id": {
+          "name": "billing_invoice_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "coverage_end": {
+          "name": "coverage_end",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "didww_order_id": {
+          "name": "didww_order_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "didww_did_id": {
+          "name": "didww_did_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_owner": {
+          "name": "lease_owner",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_until": {
+          "name": "lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "number_orders_live_number_unique": {
+          "name": "number_orders_live_number_unique",
+          "columns": [
+            {
+              "expression": "e164",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"provisioning\".\"number_orders\".\"closed_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "number_orders_recovery_idx": {
+          "name": "number_orders_recovery_idx",
+          "columns": [
+            { "expression": "status", "isExpression": false, "asc": true, "nulls": "last" },
+            { "expression": "next_attempt_at", "isExpression": false, "asc": true, "nulls": "last" }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "number_orders_business_idx": {
+          "name": "number_orders_business_idx",
+          "columns": [
+            {
+              "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "number_orders_didww_order_id_unique": {
+          "name": "number_orders_didww_order_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["didww_order_id"]
+        },
+        "number_orders_didww_did_id_unique": {
+          "name": "number_orders_didww_did_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["didww_did_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "provisioning.numbers": {
+      "name": "numbers",
+      "schema": "provisioning",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "e164": {
+          "name": "e164",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "number_kind",
+          "typeSchema": "provisioning",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "number_status",
+          "typeSchema": "provisioning",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "didww_did_id": {
+          "name": "didww_did_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "order_id": {
+          "name": "order_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "numbers_e164_unreleased_unique": {
+          "name": "numbers_e164_unreleased_unique",
+          "columns": [
+            {
+              "expression": "e164",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"provisioning\".\"numbers\".\"status\" <> 'released'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "numbers_didww_did_unique": {
+          "name": "numbers_didww_did_unique",
+          "columns": [
+            {
+              "expression": "didww_did_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "numbers_business_idx": {
+          "name": "numbers_business_idx",
+          "columns": [
+            {
+              "expression": "business_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "numbers_order_id_number_orders_id_fk": {
+          "name": "numbers_order_id_number_orders_id_fk",
+          "tableFrom": "numbers",
+          "tableTo": "number_orders",
+          "schemaTo": "provisioning",
+          "columnsFrom": ["order_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "numbers_order_id_unique": {
+          "name": "numbers_order_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["order_id"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {
+    "provisioning.number_kind": {
+      "name": "number_kind",
+      "schema": "provisioning",
+      "values": ["local", "toll_free"]
+    },
+    "provisioning.number_order_status": {
+      "name": "number_order_status",
+      "schema": "provisioning",
+      "values": [
+        "pending_payment",
+        "submitting",
+        "processing",
+        "routing",
+        "active",
+        "provider_failed",
+        "compensated",
+        "needs_review"
+      ]
+    },
+    "provisioning.number_status": {
+      "name": "number_status",
+      "schema": "provisioning",
+      "values": ["active", "release_scheduled", "released"]
+    }
+  },
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

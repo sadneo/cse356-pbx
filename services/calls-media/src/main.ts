@@ -6,6 +6,8 @@ import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
+import type { CallLegEnded } from "@pbx/contracts";
+import type { Transaction } from "@pbx/runtime/database";
 import { callLegs } from "./schema.ts";
 
 const { sql, db } = await database(
@@ -13,9 +15,7 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { connection } = await broker();
-await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
-  if (message.type !== "call.leg.ended") return;
-  const c = message.payload;
+async function storeLeg(tx: Transaction, c: CallLegEnded) {
   await tx`INSERT INTO calls_media.call_sessions (id, business_id, started_at, ended_at)
     VALUES (${c.sessionId}, ${c.businessId}, ${c.startedAt}, ${c.endedAt})
     ON CONFLICT (id) DO UPDATE SET started_at = LEAST(calls_media.call_sessions.started_at, EXCLUDED.started_at),
@@ -27,6 +27,18 @@ await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, mes
     VALUES (${c.sessionId}, ${c.businessId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
       ${c.extensionId}, ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome})
     ON CONFLICT (source, source_leg_id) DO NOTHING`;
+}
+await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
+  if (message.type === "call.leg.ended") await storeLeg(tx, message.payload);
+});
+await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, message) => {
+  if (message.type !== "call.leg.rated") return;
+  const c = message.payload;
+  await storeLeg(tx, c.leg);
+  await tx`UPDATE calls_media.call_legs SET cost_cents = ${c.costCents}, charge_cents = ${c.chargeCents}
+    WHERE source = ${c.leg.source} AND source_leg_id = ${c.leg.sourceLegId}
+      AND business_id = ${c.leg.businessId} AND session_id = ${c.leg.sessionId}
+      AND charge_cents IS NULL`;
 });
 
 const base = implement(callsApi).$context<RequestContext>();
