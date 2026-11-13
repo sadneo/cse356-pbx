@@ -76,6 +76,8 @@ Schema `billing`, role `pbx_billing`.
 
 ## Money
 
+- All API monetary amounts use USD. Invoice responses omit a currency field; the API description
+  defines the currency and the units of fields ending in `Cents`.
 - Amounts are decimal strings, stored as SQL `numeric`, and computed with big.js in strict mode
   (`src/decimal.ts`). Oxlint forbids `Number`, `parseFloat`, `parseInt`, and implicit number
   coercion under `services/billing`.
@@ -153,6 +155,9 @@ calling/recording add-on. A registered card is required. Other products require 
 base plan with renewal enabled. Prices come from the catalog. Quantity applies to additional
 extensions; other products have one unit. Reuse `requestId` and the original input to retry.
 `GET /billing/subscriptions` lists the business's items. Public operations require an administrator.
+An account is validated as settled when read for purchasing or collection, giving those operations
+required payment references and a signup anchor. Additional purchases require accepted current
+base-plan coverage: a scheduled cancellation, unpaid renewal, or expired plan requires resolution first.
 
 Purchase time is recorded by the server. Proration uses the current seven-day account-local period
 and real elapsed time across DST changes, multiplying unit price by quantity before rounding.
@@ -272,6 +277,20 @@ Payment creation is unconfirmed; confirmation follows persistence of its identif
 creates are recovered through paginated metadata lookup. Only explicit idempotency-in-use
 conflicts retry automatically; ambiguous outcomes require reconciliation. Gateway responses
 are validated before use, and errors exclude credentials and response internals.
+Collection and refund responses use Zod schemas at the gateway boundary. Expandable Stripe
+references become IDs there; invoice and compensation logic still verifies ownership and amounts.
+
+## Scheduled recovery
+
+`src/main.ts` schedules policy, cycle, usage, and onboarding recovery. Each tick reserves a PostgreSQL
+connection and takes a session advisory lock through `src/scans.ts`. Replicas skip a tick while
+another session owns that scan, and overlapping ticks within one process also skip. Different scans
+can run concurrently. Billing's connection pool leaves capacity for domain transactions while all
+four scans hold their coordination connections.
+
+Completion or failure releases the lock; ending the database session also releases it. A lost lock
+session can overlap with work already in progress, so row locks, durable claims, unique constraints,
+and gateway idempotency remain necessary. Compose and Kubernetes use the same scheduling entrypoint.
 
 ## Tests
 
@@ -284,6 +303,8 @@ are validated before use, and errors exclude credentials and response internals.
   migration takes an accounts-table lock; schedule upgrades accordingly.
 - `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
   completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.
+- `test/scans.integration.test.ts` checks replica exclusion, failure recovery, independent scans,
+  and lock release after session termination against PostgreSQL.
 - `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
   Ordinary integration tests use local fixtures and never contact the course gateway.
 

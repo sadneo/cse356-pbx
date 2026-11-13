@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { database } from "@pbx/runtime/database";
 import { Decimal } from "./decimal.ts";
-import { paymentGateway, referenceId } from "./gateway.ts";
+import { paymentGateway } from "./gateway.ts";
 import { chargeableNow } from "./period.ts";
 import {
   accounts,
@@ -143,8 +143,7 @@ export function compensationService(db: Database) {
         const verify = () => {
           if (
             intent.id !== intentId ||
-            referenceId(intent.customer) !== attempt.customerId ||
-            intent.currency !== "usd" ||
+            intent.customer !== attempt.customerId ||
             !new Decimal(String(intent.amount)).eq(attempt.amountCents)
           )
             throw new ORPCError("BAD_GATEWAY", {
@@ -190,10 +189,9 @@ export function compensationService(db: Database) {
             refund = await provider().createRefund(intentId, purchaseId, note.amountCents);
           }
           if (
-            referenceId(refund.payment_intent) !== intentId ||
-            refund.currency !== "usd" ||
+            refund.payment_intent !== intentId ||
             !new Decimal(String(refund.amount)).eq(note.amountCents) ||
-            refund.metadata?.purchaseId !== purchaseId
+            refund.metadata.purchaseId !== purchaseId
           )
             throw new ORPCError("BAD_GATEWAY", { message: "Refund does not match purchase" });
           await tx

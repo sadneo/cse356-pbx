@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { ORPCError } from "@orpc/server";
 import { requiredEnv } from "@pbx/runtime/http";
 import { Decimal } from "./decimal.ts";
+import { z } from "zod";
 
 export type Customer = { id: string; metadata: Record<string, string> };
 export type Setup = {
@@ -343,9 +344,26 @@ export function createGateway(apiUrl: string, secretKey: string): Gateway {
   };
 }
 
-export function referenceId(value: string | { id: string } | null) {
-  return typeof value === "string" ? value : value?.id;
-}
+const reference = z
+  .union([z.string().min(1), z.object({ id: z.string().min(1) })])
+  .transform((value) => (typeof value === "string" ? value : value.id));
+const gatewayCents = z.int().nonnegative();
+const collectedPayment = z.object({
+  id: z.string().min(1),
+  customer: reference,
+  amount: gatewayCents,
+  amount_received: gatewayCents,
+  currency: z.literal("usd"),
+  status: z.string().min(1),
+});
+const refundResult = z.object({
+  id: z.string().min(1),
+  payment_intent: reference,
+  amount: gatewayCents,
+  currency: z.literal("usd"),
+  status: z.string().min(1),
+  metadata: z.record(z.string(), z.string()),
+});
 
 export function paymentGateway({
   baseUrl = requiredEnv("STRIPE_API_URL"),
@@ -357,7 +375,7 @@ export function paymentGateway({
     try {
       return await work();
     } catch (error) {
-      if (error instanceof Stripe.errors.StripeError)
+      if (error instanceof Stripe.errors.StripeError || error instanceof z.ZodError)
         throw new ORPCError("BAD_GATEWAY", { message: "Payment gateway request failed" });
       throw error;
     }
@@ -370,57 +388,68 @@ export function paymentGateway({
       paymentMethodId: string;
       amountCents: string;
     }) =>
-      request(() =>
-        stripe.paymentIntents.create(
-          {
-            amount: new Decimal(input.amountCents).toNumber(),
-            currency: "usd",
-            customer: input.customerId,
-            payment_method: input.paymentMethodId,
-            confirm: false,
-            metadata: { invoice_id: input.invoiceId, attempt_id: input.attemptId },
-          },
-          { idempotencyKey: `payment:${input.attemptId}:create` },
+      request(async () =>
+        collectedPayment.parse(
+          await stripe.paymentIntents.create(
+            {
+              amount: new Decimal(input.amountCents).toNumber(),
+              currency: "usd",
+              customer: input.customerId,
+              payment_method: input.paymentMethodId,
+              confirm: false,
+              metadata: { invoice_id: input.invoiceId, attempt_id: input.attemptId },
+            },
+            { idempotencyKey: `payment:${input.attemptId}:create` },
+          ),
         ),
       ),
-    retrievePaymentIntent: (id: string) => request(() => stripe.paymentIntents.retrieve(id)),
+    retrievePaymentIntent: (id: string) =>
+      request(async () => collectedPayment.parse(await stripe.paymentIntents.retrieve(id))),
     confirmPaymentIntent: (id: string, attemptId: string) =>
       request(async () => {
         try {
-          return await stripe.paymentIntents.confirm(
-            id,
-            { off_session: true },
-            { idempotencyKey: `payment:${attemptId}:confirm` },
+          return collectedPayment.parse(
+            await stripe.paymentIntents.confirm(
+              id,
+              { off_session: true },
+              { idempotencyKey: `payment:${attemptId}:confirm` },
+            ),
           );
         } catch (error) {
           if (error instanceof Stripe.errors.StripeCardError && error.payment_intent)
-            return error.payment_intent;
+            return collectedPayment.parse(error.payment_intent);
           throw error;
         }
       }),
     cancelPaymentIntent: (id: string, operationId: string) =>
-      request(() =>
-        stripe.paymentIntents.cancel(
-          id,
-          {},
-          { idempotencyKey: `compensation:${operationId}:cancel` },
+      request(async () =>
+        collectedPayment.parse(
+          await stripe.paymentIntents.cancel(
+            id,
+            {},
+            { idempotencyKey: `compensation:${operationId}:cancel` },
+          ),
         ),
       ),
     createRefund: (id: string, purchaseId: string, amountCents: string) =>
-      request(() =>
-        stripe.refunds.create(
-          {
-            payment_intent: id,
-            amount: new Decimal(amountCents).toNumber(),
-            metadata: { purchaseId },
-          },
-          { idempotencyKey: `compensation:${purchaseId}:refund` },
+      request(async () =>
+        refundResult.parse(
+          await stripe.refunds.create(
+            {
+              payment_intent: id,
+              amount: new Decimal(amountCents).toNumber(),
+              metadata: { purchaseId },
+            },
+            { idempotencyKey: `compensation:${purchaseId}:refund` },
+          ),
         ),
       ),
     findRefund: (id: string, purchaseId: string) =>
       request(async () => {
-        for await (const refund of stripe.refunds.list({ payment_intent: id, limit: 100 }))
-          if (refund.metadata?.purchaseId === purchaseId) return refund;
+        for await (const value of stripe.refunds.list({ payment_intent: id, limit: 100 })) {
+          const refund = refundResult.parse(value);
+          if (refund.metadata.purchaseId === purchaseId) return refund;
+        }
         return null;
       }),
   };

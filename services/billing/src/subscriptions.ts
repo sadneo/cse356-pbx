@@ -11,6 +11,7 @@ import {
 import { Decimal } from "./decimal.ts";
 import { pricing, subscriptionCatalog } from "./catalog.ts";
 import { periodContaining, proratedCents } from "./period.ts";
+import { settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import {
   accounts,
@@ -106,20 +107,13 @@ export function subscriptionService(
         ? input.requestId
         : input.product;
     await db.transaction(async (tx) => {
-      const [account] = await tx
+      const [stored] = await tx
         .select()
         .from(accounts)
         .where(eq(accounts.businessId, input.businessId))
         .for("update");
-      if (!account)
-        throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-      if (account.status === "pending")
-        throw new ORPCError("PAYMENT_REQUIRED", {
-          status: 402,
-          message: "Complete the first payment before purchasing",
-        });
-      if (!account.signedUpAt)
-        throw new ORPCError("CONFLICT", { message: "Billing period anchor unavailable" });
+      if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      const account = settledAccount(stored);
       const [compensated] = await tx
         .select()
         .from(compensations)
@@ -140,8 +134,6 @@ export function subscriptionService(
           throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
         return;
       }
-      if (!account.paymentMethodId)
-        throw new ORPCError("BAD_REQUEST", { message: "Register a card before purchasing" });
       if (account.status === "past_due")
         throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
       if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())

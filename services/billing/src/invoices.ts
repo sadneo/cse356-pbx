@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type Stripe from "stripe";
 import type { database } from "@pbx/runtime/database";
 import type { CreateInvoiceInput } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodContaining } from "./period.ts";
 import { Temporal } from "temporal-polyfill";
-import { paymentGateway, referenceId } from "./gateway.ts";
+import { paymentGateway } from "./gateway.ts";
 import { accounts, invoices, invoiceLines, paymentAttempts, subscriptionItems } from "./schema.ts";
+import { settledAccount } from "./account.ts";
 
 type Database = Awaited<ReturnType<typeof database>>["db"];
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -27,7 +27,6 @@ function view(row: typeof invoices.$inferSelect) {
   return {
     id: row.id,
     status: row.status,
-    currency: "USD" as const,
     exactAmountCents: row.exactAmountCents,
     amountCents: String(row.totalCents),
     creditedAmountCents: row.creditedAmountCents,
@@ -87,12 +86,13 @@ export function invoiceService(
 
   async function finalize(tx: Transaction, input: CreateInvoiceInput) {
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-    const [account] = await tx
+    const [stored] = await tx
       .select()
       .from(accounts)
       .where(eq(accounts.businessId, input.businessId))
       .for("update");
-    if (!account) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+    if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+    const account = settledAccount(stored);
     const [existing] = await tx.select().from(invoices).where(eq(invoices.id, input.requestId));
     if (existing) {
       if (existing.businessId !== input.businessId || existing.requestHash !== hash)
@@ -123,13 +123,9 @@ export function invoiceService(
     ];
     const totals = invoiceTotal(items.map((item) => item.amountCents));
     const zero = new Decimal(totals.exactAmountCents).eq("0");
-    if (!account.gatewayCustomerId || !account.setupIntentId || !account.paymentMethodId)
-      throw new ORPCError("BAD_REQUEST", {
-        message: "Complete card onboarding before creating charges",
-      });
     const now = new Date();
     const period = periodContaining(
-      Temporal.Instant.from((account.signedUpAt ?? account.createdAt).toISOString()),
+      Temporal.Instant.from(account.signedUpAt.toISOString()),
       account.timezone,
       Temporal.Instant.from(now.toISOString()),
     );
@@ -215,9 +211,9 @@ export function invoiceService(
       if (latest && !retryFailed) return null;
       if (expiresAt && expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
-      const [account] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
-      if (!account?.gatewayCustomerId || !account.paymentMethodId)
-        throw new ORPCError("BAD_REQUEST", { message: "Register a card before paying" });
+      const [stored] = await tx.select().from(accounts).where(eq(accounts.businessId, businessId));
+      if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      const account = settledAccount(stored);
       const [attempt] = await tx
         .insert(paymentAttempts)
         .values({
@@ -255,12 +251,11 @@ export function invoiceService(
       paymentIntentId = saved?.paymentIntentId ?? null;
       if (!paymentIntentId) throw new ORPCError("INTERNAL_SERVER_ERROR");
     }
-    let intent: Stripe.PaymentIntent = await provider().retrievePaymentIntent(paymentIntentId);
+    let intent = await provider().retrievePaymentIntent(paymentIntentId);
     const verify = () => {
       if (
         intent.id !== paymentIntentId ||
-        referenceId(intent.customer) !== attempt.customerId ||
-        intent.currency !== "usd" ||
+        intent.customer !== attempt.customerId ||
         !new Decimal(String(intent.amount)).eq(attempt.amountCents)
       )
         throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });

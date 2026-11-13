@@ -300,9 +300,11 @@ describe("deployed workspace slice", () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {
       openapi: string;
+      info: { description: string };
       paths: Record<string, { get?: unknown; post?: { description?: string } }>;
     };
     expect(spec.openapi).toMatch(/^3\.1\./);
+    expect(spec.info.description).toContain("All monetary amounts use USD.");
     expect(spec.paths["/auth/login"]?.post?.description).toBeTruthy();
     expect(spec.paths["/extensions"]?.post).toBeDefined();
     expect(spec.paths["/billing/account"]?.get).toBeDefined();
@@ -1078,6 +1080,7 @@ describe("billing and number lifecycle regression", () => {
         data: {},
       });
     const first = await create("100.9");
+    expect(first.invoice).not.toHaveProperty("currency");
     expect(first.invoice).toMatchObject({
       amountCents: "100",
       exactAmountCents: "100.9",
@@ -1223,6 +1226,23 @@ describe("billing and number lifecycle regression", () => {
   });
 
   test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
+    const pendingAccount = await signup("pending-subscriptions@example.test", false);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/setup-intents", {
+          token: pendingAccount.token,
+          data: {},
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: pendingAccount.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(402);
     const admin = await signup("subscriptions@example.test");
     await eventually(async () => {
       expect(
@@ -1234,7 +1254,6 @@ describe("billing and number lifecycle regression", () => {
         token: admin.token,
         data: { product, requestId, quantity },
       });
-    expect((await purchase("plan")).status).toBe(400);
     const method = await registerTestCard(admin.token);
     expect((await purchase("extension")).status).toBe(409);
     const planId = randomUUID();
@@ -1310,6 +1329,7 @@ describe("billing and number lifecycle regression", () => {
     });
     expect(stripe.charged.size).toBe(chargeCount);
     expect((await update(planId, false)).status).toBe(200);
+    expect((await purchase("international_calling")).status).toBe(409);
     expect((await update(extId, true)).status).toBe(409);
     expect((await update(planId, true)).status).toBe(200);
     expect((await update(extId, true)).status).toBe(200);

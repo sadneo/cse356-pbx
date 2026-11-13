@@ -458,7 +458,6 @@ export const invoiceSchema = z
       .describe(
         "Deferred balances move to the next invoice; carried_forward invoices are payable there.",
       ),
-    currency: z.literal("USD").describe("Invoice currency."),
     exactAmountCents: centsAmount.describe("Sum of exact item amounts before rounding."),
     amountCents: centsAmount.describe(
       "Total payable cents, rounded down once at invoice finalization.",
@@ -466,16 +465,16 @@ export const invoiceSchema = z
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
     creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
     collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
-    paidAt: z.iso.datetime().nullable().describe("Payment completion time, or null."),
-    carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance, or null."),
+    paidAt: z.iso.datetime().nullable().describe("Payment completion time."),
+    carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance."),
   })
   .describe("An immutable finalized invoice and its collection state.");
 const invoiceItemSchema = z
   .object({
     description: text.describe("What this invoice item charges for."),
     amountCents: centsAmount.describe("Exact item amount in cents; may contain fractional cents."),
-    sourceRef: text.nullable().describe("Originating purchase or call reference, or null."),
-    sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance, or null."),
+    sourceRef: text.nullable().describe("Originating purchase or call reference."),
+    sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance."),
   })
   .describe("A fixed invoice line item.");
 export const invoiceDetailSchema = z
@@ -492,7 +491,10 @@ export const invoiceDetailSchema = z
               .enum(paymentStatuses)
               .describe("Pending results are reconciled before another attempt is created."),
             createdAt: z.iso.datetime().describe("Attempt creation time."),
-            finishedAt: z.iso.datetime().nullable().describe("Terminal result time, or null."),
+            finishedAt: z.iso
+              .datetime()
+              .nullable()
+              .describe("Time the attempt succeeded or definitively failed."),
           })
           .describe("A payment attempt; contains no card credentials."),
       )
@@ -509,8 +511,8 @@ export const createInvoiceSchema = z.object({
     .array(
       z.object({
         description: text.describe("Customer-facing charge description."),
-        amountCents: centsAmount.max(100).describe("Nonnegative exact charge in USD cents."),
-        sourceRef: text.nullable().default(null).describe("Purchase or call reference, or null."),
+        amountCents: centsAmount.max(100).describe("Exact charge in USD cents."),
+        sourceRef: text.nullable().default(null).describe("Purchase or call reference."),
       }),
     )
     .min(1)
@@ -714,7 +716,7 @@ export const billingApi = {
                 })
                 .describe("An immutable rated call leg."),
             ),
-            nextOffset: z.int().nonnegative().nullable().describe("Next page offset, or null."),
+            nextOffset: z.int().nonnegative().nullable().describe("Offset for the next page."),
           })
           .describe("Rated usage page."),
       ),
@@ -775,7 +777,7 @@ export const billingApi = {
         z
           .object({
             items: z.array(invoiceSchema).describe("Invoice page."),
-            nextOffset: z.int().nullable().describe("Next page offset, or null."),
+            nextOffset: z.int().nullable().describe("Offset for the next page."),
           })
           .describe("A page of invoices."),
       ),
@@ -929,8 +931,8 @@ export const availableNumberSchema = z
 export const numberSearchSchema = z.object({
   country: countryCode
     .default("US")
-    .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB. Defaults to US."),
-  kind: numberKind.default("local").describe("local or toll_free. Defaults to local."),
+    .describe("ISO 3166-1 alpha-2 country code, e.g. US, CA or GB."),
+  kind: numberKind.default("local").describe("Phone number type to search."),
   areaCode: z
     .string()
     .regex(/^\d{1,5}$/)
@@ -949,7 +951,7 @@ export const numberSearchSchema = z.object({
     .min(1)
     .max(50)
     .default(20)
-    .describe("Maximum number of results, 1 to 50. Defaults to 20."),
+    .describe("Maximum number of search results."),
 });
 
 export const numberOrderStatuses = [
@@ -972,17 +974,12 @@ export const numberOrderSchema = z
       .describe(
         "Purchase progress. Submitting without a provider ID has an unknown outcome and must not be resubmitted blindly. Provider failures require compensation.",
       ),
-    billingInvoiceId: id
-      .nullable()
-      .describe("Billing invoice once its result has been received, or null."),
-    coverageEnd: z.iso
-      .datetime()
-      .nullable()
-      .describe("Current coverage end confirmed by Billing, or null."),
-    lastError: z.string().nullable().describe("Sanitized fulfillment error, or null."),
+    billingInvoiceId: id.nullable().describe("Billing invoice once its result has been received."),
+    coverageEnd: z.iso.datetime().nullable().describe("Current coverage end confirmed by Billing."),
+    lastError: z.string().nullable().describe("Sanitized fulfillment error."),
     phoneNumber: phoneNumberSchema
       .nullable()
-      .describe("Owned number after provider routing completes, or null."),
+      .describe("Owned number after provider routing completes."),
   })
   .describe(
     "Durable number purchase status. This slice records provider failures; automatic compensation is implemented separately.",

@@ -22,8 +22,15 @@ import { compensationService } from "./compensations.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
+import { scanRunner, type BillingScan } from "./scans.ts";
 
-const { sql, db } = await database("billing", fileURLToPath(new URL("./drizzle", import.meta.url)));
+// Four concurrent scan sessions leave five connections for domain transactions.
+const { sql, db } = await database(
+  "billing",
+  fileURLToPath(new URL("./drizzle", import.meta.url)),
+  { max: 9 },
+);
+const runScan = scanRunner(sql);
 const billing = new Billing(
   db,
   createGateway(requiredEnv("STRIPE_API_URL"), requiredEnv("STRIPE_SECRET_KEY")),
@@ -38,19 +45,18 @@ const compensate = compensationService(db);
 const usage = usageService(db);
 const cycles = cycleService(db, billingInvoices);
 const policy = billingPolicyService(db);
-setInterval(() => {
-  void policy.recover().catch(() => console.error("Billing policy scan failed"));
-}, 5_000).unref();
-setInterval(() => {
-  void cycles.recover().catch(() => console.error("Billing cycle scan failed"));
-}, 5_000).unref();
-setInterval(() => {
-  void usage.recover().catch(() => console.error("Usage recovery scan failed"));
-}, 1_000).unref();
-
-const resume = () => billing.resume().catch(() => console.error("billing_resumer_failed"));
-setInterval(resume, 15_000).unref();
-void resume();
+function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
+  const tick = () =>
+    runScan(name, work).catch(() => console.error("Billing scheduled scan failed", name));
+  setInterval(() => {
+    void tick();
+  }, interval).unref();
+  void tick();
+}
+schedule("policy", 5_000, policy.recover);
+schedule("cycles", 5_000, cycles.recover);
+schedule("usage", 1_000, usage.recover);
+schedule("onboarding", 15_000, () => billing.resume());
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
