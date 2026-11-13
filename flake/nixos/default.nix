@@ -122,6 +122,7 @@ let
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";
             tlsSecretName = "pbx-tls";
+            didwwTrunkId = "8f5a7bf5-4135-4b2d-9d0e-9622fc73985b";
             sipEdge = {
               enable = true;
               nodeName = "cluster-1";
