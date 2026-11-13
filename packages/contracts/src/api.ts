@@ -458,11 +458,34 @@ export const callLegItemSchema = callLegSchema.extend({
     ),
 });
 
+export const recordingSchema = z.object({
+  id,
+  sessionId: id.describe("Call session correlation identifier."),
+  sourceLegId: z.string().nullable().describe("Producer leg identity, if supplied."),
+  startedAt: z.iso.datetime().describe("Recording start time in UTC."),
+  durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
+  byteSize: z.int().nonnegative().describe("WAV file size in bytes."),
+});
+export const internalRecordingInput = z
+  .object({
+    businessId: id,
+    sessionId: id,
+    producerRecordingId: z.string().min(1).max(200),
+    startedAt: z.iso.datetime(),
+    source: callLegSchema.shape.source.optional(),
+    sourceLegId: z.string().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((v) => (v.source === undefined) === (v.sourceLegId === undefined));
+
 export const callSessionSchema = z.object({
   id: id.describe("Call session correlation identifier."),
   startedAt: z.iso.datetime().describe("Earliest leg start time in UTC."),
   endedAt: z.iso.datetime().describe("Latest leg end time in UTC."),
   legs: z.array(callLegItemSchema).describe("Session legs ordered by start time and identifier."),
+  recordings: z
+    .array(recordingSchema)
+    .describe("Live session recordings for administrators; empty for members."),
 });
 
 export const mediaPageInput = z.object({
@@ -486,6 +509,36 @@ export const audioAssetSchema = z.object({
 });
 
 export const callsApi = {
+  recordings: {
+    list: operation(
+      "GET",
+      "/recordings",
+      "List business recordings as an administrator, newest first.",
+    )
+      .input(
+        mediaPageInput.extend({ sessionId: id.optional().describe("Filter by call session.") }),
+      )
+      .output(
+        z.object({
+          items: z.array(recordingSchema).describe("Live recordings."),
+          nextCursor: nextMediaCursor,
+        }),
+      ),
+    content: operation(
+      "GET",
+      "/recordings/{id}/content",
+      "Play a recording as an administrator; 16-bit PCM mono, 8 kHz WAV.",
+    )
+      .input(z.object({ id }))
+      .output(wavFile),
+    delete: operation(
+      "DELETE",
+      "/recordings/{id}",
+      "Delete a recording as an administrator, retaining its producer identity.",
+    )
+      .input(z.object({ id }))
+      .output(ok),
+  },
   audioAssets: {
     upload: operation(
       "POST",

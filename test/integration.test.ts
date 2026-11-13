@@ -163,6 +163,41 @@ async function restartService(name: Application) {
   await startService(name);
 }
 
+async function producerUpload(
+  path: string,
+  bytes = wav(),
+  endpoint = required(urls, "calls-media"),
+) {
+  return fetch(`${endpoint}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${internalToken}`, "content-type": "audio/wav" },
+    body: bytes,
+  });
+}
+async function postCall(businessId: string, sessionId: string) {
+  expect(
+    (
+      await request("telephony", "/internal/freeswitch/cdr", {
+        token: internalToken,
+        data: {
+          variables: {
+            uuid: randomUUID(),
+            pbx_session_id: sessionId,
+            pbx_business_id: businessId,
+            pbx_direction: "internal",
+            pbx_external: "false",
+            sip_from_user: "101",
+            destination_number: "102",
+            start_epoch: "1700000000",
+            end_epoch: "1700000020",
+            billsec: "0",
+          },
+        },
+      })
+    ).status,
+  ).toBe(202);
+}
+
 beforeAll(async () => {
   await run("pnpm", ["build"]);
   const operatorPasswordHash = await hashPassword(operatorPassword);
@@ -281,7 +316,7 @@ admin_token = "${garageToken}"
       ? "identity"
       : /^\/api\/v1\/(extensions|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
-        : /^\/api\/v1\/(calls|audio-assets)(?:\/|\?|$)/.test(path)
+        : /^\/api\/v1\/(calls|audio-assets|recordings)(?:\/|\?|$)/.test(path)
           ? "calls-media"
           : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
             ? "billing"
@@ -331,6 +366,139 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
+  test("recordings can arrive before legs, deduplicate across processes, and retain deletion tombstones", async () => {
+    const a = await signup("recording-a@example.test"),
+      b = await signup("recording-b@example.test");
+    const sessionId = randomUUID(),
+      producer = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${sessionId}&producerRecordingId=${producer}&startedAt=2026-11-12T12:00:00Z`;
+    const port = await freePort(),
+      endpoint = `http://127.0.0.1:${port}`;
+    const command = required(commands, "calls-media");
+    const replica = spawn(process.execPath, [command.entry], {
+      env: { ...command.env, PORT: String(port) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    processes.push(replica);
+    replica.stderr?.on("data", (chunk) => logs.push(`calls-media-replica: ${chunk}`));
+    try {
+      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      const race = await Promise.all([
+        producerUpload(path),
+        producerUpload(path),
+        producerUpload(path, wav(), endpoint),
+      ]);
+      expect(race.map((r) => r.status).sort()).toEqual([200, 201, 503]);
+      const responses = await Promise.all(
+        race.map(async (r) => (r.status === 503 ? producerUpload(path) : r)),
+      );
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 200, 201]);
+      const ids = await Promise.all(
+        responses.map(async (r) => ((await r.json()) as { id: string }).id),
+      );
+      expect(ids[0]).toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+      const id = ids[0]!;
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        (await producerUpload(path.replace(a.actor.businessId, b.actor.businessId))).status,
+      ).toBe(409);
+      expect((await producerUpload(path, wav({ dataBytes: 32000 }))).status).toBe(409);
+      expect((await producerUpload(path.replace("12:00:00", "12:00:01"))).status).toBe(409);
+      expect(
+        await (await request("calls-media", "/api/v1/recordings", { token: a.token })).json(),
+      ).toMatchObject({ items: [{ id, sessionId, byteSize: 16044 }] });
+      const content = await request("calls-media", `/api/v1/recordings/${id}/content`, {
+        token: a.token,
+      });
+      expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
+      expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
+      for (const method of ["GET", "DELETE"])
+        expect(
+          (
+            await request(
+              "calls-media",
+              `/api/v1/recordings/${id}${method === "GET" ? "/content" : ""}`,
+              { token: b.token, method },
+            )
+          ).status,
+        ).toBe(404);
+      await postCall(a.actor.businessId, sessionId);
+      await eventually(async () =>
+        expect(
+          await (
+            await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+          ).json(),
+        ).toMatchObject({ recordings: [{ id }], legs: [{}] }),
+      );
+      expect(
+        (
+          await request("calls-media", `/api/v1/recordings/${id}`, {
+            token: a.token,
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(200);
+      expect((await producerUpload(path)).status).toBe(200);
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] });
+      expect(
+        await sql`SELECT id FROM calls_media.call_recordings WHERE producer_recording_id = ${producer} AND deleted_at IS NULL`,
+      ).toHaveLength(0);
+      expect(
+        await sql`SELECT id FROM calls_media.audio_assets WHERE business_id = ${a.actor.businessId} AND status = 'ready'`,
+      ).toHaveLength(0);
+    } finally {
+      const exit = once(replica, "exit");
+      replica.kill("SIGTERM");
+      await exit;
+    }
+  });
+  test("recordings validate producer metadata, enforce admin access, and accept exactly the upload cap", async () => {
+    const a = await signup("recording-limits@example.test");
+    await request("identity", "/api/v1/users", {
+      token: a.token,
+      data: { name: "Member", email: "recording-member@example.test", password: "member-password" },
+    });
+    const member = (await (
+      await request("identity", "/api/v1/auth/login", {
+        data: { email: "recording-member@example.test", password: "member-password" },
+      })
+    ).json()) as { token: string };
+    expect(
+      (await request("calls-media", "/api/v1/recordings", { token: member.token })).status,
+    ).toBe(403);
+    const session = randomUUID();
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=2026-11-12T12:00:00Z`;
+    expect(
+      (
+        await fetch(`${required(urls, "calls-media")}${path}`, {
+          method: "POST",
+          headers: { "content-type": "audio/wav" },
+          body: wav(),
+        })
+      ).status,
+    ).toBe(401);
+    expect((await producerUpload(path.replace(session, "invalid"))).status).toBe(400);
+    expect((await producerUpload(path, wav({ channels: 2 }))).status).toBe(400);
+    expect((await producerUpload(path, Buffer.alloc(32 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await producerUpload(path, wav({ dataBytes: 32 * 1024 * 1024 - 44 }))).status).toBe(
+      201,
+    );
+    await postCall(a.actor.businessId, session);
+    await eventually(async () =>
+      expect(
+        await (
+          await request("calls-media", `/api/v1/calls/${session}`, { token: member.token })
+        ).json(),
+      ).toMatchObject({ recordings: [] }),
+    );
+    const rss = await readFile(`/proc/${required(running, "calls-media").pid}/status`, "utf8");
+    process.stderr.write(`calls-media peak RSS: ${rss.match(/^VmHWM:.*$/m)?.[0]}\n`);
+  });
   test("failed asset uploads stay hidden and cleanup retries without racing locked intents", async () => {
     vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
     const { sql: client, db } = await database("calls_media", "unused");

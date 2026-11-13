@@ -174,6 +174,9 @@ export async function sweepAssets(deps: Deps) {
         const [row] =
           await tx`SELECT * FROM calls_media.audio_assets WHERE id = ${id} AND (status = 'deleted' OR (status = 'pending' AND updated_at < now() - interval '15 minutes')) FOR UPDATE SKIP LOCKED`;
         if (!row) return;
+        const references =
+          await tx`SELECT 1 FROM calls_media.call_recordings WHERE asset_id = ${id} LIMIT 1`;
+        if (references.length) return;
         await deps.store.remove(row.object_key);
         await tx`DELETE FROM calls_media.audio_assets WHERE id = ${id}`;
       });

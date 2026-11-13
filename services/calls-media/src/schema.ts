@@ -1,5 +1,6 @@
 import {
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -34,10 +35,43 @@ export const audioAssets = callsMedia.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    unique("assets_business_id_unique").on(t.businessId, t.id),
     index("assets_business_kind_created_idx")
       .on(t.businessId, t.kind, t.createdAt.desc(), t.id.desc())
       .where(sql`${t.status} = 'ready'`),
     index("assets_sweep_idx").on(t.status, t.updatedAt),
+  ],
+);
+
+export const callRecordings = callsMedia.table(
+  "call_recordings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    assetId: uuid("asset_id").unique(),
+    sessionId: uuid("session_id").notNull(),
+    source: text("source"),
+    sourceLegId: text("source_leg_id"),
+    producerRecordingId: text("producer_recording_id").notNull().unique(),
+    uploadSha256: text("upload_sha256").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.businessId, t.assetId],
+      foreignColumns: [audioAssets.businessId, audioAssets.id],
+    }),
+    check("recordings_live_asset", sql`${t.deletedAt} IS NOT NULL OR ${t.assetId} IS NOT NULL`),
+    check(
+      "recordings_source_pair",
+      sql`(${t.source} IS NULL AND ${t.sourceLegId} IS NULL) OR (${t.source} IS NOT NULL AND ${t.source} IN ('freeswitch', 'kamailio') AND ${t.sourceLegId} IS NOT NULL)`,
+    ),
+    index("recordings_business_started_idx")
+      .on(t.businessId, t.startedAt.desc(), t.id.desc())
+      .where(sql`${t.deletedAt} IS NULL`),
+    index("recordings_session_idx").on(t.businessId, t.sessionId),
   ],
 );
 

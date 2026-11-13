@@ -4,12 +4,19 @@ import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
-import { createApp, listen, mountApi, type RequestContext } from "@pbx/runtime/http";
+import {
+  createApp,
+  listen,
+  mountApi,
+  requireInternal,
+  type RequestContext,
+} from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
 import { callLegs, callSessions } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
+import { recordingHandlers, registerRecordingRoutes, sessionRecordings } from "./recordings.ts";
 
 if (process.argv.includes("--configure-storage")) {
   try {
@@ -45,6 +52,7 @@ const base = implement(callsApi).$context<RequestContext>();
 const deps = { sql, db, store: objectStore() };
 const router = base.router({
   audioAssets: assetHandlers(deps),
+  recordings: recordingHandlers(deps),
   calls: {
     get: base.calls.get.handler(async ({ input, context }) => {
       const who = await paidActor(context.headers);
@@ -67,6 +75,10 @@ const router = base.router({
         startedAt: session.startedAt.toISOString(),
         endedAt: session.endedAt.toISOString(),
         legs: legs.map(legItem),
+        recordings:
+          who.role === "admin"
+            ? await sessionRecordings(deps, who.businessId, input.sessionId)
+            : [],
       };
     }),
     list: base.calls.list.handler(async ({ input, context }) => {
@@ -112,10 +124,16 @@ const router = base.router({
   },
 });
 
-const app = createApp(sql, { "/api/v1/audio-assets": 10 * 1024 * 1024 }, async (_path, headers) => {
-  await paidActor(headers);
-});
+const app = createApp(
+  sql,
+  { "/api/v1/audio-assets": 10 * 1024 * 1024, "/internal/recordings": 32 * 1024 * 1024 },
+  async (path, headers) => {
+    if (path.startsWith("/internal/")) requireInternal(headers);
+    else await paidActor(headers);
+  },
+);
 registerAssetContent(app, deps);
+registerRecordingRoutes(app, deps);
 mountApi(app, router);
 startSweep(deps);
 listen(app);
