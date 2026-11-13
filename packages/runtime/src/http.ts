@@ -91,8 +91,37 @@ export function createApp(
       // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
       const headers = new Headers(c.req.raw.headers);
       headers.delete("content-length");
-      c.req.raw = new Request(c.req.raw, { headers });
-      return await enforceLimit(c, next);
+      const reader = c.req.raw.body?.getReader();
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.length;
+            if (size > limit) {
+              await reader.cancel();
+              return c.json({ message: "Payload too large" }, 413);
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        const init: RequestInit = {
+          headers,
+          duplex: "half",
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            },
+          }),
+        };
+        c.req.raw = new Request(c.req.raw, init);
+      }
+      return await next();
     } finally {
       uploading = false;
     }

@@ -3,6 +3,26 @@ import { ORPCError } from "@orpc/server";
 import { createApp } from "../src/http.ts";
 
 afterEach(() => vi.unstubAllEnvs());
+test("oversized streaming uploads cancel their source before releasing admission", async () => {
+  const app = fixture();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      c.enqueue(new Uint8Array(1024 * 1024));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const init: RequestInit = {
+    method: "POST",
+    headers: { "content-type": "audio/wav" },
+    body,
+    duplex: "half",
+  };
+  expect((await app.request(new Request(`http://localhost${path}`, init))).status).toBe(413);
+  expect(cancelled).toBe(true);
+});
 const path = "/api/v1/audio-assets";
 function fixture(authorize = async () => {}) {
   vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
