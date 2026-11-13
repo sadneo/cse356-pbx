@@ -8,24 +8,26 @@ export const rateDecks: RateDecks = { us, intl };
 
 /** What we charge, in USD per seven-day billing period unless noted. */
 export const pricing = {
-  plan: { price: "9.99", includedExtensions: 2, includedUsMinutes: 500 },
-  extension: "4.99",
-  localNumber: "2.29",
-  tollFreeNumber: "3.29",
-  internationalCalling: "1.99",
+  plan: { price: "8.99", includedExtensions: 5, includedUsMinutes: 250 },
+  extension: "1.99",
+  localNumber: "2.37",
+  tollFreeNumber: "3.40",
+  internationalCalling: "2.50",
   callRecording: "1.99",
   usage: {
     usPerMinute: "0.02",
-    tollFreeInPerMinute: "0.04",
+    tollFreeInPerMinute: "0.052",
     intlMultiplier: "3",
-    intlMinimumPerMinute: "0.03",
+    intlMinimumPerMinute: "0.05",
   } satisfies Prices,
 };
 
 export type Pricing = typeof pricing;
 
 /** What the DID provider charges us per minute for answered incoming toll-free time. */
-export const tollFreeInCostPerMinute = "0.025";
+export function tollFreeInCostPerMinute(number: string | null): string {
+  return number?.startsWith("+44") ? "0.05" : "0.025";
+}
 
 export const numberProduct = (product: string) =>
   numberSubscriptionProducts.some((value) => value === product);
