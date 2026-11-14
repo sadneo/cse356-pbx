@@ -50,3 +50,10 @@ export const numberRoutes = pbx.table(
   },
   (table) => [index("number_routes_business_idx").on(table.businessId)],
 );
+
+// One row per business once it first saves a list.
+export const callerBlocklists = pbx.table("caller_blocklists", {
+  businessId: uuid("business_id").primaryKey(),
+  numbers: text("numbers").array().notNull(),
+  revision: integer("revision").notNull(),
+});

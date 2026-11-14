@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type CallContext, counted, dialplanXml } from "../src/xml.ts";
+import { type CallContext, counted, dialplanXml, isOpen } from "../src/xml.ts";
 
 const businessId = "11111111-1111-4111-8111-111111111111";
 const menuId = "22222222-2222-4222-8222-222222222222";
@@ -14,6 +14,7 @@ const base: CallContext = {
   tries: 0,
   hops: 0,
   recording: false,
+  timezone: "America/New_York",
   caller: "102",
   now: new Date("2026-11-13T12:00:00Z"),
   media: (kind, id) => `http://telephony/${kind}/${id}.wav`,
@@ -230,4 +231,43 @@ test("incoming DID calls are accounted as incoming and transfer to the number's 
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
   expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
+});
+
+test("business hours route by the business's local clock", () => {
+  const hours = [
+    { day: "mon" as const, open: "09:00", close: "17:00" },
+    { day: "sat" as const, open: "22:00", close: "24:00" },
+  ];
+  // 13:59 UTC on Monday is 09:59 in New York (daylight time), 14:59 in London.
+  const monday = new Date("2026-06-01T13:59:00Z");
+  expect(isOpen(hours, monday, "America/New_York")).toBe(true);
+  expect(isOpen(hours, new Date("2026-06-01T12:59:00Z"), "America/New_York")).toBe(false);
+  expect(isOpen(hours, new Date("2026-06-01T21:00:00Z"), "America/New_York")).toBe(false);
+  // 03:30 UTC on Sunday is 23:30 on Saturday in New York.
+  expect(isOpen(hours, new Date("2026-06-07T03:30:00Z"), "America/New_York")).toBe(true);
+  expect(isOpen(hours, new Date("2026-06-07T03:30:00Z"), "UTC")).toBe(false);
+
+  const schedule = {
+    id: menuId,
+    config: {
+      kind: "schedule" as const,
+      hours,
+      openDestination: "101",
+      closedDestination: "vm:101",
+    },
+  };
+  const route = (now: Date) =>
+    dialplanXml({ ...base, destination: `feature_${menuId}`, now }, { feature: schedule });
+  expect(route(monday)).toContain(`data="101 XML business_${businessId}"`);
+  expect(route(new Date("2026-06-01T22:00:00Z"))).toContain(
+    `data="vm_101 XML business_${businessId}"`,
+  );
+});
+
+test("blocked incoming callers are rejected and recorded as blocked", () => {
+  const did = "+16315550100";
+  const xml = dialplanXml({ ...base, context: "public", did, destination: did }, { blocked: true });
+  expect(xml).toContain('data="pbx_direction=incoming"');
+  expect(xml).toContain('data="pbx_outcome=blocked"');
+  expect(xml).toContain('data="CALL_REJECTED"');
 });

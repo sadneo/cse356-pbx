@@ -5,7 +5,7 @@ import { Alert, Button, Popconfirm, Select, Table, Tag, Typography } from "antd"
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { ErrorNotice, Page, useDialTargets } from "../components.tsx";
-import { useSubmission } from "../forms.tsx";
+import { useAppForm, useSubmission } from "../forms.tsx";
 import { date } from "../money.ts";
 
 export const Route = createFileRoute("/_authenticated/numbers")({ component: Numbers });
@@ -127,6 +127,53 @@ function Numbers() {
             : []),
         ]}
       />
+      <Blocklist admin={admin} />
     </Page>
+  );
+}
+
+function Blocklist({ admin }: { admin: boolean }) {
+  const blocklist = useQuery(orpc.callerBlocklist.get.queryOptions({ input: {} }));
+  return (
+    <>
+      <Typography.Title level={3}>Blocked callers</Typography.Title>
+      <Typography.Paragraph>
+        Incoming calls from these numbers are rejected and show as blocked in call history.
+      </Typography.Paragraph>
+      <ErrorNotice error={blocklist.error} />
+      {blocklist.data &&
+        (admin ? (
+          <BlocklistForm key={blocklist.data.revision} numbers={blocklist.data.numbers} />
+        ) : (
+          <Typography.Paragraph>
+            {blocklist.data.numbers.join(", ") || "No blocked callers."}
+          </Typography.Paragraph>
+        ))}
+    </>
+  );
+}
+
+function BlocklistForm({ numbers }: { numbers: string[] }) {
+  const queryClient = useQueryClient();
+  const { error, submit } = useSubmission();
+  const form = useAppForm({
+    defaultValues: { numbers },
+    onSubmit: ({ value }) =>
+      submit(async () => {
+        await api.callerBlocklist.update({ numbers: value.numbers });
+        await queryClient.invalidateQueries({ queryKey: orpc.callerBlocklist.key() });
+      }),
+  });
+  return (
+    <>
+      <ErrorNotice error={error} />
+      <form.AppForm>
+        <form.Form submit="Save blocked callers" pending="Saving...">
+          <form.AppField name="numbers">
+            {(field) => <field.Tags label="Blocked numbers" placeholder="+16315550100" />}
+          </form.AppField>
+        </form.Form>
+      </form.AppForm>
+    </>
   );
 }

@@ -16,6 +16,7 @@ import {
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
 import {
   billingAccounts,
+  callerBlocklists,
   callFeatures,
   cdrReceipts,
   kamailioCdrs,
@@ -38,7 +39,7 @@ import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia }
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
-import { authorizeExternalLeg } from "./policy.ts";
+import { authorizeExternalLeg, callerE164 } from "./policy.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -74,18 +75,15 @@ if (process.argv.includes("--configure-kamailio")) {
   process.exit(0);
 }
 const { channel, connection } = await broker();
-await consume(sql, "telephony", connection, "telephony.billing", async (tx, message) => {
-  if (message.type !== "billing.account.updated") return;
-  const b = message.payload;
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.revision})
+await consume(sql, "telephony", connection, "telephony.billing", async (tx, b) => {
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, timezone, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.timezone}, ${b.revision})
     ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      recording = EXCLUDED.recording, international = EXCLUDED.international, revision = EXCLUDED.revision
+      recording = EXCLUDED.recording, international = EXCLUDED.international, timezone = EXCLUDED.timezone,
+      revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
-await consume(sql, "telephony", connection, "telephony.extensions", async (tx, message) => {
-  if (message.type !== "extension.upserted") return;
-  const e = message.payload;
+await consume(sql, "telephony", connection, "telephony.extensions", async (tx, e) => {
   // Full snapshots, not deltas: a newer revision can safely supersede an older one.
   await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
       forward_always, forward_busy, forward_no_answer, revision)
@@ -97,27 +95,27 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
       forward_no_answer = EXCLUDED.forward_no_answer, revision = EXCLUDED.revision
     WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
 });
-await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
-  if (message.type !== "call_feature.upserted") return;
-  const f = message.payload;
+await consume(sql, "telephony", connection, "telephony.call_features", async (tx, f) => {
   await tx`INSERT INTO telephony.call_features (id, business_id, name, config, revision, deleted)
     VALUES (${f.id}, ${f.businessId}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config,
       revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
     WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
 });
-await consume(sql, "telephony", connection, "telephony.numbers", async (tx, message) => {
-  if (message.type !== "number.upserted") return;
-  const n = message.payload;
+await consume(sql, "telephony", connection, "telephony.numbers", async (tx, n) => {
   await tx`INSERT INTO telephony.numbers (id, business_id, e164, status, release_at, revision)
     VALUES (${n.id}, ${n.businessId}, ${n.number}, ${n.status}, ${n.releaseAt}, ${n.revision})
     ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, e164 = EXCLUDED.e164,
       status = EXCLUDED.status, release_at = EXCLUDED.release_at, revision = EXCLUDED.revision
     WHERE telephony.numbers.revision < EXCLUDED.revision`;
 });
-await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, message) => {
-  if (message.type !== "number_route.upserted") return;
-  const r = message.payload;
+await consume(sql, "telephony", connection, "telephony.caller_blocklists", async (tx, l) => {
+  await tx`INSERT INTO telephony.caller_blocklists (business_id, numbers, revision)
+    VALUES (${l.businessId}, ${l.numbers}, ${l.revision})
+    ON CONFLICT (business_id) DO UPDATE SET numbers = EXCLUDED.numbers, revision = EXCLUDED.revision
+    WHERE telephony.caller_blocklists.revision < EXCLUDED.revision`;
+});
+await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, r) => {
   // A resold number's route changes business; PBX checked ownership before publishing.
   await tx`INSERT INTO telephony.number_routes (id, business_id, destination, revision)
     VALUES (${r.id}, ${r.businessId}, ${r.destination}, ${r.revision})
@@ -236,9 +234,15 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     (match?.[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
-  const [policy] = isPublic
-    ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
-    : [];
+  const [account] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, businessId));
+  const caller = callerE164(request["Caller-Caller-ID-Number"]);
+  const [blocklist] =
+    incoming && caller
+      ? await db.select().from(callerBlocklists).where(eq(callerBlocklists.businessId, businessId))
+      : [];
   const call: CallContext = {
     businessId,
     context,
@@ -249,7 +253,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     digit: request.variable_pbx_digit,
     tries: request.variable_pbx_ivr_tries,
     hops: request.variable_pbx_hops,
-    recording: policy?.recording ?? false,
+    recording: account?.recording ?? false,
+    // Until Billing republishes an older account, its schedules use UTC.
+    timezone: account?.timezone ?? "UTC",
     caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),
@@ -265,7 +271,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         )
     )[0];
   let target: DialTarget | undefined;
-  if (route) {
+  if (caller && blocklist?.numbers.includes(caller)) {
+    target = { blocked: true };
+  } else if (route) {
     target = { routed: route.destination };
   } else if (voicemailCheck) {
     const owner = await extensionBy(

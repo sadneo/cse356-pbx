@@ -94,6 +94,7 @@ export function billingPolicyService(db: Database) {
           pastDueAt: pastDueAt?.toISOString() ?? null,
           recording,
           international,
+          timezone: account.timezone,
           revision,
         }),
       );

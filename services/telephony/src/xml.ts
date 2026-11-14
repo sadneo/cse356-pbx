@@ -1,27 +1,79 @@
 import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
+import { create } from "xmlbuilder2";
 
-export const escapeXml = (value: string): string =>
-  value.replace(
-    /[<>&"']/g,
-    (char) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[char]!,
-  );
-export const notFound =
-  '<?xml version="1.0"?><document type="freeswitch/xml"><section name="result"><result status="not found"/></section></document>';
-export function deniedDialplanXml(context: string) {
-  return `<?xml version="1.0"?><document type="freeswitch/xml"><section name="dialplan"><context name="${escapeXml(context)}"><extension name="billing-denied"><condition><action application="set" data="pbx_outcome=blocked"/><action application="hangup" data="CALL_REJECTED"/></condition></extension></context></section></document>`;
+/** Element tree in xmlbuilder2's object form: `@name` keys are attributes, arrays repeat. */
+export type XmlNode = Record<string, unknown>;
+// FreeSWITCH's preprocessor skips the whole line holding the XML declaration, so the document
+// starts on the next line.
+export const renderXml = (root: XmlNode) =>
+  `<?xml version="1.0"?>\n${create(root).end({ headless: true })}`;
+
+const freeswitchXml = (section: XmlNode) =>
+  renderXml({ document: { "@type": "freeswitch/xml", section } });
+export const notFound = freeswitchXml({ "@name": "result", result: { "@status": "not found" } });
+
+/** One dialplan application call. */
+export interface Action {
+  application: string;
+  data?: string;
 }
+const action = (application: string, data?: string): Action =>
+  data === undefined ? { application } : { application, data };
+
+const dialplanDocument = (context: string, name: string, condition: XmlNode, list: Action[]) =>
+  freeswitchXml({
+    "@name": "dialplan",
+    context: {
+      "@name": context,
+      extension: {
+        "@name": name,
+        condition: {
+          ...condition,
+          action: list.map(({ application, data }) => ({
+            "@application": application,
+            ...(data === undefined ? {} : { "@data": data }),
+          })),
+        },
+      },
+    },
+  });
+
+const blocked = [action("set", "pbx_outcome=blocked"), action("hangup", "CALL_REJECTED")];
+export const deniedDialplanXml = (context: string) =>
+  dialplanDocument(context, "billing-denied", {}, blocked);
 
 export function directoryXml(extension: ExtensionSnapshot, realm: string): string {
   if (!extension.enabled) return notFound;
-  return `<?xml version="1.0"?>
-<document type="freeswitch/xml"><section name="directory"><domain name="${escapeXml(realm)}"><groups><group name="default"><users>
-<user id="${escapeXml(extension.sipUsername)}"><params><param name="a1-hash" value="${extension.sipHa1}"/></params><variables>
-<variable name="user_context" value="business_${extension.businessId}"/>
-<variable name="pbx_business_id" value="${extension.businessId}"/>
-<variable name="pbx_extension_id" value="${extension.id}"/>
-<variable name="effective_caller_id_name" value="${escapeXml(extension.displayName)}"/>
-<variable name="effective_caller_id_number" value="${escapeXml(extension.number)}"/>
-</variables></user></users></group></groups></domain></section></document>`;
+  const variables = {
+    user_context: `business_${extension.businessId}`,
+    pbx_business_id: extension.businessId,
+    pbx_extension_id: extension.id,
+    effective_caller_id_name: extension.displayName,
+    effective_caller_id_number: extension.number,
+  };
+  return freeswitchXml({
+    "@name": "directory",
+    domain: {
+      "@name": realm,
+      groups: {
+        group: {
+          "@name": "default",
+          users: {
+            user: {
+              "@id": extension.sipUsername,
+              params: { param: { "@name": "a1-hash", "@value": extension.sipHa1 } },
+              variables: {
+                variable: Object.entries(variables).map(([name, value]) => ({
+                  "@name": name,
+                  "@value": value,
+                })),
+              },
+            },
+          },
+        },
+      },
+    },
+  });
 }
 
 // FreeSWITCH reaches extensions back through Kamailio's loopback listener.
@@ -48,6 +100,28 @@ export function counted(count: number): string[] {
   if (count >= 100) return [digit("1"), digit("hundred")];
   const ones = count % 10;
   return [digit(String(count - ones)), ...(ones ? [digit(String(ones))] : [])];
+}
+
+type Schedule = Extract<CallFeatureSnapshot["config"], { kind: "schedule" }>;
+
+/** Whether `now`, read on the business's local clock, falls in one of the open intervals. */
+export function isOpen(hours: Schedule["hours"], now: Date, timeZone: string): boolean {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value]),
+  );
+  const day = String(parts.weekday).toLowerCase();
+  const time = `${parts.hour}:${parts.minute}`;
+  return hours.some(
+    (interval) => interval.day === day && interval.open <= time && time < interval.close,
+  );
 }
 
 export const divertReasons = ["always", "busy", "noanswer", "record"] as const;
@@ -79,6 +153,8 @@ export interface CallContext {
   hops: number;
   /** Whether the business pays for call recording. Only read on the first step. */
   recording: boolean;
+  /** The business's IANA time zone, for business hours. */
+  timezone: string;
   /**
    * Caller number, at most 16 characters before percent-encoding, which makes it inert in
    * FreeSWITCH data and file names.
@@ -100,10 +176,10 @@ export type DialTarget =
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
-  | { routed: string };
+  | { routed: string }
+  /** An incoming caller on the business's blocklist. */
+  | { blocked: true };
 
-const action = (application: string, data?: string) =>
-  `<action application="${application}"${data === undefined ? "" : ` data="${escapeXml(data)}"`}/>`;
 const query = (fields: Record<string, string>) =>
   Object.entries(fields)
     .map(([key, value]) => `${key}=${value}`)
@@ -112,14 +188,23 @@ const query = (fields: Record<string, string>) =>
 export function dialplanXml(call: CallContext, target: DialTarget | undefined): string {
   const actions = target && route(call, target);
   if (!actions) return notFound;
-  return `<?xml version="1.0"?>
-<document type="freeswitch/xml"><section name="dialplan"><context name="${escapeXml(call.context)}"><extension name="pbx"><condition field="destination_number" expression="^${escapeXml(call.destination.replace(/[*+]/g, "\\$&"))}$">
-${[...(call.context === "public" ? firstStep(call) : []), action("set", `pbx_hops=${call.hops + 1}`), ...actions].join("\n")}
-</condition></extension></context></section></document>`;
+  return dialplanDocument(
+    call.context,
+    "pbx",
+    {
+      "@field": "destination_number",
+      "@expression": `^${call.destination.replace(/[*+]/g, "\\$&")}$`,
+    },
+    [
+      ...(call.context === "public" ? firstStep(call) : []),
+      action("set", `pbx_hops=${call.hops + 1}`),
+      ...actions,
+    ],
+  );
 }
 
 // Accounting variables follow the CDR contract in cdr.ts; exported ones reach bridged legs.
-function firstStep(call: CallContext): string[] {
+function firstStep(call: CallContext): Action[] {
   const iso = call.now.toISOString();
   return [
     action("export", `pbx_business_id=${call.businessId}`),
@@ -147,7 +232,7 @@ function firstStep(call: CallContext): string[] {
   ];
 }
 
-function route(call: CallContext, target: DialTarget): string[] {
+function route(call: CallContext, target: DialTarget): Action[] {
   if (call.hops >= maxHops) return [action("hangup", "EXCHANGE_ROUTING_ERROR")];
   const business = `XML business_${call.businessId}`;
   // Destinations are extension numbers, voicemail boxes (vm:<number>), or feature ids.
@@ -178,6 +263,7 @@ function route(call: CallContext, target: DialTarget): string[] {
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
+  if ("blocked" in target) return blocked;
 
   if ("voicemail" in target) {
     return [
@@ -268,6 +354,11 @@ function route(call: CallContext, target: DialTarget): string[] {
       action("bridge", legs(config.members, config.strategy === "simultaneous" ? "," : "|", true)),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
     ];
+  }
+
+  if (config.kind === "schedule") {
+    const open = isOpen(config.hours, call.now, call.timezone);
+    return [transfer(open ? config.openDestination : config.closedDestination, "NORMAL_CLEARING")];
   }
 
   const menu = `ivr_${target.feature.id}`;

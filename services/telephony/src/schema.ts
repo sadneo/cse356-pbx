@@ -21,6 +21,15 @@ export const billingAccounts = telephony.table("billing_accounts", {
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
   recording: boolean("recording").notNull().default(false),
   international: boolean("international").notNull().default(false),
+  // Null until Billing republishes accounts created before snapshots carried it.
+  timezone: text("timezone"),
+  revision: integer("revision").notNull(),
+});
+
+// Consumer-owned projection of PBX's caller blocklists.
+export const callerBlocklists = telephony.table("caller_blocklists", {
+  businessId: uuid("business_id").primaryKey(),
+  numbers: text("numbers").array().notNull(),
   revision: integer("revision").notNull(),
 });
 

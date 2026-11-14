@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type actorSchema,
   callFeatureSnapshotSchema,
+  callerBlocklistSchema,
   numberRouteSchema,
   numberSnapshotSchema,
   callLegSchema,
@@ -41,20 +42,10 @@ export const billingAccountUpdatedSchema = z.object({
     .boolean()
     .default(false)
     .describe("Whether the international-calling add-on is paid up."),
+  timezone: z.string().describe("Immutable IANA business time zone."),
   revision: z.int().positive(),
 });
 
-export interface EventPayloads {
-  "extension.upserted": ExtensionSnapshot;
-  "call.leg.ended": CallLegEnded;
-  "call_feature.upserted": CallFeatureSnapshot;
-  "number_route.upserted": NumberRouteSnapshot;
-  "number.upserted": NumberSnapshot;
-  "call.leg.rated": z.infer<typeof callLegRatedSchema>;
-  "billing.account.updated": z.infer<typeof billingAccountUpdatedSchema>;
-}
-
-export type EventType = keyof EventPayloads;
 const envelope = {
   id: z.uuid(),
   contractVersion: z.literal(1),
@@ -82,6 +73,11 @@ export const eventSchema = z
       payload: numberRouteSchema,
     }),
     z.object({ ...envelope, type: z.literal("number.upserted"), payload: numberSnapshotSchema }),
+    z.object({
+      ...envelope,
+      type: z.literal("caller_blocklist.upserted"),
+      payload: callerBlocklistSchema,
+    }),
     z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
     z.object({
       ...envelope,
@@ -91,11 +87,14 @@ export const eventSchema = z
   ])
   .superRefine((event, context) => {
     if (
-      event.type === "billing.account.updated" &&
+      (event.type === "billing.account.updated" || event.type === "caller_blocklist.upserted") &&
       (event.aggregateId !== event.payload.businessId ||
         event.aggregateVersion !== event.payload.revision)
     )
-      context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
+      context.addIssue({
+        code: "custom",
+        message: "Business snapshot does not match its envelope",
+      });
     if (
       (event.type === "extension.upserted" ||
         event.type === "call_feature.upserted" ||
@@ -119,6 +118,10 @@ export const eventSchema = z
   });
 
 export type Event = z.infer<typeof eventSchema>;
+export type EventType = Event["type"];
+export type EventPayloads = {
+  [K in EventType]: Extract<Event, { type: K }>["payload"];
+};
 
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
@@ -126,6 +129,7 @@ export const subscriptions = {
   "telephony.call_features": "call_feature.upserted",
   "telephony.number_routes": "number_route.upserted",
   "telephony.numbers": "number.upserted",
+  "telephony.caller_blocklists": "caller_blocklist.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
   "calls_media.extensions": "extension.upserted",

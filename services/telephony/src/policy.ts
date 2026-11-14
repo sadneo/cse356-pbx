@@ -1,3 +1,5 @@
+import { parsePhoneNumberFromString } from "libphonenumber-js";
+
 export function authorizeExternalLeg(
   leg: { external: boolean; international?: boolean },
   policy:
@@ -16,4 +18,17 @@ export function authorizeExternalLeg(
   if (leg.international && !policy.international)
     return { allowed: false, reason: "international_not_enabled" as const };
   return { allowed: true, reason: "permitted" as const };
+}
+
+/**
+ * An incoming caller ID in E.164, or null when it is not a phone number. Caller IDs read as US
+ * numbers first (national, `1` + national, or `011` international); otherwise they are taken as
+ * international numbers sent without `+`.
+ */
+export function callerE164(callerId: string): string | null {
+  const us = parsePhoneNumberFromString(callerId, "US");
+  const number = us?.isPossible()
+    ? us
+    : parsePhoneNumberFromString(`+${callerId.replace(/^\+/, "")}`);
+  return number?.isPossible() ? number.number : null;
 }

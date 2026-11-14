@@ -81,6 +81,6 @@ in
     };
     inherit pnpm;
     fetcherVersion = 5;
-    hash = "sha256-4cuWVGNUra/yWzVLF3PjfWeAf8PZkKvFRbAS2gy36GI=";
+    hash = "sha256-NpWtmpt3n5RpvVGhMbt/cDZNgmGTdbUe2HXCE3TGLOA=";
   };
 }
