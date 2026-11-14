@@ -657,32 +657,47 @@ test("purchase recovery reconciles a lost successful confirmation without anothe
   expect(stripe.charged.size).toBe(charges);
 });
 
-test("purchase recovery observes an asynchronous payment completing", async () => {
-  const db = drizzle(sql);
-  const requestId = randomUUID();
-  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
-  stripe.processingMethods.add(account!.payment_method_id);
-  try {
-    const result = await subscriptionService(db, invoiceService(db)).purchase({
-      businessId,
-      requestId,
-      product: "extension",
-      quantity: 1,
-      resourceRef: null,
-    });
-    expect(result.subscription.status).toBe("pending_payment");
-    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
-    intent.status = "succeeded";
-    intent.amount_received = intent.amount;
-    stripe.charged.add(intent.id);
-    const charges = stripe.charged.size;
-    await cycleService(db, invoiceService(db)).recover();
-    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
-    expect(stripe.charged.size).toBe(charges);
-  } finally {
-    stripe.processingMethods.clear();
-  }
-});
+test.each(["processing", "requires_action"] as const)(
+  "purchase recovery observes a %s payment completing without browser follow-up",
+  async (status) => {
+    const db = drizzle(sql);
+    const requestId = randomUUID();
+    const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+    const methods = status === "processing" ? stripe.processingMethods : stripe.actionMethods;
+    methods.add(account!.payment_method_id);
+    try {
+      const result = await subscriptionService(db, invoiceService(db)).purchase({
+        businessId,
+        requestId,
+        product: "extension",
+        quantity: 1,
+        resourceRef: null,
+      });
+      expect(result.subscription.status).toBe("pending_payment");
+      expect(result.billing.attempts[0]?.status).toBe(
+        status === "processing" ? "pending" : "requires_action",
+      );
+      await cycleService(db, invoiceService(db)).recover();
+      expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
+      const intent = [...stripe.payments.values()].find(
+        (p) => p.metadata.invoice_id === requestId,
+      )!;
+      intent.status = "succeeded";
+      intent.amount_received = intent.amount;
+      stripe.charged.add(intent.id);
+      const charges = stripe.charged.size;
+      await cycleService(db, invoiceService(db)).recover();
+      await cycleService(db, invoiceService(db)).recover();
+      expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
+      expect(
+        (await subscriptionService(db, invoiceService(db)).entitlements(businessId)).extensionLimit,
+      ).toBe(6);
+      expect(stripe.charged.size).toBe(charges);
+    } finally {
+      methods.clear();
+    }
+  },
+);
 
 test.each(["extension", "local_number"] as const)(
   "purchase recovery leaves declined %s payments alone",

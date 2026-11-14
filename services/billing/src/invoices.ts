@@ -393,7 +393,7 @@ export function invoiceService(
         .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
         .where(
           and(
-            eq(paymentAttempts.status, "pending"),
+            inArray(paymentAttempts.status, ["pending", "requires_action"]),
             eq(invoices.kind, "purchase"),
             eq(invoices.status, "open"),
             eq(invoices.collectionBlocked, false),
