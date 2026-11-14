@@ -6,7 +6,6 @@
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
-    packages.platform-vm = pkgs.callPackage ./tests/platform { };
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);

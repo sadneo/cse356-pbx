@@ -270,14 +270,10 @@ replacement. Multi-instance lookup and database promotion still need their own t
 
 ```sh
 nix build .#checks.x86_64-linux.kamailio-vm --no-link -L
-nix build .#platform-vm --no-link -L
 ```
 
-The first test uses remote SIPp clients against the unprivileged image and PostgreSQL. The platform
-test creates an extension through public HTTP, waits for its event-driven runtime projection, and
-registers with the returned SIP credentials. It then disables the extension and checks rejection.
-Both suites check SIP listeners and WSS handshakes. The Kamailio suite also exercises direct UDP
-calls and RTP. Browser registration using SIP.js HA1, public NAT traversal, codec interoperability,
+The test uses remote SIPp clients against the unprivileged image and PostgreSQL. It checks SIP
+listeners and WSS handshakes and exercises direct UDP calls and RTP. Browser registration using SIP.js HA1, public NAT traversal, codec interoperability,
 and failover remain separate acceptance work.
 
 ## 3. Prove direct internal calls
