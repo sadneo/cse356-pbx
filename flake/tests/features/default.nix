@@ -116,10 +116,10 @@ pkgs.testers.runNixOSTest (
           BILLING_URL = "http://127.0.0.1:9";
           PORT = "3001";
         };
-        preStart = "${pkgs.nodejs_24}/bin/node ${callsMedia}/app/main.mjs --migrate";
+        preStart = "${lib.getExe callsMedia} --migrate";
         serviceConfig = {
           DynamicUser = true;
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${callsMedia}/app/main.mjs";
+          ExecStart = "${lib.getExe callsMedia}";
         };
       };
       # Shares FreeSWITCH's spool and user, as in the sip-edge pod.
@@ -134,7 +134,7 @@ pkgs.testers.runNixOSTest (
         serviceConfig = {
           User = "freeswitch";
           Group = "freeswitch";
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs --upload-spool";
+          ExecStart = "${lib.getExe telephony} --upload-spool";
         };
       };
       systemd.services.telephony = {
@@ -153,10 +153,10 @@ pkgs.testers.runNixOSTest (
           SIP_REALM = "pbx.test";
           PUBLIC_ORIGIN = "https://pbx.test";
         };
-        preStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs --migrate";
+        preStart = "${lib.getExe telephony} --migrate";
         serviceConfig = {
           DynamicUser = true;
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs";
+          ExecStart = "${lib.getExe telephony}";
         };
       };
       systemd.tmpfiles.rules = [
@@ -200,6 +200,10 @@ pkgs.testers.runNixOSTest (
           "CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio\""
       )
       server.succeed("systemctl start garage telephony calls-media")
+      server.succeed(
+          "DATABASE_URL=postgres://pbx_telephony:vm-database-password@127.0.0.1/pbx "
+          "${lib.getExe telephony} --configure-kamailio"
+      )
       server.wait_for_open_port(3000)
       server.wait_for_open_port(3001)
       server.wait_for_open_port(3900)

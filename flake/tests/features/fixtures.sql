@@ -23,6 +23,3 @@ VALUES
     ('20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', '300',
      'Menu', '{"kind":"ivr_menu","entries":{"1":"101"},"timeoutSeconds":5,"repeats":0,"timeoutDestination":null,"invalidDestination":null}',
      1);
-GRANT USAGE ON SCHEMA telephony TO pbx_kamailio;
-GRANT SELECT ON telephony.kamailio_subscriber, telephony.kamailio_dial TO pbx_kamailio;
-GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio;

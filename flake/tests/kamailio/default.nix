@@ -4,6 +4,7 @@ let
   image = pkgs.callPackage ../../images/kamailio { };
   media = pkgs.callPackage ../../images/rtpengine { };
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
+  telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
 in
 pkgs.testers.runNixOSTest (
   { config, ... }:
@@ -46,17 +47,6 @@ pkgs.testers.runNixOSTest (
         '';
         ensureDatabases = [ "pbx" ];
       };
-      environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
-      environment.etc."sip-test-view.sql".source =
-        ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
-      environment.etc."sip-test-billing.sql".source =
-        ../../../services/telephony/drizzle/0002_billing_accounts.sql;
-      environment.etc."sip-test-features.sql".source =
-        ../../../services/telephony/drizzle/0003_call_features.sql;
-      environment.etc."sip-test-recording.sql".source =
-        ../../../services/telephony/drizzle/0004_recording.sql;
-      environment.etc."sip-test-cdrs.sql".source =
-        ../../../services/telephony/drizzle/0006_kamailio_cdrs.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl
@@ -72,6 +62,18 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("multi-user.target")
       client.wait_for_unit("multi-user.target")
       server.wait_for_unit("postgresql.service")
+      server.succeed(
+          "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
+          "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-telephony-password'; "
+          "CREATE ROLE pbx_kamailio LOGIN NOINHERIT PASSWORD 'vm-test-database-password'; "
+          "CREATE SCHEMA telephony AUTHORIZATION pbx_telephony; "
+          "CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio\""
+      )
+      for step in ["--migrate", "--configure-kamailio"]:
+          server.succeed(
+              "DATABASE_URL=postgres://pbx_telephony:vm-telephony-password@127.0.0.1/pbx "
+              f"${lib.getExe telephony} {step}"
+          )
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("${image.stream} | podman load")
       server.succeed("${media.stream} | podman load")
