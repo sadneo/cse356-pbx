@@ -3031,7 +3031,7 @@ describe("deployed workspace slice", () => {
 });
 
 describe("billing and number lifecycle regression", () => {
-  test("provisioning directory RPC enforces internal access and resolves current number ownership", async () => {
+  test("provisioning directory RPC enforces internal access and confirms current number ownership", async () => {
     const owner = await signup("number-directory-owner@example.test", false);
     const other = await signup("number-directory-other@example.test", false);
     const businessId = owner.actor.businessId;
@@ -3040,76 +3040,35 @@ describe("billing and number lifecycle regression", () => {
     await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
       VALUES (${numberId}, ${businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
     const expected = { numberId, businessId, number, status: "active" };
-    for (const [method, input] of [
-      ["ownedNumber", { businessId, numberId }],
-      ["lookupNumber", { number }],
-    ] as const) {
+    for (const token of ["", owner.token])
       expect(
         (
-          await request("provisioning", `/internal/rpc/${method}`, {
-            data: { json: input },
+          await request("provisioning", "/internal/rpc/ownedNumber", {
+            token,
+            data: { json: { businessId, numberId } },
           })
         ).status,
       ).toBe(401);
-      expect(
-        (
-          await request("provisioning", `/internal/rpc/${method}`, {
-            token: owner.token,
-            data: { json: input },
-          })
-        ).status,
-      ).toBe(401);
-    }
     vi.stubEnv("PROVISIONING_URL", required(urls, "provisioning"));
     vi.stubEnv("INTERNAL_TOKEN", internalToken);
     try {
       const client = provisioningClient();
       expect(await client.ownedNumber({ businessId, numberId })).toEqual(expected);
-      expect(await client.lookupNumber({ number })).toEqual(expected);
       await expect(
         client.ownedNumber({ businessId: other.actor.businessId, numberId }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(
         client.ownedNumber({ businessId, numberId: randomUUID() }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
-      expect(await client.lookupNumber({ number: "+16315550872" })).toBeNull();
-      await expect(client.lookupNumber({ number: "6315550871" })).rejects.toMatchObject({
-        code: "BAD_REQUEST",
-      });
-
       await sql`UPDATE provisioning.numbers SET status = 'release_scheduled', release_at = now() + interval '1 hour' WHERE id = ${numberId}`;
       expect(await client.ownedNumber({ businessId, numberId })).toEqual({
         ...expected,
         status: "release_scheduled",
       });
-      expect(await client.lookupNumber({ number })).toEqual({
-        ...expected,
-        status: "release_scheduled",
-      });
-      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second' WHERE id = ${numberId}`;
-      expect(await client.lookupNumber({ number })).toBeNull();
       await sql`UPDATE provisioning.numbers SET status = 'released' WHERE id = ${numberId}`;
       await expect(client.ownedNumber({ businessId, numberId })).rejects.toMatchObject({
         code: "NOT_FOUND",
       });
-      expect(await client.lookupNumber({ number })).toBeNull();
-
-      const replacementId = randomUUID();
-      await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
-        VALUES (${replacementId}, ${other.actor.businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
-      const replacement = {
-        numberId: replacementId,
-        businessId: other.actor.businessId,
-        number,
-        status: "active",
-      };
-      expect(await client.lookupNumber({ number })).toEqual(replacement);
-      expect(
-        await client.ownedNumber({ businessId: other.actor.businessId, numberId: replacementId }),
-      ).toEqual(replacement);
-      await expect(
-        client.ownedNumber({ businessId, numberId: replacementId }),
-      ).rejects.toMatchObject({ code: "NOT_FOUND" });
     } finally {
       vi.unstubAllEnvs();
     }

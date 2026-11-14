@@ -1495,8 +1495,21 @@ const numberLookupSchema = z.object({
 
 export const provisioningRpc = {
   ownedNumber: oc.input(z.object({ businessId: id, numberId: id })).output(numberLookupSchema),
-  lookupNumber: oc.input(z.object({ number: e164 })).output(numberLookupSchema.nullable()),
 };
+
+export const numberSnapshotSchema = z
+  .object({
+    id: id.describe("Phone number identifier."),
+    businessId: id.describe("Business that owns the number."),
+    number: e164,
+    status: numberStatus,
+    releaseAt: z.iso
+      .datetime()
+      .nullable()
+      .describe("When the number stops receiving calls, or null while it renews."),
+    revision: z.int().positive().describe("Snapshot revision."),
+  })
+  .describe("Current state of one phone number, published by Provisioning.");
 
 export const availableNumberSchema = z
   .object({

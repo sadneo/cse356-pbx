@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { isDue, numberOrders, numbers, type Database } from "./schema.ts";
+import { isDue, numberEvent, numberOrders, numbers, outbox, type Database } from "./schema.ts";
 
 type Order = typeof numberOrders.$inferSelect;
 
@@ -117,7 +117,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       number: order.e164,
     });
     await db.transaction(async (tx) => {
-      await tx
+      const [created] = await tx
         .insert(numbers)
         .values({
           businessId: order.businessId,
@@ -126,7 +126,9 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
           didwwDidId: owned.id,
           orderId: order.id,
         })
-        .onConflictDoNothing({ target: numbers.orderId });
+        .onConflictDoNothing({ target: numbers.orderId })
+        .returning();
+      if (created) await tx.insert(outbox).values(numberEvent(created));
       await tx
         .update(numberOrders)
         .set({ status: "active", lastError: null })

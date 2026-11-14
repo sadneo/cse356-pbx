@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, gt, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
-import { isDue, numberOrders, numbers, type Database } from "./schema.ts";
+import { isDue, numberEvent, numberOrders, numbers, outbox, type Database } from "./schema.ts";
 
 type NumberRow = typeof numbers.$inferSelect;
 
@@ -38,18 +38,23 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
       renew: false,
     });
     const releaseAt = new Date(subscription.periodEnd);
-    const [saved] = await db
-      .update(numbers)
-      .set({
-        status: "release_scheduled",
-        releaseAt,
-        coverageEnd: releaseAt,
-        nextAttemptAt: new Date(),
-        leaseOwner: null,
-        leaseUntil: null,
-      })
-      .where(and(eq(numbers.id, id), eq(numbers.status, "active")))
-      .returning();
+    const saved = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(numbers)
+        .set({
+          status: "release_scheduled",
+          releaseAt,
+          coverageEnd: releaseAt,
+          nextAttemptAt: new Date(),
+          leaseOwner: null,
+          leaseUntil: null,
+          revision: sql`${numbers.revision} + 1`,
+        })
+        .where(and(eq(numbers.id, id), eq(numbers.status, "active")))
+        .returning();
+      if (row) await tx.insert(outbox).values(numberEvent(row));
+      return row;
+    });
     return {
       number: view(saved ?? (await load(businessId, id))),
       releaseAt: releaseAt.toISOString(),
@@ -97,16 +102,28 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
       if (!current) return undefined;
       // Billing owns cancellation, including changes made by stopping the account's plan.
       const releaseAt = current.releaseAt ?? (subscription.renew ? null : coverageEnd);
-      await tx
+      const status = releaseAt ? "release_scheduled" : "active";
+      const changed =
+        status !== current.status || releaseAt?.getTime() !== current.releaseAt?.getTime();
+      const [updated] = await tx
         .update(numbers)
-        .set({ coverageEnd, releaseAt, status: releaseAt ? "release_scheduled" : "active" })
-        .where(eq(numbers.id, row.id));
+        .set({
+          coverageEnd,
+          releaseAt,
+          status,
+          ...(changed ? { revision: sql`${numbers.revision} + 1` } : {}),
+        })
+        .where(eq(numbers.id, row.id))
+        .returning();
+      if (changed && updated) await tx.insert(outbox).values(numberEvent(updated));
       const due = releaseAt !== null && releaseAt.getTime() <= Date.now();
       const finish = async () => {
-        await tx
+        const [released] = await tx
           .update(numbers)
-          .set({ status: "released", lastError: null })
-          .where(eq(numbers.id, row.id));
+          .set({ status: "released", lastError: null, revision: sql`${numbers.revision} + 1` })
+          .where(eq(numbers.id, row.id))
+          .returning();
+        if (released) await tx.insert(outbox).values(numberEvent(released));
         await tx
           .update(numberOrders)
           .set({ closedAt: new Date() })

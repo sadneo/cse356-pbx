@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type actorSchema,
   callFeatureSnapshotSchema,
+  numberSnapshotSchema,
   callLegSchema,
   extensionSnapshotSchema,
 } from "./api.ts";
@@ -10,6 +11,7 @@ export type Actor = z.infer<typeof actorSchema>;
 export type Role = Actor["role"];
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshotSchema>;
 export type CallFeatureSnapshot = z.infer<typeof callFeatureSnapshotSchema>;
+export type NumberSnapshot = z.infer<typeof numberSnapshotSchema>;
 export type CallLegEnded = z.infer<typeof callLegSchema>;
 
 /**
@@ -44,6 +46,7 @@ export interface EventPayloads {
   "extension.upserted": ExtensionSnapshot;
   "call.leg.ended": CallLegEnded;
   "call_feature.upserted": CallFeatureSnapshot;
+  "number.upserted": NumberSnapshot;
   "call.leg.rated": z.infer<typeof callLegRatedSchema>;
   "billing.account.updated": z.infer<typeof billingAccountUpdatedSchema>;
 }
@@ -70,6 +73,7 @@ export const eventSchema = z
       type: z.literal("call_feature.upserted"),
       payload: callFeatureSnapshotSchema,
     }),
+    z.object({ ...envelope, type: z.literal("number.upserted"), payload: numberSnapshotSchema }),
     z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
     z.object({
       ...envelope,
@@ -85,7 +89,9 @@ export const eventSchema = z
     )
       context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
     if (
-      (event.type === "extension.upserted" || event.type === "call_feature.upserted") &&
+      (event.type === "extension.upserted" ||
+        event.type === "call_feature.upserted" ||
+        event.type === "number.upserted") &&
       (event.aggregateId !== event.payload.id || event.aggregateVersion !== event.payload.revision)
     ) {
       context.addIssue({
@@ -109,6 +115,7 @@ export type Event = z.infer<typeof eventSchema>;
 export const subscriptions = {
   "telephony.extensions": "extension.upserted",
   "telephony.call_features": "call_feature.upserted",
+  "telephony.numbers": "number.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
   "calls_media.extensions": "extension.upserted",
