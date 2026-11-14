@@ -109,13 +109,11 @@ pnpm test:integration
 pnpm test:cluster
 nix fmt
 nix flake check
-nix build .#platform-vm --no-link -L
 ```
 
 Application integration tests require Docker and Playwright Chromium. They build isolated deployment
 artifacts, start real PostgreSQL/RabbitMQ, and exercise HTTP/browser flows. The browser registrar
-fixture is simulated; real SIP verification belongs to the Kamailio/platform and local-cluster
-tests. VM checks require KVM. Runtime evidence is x86_64; ARM evaluation alone does not establish
+fixture is simulated; real SIP verification belongs to the Kamailio VM and local-cluster tests. VM checks require KVM. Runtime evidence is x86_64; ARM evaluation alone does not establish
 ARM runtime behavior.
 
 Preserve self-contained tsdown artifacts and migration/static-asset copying. Server and browser

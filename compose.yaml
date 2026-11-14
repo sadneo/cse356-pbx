@@ -111,9 +111,14 @@ services:
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000000}
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
 
+  # One local process serves the API and runs the scans the cluster gives to billing-worker.
   billing:
     <<: *service
     working_dir: /workspace/services/billing
+    command:
+      - sh
+      - -c
+      - node /workspace/node_modules/drizzle-kit/bin.cjs migrate && exec node /workspace/node_modules/tsx/dist/cli.mjs watch --clear-screen=false src/main.ts --worker
     environment:
       <<: *env
       DATABASE_URL: postgresql://pbx_billing:pbx-local-dev@postgres/pbx

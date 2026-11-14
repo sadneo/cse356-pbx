@@ -120,7 +120,8 @@ ssh cluster-2 'k3s kubectl get events -n pbx --sort-by=.metadata.creationTimesta
 ssh cluster-1 'journalctl -u k3s --no-pager -n 100'
 ```
 
-Replace `pbx` after `deployment/` and `-c` with the application name as needed. Services currently
+Replace `pbx` after `deployment/` and `-c` with the application name as needed. Billing's scheduled
+scans run in `deployment/billing-worker` (container `billing`). Services currently
 log mainly errors, so an empty log is not itself a failure. CrashLoopBackOff retries the container;
 fix the logged cause rather than deleting stateful resources. Initial migrations may retry while
 dependencies start.
@@ -157,22 +158,8 @@ require separate verification.
 
 ## Local deployment test
 
-```sh
-nix build .#platform-vm --no-link -L
-```
-
-This boots one 4-vCPU/4-GB NixOS VM using preloaded images, then tests PostgreSQL, RabbitMQ,
-application readiness, HTTPS ingress, authentication, extensions, event delivery, and real SIP
-registration against the projected extension. It also checks disabling, private SIP discovery,
-UDP/TCP/TLS listeners, and WSS certificate/origin behavior. It requires
-KVM and does not test multi-node failover, public Let's Encrypt issuance, or real calls. The
-[Platform VM workflow](../../.github/workflows/platform-vm.yaml) runs it nightly and supports
-manual runs from GitHub Actions. PR and main-branch CI run `nix flake check` and the application
-integration suite; the full platform VM test runs separately. External image pins for both supported
-architectures are in `flake/tests/platform/images.json`; update them when production image versions
-change.
-
-The smaller `nix build .#checks.x86_64-linux.kamailio-vm --no-link -L` test exercises the SIP image
+PR and main-branch CI run `nix flake check` and the application integration suite. The
+`nix build .#checks.x86_64-linux.kamailio-vm --no-link -L` test exercises the SIP image
 with PostgreSQL and remote SIPp clients, including identity binding and contact persistence. Normal
 `nix flake check` includes it. These tests provide all disposable fixtures and need no live-cluster
 secrets or course credentials. `pnpm test:cluster` separately verifies real browser audio over

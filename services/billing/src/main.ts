@@ -25,11 +25,13 @@ import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
 import { scanRunner, type BillingScan } from "./scans.ts";
 
+// The worker (one replica) runs the scheduled scans; API replicas run none.
+const worker = process.argv.includes("--worker");
 // Four concurrent scan sessions leave five connections for domain transactions.
 const { sql, db } = await database(
   "billing",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
-  { max: 9 },
+  { max: worker ? 9 : 5 },
 );
 const runScan = scanRunner(sql);
 const billing = new Billing(
@@ -54,20 +56,25 @@ function schedule(name: BillingScan, interval: number, work: () => Promise<void>
   }, interval).unref();
   void tick();
 }
-schedule("policy", 5_000, policy.recover);
-schedule("cycles", 5_000, cycles.recover);
-schedule("usage", 1_000, usage.recover);
-schedule("onboarding", 15_000, () => billing.resume());
+if (worker) {
+  schedule("policy", 5_000, policy.recover);
+  schedule("cycles", 5_000, cycles.recover);
+  schedule("usage", 1_000, usage.recover);
+  schedule("onboarding", 15_000, () => billing.resume());
+}
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.legs", async (tx, c) => {
-  await tx`INSERT INTO billing.usage_legs
+  const [leg] = await tx`INSERT INTO billing.usage_legs
     (business_id, session_id, source, source_leg_id, direction, caller, callee, did, external, vendor,
      started_at, answered_at, ended_at, answered_seconds, outcome, payload)
     VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
       ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome}, ${JSON.stringify(c)}::jsonb)
-    ON CONFLICT (source, source_leg_id) DO NOTHING`;
+    ON CONFLICT (source, source_leg_id) DO NOTHING
+    RETURNING id`;
+  // Rate right away after commit; a leg left pending by an error or busy account goes to the scan.
+  return leg ? () => usage.rate(leg.id as string, "2s") : undefined;
 });
 
 const implementer = implement(billingApi).$context<RequestContext>();

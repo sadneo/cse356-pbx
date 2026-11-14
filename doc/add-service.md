@@ -61,7 +61,6 @@ pnpm test:integration
 
 Integration tests require Docker. Run them inside `nix develop`, which provides matching Playwright
 Chromium browsers through `PLAYWRIGHT_BROWSERS_PATH`.
-Run `nix build .#platform-vm --no-link -L` for the full offline deployment test.
 
 Before deploying a database service, add its `pbx-example-database` Secret to the protected
 runtime secrets manifest using the fields in [scripts/secrets.ts](../scripts/secrets.ts).

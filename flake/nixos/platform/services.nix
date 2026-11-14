@@ -185,6 +185,28 @@ let
     };
   };
 
+  # Billing's scheduled scans run here and not in the API replicas. One replica, replaced with
+  # Recreate so two workers never overlap; no Service routes requests to it.
+  billingWorker =
+    let
+      base = deployment "billing";
+      name = "billing-worker";
+    in
+    lib.recursiveUpdate base {
+      metadata.name = name;
+      spec = {
+        strategy.type = "Recreate";
+        selector.matchLabels.app = name;
+        template = {
+          metadata.labels.app = name;
+          spec.topologySpreadConstraints = [ ];
+          spec.containers = map (
+            container: container // { args = [ "--worker" ]; }
+          ) base.spec.template.spec.containers;
+        };
+      };
+    };
+
   route = path: name: {
     inherit path;
     pathType = "Prefix";
@@ -244,3 +266,4 @@ in
   (deployment name)
   (service name)
 ]) names
+++ [ billingWorker ]

@@ -155,10 +155,12 @@ export async function consume<Q extends keyof typeof subscriptions>(
   schema: string,
   connection: ChannelModel,
   queue: Q,
+  // A returned function runs after the transaction commits and before the ack. Its errors are
+  // logged and swallowed: the event is already stored, so it must not cause redelivery.
   handle: (
     transaction: Transaction,
     payload: EventPayloads[(typeof subscriptions)[Q]],
-  ) => Promise<void>,
+  ) => Promise<void | (() => Promise<void>)>,
 ) {
   const channel = await connection.createConfirmChannel();
   channel.on("error", () => process.exit(1));
@@ -186,12 +188,24 @@ export async function consume<Q extends keyof typeof subscriptions>(
         channel.ack(message);
         return;
       }
-      await sql.begin(async (tx) => {
+      const afterCommit = await sql.begin(async (tx) => {
         const inserted =
           await tx`INSERT INTO ${tx(`${schema}.inbox`)} (id) VALUES (${value.id}) ON CONFLICT DO NOTHING RETURNING id`;
-        if (inserted.length)
-          await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]]);
+        return inserted.length
+          ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
+          : undefined;
       });
+      if (typeof afterCommit === "function") {
+        try {
+          await afterCommit();
+        } catch (error) {
+          console.error("event_follow_up_failed", {
+            queue,
+            name: error instanceof Error ? error.name : "unknown",
+            code: (error as { code?: string }).code,
+          });
+        }
+      }
       channel.ack(message);
     } catch (error) {
       // Leave unacknowledged messages for redelivery after Kubernetes restarts us.
