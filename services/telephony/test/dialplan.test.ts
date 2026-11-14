@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type CallContext, counted, dialplanXml, isOpen } from "../src/xml.ts";
+import { type CallContext, counted, dialplanXml, isOpen, ringing } from "../src/xml.ts";
 
 const businessId = "11111111-1111-4111-8111-111111111111";
 const menuId = "22222222-2222-4222-8222-222222222222";
@@ -16,6 +16,7 @@ const base: CallContext = {
   recording: false,
   timezone: "America/New_York",
   caller: "102",
+  extension: null,
   now: new Date("2026-11-13T12:00:00Z"),
   media: (kind, id) => `http://telephony/${kind}/${id}.wav`,
 };
@@ -24,6 +25,7 @@ const extension = {
   forwardAlways: "102",
   forwardBusy: null,
   forwardNoAnswer: "300",
+  simultaneousNumbers: [] as string[],
 };
 const menu = {
   id: menuId,
@@ -106,7 +108,7 @@ test("the voicemail check hands the caller's mailbox to the httapi conversation"
 });
 
 test("first steps export accounting variables and record only for recording businesses", () => {
-  const first = { ...base, context: "public", reason: "record" as const };
+  const first = { ...base, context: "public", reason: "bridge" as const };
   const plain = actions(dialplanXml({ ...first, recording: false }, { extension }));
   expect(plain).toContain("export pbx_session_id=${uuid}");
   expect(plain).toContain(`export pbx_business_id=${businessId}`);
@@ -124,8 +126,8 @@ test("first steps export accounting variables and record only for recording busi
   expect(later.some((a) => a.includes("record_session") || a.startsWith("export"))).toBe(false);
 });
 
-test("recorded calls bridge in FreeSWITCH and divert on the bridge outcome", () => {
-  const xml = actions(dialplanXml({ ...base, context: "public", reason: "record" }, { extension }));
+test("bridged calls ring in FreeSWITCH and divert on the bridge outcome", () => {
+  const xml = actions(dialplanXml({ ...base, context: "public", reason: "bridge" }, { extension }));
   expect(xml.find((a) => a.startsWith("bridge"))).toContain("sip_h_X-PBX-Forwarded=1");
   expect(xml.slice(-2)).toEqual([
     "set pbx_divert=${originate_disposition}",
@@ -136,7 +138,51 @@ test("recorded calls bridge in FreeSWITCH and divert on the bridge outcome", () 
 test("extension legs go back through Kamailio with trusted business context", () => {
   const xml = dialplanXml({ ...base, forwarded: true }, { extension });
   expect(actions(xml)).toContain(
-    `bridge {sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Forwarded=1}sofia/internal/101@127.0.0.1:5060`,
+    `bridge {sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Session=\${pbx_session_id},sip_h_X-PBX-Forwarded=1}sofia/internal/101@127.0.0.1:5060`,
+  );
+});
+
+test("external numbers bridge through Kamailio, which routes them to a vendor", () => {
+  const xml = actions(
+    dialplanXml({ ...base, destination: "+12125550199" }, { external: "+12125550199" }),
+  );
+  expect(xml.at(-1)).toMatch(
+    /^bridge \{sip_h_X-PBX-Business=.*\}sofia\/internal\/\+12125550199@127\.0\.0\.1:5060$/,
+  );
+  // Forwards and menu entries reach them by transfer.
+  const forwarded = { ...extension, forwardAlways: "+12125550199" };
+  expect(actions(dialplanXml({ ...base, reason: "always" }, { extension: forwarded }))).toContain(
+    `transfer +12125550199 XML business_${businessId}`,
+  );
+});
+
+test("an extension's external call is outgoing, shows its number, and can be transferred", () => {
+  const calling = { id: menuId, number: "102" };
+  const xml = actions(
+    dialplanXml(
+      { ...base, context: "public", destination: "2125550199", extension: calling },
+      { external: "2125550199" },
+    ),
+  );
+  expect(xml).toContain("export pbx_direction=outgoing");
+  expect(xml).toContain("export pbx_caller=102");
+  expect(xml).toContain(`export pbx_extension_id=${menuId}`);
+  expect(xml).toContain(`export force_transfer_context=business_${businessId}`);
+  expect(xml).toContain("set effective_caller_id_number=102");
+  expect(xml.at(-1)).toContain(`sip_h_X-PBX-Extension=${menuId}`);
+  expect(xml.at(-1)).toMatch(/sofia\/internal\/2125550199@127\.0\.0\.1:5060$/);
+});
+
+test("an extension with external numbers rings them with its devices, then diverts", () => {
+  const ringing = { ...extension, simultaneousNumbers: ["+12125550199"] };
+  const xml = actions(dialplanXml(base, { extension: ringing }));
+  expect(xml.find((a) => a.startsWith("bridge"))).toMatch(
+    /sofia\/internal\/101@127\.0\.0\.1:5060,sofia\/internal\/\+12125550199@127\.0\.0\.1:5060$/,
+  );
+  expect(xml.at(-1)).toBe(`transfer 101 XML business_${businessId}`);
+  // The diverted step forwards instead of ringing again.
+  expect(actions(dialplanXml({ ...base, reason: "noanswer" }, { extension: ringing })).at(-1)).toBe(
+    `transfer 300 XML business_${businessId}`,
   );
 });
 
@@ -148,7 +194,13 @@ test("ring groups ring members in parallel or in order, then take the no-answer 
   const group = (strategy: "simultaneous" | "sequential") => ({
     feature: {
       id: menuId,
-      config: { kind: "ring_group" as const, strategy, members, noAnswerDestination: "300" },
+      config: {
+        kind: "ring_group" as const,
+        strategy,
+        members,
+        timeoutSeconds: null,
+        noAnswerDestination: "300",
+      },
     },
   });
   const simultaneous = actions(dialplanXml({ ...base, destination: "200" }, group("simultaneous")));
@@ -160,6 +212,20 @@ test("ring groups ring members in parallel or in order, then take the no-answer 
   expect(sequential.find((a) => a.startsWith("bridge"))).toContain(
     "101@127.0.0.1:5060|[leg_timeout=15]",
   );
+});
+
+test("a ring group timeout cuts every member's ring time to fit", () => {
+  const members = [
+    { number: "101", seconds: 10 },
+    { number: "102", seconds: 15 },
+    { number: "103", seconds: 15 },
+  ];
+  expect(ringing(members, "simultaneous", 12).map((m) => m.seconds)).toEqual([10, 12, 12]);
+  expect(ringing(members, "sequential", 18)).toEqual([
+    { number: "101", seconds: 10 },
+    { number: "102", seconds: 8 },
+  ]);
+  expect(ringing(members, "sequential", null)).toBe(members);
 });
 
 test("IVR menus play their uploaded greeting, or a tone without one", () => {
@@ -205,6 +271,25 @@ test("IVR menus collect one digit and route it", () => {
   expect(actions(dialplanXml({ ...result, tries: 1, digit: "9" }, { feature: menu })).at(-1)).toBe(
     "hangup NORMAL_CLEARING",
   );
+});
+
+test("repeat replays an IVR menu from a digit, a timeout, or an invalid digit", () => {
+  const repeating = {
+    ...menu,
+    config: {
+      ...menu.config,
+      entries: { "9": "repeat" },
+      repeats: 0,
+      timeoutDestination: "repeat",
+      invalidDestination: "repeat",
+    },
+  };
+  const result = { ...base, destination: `ivr_${menuId}_result`, tries: 3 };
+  const replay = ["set pbx_ivr_tries=4", `transfer ivr_${menuId} XML business_${businessId}`];
+  for (const digit of ["9", "", "5"])
+    expect(actions(dialplanXml({ ...result, digit }, { feature: repeating })).slice(-2)).toEqual(
+      replay,
+    );
 });
 
 test("transfer chains stop after the hop limit", () => {

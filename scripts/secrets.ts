@@ -7,10 +7,24 @@ const secret = () => randomBytes(32).toString("hex");
 const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
 const didwwApiKey = process.env.DIDWW_API_KEY;
 const args = process.argv.slice(2);
-if (args.length > 1 || (args.length === 1 && args[0] !== "--kamailio")) {
-  throw new Error("Usage: secrets:generate [--kamailio]");
+const mode = args[0];
+if (args.length > 1 || (mode !== undefined && mode !== "--kamailio" && mode !== "--pstn")) {
+  throw new Error("Usage: secrets:generate [--kamailio | --pstn]");
 }
-if (args[0] !== "--kamailio") {
+const pstnKeys = [
+  "PSTN_US_USERNAME",
+  "PSTN_US_PASSWORD",
+  "PSTN_INTL_USERNAME",
+  "PSTN_INTL_PASSWORD",
+] as const;
+if (mode === "--pstn") {
+  const missing = pstnKeys.filter((key) => !process.env[key]);
+  if (missing.length)
+    throw new Error(
+      `Set ${missing.join(", ")} to the PSTN vendor credentials from Course Services`,
+    );
+}
+if (mode === undefined) {
   if (!stripeSecretKey)
     throw new Error("Set STRIPE_SECRET_KEY before generating deployment secrets");
   if (!didwwApiKey)
@@ -87,16 +101,25 @@ process.stdout.write(
     apiVersion: "v1",
     kind: "List",
     items:
-      args[0] === "--kamailio"
+      mode === "--pstn"
         ? [
-            databaseSecret("kamailio", "pbx_kamailio"),
             {
               apiVersion: "v1",
               kind: "Secret",
-              metadata: { name: "pbx-freeswitch", namespace: "pbx" },
-              stringData: { eventSocketPassword: secret() },
+              metadata: { name: "pbx-pstn", namespace: "pbx" },
+              stringData: Object.fromEntries(pstnKeys.map((key) => [key, process.env[key]])),
             },
           ]
-        : items,
+        : mode === "--kamailio"
+          ? [
+              databaseSecret("kamailio", "pbx_kamailio"),
+              {
+                apiVersion: "v1",
+                kind: "Secret",
+                metadata: { name: "pbx-freeswitch", namespace: "pbx" },
+                stringData: { eventSocketPassword: secret() },
+              },
+            ]
+          : items,
   }),
 );

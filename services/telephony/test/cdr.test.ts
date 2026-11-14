@@ -77,6 +77,10 @@ test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
     answeredAt: new Date("2026-11-12T12:00:02Z"),
     endedAt: new Date("2026-11-12T12:00:33.900Z"),
     sipCode: 200,
+    vendor: null,
+    did: null,
+    sessionId: null,
+    blocked: false,
   };
   expect(kamailioLeg(row)).toMatchObject({
     source: "kamailio",
@@ -94,6 +98,60 @@ test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
   });
   expect(kamailioLeg({ ...failed, sipCode: 487 }).outcome).toBe("no_answer");
   expect(kamailioLeg({ ...failed, sipCode: 500 }).outcome).toBe("failed");
+});
+
+test("Kamailio PSTN legs are outgoing external legs, joined to FreeSWITCH's session if any", () => {
+  const session = "33333333-3333-4333-8333-333333333333";
+  const row = {
+    id,
+    businessId: id,
+    extensionId: null,
+    caller: "+16315550123",
+    callee: "+12125550199",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: new Date("2026-11-12T12:00:02Z"),
+    endedAt: new Date("2026-11-12T12:00:12Z"),
+    sipCode: 200,
+    vendor: "us" as const,
+    did: "+16315550100",
+    sessionId: session,
+    blocked: false,
+  };
+  expect(kamailioLeg(row)).toMatchObject({
+    sourceLegId: id,
+    sessionId: session,
+    direction: "outgoing",
+    external: true,
+    vendor: "us",
+    did: "+16315550100",
+    answeredSeconds: 10,
+  });
+  expect(kamailioLeg({ ...row, sessionId: null }).sessionId).toBe(id);
+});
+
+test("blocked PSTN calls are outgoing, unbilled, and keep their outcome", () => {
+  const row = {
+    id,
+    businessId: id,
+    extensionId: id,
+    caller: "102",
+    callee: "+12045550100",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: null,
+    endedAt: new Date("2026-11-12T12:00:00Z"),
+    sipCode: 403,
+    vendor: null,
+    did: null,
+    sessionId: null,
+    blocked: true,
+  };
+  expect(kamailioLeg(row)).toMatchObject({
+    direction: "outgoing",
+    external: false,
+    vendor: null,
+    answeredSeconds: 0,
+    outcome: "blocked",
+  });
 });
 
 test("Kamailio spool files parse as dialog records and reject the whole file on a bad line", () => {
@@ -114,7 +172,7 @@ test("Kamailio spool files parse as dialog records and reject the whole file on 
   // Kamailio writes blank heartbeat lines so its file rotates on time.
   expect(
     parseKamailioSpool(
-      `\n${line({})}\n\n${line({ extensionId: "", answeredAt: 0, sipCode: 487 })}\n`,
+      `\n${line({})}\n\n${line({ extensionId: "", answeredAt: 0, sipCode: 487, vendor: "", did: "", sessionId: "" })}\n${line({ vendor: "intl", did: "+16315550100", sessionId: id, blocked: "" })}\n${line({ sipCode: 403, answeredAt: 0, blocked: "true" })}\n`,
     ),
   ).toEqual([
     expect.objectContaining({
@@ -123,9 +181,16 @@ test("Kamailio spool files parse as dialog records and reject the whole file on 
       answeredAt: new Date(1700000002000),
       endedAt: new Date(1700000012500),
     }),
-    expect.objectContaining({ extensionId: null, answeredAt: null, sipCode: 487 }),
+    expect.objectContaining({ extensionId: null, answeredAt: null, sipCode: 487, vendor: null }),
+    expect.objectContaining({ vendor: "intl", did: "+16315550100", sessionId: id }),
+    expect.objectContaining({ sipCode: 403, blocked: true }),
   ]);
   expect(parseKamailioSpool("\n\n")).toEqual([]);
-  for (const bad of [`${line({})}\n{"callId"`, line({ businessId: "" }), line({ endedAt: 0 })])
+  for (const bad of [
+    `${line({})}\n{"callId"`,
+    line({ businessId: "" }),
+    line({ endedAt: 0 }),
+    line({ vendor: "xx" }),
+  ])
     expect(() => parseKamailioSpool(bad)).toThrowError(expect.objectContaining({ status: 400 }));
 });

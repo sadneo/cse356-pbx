@@ -17,6 +17,9 @@
     <param name="debug" value="0" />
     <param name="sip-trace" value="no" />
 
+    <!-- Every request FreeSWITCH starts goes through Kamailio, including the INVITE that completes
+         an attended transfer to a party FreeSWITCH is not bridged to. -->
+    <param name="outbound-proxy" value="sip:127.0.0.1:5060" />
     <param name="dialplan" value="XML" />
     <param name="context" value="public" />
     <!-- The web phone sends INFO digits even when SDP advertises RTP DTMF. -->

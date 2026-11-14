@@ -52,6 +52,7 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
+    clientIP = config.nodes.client.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
   in
@@ -177,8 +178,9 @@ pkgs.testers.runNixOSTest (
       pkgs.sipp
       pkgs.python3
     ];
-    # Answering phones' RTP echo ports.
+    # Answering phones' RTP echo ports, and the PSTN vendor's signaling port.
     nodes.client.networking.firewall.allowedUDPPorts = [
+      6000
       8100
       8200
     ];
@@ -238,7 +240,10 @@ pkgs.testers.runNixOSTest (
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} ${kamailio.imageRef}"
+          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} "
+          "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
+          "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
+          "-e PSTN_INTL_HOST=${clientIP}:6001 ${kamailio.imageRef}"
       )
       server.succeed(
           container + "--name freeswitch --tmpfs /tmp:mode=1777 "
@@ -322,6 +327,26 @@ pkgs.testers.runNixOSTest (
               client.succeed(direct + "101")
               idle()
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM calls_media.call_recordings')}) -eq 1 ]", timeout=120)
+          with subtest("a forward to an external number reaches the PSTN vendor as a billable leg"):
+              # Needs the active billing account from the previous subtest.
+              client.succeed(direct + "106 --vendor ${./vendor.xml}")
+              idle()
+              pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true'"
+              server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
+          with subtest("an extension's external call goes through FreeSWITCH, so it can be transferred"):
+              client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
+              idle()
+              dialed = "SELECT payload->>'caller', payload->>'direction' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102'"
+              server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = '102|outgoing' ]", timeout=60)
+          with subtest("an external call the business may not make is recorded as blocked"):
+              # Canada is on the international vendor's deck; the business has no add-on.
+              client.execute(direct + "12045550100 --no-callee")
+              idle()
+              blocked = "SELECT payload->>'callee', payload->>'external' FROM telephony.cdr_receipts WHERE payload->>'outcome' = 'blocked'"
+              server.wait_until_succeeds(f"[ \"$({psql(blocked)})\" = '+12045550100|false' ]", timeout=60)
+          with subtest("an answered call through FreeSWITCH blind-transfers to another extension"):
+              client.succeed(call.format(caller="${./transfer-caller.xml}") + "105 --transfer ${./transferor.xml}")
+              idle()
           with subtest("containers stop cleanly"):
               for name in ["freeswitch", "kamailio"]:
                   server.succeed(f"podman stop --time 30 {name}")

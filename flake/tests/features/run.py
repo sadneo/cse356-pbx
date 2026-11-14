@@ -21,6 +21,8 @@ parser.add_argument("--busy", help="Register this user and answer its call with 
 parser.add_argument("--no-callee", action="store_true", help="No extension answers")
 parser.add_argument("--source", help="Local address the caller sends from")
 parser.add_argument("--ringing", help="Also register phone_a from a second phone running this scenario")
+parser.add_argument("--vendor", help="Answer as the PSTN vendor with this scenario instead of phone_a")
+parser.add_argument("--transfer", help="phone_a answers with this scenario and transfers to phone_c")
 args = parser.parse_args()
 
 
@@ -57,7 +59,18 @@ with tempfile.TemporaryDirectory() as directory:
             callee = pathlib.Path(directory, "slow-callee.xml")
             callee.write_text(pathlib.Path(args.callee_scenario).read_text().replace(
                 '<Reference variables="1"/>', '<Reference variables="1"/><pause milliseconds="1000"/>'))
-        if not args.no_callee:
+        if args.transfer:
+            register("phone_a", 6000)
+            receivers.append(answer(args.transfer, "phone_a", 6000, 8100, directory))
+            register("phone_c", 6002)
+            receivers.append(answer(args.callee_scenario, "phone_c", 6002, 8200, directory))
+        elif args.vendor:
+            receivers.append(subprocess.Popen(
+                ["sipp", f"{args.address}:5060", "-sf", args.vendor, "-p", "6000", "-mp", "8100",
+                 "-rtp_echo", "-m", "1", "-timeout", "25s", "-nostdin"],
+                cwd=directory,
+            ))
+        elif not args.no_callee:
             register("phone_a", 6000)
             receivers.append(answer(callee, "phone_a", 6000, 8100, directory))
         if args.busy:

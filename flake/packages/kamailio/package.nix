@@ -3,6 +3,7 @@
   fetchurl,
   libunistring,
   libpq,
+  curl,
 }:
 
 kamailio.overrideAttrs (old: {
@@ -31,9 +32,12 @@ kamailio.overrideAttrs (old: {
     "siputils"
     "file_out"
     "rtimer"
+    "uac"
+    "http_client"
   ];
   buildInputs = old.buildInputs ++ [
     libunistring
     libpq
+    curl
   ];
 })

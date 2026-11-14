@@ -7,6 +7,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -52,6 +53,13 @@ export const kamailioCdrs = telephony.table("kamailio_cdrs", {
   answeredAt: timestamp("answered_at", { withTimezone: true }),
   endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
   sipCode: integer("sip_code").notNull(),
+  // Set on PSTN legs: the carrying vendor and the caller ID presented.
+  vendor: text("vendor").$type<"us" | "intl">(),
+  did: text("did"),
+  // A leg FreeSWITCH placed joins its session.
+  sessionId: uuid("session_id"),
+  // A PSTN call refused before reaching a vendor (billing, add-on, destination, or caller ID).
+  blocked: boolean("blocked").notNull().default(false),
 });
 
 // Consumer-owned projection: never import the PBX module's tables.
@@ -69,10 +77,15 @@ export const sipDirectory = telephony.table(
     forwardAlways: text("forward_always"),
     forwardBusy: text("forward_busy"),
     forwardNoAnswer: text("forward_no_answer"),
+    simultaneousNumbers: text("simultaneous_numbers").array().notNull().default([]),
+    // Tombstones keep the deletion revision; their number is free for a new extension.
+    deleted: boolean("deleted").notNull().default(false),
     revision: integer("revision").notNull(),
   },
   (table) => [
-    unique("directory_business_number_unique").on(table.businessId, table.number),
+    uniqueIndex("directory_business_number_unique")
+      .on(table.businessId, table.number)
+      .where(sql`NOT ${table.deleted}`),
     index("directory_business_idx").on(table.businessId),
   ],
 );

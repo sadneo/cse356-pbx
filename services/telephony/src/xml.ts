@@ -42,7 +42,10 @@ const blocked = [action("set", "pbx_outcome=blocked"), action("hangup", "CALL_RE
 export const deniedDialplanXml = (context: string) =>
   dialplanDocument(context, "billing-denied", {}, blocked);
 
-export function directoryXml(extension: ExtensionSnapshot, realm: string): string {
+export function directoryXml(
+  extension: Omit<ExtensionSnapshot, "simultaneousNumbers" | "deleted">,
+  realm: string,
+): string {
   if (!extension.enabled) return notFound;
   const variables = {
     user_context: `business_${extension.businessId}`,
@@ -124,7 +127,29 @@ export function isOpen(hours: Schedule["hours"], now: Date, timeZone: string): b
   );
 }
 
-export const divertReasons = ["always", "busy", "noanswer", "record"] as const;
+/** `bridge`: FreeSWITCH bridges the call itself, to record it or to ring external numbers too. */
+type RingGroup = Extract<CallFeatureSnapshot["config"], { kind: "ring_group" }>;
+
+/** Members and their ring times, cut so the whole group rings for at most `timeout` seconds. */
+export function ringing(
+  members: RingGroup["members"],
+  strategy: RingGroup["strategy"],
+  timeout: number | null,
+): RingGroup["members"] {
+  if (!timeout) return members;
+  if (strategy === "simultaneous")
+    return members.map((member) => ({ ...member, seconds: Math.min(member.seconds, timeout) }));
+  const result: RingGroup["members"] = [];
+  let left = timeout;
+  for (const member of members) {
+    if (left <= 0) break;
+    result.push({ ...member, seconds: Math.min(member.seconds, left) });
+    left -= member.seconds;
+  }
+  return result;
+}
+
+export const divertReasons = ["always", "busy", "noanswer", "bridge"] as const;
 export type DivertReason = (typeof divertReasons)[number];
 export type MediaKind = "asset" | "mailbox" | "message";
 
@@ -136,14 +161,15 @@ export interface CallContext {
   /** The business's phone number an incoming call dialed, in E.164; null for internal calls. */
   did: string | null;
   /**
-   * Dialed phone number (E.164, incoming calls only), extension number, `*98` (voicemail check),
-   * `vm_<number>` (leave a message), `feature_<id>` (a ring group or menu), `ivr_<id>` (menu
-   * replay), or `ivr_<id>_result` (digit handling).
+   * Dialed phone number (E.164 for incoming calls; an external number as dialed otherwise),
+   * extension number, `*98` (voicemail check), `vm_<number>` (leave a message),
+   * `feature_<id>` (a ring group or menu), `ivr_<id>` (menu replay), or `ivr_<id>_result` (digit
+   * handling).
    */
   destination: string;
   /**
-   * Why the call reached an extension through FreeSWITCH: Kamailio's divert reason, `record` for
-   * recorded calls, or the outcome of FreeSWITCH's own bridge. Null when it dialed a feature.
+   * Why the call reached an extension through FreeSWITCH: Kamailio's divert reason, or the outcome
+   * of FreeSWITCH's own bridge. Null when it dialed a feature.
    */
   reason: DivertReason | null;
   /** Set once a call has been forwarded, so later extension legs never forward again. */
@@ -160,6 +186,8 @@ export interface CallContext {
    * FreeSWITCH data and file names.
    */
   caller: string;
+  /** The extension placing an external call, on the call's first step. */
+  extension: { id: string; number: string } | null;
   now: Date;
   /** URL that FreeSWITCH can play for stored audio. */
   media: (kind: MediaKind, id: string) => string;
@@ -169,9 +197,11 @@ export type DialTarget =
   | {
       extension: Pick<
         ExtensionSnapshot,
-        "number" | "forwardAlways" | "forwardBusy" | "forwardNoAnswer"
+        "number" | "forwardAlways" | "forwardBusy" | "forwardNoAnswer" | "simultaneousNumbers"
       >;
     }
+  /** An external phone number in E.164. */
+  | { external: string }
   | { feature: { id: string; config: CallFeatureSnapshot["config"] } }
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
@@ -209,9 +239,19 @@ function firstStep(call: CallContext): Action[] {
   return [
     action("export", `pbx_business_id=${call.businessId}`),
     action("export", "pbx_session_id=${uuid}"),
-    action("export", `pbx_direction=${call.did ? "incoming" : "internal"}`),
+    action(
+      "export",
+      `pbx_direction=${call.did ? "incoming" : call.extension ? "outgoing" : "internal"}`,
+    ),
     ...(call.did ? [action("export", `pbx_did=${call.did}`)] : []),
-    action("export", "pbx_caller=${caller_id_number}"),
+    ...(call.extension
+      ? [
+          action("export", `pbx_extension_id=${call.extension.id}`),
+          action("export", `pbx_caller=${call.extension.number}`),
+        ]
+      : [action("export", "pbx_caller=${caller_id_number}")]),
+    // A REFER transfers the other party into the business's dialplan.
+    action("export", `force_transfer_context=business_${call.businessId}`),
     action("set", `pbx_callee=${call.destination}`),
     action("set", "record_sample_rate=8000"),
     ...(call.recording
@@ -235,13 +275,14 @@ function firstStep(call: CallContext): Action[] {
 function route(call: CallContext, target: DialTarget): Action[] {
   if (call.hops >= maxHops) return [action("hangup", "EXCHANGE_ROUTING_ERROR")];
   const business = `XML business_${call.businessId}`;
-  // Destinations are extension numbers, voicemail boxes (vm:<number>), or feature ids.
+  // Destinations are extension numbers, voicemail boxes (vm:<number>), external numbers, or
+  // feature ids.
   const transfer = (destination: string | null, cause: string) =>
     destination
       ? action(
           "transfer",
           `${
-            /^\d+$/.test(destination)
+            /^\+?\d+$/.test(destination)
               ? destination
               : destination.startsWith("vm:")
                 ? `vm_${destination.slice(3)}`
@@ -254,7 +295,10 @@ function route(call: CallContext, target: DialTarget): Action[] {
     separator: "," | "|",
     forwarded: boolean,
   ) =>
-    `{sip_h_X-PBX-Business=${call.businessId}${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
+    // Kamailio files PSTN legs under the session and the calling extension.
+    `{sip_h_X-PBX-Business=${call.businessId},sip_h_X-PBX-Session=\${pbx_session_id}${
+      call.extension ? `,sip_h_X-PBX-Extension=${call.extension.id}` : ""
+    }${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
     members
       .map(
         ({ number, seconds }) =>
@@ -263,6 +307,15 @@ function route(call: CallContext, target: DialTarget): Action[] {
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
+  // Kamailio routes the leg to a vendor and applies the business's billing checks.
+  if ("external" in target)
+    return [
+      ...(call.extension
+        ? [action("set", `effective_caller_id_number=${call.extension.number}`)]
+        : []),
+      action("set", "hangup_after_bridge=true"),
+      action("bridge", legs([{ number: target.external }], ",", true)),
+    ];
   if ("blocked" in target) return blocked;
 
   if ("voicemail" in target) {
@@ -315,13 +368,22 @@ function route(call: CallContext, target: DialTarget): Action[] {
 
   if ("extension" in target) {
     const extension = target.extension;
-    if (call.reason === "record") {
-      // FreeSWITCH stays in the media path, so it also handles busy and no-answer itself.
+    if (call.reason === "bridge" || (!call.reason && extension.simultaneousNumbers.length > 0)) {
+      // FreeSWITCH rings the devices and external numbers together and handles busy and
+      // no-answer itself.
+      const members = [extension.number, ...extension.simultaneousNumbers];
       return [
         action("set", "continue_on_fail=true"),
         action("set", "hangup_after_bridge=true"),
         action("set", `call_timeout=${noAnswerSeconds}`),
-        action("bridge", legs([{ number: extension.number }], ",", true)),
+        action(
+          "bridge",
+          legs(
+            members.map((number) => ({ number })),
+            ",",
+            true,
+          ),
+        ),
         action("set", "pbx_divert=${originate_disposition}"),
         action("transfer", `${extension.number} ${business}`),
       ];
@@ -347,11 +409,20 @@ function route(call: CallContext, target: DialTarget): Action[] {
 
   const config = target.feature.config;
   if (config.kind === "ring_group") {
+    // shortcut: members ring only their devices, not their simultaneous numbers; render each
+    // member's numbers into the bridge if groups need them.
     return [
       action("set", "hangup_after_bridge=true"),
       action("set", "continue_on_fail=true"),
       action("set", "ignore_early_media=true"),
-      action("bridge", legs(config.members, config.strategy === "simultaneous" ? "," : "|", true)),
+      action(
+        "bridge",
+        legs(
+          ringing(config.members, config.strategy, config.timeoutSeconds),
+          config.strategy === "simultaneous" ? "," : "|",
+          true,
+        ),
+      ),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
     ];
   }
@@ -362,22 +433,20 @@ function route(call: CallContext, target: DialTarget): Action[] {
   }
 
   const menu = `ivr_${target.feature.id}`;
+  // Replays keep counting tries; the hop limit ends a menu that repeats forever.
+  const replay = [
+    action("set", `pbx_ivr_tries=${call.tries + 1}`),
+    action("transfer", `${menu} ${business}`),
+  ];
+  const menuTransfer = (destination: string | null) =>
+    destination === "repeat" ? replay : [transfer(destination, "NORMAL_CLEARING")];
   if (call.destination === `${menu}_result`) {
     const entry = Object.hasOwn(config.entries, call.digit)
       ? config.entries[call.digit]
       : undefined;
-    if (entry) return [transfer(entry, "NORMAL_CLEARING")];
-    if (call.tries < config.repeats)
-      return [
-        action("set", `pbx_ivr_tries=${call.tries + 1}`),
-        action("transfer", `${menu} ${business}`),
-      ];
-    return [
-      transfer(
-        call.digit ? config.invalidDestination : config.timeoutDestination,
-        "NORMAL_CLEARING",
-      ),
-    ];
+    if (entry) return menuTransfer(entry);
+    if (call.tries < config.repeats) return replay;
+    return menuTransfer(call.digit ? config.invalidDestination : config.timeoutDestination);
   }
   const greeting = config.greetingAssetId ? call.media("asset", config.greetingAssetId) : tone;
   return [

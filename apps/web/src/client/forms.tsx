@@ -118,6 +118,39 @@ function Select({ label, ...props }: SelectProps) {
   );
 }
 
+const e164 = /^\+[1-9]\d{5,14}$/;
+
+/** One of `options`, or an external phone number typed in E.164. */
+function Destination({ label, options }: SelectProps) {
+  const field = useFieldContext<string>();
+  const value = useSelector(field.store, (state) => state.value);
+  const [search, setSearch] = useState("");
+  const external = [...new Set([search, value])].filter(
+    (number) => e164.test(number) && !options.some((option) => option.value === number),
+  );
+  return (
+    <Item label={label}>
+      {(id) => (
+        <AntSelect
+          id={id}
+          virtual={false}
+          showSearch
+          optionFilterProp="label"
+          notFoundContent="Type an external number as + and country code, e.g. +12125550100"
+          options={[
+            ...options,
+            ...external.map((number) => ({ value: number, label: `${number} (external)` })),
+          ]}
+          value={value}
+          onSearch={setSearch}
+          onBlur={field.handleBlur}
+          onChange={(next: string) => field.handleChange(next)}
+        />
+      )}
+    </Item>
+  );
+}
+
 /** Free-form values such as phone numbers, entered as tags. */
 function Tags({ label, placeholder }: { label: string; placeholder?: string }) {
   const field = useFieldContext<string[]>();
@@ -221,7 +254,7 @@ function Form({ children, submit, pending = submit, submitTestId }: FormProps) {
 export const { useAppForm } = createFormHook({
   fieldContext,
   formContext,
-  fieldComponents: { Input, Select, Tags, TextArea, TimeRanges },
+  fieldComponents: { Destination, Input, Select, Tags, TextArea, TimeRanges },
   formComponents: { Form },
 });
 

@@ -36,6 +36,13 @@
       "when": 1794641276119,
       "tag": "0004_caller_blocklists",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794653004351,
+      "tag": "0005_simultaneous_numbers",
+      "breakpoints": true
     }
   ]
 }

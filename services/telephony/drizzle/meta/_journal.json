@@ -78,6 +78,13 @@
       "when": 1794643195333,
       "tag": "0010_caller_blocklists",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794654847557,
+      "tag": "0011_pstn_outbound",
+      "breakpoints": true
     }
   ]
 }

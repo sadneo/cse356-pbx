@@ -25,6 +25,10 @@ export interface KamailioCdr {
   answeredAt: Date | null;
   endedAt: Date;
   sipCode: number;
+  vendor: "us" | "intl" | null;
+  did: string | null;
+  sessionId: string | null;
+  blocked: boolean;
 }
 
 const epochDate = z
@@ -43,6 +47,23 @@ const spooledCdr = z.object({
   answeredAt: z.union([epochDate, z.literal(0).transform(() => null)]),
   endedAt: epochDate,
   sipCode: z.int().min(100).max(699),
+  // Absent from lines spooled before PSTN calls.
+  vendor: z
+    .union([callVendor, z.literal("")])
+    .optional()
+    .transform((value) => value || null),
+  did: z
+    .string()
+    .optional()
+    .transform((value) => value || null),
+  sessionId: z
+    .union([id, z.literal("")])
+    .optional()
+    .transform((value) => value || null),
+  blocked: z
+    .enum(["true", ""])
+    .optional()
+    .transform((value) => value === "true"),
 });
 
 /** Parses a spooled file; the whole file is rejected if any line is invalid. Blank lines are skipped. */
@@ -64,33 +85,39 @@ export function parseKamailioSpool(text: string) {
   return parsed.data;
 }
 
-/** A direct extension-to-extension call; the row id identifies both the session and its one leg. */
+/**
+ * A direct extension-to-extension call, a PSTN leg (one with a vendor), or a blocked PSTN call
+ * that never reached a vendor and is not billed. The row id identifies the leg, and the session
+ * too unless FreeSWITCH placed the leg within its own session.
+ */
 export function kamailioLeg(row: KamailioCdr): CallLegEnded {
   return callLegSchema.parse({
     source: "kamailio",
     sourceLegId: row.id,
-    sessionId: row.id,
+    sessionId: row.sessionId ?? row.id,
     businessId: row.businessId,
-    direction: "internal",
+    direction: row.vendor || row.blocked ? "outgoing" : "internal",
     caller: row.caller,
     callee: row.callee,
     extensionId: row.extensionId,
-    did: null,
-    external: false,
-    vendor: null,
+    did: row.did,
+    external: row.vendor !== null,
+    vendor: row.vendor,
     startedAt: row.startedAt.toISOString(),
     answeredAt: row.answeredAt?.toISOString() ?? null,
     endedAt: row.endedAt.toISOString(),
     answeredSeconds: row.answeredAt
       ? Math.max(0, Math.floor((row.endedAt.getTime() - row.answeredAt.getTime()) / 1000))
       : 0,
-    outcome: row.answeredAt
-      ? "answered"
-      : [486, 600, 603].includes(row.sipCode)
-        ? "busy"
-        : [408, 480, 487].includes(row.sipCode)
-          ? "no_answer"
-          : "failed",
+    outcome: row.blocked
+      ? "blocked"
+      : row.answeredAt
+        ? "answered"
+        : [486, 600, 603].includes(row.sipCode)
+          ? "busy"
+          : [408, 480, 487].includes(row.sipCode)
+            ? "no_answer"
+            : "failed",
   });
 }
 

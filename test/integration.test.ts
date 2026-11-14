@@ -553,9 +553,9 @@ describe("deployed workspace slice", () => {
     try {
       await eventually(async () => {
         const rows =
-          await adapter`SELECT number, username, forward_always, record FROM telephony.kamailio_dial WHERE business_id=${businessId} ORDER BY number`;
+          await adapter`SELECT number, username, forward_always, bridge FROM telephony.kamailio_dial WHERE business_id=${businessId} ORDER BY number`;
         expect(
-          rows.map((row) => [row.number, row.username === "", row.forward_always, row.record]),
+          rows.map((row) => [row.number, row.username === "", row.forward_always, row.bridge]),
         ).toEqual([
           ["101", false, 0, 0],
           ["102", false, 0, 0],
@@ -2961,6 +2961,164 @@ describe("deployed workspace slice", () => {
       await sql`SELECT count(*)::int AS legs FROM telephony.cdr_receipts r
         WHERE r.source = 'kamailio' AND r.payload->>'businessId' = ${admin.actor.businessId}`,
     ).toEqual([{ legs: 1 }]);
+  });
+
+  test("external destinations, simultaneous numbers, and outbound routing reach telephony", async () => {
+    const owner = await signupWithPlan("pstn-outbound@example.test");
+    const businessId = owner.actor.businessId;
+    const post = (path: string, data: unknown, method = "POST") =>
+      request("pbx", path, { token: owner.token, method, data });
+    const created: Record<string, string> = {};
+    for (const number of ["101", "102"]) {
+      const response = await post("/api/v1/extensions", { number, displayName: `Ext ${number}` });
+      expect(response.status).toBe(201);
+      created[number] = ((await response.json()) as PublicApiOutputs["extensions"]["create"]).id;
+    }
+    expect(
+      (
+        await post(
+          `/api/v1/extensions/${created["101"]}`,
+          { simultaneousNumbers: ["123"] },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(400);
+    const patched = await post(
+      `/api/v1/extensions/${created["101"]}`,
+      { forwardNoAnswer: "+12125550199", simultaneousNumbers: ["+12125550188"] },
+      "PATCH",
+    );
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({
+      forwardNoAnswer: "+12125550199",
+      simultaneousNumbers: ["+12125550188"],
+    });
+    // Ringing an external number makes Kamailio hand the extension's calls to FreeSWITCH.
+    await eventually(async () =>
+      expect(
+        await sql`SELECT number, bridge FROM telephony.kamailio_dial WHERE business_id = ${businessId} ORDER BY number`,
+      ).toEqual([
+        { number: "101", bridge: 1 },
+        { number: "102", bridge: 0 },
+      ]),
+    );
+    const xml = await (
+      await fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+        method: "POST",
+        headers: {
+          authorization: `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          section: "dialplan",
+          "Caller-Context": `business_${businessId}`,
+          "Caller-Destination-Number": "+12125550199",
+          variable_pbx_business_id: businessId,
+        }),
+      })
+    ).text();
+    expect(xml).toContain("sofia/internal/+12125550199@127.0.0.1:5060");
+
+    // Menus can repeat themselves; ring groups take an overall timeout.
+    const menu = await post("/api/v1/call-features", {
+      name: "Menu",
+      config: {
+        kind: "ivr_menu",
+        entries: { "1": "+12125550199", "9": "repeat" },
+        timeoutSeconds: 5,
+        repeats: 0,
+        timeoutDestination: "repeat",
+        invalidDestination: "repeat",
+      },
+    });
+    expect(menu.status).toBe(201);
+    const group = await post("/api/v1/call-features", {
+      name: "Group",
+      config: {
+        kind: "ring_group",
+        strategy: "sequential",
+        members: [{ number: "102", seconds: 15 }],
+        timeoutSeconds: 10,
+        noAnswerDestination: "repeat",
+      },
+    });
+    expect(group.status).toBe(400);
+
+    const outbound = async (dialed: string) => {
+      const response = await request("telephony", "/internal/calls/outbound", {
+        token: internalToken,
+        data: { businessId, dialed },
+      });
+      return `${response.status} ${await response.text()}`;
+    };
+    expect(await outbound("2125550199")).toBe("403 no_caller_id;+12125550199");
+    expect(await outbound("441234567")).toBe("403 unroutable;");
+    await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+      VALUES (${randomUUID()}, ${businessId}, '+16315550142', 'active', 1)`;
+    expect(await outbound("2125550199")).toBe("200 us;+12125550199;+16315550142");
+    expect(await outbound("12045550100")).toBe("403 international_not_enabled;+12045550100");
+
+    // Kamailio's PSTN legs are outgoing, external, and carry their vendor.
+    await sql`INSERT INTO telephony.kamailio_cdrs
+      (call_id, from_tag, business_id, caller, callee, started_at, answered_at, ended_at, sip_code, vendor, did)
+      VALUES (${randomUUID()}, 'tag', ${businessId}, '101', '+12125550199',
+        '2026-11-12T12:00:00Z', '2026-11-12T12:00:02Z', '2026-11-12T12:00:12Z', 200, 'us', '+16315550142')`;
+    // A refused call is recorded as blocked and is not billed.
+    await sql`INSERT INTO telephony.kamailio_cdrs
+      (call_id, from_tag, business_id, caller, callee, started_at, ended_at, sip_code, blocked)
+      VALUES (${randomUUID()}, 'tag', ${businessId}, '101', '+12045550100',
+        '2026-11-12T12:01:00Z', '2026-11-12T12:01:00Z', 403, true)`;
+    await eventually(async () => {
+      const history = (await (
+        await request("calls-media", "/api/v1/calls", { token: owner.token })
+      ).json()) as PublicApiOutputs["calls"]["list"];
+      expect(history.items).toMatchObject([
+        { direction: "outgoing", external: false, vendor: null, outcome: "blocked" },
+        { direction: "outgoing", external: true, vendor: "us", did: "+16315550142" },
+      ]);
+    });
+  });
+
+  test("deleting an extension frees its number and capacity once nothing routes to it", async () => {
+    const owner = await signupWithPlan("extension-delete@example.test");
+    const businessId = owner.actor.businessId;
+    const post = (path: string, data: unknown, method = "POST") =>
+      request("pbx", path, { token: owner.token, method, data });
+    const create = async (number: string) => {
+      const response = await post("/api/v1/extensions", { number, displayName: `Ext ${number}` });
+      expect(response.status).toBe(201);
+      return ((await response.json()) as PublicApiOutputs["extensions"]["create"]).id;
+    };
+    const first = await create("101");
+    const second = await create("102");
+    expect(
+      (await post(`/api/v1/extensions/${first}`, { forwardBusy: "vm:102" }, "PATCH")).status,
+    ).toBe(200);
+    const blocked = await post(`/api/v1/extensions/${second}`, {}, "DELETE");
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { message: string }).message).toBe(
+      "Still used by extension 101",
+    );
+    expect((await post(`/api/v1/extensions/${first}`, { forwardBusy: null }, "PATCH")).status).toBe(
+      200,
+    );
+    expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(200);
+    expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(404);
+    const listed = (await (
+      await request("pbx", "/api/v1/extensions", { token: owner.token })
+    ).json()) as PublicApiOutputs["extensions"]["list"];
+    expect(listed.map((extension) => extension.number)).toEqual(["101"]);
+    // The number is free again, and the deleted extension no longer authenticates.
+    const replacement = await create("102");
+    await eventually(async () =>
+      expect(
+        await sql`SELECT id, enabled, deleted FROM telephony.sip_directory
+          WHERE business_id = ${businessId} AND number = '102' ORDER BY deleted`,
+      ).toEqual([
+        { id: replacement, enabled: true, deleted: false },
+        { id: second, enabled: false, deleted: true },
+      ]),
+    );
   });
 
   test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
