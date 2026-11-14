@@ -68,6 +68,8 @@ Coverage, release time, recovery lease, next attempt, and last error support dur
 
 Lifecycle work verifies lease ownership under a row lock and holds that lock through provider calls.
 Release requests invalidate older leases and schedule an immediate check.
+Order fulfillment also verifies its lease under a row lock through routing and local activation.
+Routing failures roll back that local progress; recovery discovers the existing provider DID again.
 
 - `status`: `active` -> `release_scheduled` -> `released`. A number the customer releases keeps
   working until its paid billing period ends, and only then is it released at the provider.
@@ -120,6 +122,7 @@ Verified provider routing records fulfillment in Billing before number activatio
 invoices renew only fulfilled number purchases. The lifecycle worker also synchronizes existing
 active numbers' fulfillment and coverage with Billing. A number without a linked purchase requires
 review rather than a guessed release deadline.
+Interrupted orders refresh expired coverage from Billing before deciding that fulfillment is too late.
 
 `src/lifecycle.ts` uses expiring database leases to reconcile active and scheduled numbers across
 workers and restarts. Provider renewal is enabled with `terminated: false` and

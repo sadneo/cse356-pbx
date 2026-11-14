@@ -3790,7 +3790,7 @@ describe("billing and number lifecycle regression", () => {
       didww.flags.failRouting = false;
     }
     expect(await (await read(routedId)).json()).toMatchObject({
-      status: "routing",
+      status: "processing",
       phoneNumber: null,
     });
     const postsAfterRouting = didww.orderPosts;
