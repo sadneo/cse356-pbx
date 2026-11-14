@@ -2,6 +2,7 @@
   lib,
   callPackage,
   stdenvNoCC,
+  makeBinaryWrapper,
   nodejs_24,
   pnpm,
   pnpmConfigHook,
@@ -22,6 +23,7 @@ stdenvNoCC.mkDerivation {
     nodejs_24
     pnpm
     pnpmConfigHook
+    makeBinaryWrapper
   ];
   buildPhase = ''
     runHook preBuild
@@ -42,6 +44,8 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p $out/app
     cp -r ${relative}/dist/. $out/app/
+    makeWrapper ${lib.getExe nodejs_24} $out/bin/${pname} --add-flags $out/app/main.mjs
     runHook postInstall
   '';
+  meta.mainProgram = pname;
 }
