@@ -64,6 +64,9 @@ export function parseKamailioSpool(text: string) {
   return parsed.data;
 }
 
+const sipOutcome = (code: number) =>
+  [486, 600, 603].includes(code) ? "busy" : [408, 480, 487].includes(code) ? "no_answer" : "failed";
+
 /** A direct extension-to-extension call; the row id identifies both the session and its one leg. */
 export function kamailioLeg(row: KamailioCdr): CallLegEnded {
   return callLegSchema.parse({
@@ -84,13 +87,7 @@ export function kamailioLeg(row: KamailioCdr): CallLegEnded {
     answeredSeconds: row.answeredAt
       ? Math.max(0, Math.floor((row.endedAt.getTime() - row.answeredAt.getTime()) / 1000))
       : 0,
-    outcome: row.answeredAt
-      ? "answered"
-      : [486, 600, 603].includes(row.sipCode)
-        ? "busy"
-        : [408, 480, 487].includes(row.sipCode)
-          ? "no_answer"
-          : "failed",
+    outcome: row.answeredAt ? "answered" : sipOutcome(row.sipCode),
   });
 }
 
@@ -115,6 +112,9 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const external = v.pbx_external === "true";
   if (external && vendor === null)
     throw new ORPCError("BAD_REQUEST", { message: "External legs require pbx_vendor" });
+  // A SIP failure reply (a vendor's, or the other leg's for the caller) is more precise than the
+  // hangup cause, which merges 402, 403, and 603 into CALL_REJECTED.
+  const failure = Number(v.sip_invite_failure_status);
   const startedAt = epoch(v.start_epoch ?? v.created_epoch, true)!;
   const endedAt = epoch(v.end_epoch, true)!;
   if (endedAt < startedAt || (answeredAt && (answeredAt < startedAt || answeredAt > endedAt)))
@@ -140,17 +140,19 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
         ? "blocked"
         : answeredAt
           ? "answered"
-          : cause === "USER_BUSY" || cause === "CALL_REJECTED"
-            ? "busy"
-            : [
-                  "NO_ANSWER",
-                  "NO_USER_RESPONSE",
-                  "USER_NOT_REGISTERED",
-                  "ALLOTTED_TIMEOUT",
-                  "SUBSCRIBER_ABSENT",
-                ].includes(cause as string)
-              ? "no_answer"
-              : "failed",
+          : failure >= 400
+            ? sipOutcome(failure)
+            : cause === "USER_BUSY" || cause === "CALL_REJECTED"
+              ? "busy"
+              : [
+                    "NO_ANSWER",
+                    "NO_USER_RESPONSE",
+                    "USER_NOT_REGISTERED",
+                    "ALLOTTED_TIMEOUT",
+                    "SUBSCRIBER_ABSENT",
+                  ].includes(cause as string)
+                ? "no_answer"
+                : "failed",
   });
   if (!parsed.success)
     throw new ORPCError("BAD_REQUEST", { message: "Invalid call-leg accounting fields" });

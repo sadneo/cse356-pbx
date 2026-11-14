@@ -129,3 +129,19 @@ test("Kamailio spool files parse as dialog records and reject the whole file on 
   for (const bad of [`${line({})}\n{"callId"`, line({ businessId: "" }), line({ endedAt: 0 })])
     expect(() => parseKamailioSpool(bad)).toThrowError(expect.objectContaining({ status: 400 }));
 });
+
+test("unanswered legs take their outcome from the SIP failure reply", () => {
+  const unanswered = { ...variables, answer_epoch: "0", billsec: "0" };
+  const outcome = (status: string, hangup_cause: string) =>
+    parseFreeSwitchCdr({
+      variables: { ...unanswered, hangup_cause, sip_invite_failure_status: status },
+    }).outcome;
+  // FreeSWITCH reports 402, 403, and 603 alike as CALL_REJECTED.
+  expect(outcome("402", "CALL_REJECTED")).toBe("failed");
+  expect(outcome("403", "CALL_REJECTED")).toBe("failed");
+  expect(outcome("603", "CALL_REJECTED")).toBe("busy");
+  expect(outcome("404", "UNALLOCATED_NUMBER")).toBe("failed");
+  expect(outcome("486", "USER_BUSY")).toBe("busy");
+  expect(outcome("480", "NO_USER_RESPONSE")).toBe("no_answer");
+  expect(outcome("503", "NORMAL_TEMPORARY_FAILURE")).toBe("failed");
+});
