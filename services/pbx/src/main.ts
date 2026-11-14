@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
-import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
+import type { Actor, CallFeatureInputConfig, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { identityClient, paidActor, provisioningClient, sipHa1 } from "@pbx/runtime/auth";
@@ -15,7 +15,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
-import { callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
+import { blockedCallers, callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
@@ -83,7 +83,19 @@ async function requireDestinations(
 const featureDestinations = (config: CallFeatureSnapshot["config"]) =>
   config.kind === "ring_group"
     ? [config.noAnswerDestination, ...config.members.map((member) => member.number)]
-    : [...Object.values(config.entries), config.timeoutDestination, config.invalidDestination];
+    : config.kind === "ivr_menu"
+      ? [...Object.values(config.entries), config.timeoutDestination, config.invalidDestination]
+      : [config.openDestination, config.closedDestination];
+
+// Schedules carry the business's time zone, which never changes, so calls need no Identity lookup.
+async function featureConfig(
+  businessId: string,
+  config: CallFeatureInputConfig,
+): Promise<CallFeatureSnapshot["config"]> {
+  if (config.kind !== "business_hours") return config;
+  const { timezone } = await identityClient().business({ id: businessId });
+  return { ...config, timezone };
+}
 
 // What still routes calls to a feature, by display name. Call after lockBusiness.
 async function featureReferences(tx: Transaction, businessId: string, id: string) {
@@ -170,12 +182,13 @@ const router = implementer.router({
     create: base.callFeatures.create.use(adminOnly).handler(async ({ input, context }) => {
       const businessId = context.actor.businessId;
       const id = randomUUID();
+      const config = await featureConfig(businessId, input.config);
       return db.transaction(async (tx) => {
         await lockBusiness(tx, businessId);
-        await requireDestinations(tx, businessId, { id }, featureDestinations(input.config));
+        await requireDestinations(tx, businessId, { id }, featureDestinations(config));
         const [row] = await tx
           .insert(callFeatures)
-          .values({ id, businessId, ...input })
+          .values({ id, businessId, name: input.name, config })
           .returning();
         if (!row) throw new Error("Call feature insert returned no row");
         await tx.insert(outbox).values(featureEvent(row));
@@ -184,13 +197,14 @@ const router = implementer.router({
     }),
     update: base.callFeatures.update.use(adminOnly).handler(async ({ input, context }) => {
       const businessId = context.actor.businessId;
-      const { id, ...changes } = input;
+      const { id, name } = input;
+      const config = await featureConfig(businessId, input.config);
       return db.transaction(async (tx) => {
         await lockBusiness(tx, businessId);
-        await requireDestinations(tx, businessId, { id }, featureDestinations(input.config));
+        await requireDestinations(tx, businessId, { id }, featureDestinations(config));
         const [row] = await tx
           .update(callFeatures)
-          .set({ ...changes, revision: expression`${callFeatures.revision} + 1` })
+          .set({ name, config, revision: expression`${callFeatures.revision} + 1` })
           .where(and(eq(callFeatures.id, id), eq(callFeatures.businessId, businessId)))
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Call feature not found" });
@@ -211,6 +225,53 @@ const router = implementer.router({
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Call feature not found" });
         await tx.insert(outbox).values(featureEvent({ ...row, revision: row.revision + 1 }, true));
+      });
+      return { ok: true as const };
+    }),
+  },
+  blockedCallers: {
+    list: base.blockedCallers.list
+      .use(authenticated)
+      .handler(async ({ context }) =>
+        db
+          .select()
+          .from(blockedCallers)
+          .where(eq(blockedCallers.businessId, context.actor.businessId)),
+      ),
+    create: base.blockedCallers.create.use(adminOnly).handler(async ({ input, context }) =>
+      db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(blockedCallers)
+          .values({ businessId: context.actor.businessId, number: input.number })
+          .returning();
+        if (!row) throw new Error("Blocked caller insert returned no row");
+        await tx
+          .insert(outbox)
+          .values(
+            event("blocked_caller.upserted", row.id, row.revision, { ...row, deleted: false }),
+          );
+        return row;
+      }),
+    ),
+    delete: base.blockedCallers.delete.use(adminOnly).handler(async ({ input, context }) => {
+      await db.transaction(async (tx) => {
+        const [row] = await tx
+          .delete(blockedCallers)
+          .where(
+            and(
+              eq(blockedCallers.id, input.id),
+              eq(blockedCallers.businessId, context.actor.businessId),
+            ),
+          )
+          .returning();
+        if (!row) throw new ORPCError("NOT_FOUND", { message: "Blocked caller not found" });
+        await tx.insert(outbox).values(
+          event("blocked_caller.upserted", row.id, row.revision + 1, {
+            ...row,
+            revision: row.revision + 1,
+            deleted: true,
+          }),
+        );
       });
       return { ok: true as const };
     }),

@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { type CallContext, counted, dialplanXml } from "../src/xml.ts";
+import { describe, expect, test } from "vitest";
+import { type CallContext, counted, dialplanXml, isOpen } from "../src/xml.ts";
 
 const businessId = "11111111-1111-4111-8111-111111111111";
 const menuId = "22222222-2222-4222-8222-222222222222";
@@ -230,4 +230,77 @@ test("incoming DID calls are accounted as incoming and transfer to the number's 
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
   expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
+});
+
+test("blocked incoming callers are rejected and accounted as blocked", () => {
+  const did = "+16315550100";
+  const xml = actions(
+    dialplanXml({ ...base, context: "public", did, destination: did }, { blocked: true }),
+  );
+  expect(xml).toContain(`export pbx_business_id=${businessId}`);
+  expect(xml).toContain("export pbx_direction=incoming");
+  expect(xml.slice(-2)).toEqual(["set pbx_outcome=blocked", "hangup CALL_REJECTED"]);
+});
+
+describe("business hours", () => {
+  const newYork = (intervals: { day: number; start: string; end: string }[]) => ({
+    intervals,
+    timezone: "America/New_York",
+  });
+  const open = (schedule: ReturnType<typeof newYork>, at: string) => isOpen(schedule, new Date(at));
+  const weekdays = newYork([{ day: 1, start: "09:00", end: "17:00" }]);
+
+  test("opening and closing times use the business time zone", () => {
+    // Monday 2026-11-16, Eastern Standard Time (UTC-5).
+    expect(open(weekdays, "2026-11-16T13:59:00Z")).toBe(false);
+    expect(open(weekdays, "2026-11-16T14:00:00Z")).toBe(true);
+    expect(open(weekdays, "2026-11-16T21:59:00Z")).toBe(true);
+    expect(open(weekdays, "2026-11-16T22:00:00Z")).toBe(false);
+    const tokyo = { ...weekdays, timezone: "Asia/Tokyo" };
+    expect(open(tokyo, "2026-11-16T00:00:00Z")).toBe(true);
+    expect(open(tokyo, "2026-11-16T14:00:00Z")).toBe(false);
+  });
+
+  test("daylight saving changes follow the local wall clock", () => {
+    const sunday = newYork([{ day: 7, start: "09:00", end: "17:00" }]);
+    expect(open(sunday, "2026-03-01T13:00:00Z")).toBe(false); // 08:00 EST
+    expect(open(sunday, "2026-03-08T13:00:00Z")).toBe(true); // 09:00 EDT
+    // The repeated hour on 2026-11-01 counts both times; the skipped hour on 2026-03-08 never opens.
+    const night = newYork([{ day: 7, start: "01:00", end: "02:00" }]);
+    expect(open(night, "2026-11-01T05:30:00Z")).toBe(true); // 01:30 EDT
+    expect(open(night, "2026-11-01T06:30:00Z")).toBe(true); // 01:30 EST
+    const skipped = newYork([{ day: 7, start: "02:00", end: "03:00" }]);
+    expect(open(skipped, "2026-03-08T06:59:00Z")).toBe(false); // 01:59 EST
+    expect(open(skipped, "2026-03-08T07:00:00Z")).toBe(false); // 03:00 EDT
+  });
+
+  test("intervals that close at or before they open run past midnight", () => {
+    const late = newYork([{ day: 5, start: "22:00", end: "02:00" }]);
+    expect(open(late, "2026-11-21T04:00:00Z")).toBe(true); // Friday 23:00
+    expect(open(late, "2026-11-21T06:00:00Z")).toBe(true); // Saturday 01:00
+    expect(open(late, "2026-11-21T07:00:00Z")).toBe(false); // Saturday 02:00
+    const sunday = newYork([{ day: 7, start: "22:00", end: "01:00" }]);
+    expect(open(sunday, "2026-11-23T05:30:00Z")).toBe(true); // Monday 00:30
+    const allDay = newYork([{ day: 1, start: "00:00", end: "00:00" }]);
+    expect(open(allDay, "2026-11-17T04:59:00Z")).toBe(true); // Monday 23:59
+    expect(open(allDay, "2026-11-17T05:00:00Z")).toBe(false); // Tuesday 00:00
+  });
+
+  test("schedules transfer to the open or closed destination", () => {
+    const feature = {
+      id: menuId,
+      config: {
+        kind: "business_hours" as const,
+        ...weekdays,
+        openDestination: "101",
+        closedDestination: null,
+      },
+    };
+    const at = (now: string) =>
+      actions(
+        dialplanXml({ ...base, destination: `feature_${menuId}`, now: new Date(now) }, { feature }),
+      ).at(-1);
+    expect(at("2026-11-16T15:00:00Z")).toBe(`transfer 101 XML business_${businessId}`);
+    expect(at("2026-11-16T23:00:00Z")).toBe("hangup NORMAL_CLEARING");
+  });
 });

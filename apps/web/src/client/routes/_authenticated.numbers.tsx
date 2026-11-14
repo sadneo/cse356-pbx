@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Alert, Button, Popconfirm, Select, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
@@ -46,6 +46,9 @@ function Numbers() {
   return (
     <Page>
       <Typography.Title level={2}>Phone numbers</Typography.Title>
+      <Typography.Paragraph>
+        Callers on the <Link to="/blocked-callers">blocked callers</Link> list are rejected.
+      </Typography.Paragraph>
       {admin && (
         <div>
           <Button type="primary" onClick={() => void navigate({ to: "/numbers/buy" })}>

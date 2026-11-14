@@ -375,7 +375,9 @@ admin_token = "${garageToken}"
     const path = request.url ?? "/";
     const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
-      : /^\/api\/v1\/(extensions|call-features|number-routes|me\/softphone)(?:\/|\?|$)/.test(path)
+      : /^\/api\/v1\/(extensions|call-features|number-routes|blocked-callers|me\/softphone)(?:\/|\?|$)/.test(
+            path,
+          )
         ? "pbx"
         : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
               path,
@@ -699,6 +701,179 @@ describe("deployed workspace slice", () => {
         "Caller-Destination-Number": `feature_${groupId}`,
       }),
     ).toContain("not found");
+  });
+
+  test("business-hours schedules and caller blocklists are validated, admin-only, business-scoped, and reach the dialplan", async () => {
+    const owner = await signup("schedules@example.test");
+    const other = await signup("schedules-other@example.test");
+    const businessId = owner.actor.businessId;
+    await request("identity", "/api/v1/users", {
+      token: owner.token,
+      data: { name: "Member", email: "schedules-member@example.test", password: "member-password" },
+    });
+    const member = (await (
+      await request("identity", "/api/v1/auth/login", {
+        data: { email: "schedules-member@example.test", password: "member-password" },
+      })
+    ).json()) as { token: string };
+    const call = (token: string, path: string, data?: unknown, method = data ? "POST" : "GET") =>
+      request("pbx", path, { token, method, data });
+    for (const token of [owner.token, other.token])
+      expect(
+        (await call(token, "/api/v1/extensions", { number: "101", displayName: "Front desk" }))
+          .status,
+      ).toBe(201);
+
+    const allWeek = [1, 2, 3, 4, 5, 6, 7].map((day) => ({ day, start: "00:00", end: "00:00" }));
+    const schedule = (intervals: unknown[], openDestination: string | null = "101") => ({
+      name: "Office hours",
+      config: {
+        kind: "business_hours",
+        intervals,
+        openDestination,
+        closedDestination: "vm:101",
+        // The business time zone always wins.
+        timezone: "Asia/Tokyo",
+      },
+    });
+    const overlapping = [
+      { day: 5, start: "22:00", end: "02:00" },
+      { day: 6, start: "01:00", end: "09:00" },
+    ];
+    expect((await call(owner.token, "/api/v1/call-features", schedule(overlapping))).status).toBe(
+      400,
+    );
+    expect(
+      (
+        await call(
+          owner.token,
+          "/api/v1/call-features",
+          schedule([{ day: 8, start: "09:00", end: "17:00" }]),
+        )
+      ).status,
+    ).toBe(400);
+    expect((await call(owner.token, "/api/v1/call-features", schedule([], "999"))).status).toBe(
+      400,
+    );
+    expect((await call(member.token, "/api/v1/call-features", schedule(allWeek))).status).toBe(403);
+    const created = await call(owner.token, "/api/v1/call-features", schedule(allWeek));
+    expect(created.status).toBe(201);
+    const open = (await created.json()) as PublicApiOutputs["callFeatures"]["create"];
+    expect(open.config).toMatchObject({ kind: "business_hours", timezone: "America/New_York" });
+    const closed = (await (
+      await call(owner.token, "/api/v1/call-features", { ...schedule([]), name: "Closed" })
+    ).json()) as PublicApiOutputs["callFeatures"]["create"];
+    expect(
+      (
+        await call(
+          owner.token,
+          `/api/v1/call-features/${open.id}`,
+          schedule(allWeek, open.id),
+          "PATCH",
+        )
+      ).status,
+    ).toBe(400);
+    // Another business can neither route to nor change the schedule.
+    expect(
+      (await call(other.token, "/api/v1/call-features", schedule(allWeek, open.id))).status,
+    ).toBe(400);
+    expect(
+      (await call(other.token, `/api/v1/call-features/${open.id}`, schedule(allWeek), "PATCH"))
+        .status,
+    ).toBe(404);
+
+    const dialplan = async (params: Record<string, string>) =>
+      (
+        await fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ section: "dialplan", ...params }),
+        })
+      ).text();
+    const business = `business_${businessId}`;
+    const feature = (id: string) =>
+      dialplan({
+        "Caller-Context": business,
+        "Caller-Destination-Number": `feature_${id}`,
+        variable_pbx_business_id: businessId,
+      });
+    await eventually(async () =>
+      expect(await feature(open.id)).toContain(`data="101 XML ${business}"`),
+    );
+    await eventually(async () =>
+      expect(await feature(closed.id)).toContain(`data="vm_101 XML ${business}"`),
+    );
+
+    // Blocklist entries are E.164 numbers, unique per business, and edited by administrators.
+    const caller = "+15555550123";
+    expect(
+      (await call(owner.token, "/api/v1/blocked-callers", { number: "5555550123" })).status,
+    ).toBe(400);
+    expect((await call(member.token, "/api/v1/blocked-callers", { number: caller })).status).toBe(
+      403,
+    );
+    const blocked = await call(owner.token, "/api/v1/blocked-callers", { number: caller });
+    expect(blocked.status).toBe(201);
+    const entry = (await blocked.json()) as PublicApiOutputs["blockedCallers"]["create"];
+    expect((await call(owner.token, "/api/v1/blocked-callers", { number: caller })).status).toBe(
+      409,
+    );
+    expect((await call(other.token, "/api/v1/blocked-callers", { number: caller })).status).toBe(
+      201,
+    );
+    expect(await (await call(member.token, "/api/v1/blocked-callers")).json()).toMatchObject([
+      { id: entry.id, number: caller },
+    ]);
+    expect(
+      (await call(other.token, `/api/v1/blocked-callers/${entry.id}`, {}, "DELETE")).status,
+    ).toBe(404);
+    expect(
+      (await call(member.token, `/api/v1/blocked-callers/${entry.id}`, {}, "DELETE")).status,
+    ).toBe(403);
+
+    // A number routed to the schedule rejects the blocked caller and admits everyone else.
+    const numberId = randomUUID();
+    const did = "+16315550941";
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, ${did}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+    await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+      VALUES (${numberId}, ${businessId}, ${did}, 'active', 1)`;
+    expect(
+      (
+        await call(
+          owner.token,
+          `/api/v1/number-routes/${numberId}`,
+          { destination: open.id },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(200);
+    const incoming = (from: string) =>
+      dialplan({
+        "Caller-Context": "public",
+        "Caller-Destination-Number": did,
+        "Caller-Caller-ID-Number": from,
+      });
+    await eventually(async () => {
+      const rejected = await incoming(caller);
+      expect(rejected).toContain('data="pbx_outcome=blocked"');
+      expect(rejected).toContain('data="CALL_REJECTED"');
+    });
+    expect(await incoming("+15555550124")).toContain(`data="feature_${open.id} XML ${business}"`);
+    expect(
+      (await call(owner.token, `/api/v1/blocked-callers/${entry.id}`, {}, "DELETE")).status,
+    ).toBe(200);
+    expect(await (await call(owner.token, "/api/v1/blocked-callers")).json()).toEqual([]);
+    await eventually(async () =>
+      expect(await incoming(caller)).toContain(`data="feature_${open.id} XML ${business}"`),
+    );
+    // Schedules in use cannot be deleted.
+    expect((await call(owner.token, `/api/v1/call-features/${open.id}`, {}, "DELETE")).status).toBe(
+      409,
+    );
   });
 
   test("FreeSWITCH plays stored greetings and runs voicemail through Telephony", async () => {
@@ -2411,6 +2586,41 @@ describe("deployed workspace slice", () => {
         expect(await entry.getAttribute("class")).toContain("ant-menu-item-selected");
         expect(await page.locator('audio[data-probe="kept"]').count()).toBe(1);
       }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("browser administrators edit business-hours schedules and blocked callers", async () => {
+    const email = "browser-schedules@example.test";
+    await signup(email);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email, password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/call-features`);
+      await page.getByRole("button", { name: "Add call feature", exact: true }).click();
+      await page.getByRole("combobox", { name: "Type" }).click();
+      await page.getByRole("option", { name: "Business hours", exact: true }).click();
+      await page.getByLabel("Name", { exact: true }).fill("Office");
+      await page
+        .getByLabel("Monday open hours (09:00-17:00, comma separated)")
+        .fill("09:00-12:00, 13:00-17:00");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page
+        .getByRole("row")
+        .filter({ hasText: "Open Mon 09:00-12:00, 13:00-17:00 (America/New_York)" })
+        .waitFor();
+
+      await page.goto(`${origin}/numbers`);
+      await page.getByRole("link", { name: "blocked callers", exact: true }).click();
+      await page.getByRole("heading", { name: "Blocked callers", exact: true }).waitFor();
+      await page.getByLabel("Number in E.164 format (+16315550100)").fill("+15555550123");
+      await page.getByRole("button", { name: "Block caller", exact: true }).click();
+      await page.getByRole("row").filter({ hasText: "+15555550123" }).waitFor();
     } finally {
       await browser.close();
     }

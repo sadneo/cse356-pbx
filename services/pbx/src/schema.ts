@@ -50,3 +50,14 @@ export const numberRoutes = pbx.table(
   },
   (table) => [index("number_routes_business_idx").on(table.businessId)],
 );
+
+export const blockedCallers = pbx.table(
+  "blocked_callers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    number: text("number").notNull(),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [unique("blocked_caller_business_number_unique").on(table.businessId, table.number)],
+);

@@ -1,4 +1,5 @@
 import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
+import { withinInterval } from "@pbx/contracts/api";
 
 export const escapeXml = (value: string): string =>
   value.replace(
@@ -100,7 +101,9 @@ export type DialTarget =
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
-  | { routed: string };
+  | { routed: string }
+  /** An incoming call from a caller on the business's blocklist. */
+  | { blocked: true };
 
 const action = (application: string, data?: string) =>
   `<action application="${application}"${data === undefined ? "" : ` data="${escapeXml(data)}"`}/>`;
@@ -177,6 +180,8 @@ function route(call: CallContext, target: DialTarget): string[] {
       )
       .join(separator);
 
+  if ("blocked" in target)
+    return [action("set", "pbx_outcome=blocked"), action("hangup", "CALL_REJECTED")];
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
 
   if ("voicemail" in target) {
@@ -270,6 +275,14 @@ function route(call: CallContext, target: DialTarget): string[] {
     ];
   }
 
+  if (config.kind === "business_hours")
+    return [
+      transfer(
+        isOpen(config, call.now) ? config.openDestination : config.closedDestination,
+        "NORMAL_CLEARING",
+      ),
+    ];
+
   const menu = `ivr_${target.feature.id}`;
   if (call.destination === `${menu}_result`) {
     const entry = Object.hasOwn(config.entries, call.digit)
@@ -300,4 +313,30 @@ function route(call: CallContext, target: DialTarget): string[] {
     ),
     action("transfer", `${menu}_result ${business}`),
   ];
+}
+
+const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** Whether a schedule is open at an instant, by the wall clock in its time zone. */
+export function isOpen(
+  schedule: Pick<
+    Extract<CallFeatureSnapshot["config"], { kind: "business_hours" }>,
+    "intervals" | "timezone"
+  >,
+  at: Date,
+): boolean {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: schedule.timezone,
+      weekday: "short",
+      hour: "numeric",
+      minute: "numeric",
+      hourCycle: "h23",
+    })
+      .formatToParts(at)
+      .map((part) => [part.type, part.value]),
+  );
+  const minute =
+    weekdays.indexOf(parts.weekday ?? "") * 1440 + Number(parts.hour) * 60 + Number(parts.minute);
+  return schedule.intervals.some((interval) => withinInterval(interval, minute));
 }

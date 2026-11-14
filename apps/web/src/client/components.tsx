@@ -39,6 +39,12 @@ export function AuthPage({ children }: { children: ReactNode }) {
  * Destinations a call can be sent to: extensions and their voicemail boxes by number, ring groups
  * and IVR menus by id (so numberless features work and references survive renumbering).
  */
+export const featureKinds = {
+  ring_group: "ring group",
+  ivr_menu: "IVR menu",
+  business_hours: "business hours",
+} as const;
+
 export function useDialTargets() {
   const extensions = useQuery(orpc.extensions.list.queryOptions({ input: {} }));
   const features = useQuery(orpc.callFeatures.list.queryOptions({ input: {} }));
@@ -49,7 +55,7 @@ export function useDialTargets() {
     ]),
     ...(features.data ?? []).map((f) => ({
       value: f.id,
-      label: `${f.name} (${f.config.kind === "ring_group" ? "ring group" : "IVR menu"})`,
+      label: `${f.name} (${featureKinds[f.config.kind]})`,
     })),
   ].sort((a, b) => a.label.localeCompare(b.label));
   const label = (value: string | null) =>

@@ -38,3 +38,29 @@ INSERT INTO telephony.number_routes (id, business_id, destination, revision)
 VALUES
     ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
      '20000000-0000-4000-8000-000000000002', 1);
+-- One schedule is open all week and one is never open; each reaches the menu only on its own
+-- branch and hangs up on the other.
+INSERT INTO telephony.call_features (id, business_id, name, config, revision)
+VALUES
+    ('20000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001',
+     'Always open', '{"kind":"business_hours","intervals":[{"day":1,"start":"00:00","end":"00:00"},{"day":2,"start":"00:00","end":"00:00"},{"day":3,"start":"00:00","end":"00:00"},{"day":4,"start":"00:00","end":"00:00"},{"day":5,"start":"00:00","end":"00:00"},{"day":6,"start":"00:00","end":"00:00"},{"day":7,"start":"00:00","end":"00:00"}],"openDestination":"20000000-0000-4000-8000-000000000002","closedDestination":null,"timezone":"America/New_York"}',
+     1),
+    ('20000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001',
+     'Always closed', '{"kind":"business_hours","intervals":[],"openDestination":null,"closedDestination":"20000000-0000-4000-8000-000000000002","timezone":"America/New_York"}',
+     1);
+INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+VALUES
+    ('30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001',
+     '+16315550101', 'active', 1),
+    ('30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001',
+     '+16315550102', 'active', 1);
+INSERT INTO telephony.number_routes (id, business_id, destination, revision)
+VALUES
+    ('30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001',
+     '20000000-0000-4000-8000-000000000003', 1),
+    ('30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001',
+     '20000000-0000-4000-8000-000000000004', 1);
+INSERT INTO telephony.blocked_callers (id, business_id, number, revision)
+VALUES
+    ('40000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+     '+15555550199', 1);

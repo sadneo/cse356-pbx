@@ -16,6 +16,7 @@ import {
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
 import {
   billingAccounts,
+  blockedCallers,
   callFeatures,
   cdrReceipts,
   kamailioCdrs,
@@ -124,6 +125,15 @@ await consume(sql, "telephony", connection, "telephony.number_routes", async (tx
     ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, destination = EXCLUDED.destination,
       revision = EXCLUDED.revision
     WHERE telephony.number_routes.revision < EXCLUDED.revision`;
+});
+await consume(sql, "telephony", connection, "telephony.blocked_callers", async (tx, message) => {
+  if (message.type !== "blocked_caller.upserted") return;
+  const b = message.payload;
+  await tx`INSERT INTO telephony.blocked_callers (id, business_id, number, revision, deleted)
+    VALUES (${b.id}, ${b.businessId}, ${b.number}, ${b.revision}, ${b.deleted})
+    ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, revision = EXCLUDED.revision,
+      deleted = EXCLUDED.deleted
+    WHERE telephony.blocked_callers.revision < EXCLUDED.revision AND telephony.blocked_callers.business_id = EXCLUDED.business_id`;
 });
 startOutbox(sql, "telephony", channel);
 
@@ -266,7 +276,17 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     )[0];
   let target: DialTarget | undefined;
   if (route) {
-    target = { routed: route.destination };
+    const [blocked] = await db
+      .select({ id: blockedCallers.id })
+      .from(blockedCallers)
+      .where(
+        and(
+          eq(blockedCallers.businessId, businessId),
+          eq(blockedCallers.number, request["Caller-Caller-ID-Number"]),
+          eq(blockedCallers.deleted, false),
+        ),
+      );
+    target = blocked ? { blocked: true } : { routed: route.destination };
   } else if (voicemailCheck) {
     const owner = await extensionBy(
       eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),

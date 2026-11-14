@@ -15,6 +15,7 @@ import { Route as PricingRouteImport } from "./routes/pricing";
 import { Route as SignupRouteImport } from "./routes/signup";
 import { Route as AuthenticatedIndexRouteImport } from "./routes/_authenticated.index";
 import { Route as AuthenticatedBillingRouteImport } from "./routes/_authenticated.billing";
+import { Route as AuthenticatedBlockedCallersRouteImport } from "./routes/_authenticated.blocked-callers";
 import { Route as AuthenticatedCallFeaturesRouteImport } from "./routes/_authenticated.call-features";
 import { Route as AuthenticatedCallsRouteImport } from "./routes/_authenticated.calls";
 import { Route as AuthenticatedExtensionsRouteImport } from "./routes/_authenticated.extensions";
@@ -59,6 +60,12 @@ const AuthenticatedBillingRoute = AuthenticatedBillingRouteImport.update({
   path: "/billing",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const AuthenticatedBlockedCallersRoute =
+  AuthenticatedBlockedCallersRouteImport.update({
+    id: "/blocked-callers",
+    path: "/blocked-callers",
+    getParentRoute: () => AuthenticatedRoute,
+  } as any);
 const AuthenticatedCallFeaturesRoute =
   AuthenticatedCallFeaturesRouteImport.update({
     id: "/call-features",
@@ -142,6 +149,7 @@ export interface FileRoutesByFullPath {
   "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
+  "/blocked-callers": typeof AuthenticatedBlockedCallersRoute;
   "/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
@@ -162,6 +170,7 @@ export interface FileRoutesByTo {
   "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
+  "/blocked-callers": typeof AuthenticatedBlockedCallersRoute;
   "/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/calls": typeof AuthenticatedCallsRoute;
   "/extensions": typeof AuthenticatedExtensionsRoute;
@@ -185,6 +194,7 @@ export interface FileRoutesById {
   "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/_authenticated/billing": typeof AuthenticatedBillingRoute;
+  "/_authenticated/blocked-callers": typeof AuthenticatedBlockedCallersRoute;
   "/_authenticated/call-features": typeof AuthenticatedCallFeaturesRoute;
   "/_authenticated/calls": typeof AuthenticatedCallsRoute;
   "/_authenticated/extensions": typeof AuthenticatedExtensionsRoute;
@@ -209,6 +219,7 @@ export interface FileRouteTypes {
     | "/pricing"
     | "/signup"
     | "/billing"
+    | "/blocked-callers"
     | "/call-features"
     | "/calls"
     | "/extensions"
@@ -229,6 +240,7 @@ export interface FileRouteTypes {
     | "/pricing"
     | "/signup"
     | "/billing"
+    | "/blocked-callers"
     | "/call-features"
     | "/calls"
     | "/extensions"
@@ -251,6 +263,7 @@ export interface FileRouteTypes {
     | "/pricing"
     | "/signup"
     | "/_authenticated/billing"
+    | "/_authenticated/blocked-callers"
     | "/_authenticated/call-features"
     | "/_authenticated/calls"
     | "/_authenticated/extensions"
@@ -318,6 +331,13 @@ declare module "@tanstack/react-router" {
       path: "/billing";
       fullPath: "/billing";
       preLoaderRoute: typeof AuthenticatedBillingRouteImport;
+      parentRoute: typeof AuthenticatedRoute;
+    };
+    "/_authenticated/blocked-callers": {
+      id: "/_authenticated/blocked-callers";
+      path: "/blocked-callers";
+      fullPath: "/blocked-callers";
+      preLoaderRoute: typeof AuthenticatedBlockedCallersRouteImport;
       parentRoute: typeof AuthenticatedRoute;
     };
     "/_authenticated/call-features": {
@@ -423,6 +443,7 @@ declare module "@tanstack/react-router" {
 
 interface AuthenticatedRouteChildren {
   AuthenticatedBillingRoute: typeof AuthenticatedBillingRoute;
+  AuthenticatedBlockedCallersRoute: typeof AuthenticatedBlockedCallersRoute;
   AuthenticatedCallFeaturesRoute: typeof AuthenticatedCallFeaturesRoute;
   AuthenticatedCallsRoute: typeof AuthenticatedCallsRoute;
   AuthenticatedExtensionsRoute: typeof AuthenticatedExtensionsRoute;
@@ -441,6 +462,7 @@ interface AuthenticatedRouteChildren {
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedBillingRoute: AuthenticatedBillingRoute,
+  AuthenticatedBlockedCallersRoute: AuthenticatedBlockedCallersRoute,
   AuthenticatedCallFeaturesRoute: AuthenticatedCallFeaturesRoute,
   AuthenticatedCallsRoute: AuthenticatedCallsRoute,
   AuthenticatedExtensionsRoute: AuthenticatedExtensionsRoute,

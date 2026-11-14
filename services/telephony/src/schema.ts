@@ -111,3 +111,16 @@ export const numberRoutes = telephony.table("number_routes", {
   destination: text("destination"),
   revision: integer("revision").notNull(),
 });
+
+// Consumer-owned projection of PBX's caller blocklist; deleted entries stay as tombstones.
+export const blockedCallers = telephony.table(
+  "blocked_callers",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    number: text("number").notNull(),
+    revision: integer("revision").notNull(),
+    deleted: boolean("deleted").notNull().default(false),
+  },
+  (table) => [index("blocked_callers_business_number_idx").on(table.businessId, table.number)],
+);

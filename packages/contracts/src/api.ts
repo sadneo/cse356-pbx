@@ -10,6 +10,14 @@ export const e164 = z
   .regex(/^\+[1-9]\d{5,14}$/)
   .describe("The phone number in E.164 format, e.g. +16315550100.");
 const text = z.string().min(1).max(200);
+const timeZone = text.refine((value) => {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}, "Invalid timezone");
 const password = z
   .string()
   .min(8)
@@ -137,16 +145,7 @@ export const identityApi = {
         z.object({
           businessName: text.describe("Business display name."),
           name: text.describe("Administrator display name."),
-          timezone: text
-            .refine((value) => {
-              try {
-                new Intl.DateTimeFormat("en", { timeZone: value });
-                return true;
-              } catch {
-                return false;
-              }
-            }, "Invalid timezone")
-            .describe("Immutable IANA business timezone."),
+          timezone: timeZone.describe("Immutable IANA business timezone."),
           email,
           password,
         }),
@@ -300,7 +299,7 @@ const voicemailBox = z
 const destination = z
   .union([dialNumber, voicemailBox, id])
   .describe(
-    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business.",
+    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), or the id of a ring group, IVR menu, or business-hours schedule in the same business.",
   );
 
 export const extensionSchema = z
@@ -419,15 +418,75 @@ const ivrMenuConfig = z
   })
   .describe("IVR menu settings.");
 
+const clock = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+  .describe("Local time of day as HH:MM, 24-hour.");
+const openInterval = z
+  .object({
+    day: z.int().min(1).max(7).describe("ISO weekday it opens on: 1 is Monday, 7 is Sunday."),
+    start: clock.describe("Opening time."),
+    end: clock.describe("Closing time; at or before the opening time, it closes the next day."),
+  })
+  .describe("Weekly open interval.");
+type OpenInterval = z.infer<typeof openInterval>;
+const week = 7 * 24 * 60;
+const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+const opensAt = (interval: OpenInterval) => (interval.day - 1) * 1440 + minutes(interval.start);
+
+/** Whether `minute` of the local week (0 is Monday 00:00) falls in the interval. */
+export function withinInterval(interval: OpenInterval, minute: number): boolean {
+  const start = minutes(interval.start);
+  const end = minutes(interval.end);
+  const length = end > start ? end - start : end - start + 1440;
+  return (minute - opensAt(interval) + week) % week < length;
+}
+
+const businessHoursFields = {
+  kind: z
+    .literal("business_hours")
+    .describe("Business hours: routes by the time of the call in the business time zone."),
+  intervals: z
+    .array(openInterval)
+    .max(70)
+    .superRefine((intervals, context) => {
+      for (const [index, a] of intervals.entries())
+        for (const b of intervals.slice(index + 1))
+          if (withinInterval(a, opensAt(b)) || withinInterval(b, opensAt(a)))
+            return context.addIssue({ code: "custom", message: "Open intervals overlap" });
+    })
+    .describe("Weekly open intervals; every other time is closed."),
+  openDestination: destination
+    .nullable()
+    .describe("Destination during open hours, or null to hang up."),
+  closedDestination: destination
+    .nullable()
+    .describe("Destination outside open hours, or null to hang up."),
+};
+const businessHoursConfig = z
+  .object({
+    ...businessHoursFields,
+    timezone: timeZone.describe("The business's IANA time zone, which the intervals are in."),
+  })
+  .describe("Business-hours schedule settings.");
+
 export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
   ringGroupConfig,
   ivrMenuConfig,
+  businessHoursConfig,
 ]);
 
 const callFeatureFields = {
   name: text.describe("Feature display name."),
   config: callFeatureConfigSchema,
 };
+// Schedules always use the business's own time zone, so clients do not send one.
+export const callFeatureInputConfigSchema = z.discriminatedUnion("kind", [
+  ringGroupConfig,
+  ivrMenuConfig,
+  z.object(businessHoursFields).describe("Business-hours schedule settings."),
+]);
+const callFeatureInputFields = { ...callFeatureFields, config: callFeatureInputConfigSchema };
 
 export const callFeatureSchema = z
   .object({
@@ -436,10 +495,25 @@ export const callFeatureSchema = z
     ...callFeatureFields,
     revision: z.int().positive().describe("Configuration revision."),
   })
-  .describe("Ring group or IVR menu, reached from phone numbers and other destinations by its id.");
+  .describe(
+    "Ring group, IVR menu, or business-hours schedule, reached from phone numbers and other destinations by its id.",
+  );
 
 export const callFeatureSnapshotSchema = callFeatureSchema.extend({
   deleted: z.boolean().describe("Whether this snapshot removes the feature."),
+});
+
+export const blockedCallerSchema = z
+  .object({
+    id,
+    businessId: id.describe("Owning business identifier."),
+    number: e164.describe("Caller number to reject, in E.164 format, e.g. +16315550100."),
+    revision: z.int().positive().describe("Entry revision."),
+  })
+  .describe("A caller whose calls to the business's phone numbers are rejected.");
+
+export const blockedCallerSnapshotSchema = blockedCallerSchema.extend({
+  deleted: z.boolean().describe("Whether this snapshot removes the entry."),
 });
 
 export const numberRouteSchema = z
@@ -471,28 +545,56 @@ export const pbxApi = {
       .output(numberRouteSchema),
   },
   callFeatures: {
-    list: operation("GET", "/call-features", "List the business's ring groups and IVR menus.")
+    list: operation(
+      "GET",
+      "/call-features",
+      "List the business's ring groups, IVR menus, and business-hours schedules.",
+    )
       .input(empty)
       .output(z.array(callFeatureSchema).describe("Business call features.")),
     create: operation(
       "POST",
       "/call-features",
-      "Create a ring group or IVR menu. Every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      "Create a ring group, IVR menu, or business-hours schedule. Every destination must exist. Schedules use the business time zone. Administrator only; changes reach telephony asynchronously.",
       201,
     )
-      .input(z.object(callFeatureFields).strict())
+      .input(z.object(callFeatureInputFields).strict())
       .output(callFeatureSchema),
     update: operation(
       "PATCH",
       "/call-features/{id}",
-      "Replace a ring group or IVR menu's name and settings. Administrator only.",
+      "Replace a call feature's name and settings. Administrator only.",
     )
-      .input(z.object({ id, ...callFeatureFields }).strict())
+      .input(z.object({ id, ...callFeatureInputFields }).strict())
       .output(callFeatureSchema),
     delete: operation(
       "DELETE",
       "/call-features/{id}",
-      "Delete a ring group or IVR menu. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
+      "Delete a call feature. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
+    )
+      .input(z.object({ id }).strict())
+      .output(ok),
+  },
+  blockedCallers: {
+    list: operation(
+      "GET",
+      "/blocked-callers",
+      "List callers whose calls to the business's phone numbers are rejected.",
+    )
+      .input(empty)
+      .output(z.array(blockedCallerSchema).describe("Business caller blocklist.")),
+    create: operation(
+      "POST",
+      "/blocked-callers",
+      "Reject calls from a number to the business's phone numbers. Fails with 409 if the number is already listed. Administrator only; changes reach telephony asynchronously.",
+      201,
+    )
+      .input(blockedCallerSchema.pick({ number: true }).strict())
+      .output(blockedCallerSchema),
+    delete: operation(
+      "DELETE",
+      "/blocked-callers/{id}",
+      "Stop rejecting a listed caller. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),

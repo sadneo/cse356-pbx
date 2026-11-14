@@ -285,6 +285,8 @@ pkgs.testers.runNixOSTest (
           for name, arguments in [
               ("an extension forwarding to a ring group rings its member", direct + "105"),
               ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP}"),
+              ("a DID routed to an open schedule takes its open destination", call.format(caller="${./did-caller.xml}") + "+16315550101 --source ${providerIP}"),
+              ("a DID routed to a closed schedule takes its closed destination", call.format(caller="${./did-caller.xml}") + "+16315550102 --source ${providerIP}"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),
           ]:
@@ -303,6 +305,11 @@ pkgs.testers.runNixOSTest (
               assert deleted == "t", deleted
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM telephony.cdr_receipts')}) -gt 0 ]", timeout=60)
+          with subtest("a blocked caller is rejected and accounted as blocked"):
+              client.succeed(call.format(caller="${./blocked-caller.xml}") + "+16315550100 --source ${providerIP} --no-callee")
+              idle()
+              blocked = "SELECT count(*) FROM telephony.cdr_receipts WHERE payload->>'outcome' = 'blocked' AND payload->>'caller' = '+15555550199'"
+              server.wait_until_succeeds(f"[ $({psql(blocked)}) -eq 1 ]", timeout=60)
           with subtest("a direct call the database misses reaches call accounting through the spool"):
               sql("REVOKE INSERT ON telephony.kamailio_cdrs FROM pbx_kamailio")
               try:
