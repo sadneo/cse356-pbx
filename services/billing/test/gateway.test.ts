@@ -83,6 +83,7 @@ test.each(["cus_1", { id: "cus_1", object: "customer" }])(
       amount_received: 0,
       currency: "usd",
       status: "requires_confirmation",
+      client_secret: "pi_private",
     });
   },
 );

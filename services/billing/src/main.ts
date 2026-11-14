@@ -96,11 +96,14 @@ const router = implementer.router({
       .use(adminOnly)
       .handler(({ context }) => subscriptions.list(context.actor.businessId)),
     purchase: base.subscriptions.purchase.use(adminOnly).handler(({ input, context }) =>
-      subscriptions.purchase({
-        ...input,
-        businessId: context.actor.businessId,
-        resourceRef: null,
-      }),
+      subscriptions.purchase(
+        {
+          ...input,
+          businessId: context.actor.businessId,
+          resourceRef: null,
+        },
+        { authenticate: true },
+      ),
     ),
     update: base.subscriptions.update
       .use(adminOnly)
@@ -119,7 +122,9 @@ const router = implementer.router({
       .handler(({ input, context }) => billingInvoices.get(context.actor.businessId, input.id)),
     pay: base.invoices.pay
       .use(adminOnly)
-      .handler(({ input, context }) => billingInvoices.collect(context.actor.businessId, input.id)),
+      .handler(({ input, context }) =>
+        billingInvoices.collect(context.actor.businessId, input.id, { authenticate: true }),
+      ),
   },
 
   catalog: base.catalog.handler(() => catalog),

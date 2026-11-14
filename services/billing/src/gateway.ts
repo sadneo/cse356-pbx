@@ -355,6 +355,7 @@ const collectedPayment = z.object({
   amount_received: gatewayCents,
   currency: z.literal("usd"),
   status: z.string().min(1),
+  client_secret: z.string().min(1).nullable().optional(),
 });
 const refundResult = z.object({
   id: z.string().min(1),

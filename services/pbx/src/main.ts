@@ -5,7 +5,13 @@ import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { identityClient, paidActor, provisioningClient, sipHa1 } from "@pbx/runtime/auth";
+import {
+  billingClient,
+  identityClient,
+  paidActor,
+  provisioningClient,
+  sipHa1,
+} from "@pbx/runtime/auth";
 import {
   createApp,
   databaseErrors,
@@ -253,6 +259,18 @@ const router = implementer.router({
       const sipUsername = `e_${id.replaceAll("-", "")}`;
       const sipPassword = randomBytes(24).toString("base64url");
       const created = await db.transaction(async (tx) => {
+        await lockBusiness(tx, context.actor.businessId);
+        const { extensionLimit } = await billingClient().entitlements({
+          businessId: context.actor.businessId,
+        });
+        const [existing] = await tx
+          .select({ count: expression<number>`count(*)::int` })
+          .from(extensions)
+          .where(eq(extensions.businessId, context.actor.businessId));
+        if (existing!.count >= extensionLimit)
+          throw new ORPCError("CONFLICT", {
+            message: "Purchase additional extension capacity first",
+          });
         const [row] = await tx
           .insert(extensions)
           .values({

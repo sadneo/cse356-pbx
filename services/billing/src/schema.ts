@@ -155,6 +155,7 @@ export const paymentAttempts = billing.table(
     paymentIntentId: text("payment_intent_id").unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    authenticationRequestedAt: timestamp("authentication_requested_at", { withTimezone: true }),
   },
   (table) => [
     unique("payment_attempts_invoice_sequence_unique").on(table.invoiceId, table.sequence),
@@ -239,7 +240,7 @@ export const billingCycles = billing.table(
       .notNull()
       .unique()
       .references(() => invoices.id),
-    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
     unique("billing_cycles_business_period_unique").on(table.businessId, table.periodStart),

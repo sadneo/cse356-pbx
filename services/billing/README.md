@@ -235,6 +235,12 @@ Invoice list and detail responses include `periodStart` and `periodEnd`, the inc
 exclusive end of the stored billing period. Renewal invoices cover the new recurring period and
 also itemize usage from ended periods.
 
+Public invoice payments and subscription purchases return an optional `nextAction` when the card
+needs authentication. It contains the PaymentIntent client secret, frozen payment method, and public
+gateway key. Confirm with Stripe.js, then pay the same invoice again. Invoice reads, internal RPCs,
+and background recovery omit this action. The website keeps these secrets out of query caches.
+Pending number orders expose their invoice and a payment action on the order page.
+
 Invoice request IDs identify immutable input: identical retries reuse the invoice; changed input
 returns conflict. Exact cents are summed before the invoice total is rounded down once. Positive
 balances below the gateway minimum remain deferred. The next renewal invoice incorporates those exact
@@ -252,7 +258,8 @@ lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
-Scheduled recovery also reconciles pending payment attempts for public subscription purchases.
+Scheduled recovery also reconciles processing payment attempts for public subscription purchases,
+and attempts awaiting card authentication for one hour after creation or the latest Pay request.
 Declined purchase attempts require an explicit retry. Number purchase recovery belongs to Provisioning.
 
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
@@ -262,11 +269,19 @@ Retries retrieve that intent first, including after a process restart. Concurren
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
-available for reconciliation. Unknown payment results are reconciled promptly; definitive declines
-use the regular retry delay. Collection claims expire quickly so a restart after a successful
-gateway charge can recover without waiting for the full decline retry delay.
+available for reconciliation. Unknown payment results are reconciled promptly, and so are
+authentication results for one hour after creation or the latest Pay request; a Pay request also
+moves the renewal's next scheduled check to that moment. Declines and abandoned authentication
+follow a backoff schedule measured from invoice creation. After two weeks automatic retries stop:
+the invoice stays open and past due, and a card replacement or manual payment still collects it.
+Collection claims expire quickly so a restart after a successful gateway charge can recover without
+waiting for the next scheduled retry.
 
 ## Past-due policy and recovery
+
+PBX serializes extension creation per business and checks Billing's `extensionLimit` before
+inserting. Enabled and disabled extensions count toward the limit. Add-on policy events and the
+entitlements RPC share the same coverage calculation, including deferred balances and renewal grace.
 
 `src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary plus
 24 elapsed hours. Explicitly deferred balances and invoices blocked for compensation do not create

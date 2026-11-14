@@ -39,6 +39,41 @@ async function planRenews(reader: Database | Transaction, businessId: string) {
   return plan?.renew ?? false;
 }
 
+export async function subscriptionEntitlements(
+  db: Database | Transaction,
+  businessId: string,
+  at = new Date(),
+) {
+  const rows = await currentSubscriptions(db).where(
+    and(
+      eq(subscriptionItems.businessId, businessId),
+      isNull(subscriptionItems.retiredAt),
+      lte(subscriptionItems.effectiveAt, at),
+      gt(subscriptionItems.periodEnd, new Date(at.getTime() - pastDueGrace)),
+    ),
+  );
+  const covered = rows
+    .filter(({ subscription_items: item, invoices: invoice }) =>
+      item.periodEnd > at
+        ? coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open")
+        : item.renew && coveredBy(invoice.status),
+    )
+    .map((row) => row.subscription_items);
+  const plan = covered.find((item) => item.product === "plan");
+  return {
+    extensionLimit: plan
+      ? (plan.includedExtensions ?? 0) +
+        covered.reduce(
+          (total, item) => total + (item.product === "extension" ? item.quantity : 0),
+          0,
+        )
+      : 0,
+    internationalCalling:
+      !!plan && covered.some((item) => item.product === "international_calling"),
+    callRecording: !!plan && covered.some((item) => item.product === "call_recording"),
+  };
+}
+
 export function subscriptionQuote(
   product: SubscriptionProduct,
   quantity: number,
@@ -100,7 +135,10 @@ export function subscriptionService(
     return view(row.subscription_items, row.invoices, await planRenews(db, businessId));
   }
 
-  async function purchase(input: PurchaseSubscriptionInput) {
+  async function purchase(
+    input: PurchaseSubscriptionInput,
+    options: { authenticate?: boolean } = {},
+  ) {
     const resourceRef = numberProduct(input.product)
       ? input.resourceRef!
       : input.product === "extension"
@@ -238,7 +276,7 @@ export function subscriptionService(
           .set({ nextBillingAt: quote.periodEnd })
           .where(eq(accounts.businessId, input.businessId));
     });
-    const billing = await billingInvoices.collect(input.businessId, input.requestId);
+    const billing = await billingInvoices.collect(input.businessId, input.requestId, options);
     return { subscription: await get(input.businessId, input.requestId), billing };
   }
 
@@ -283,37 +321,7 @@ export function subscriptionService(
   }
 
   return {
-    entitlements: async (businessId: string) => {
-      const at = new Date();
-      const rows = await currentSubscriptions(db).where(
-        and(
-          eq(subscriptionItems.businessId, businessId),
-          isNull(subscriptionItems.retiredAt),
-          lte(subscriptionItems.effectiveAt, at),
-          gt(subscriptionItems.periodEnd, new Date(at.getTime() - pastDueGrace)),
-        ),
-      );
-      const covered = rows
-        .filter(({ subscription_items: item, invoices: invoice }) =>
-          item.periodEnd > at
-            ? coveredBy(invoice.status) || (invoice.kind === "renewal" && invoice.status === "open")
-            : item.renew && coveredBy(invoice.status),
-        )
-        .map((row) => row.subscription_items);
-      const plan = covered.find((item) => item.product === "plan");
-      return {
-        extensionLimit: plan
-          ? (plan.includedExtensions ?? 0) +
-            covered.reduce(
-              (total, item) => total + (item.product === "extension" ? item.quantity : 0),
-              0,
-            )
-          : 0,
-        internationalCalling:
-          !!plan && covered.some((item) => item.product === "international_calling"),
-        callRecording: !!plan && covered.some((item) => item.product === "call_recording"),
-      };
-    },
+    entitlements: (businessId: string) => subscriptionEntitlements(db, businessId),
     activateNumber: async (businessId: string, id: string, number: string) => {
       await db.transaction(async (tx) => {
         await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
@@ -345,7 +353,9 @@ export function subscriptionService(
     },
     resume: async (businessId: string, purchaseId: string) => {
       const item = await get(businessId, purchaseId);
-      const billing = await billingInvoices.collect(businessId, item.invoiceId, false);
+      const billing = await billingInvoices.collect(businessId, item.invoiceId, {
+        retryFailed: false,
+      });
       return { subscription: await get(businessId, purchaseId), billing };
     },
     get,

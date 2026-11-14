@@ -1,4 +1,15 @@
-import type { GatewayResult } from "./billing-flow.ts";
+import type { PublicApiOutputs } from "@pbx/contracts/api";
+import { api } from "./api.ts";
+import { completePayment, type GatewayResult } from "./billing-flow.ts";
+
+export async function payInvoice(id: string, result?: PublicApiOutputs["invoices"]["pay"]) {
+  const payment = result ?? (await api.invoices.pay({ id }));
+  if (!payment.nextAction) return payment;
+  const factory = await loadStripe();
+  return completePayment(factory(payment.nextAction.publishableKey), payment, () =>
+    api.invoices.pay({ id }),
+  );
+}
 
 export type CardElement = {
   mount(target: HTMLElement): void;

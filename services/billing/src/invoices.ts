@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import { publicSubscriptionProducts, type CreateInvoiceInput } from "@pbx/contracts/api";
+import {
+  publicSubscriptionProducts,
+  type CreateInvoiceInput,
+  type PublicApiOutputs,
+} from "@pbx/contracts/api";
+import { requiredEnv } from "@pbx/runtime/http";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodDates } from "./period.ts";
 import { checkIntent, paymentGateway } from "./gateway.ts";
 import {
   accounts,
+  billingCycles,
   invoices,
   invoiceLines,
   paymentAttempts,
@@ -44,7 +50,10 @@ function view(row: typeof invoices.$inferSelect) {
 
 export function invoiceService(
   db: Database,
-  completeSignup?: (businessId: string, setupId: string) => Promise<unknown>,
+  completeSignup?: (
+    businessId: string,
+    setupId: string,
+  ) => Promise<PublicApiOutputs["setupIntents"]["complete"]>,
 ) {
   let gateway: ReturnType<typeof paymentGateway> | undefined;
   const provider = () => (gateway ??= paymentGateway());
@@ -179,7 +188,14 @@ export function invoiceService(
     return get(input.businessId, input.requestId);
   }
 
-  async function collect(businessId: string, invoiceId: string, retryFailed = true) {
+  async function collect(
+    businessId: string,
+    invoiceId: string,
+    {
+      retryFailed = true,
+      authenticate = false,
+    }: { retryFailed?: boolean; authenticate?: boolean } = {},
+  ): Promise<PublicApiOutputs["invoices"]["pay"]> {
     const [original] = await db
       .select()
       .from(invoices)
@@ -190,7 +206,12 @@ export function invoiceService(
           throw new ORPCError("CONFLICT", {
             message: "Complete the signup SetupIntent to collect this invoice",
           });
-        await completeSignup(businessId, original.setupIntentId);
+        const result = await completeSignup(businessId, original.setupIntentId);
+        if (authenticate && result.nextAction?.type === "authenticate")
+          return {
+            ...(await get(businessId, invoiceId)),
+            nextAction: { ...result.nextAction, publishableKey: requiredEnv("STRIPE_PUBLIC_KEY") },
+          };
       }
       return get(businessId, invoiceId);
     }
@@ -335,7 +356,40 @@ export function invoiceService(
             .where(eq(accounts.businessId, businessId));
       }
     });
-    return get(businessId, invoiceId);
+    const result = await get(businessId, invoiceId);
+    if (
+      authenticate &&
+      result.invoice.status === "open" &&
+      !result.invoice.collectionBlocked &&
+      result.attempts[0]?.id === attempt.id &&
+      result.attempts[0].status === "requires_action"
+    ) {
+      if (claim.expiresAt && claim.expiresAt.getTime() <= Date.now())
+        throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
+      if (!intent.client_secret)
+        throw new ORPCError("BAD_GATEWAY", { message: "Payment authentication is unavailable" });
+      const requestedAt = new Date();
+      await db.transaction(async (tx) => {
+        await tx
+          .update(paymentAttempts)
+          .set({ authenticationRequestedAt: requestedAt })
+          .where(eq(paymentAttempts.id, attempt.id));
+        await tx
+          .update(billingCycles)
+          .set({ nextAttemptAt: requestedAt })
+          .where(eq(billingCycles.invoiceId, invoiceId));
+      });
+      return {
+        ...result,
+        nextAction: {
+          type: "authenticate",
+          clientSecret: intent.client_secret,
+          paymentMethodId: attempt.paymentMethodId,
+          publishableKey: requiredEnv("STRIPE_PUBLIC_KEY"),
+        },
+      };
+    }
+    return result;
   }
 
   return {
@@ -351,7 +405,16 @@ export function invoiceService(
         .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
         .where(
           and(
-            eq(paymentAttempts.status, "pending"),
+            or(
+              eq(paymentAttempts.status, "pending"),
+              and(
+                eq(paymentAttempts.status, "requires_action"),
+                or(
+                  gt(paymentAttempts.createdAt, new Date(Date.now() - 3_600_000)),
+                  gt(paymentAttempts.authenticationRequestedAt, new Date(Date.now() - 3_600_000)),
+                ),
+              ),
+            ),
             eq(invoices.kind, "purchase"),
             eq(invoices.status, "open"),
             eq(invoices.collectionBlocked, false),
@@ -361,7 +424,7 @@ export function invoiceService(
         .orderBy(asc(paymentAttempts.createdAt));
       for (const row of pending) {
         try {
-          await collect(row.businessId, row.invoiceId, false);
+          await collect(row.businessId, row.invoiceId, { retryFailed: false });
         } catch {
           console.error("Purchase payment recovery failed", row.invoiceId);
         }

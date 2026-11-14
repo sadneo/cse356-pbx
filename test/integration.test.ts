@@ -158,6 +158,28 @@ async function signup(email: string, paid = true) {
   return session;
 }
 
+async function signupWithPlan(email: string) {
+  const session = await signup(email, false);
+  await purchaseSignupPlan(session.token);
+  return session;
+}
+
+async function purchaseSignupPlan(token: string) {
+  const response = await request("billing", "/api/v1/billing/setup-intents", {
+    token,
+    data: {},
+  });
+  expect(response.status).toBe(200);
+  const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
+  stripe.confirm(setup.setupIntentId);
+  const payment = await request(
+    "billing",
+    `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
+    { token, data: {} },
+  );
+  expect(await payment.json()).toMatchObject({ status: "active" });
+}
+
 async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
   return fetch(`${required(urls, "calls-media")}${path}`, {
     method: "POST",
@@ -436,7 +458,7 @@ afterAll(async () => {
 
 describe("deployed workspace slice", () => {
   test("routes phone numbers, forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
-    const owner = await signup("call-features@example.test");
+    const owner = await signupWithPlan("call-features@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
       request("pbx", path, { token: owner.token, method, data });
@@ -702,7 +724,7 @@ describe("deployed workspace slice", () => {
   });
 
   test("FreeSWITCH plays stored greetings and runs voicemail through Telephony", async () => {
-    const owner = await signup("voicemail-flow@example.test");
+    const owner = await signupWithPlan("voicemail-flow@example.test");
     const businessId = owner.actor.businessId;
     const basic = `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`;
     const telephony = required(urls, "telephony");
@@ -944,7 +966,7 @@ describe("deployed workspace slice", () => {
       expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
   });
   test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
-    const a = await signup("vm-replay@example.test");
+    const a = await signupWithPlan("vm-replay@example.test");
     const ext = (await (
       await request("pbx", "/api/v1/extensions", {
         token: a.token,
@@ -1017,8 +1039,8 @@ describe("deployed workspace slice", () => {
     ).toHaveLength(0);
   });
   test("voicemail mailbox permissions, greetings, deposits, and phone/web state stay consistent", async () => {
-    const a = await signup("vm-a@example.test"),
-      b = await signup("vm-b@example.test");
+    const a = await signupWithPlan("vm-a@example.test"),
+      b = await signupWithPlan("vm-b@example.test");
     const members = [];
     for (const email of ["vm-owner@example.test", "vm-other@example.test"]) {
       await request("identity", "/api/v1/users", {
@@ -1215,7 +1237,7 @@ describe("deployed workspace slice", () => {
     ).toBe(404);
   });
   test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
-    const a = await signup("vm-paging@example.test");
+    const a = await signupWithPlan("vm-paging@example.test");
     const { id: mailbox } = (await (
       await request("pbx", "/api/v1/extensions", {
         token: a.token,
@@ -1755,7 +1777,7 @@ describe("deployed workspace slice", () => {
     }
   });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
-    const owner = await signup("sip-adapter@example.test");
+    const owner = await signupWithPlan("sip-adapter@example.test");
     const response = await request("pbx", "/api/v1/extensions", {
       token: owner.token,
       data: { number: "101", displayName: "SIP adapter test" },
@@ -2261,9 +2283,11 @@ describe("deployed workspace slice", () => {
       expect(await page.getByTestId("softphone-call").count()).toBe(0);
       await page.goto(`${origin}/members`);
       await expect.poll(() => new URL(page.url()).pathname).toBe("/billing");
-      const [owner] =
-        await sql`SELECT business_id FROM identity.users WHERE email = 'react-admin@example.test'`;
-      await activate(owner?.business_id);
+      const login = await request("identity", "/api/v1/auth/login", {
+        data: { email: "react-admin@example.test", password: "react-admin-password" },
+      });
+      const session = (await login.json()) as PublicApiOutputs["auth"]["login"];
+      await purchaseSignupPlan(session.token);
       await page.reload();
       await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
       await page.getByTestId("softphone-call").waitFor();
@@ -2311,7 +2335,7 @@ describe("deployed workspace slice", () => {
 
   test("softphone registers and unregisters on logout", async () => {
     const email = "browser-phone@example.test";
-    const admin = await signup(email);
+    const admin = await signupWithPlan(email);
     expect(
       (
         await request("pbx", "/api/v1/extensions", {
@@ -2417,8 +2441,8 @@ describe("deployed workspace slice", () => {
   });
 
   test("switching business sessions shows the current business's extensions", async () => {
-    const first = await signup("browser-first@example.test");
-    await signup("browser-second@example.test");
+    const first = await signupWithPlan("browser-first@example.test");
+    await signupWithPlan("browser-second@example.test");
     expect(
       (
         await request("pbx", "/api/v1/extensions", {
@@ -2449,8 +2473,8 @@ describe("deployed workspace slice", () => {
   });
 
   test("session login, member assignment, RabbitMQ projection, secret bootstrap, and disable propagation", async () => {
-    const admin = await signup("admin@example.test");
-    const other = await signup("other@example.test");
+    const admin = await signupWithPlan("admin@example.test");
+    const other = await signupWithPlan("other@example.test");
     const createdMember = await request("identity", "/api/v1/users", {
       token: admin.token,
       data: { name: "Member", email: "member@example.test", password: "member-test-password" },
@@ -3163,6 +3187,185 @@ describe("billing and number lifecycle regression", () => {
     });
   });
 
+  test("extension capacity is enforced under concurrent creation and increases only after purchase", async () => {
+    const admin = await signup("extension-capacity@example.test");
+    await registerTestCard(admin.token);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "plan" },
+        })
+      ).status,
+    ).toBe(200);
+    const create = (number: string) =>
+      request("pbx", "/api/v1/extensions", {
+        token: admin.token,
+        data: { number, displayName: `Extension ${number}` },
+      });
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => create(String(800 + i))),
+    );
+    expect(responses.filter((r) => r.status === 201)).toHaveLength(5);
+    expect(responses.filter((r) => r.status === 409)).toHaveLength(1);
+    const list = (await (
+      await request("pbx", "/api/v1/extensions", { token: admin.token })
+    ).json()) as PublicApiOutputs["extensions"]["list"];
+    await request("pbx", `/api/v1/extensions/${list[0]!.id}`, {
+      token: admin.token,
+      method: "PATCH",
+      data: { enabled: false },
+    });
+    expect((await create("900")).status).toBe(409);
+    expect(
+      (
+        await request("billing", "/api/v1/billing/subscriptions", {
+          token: admin.token,
+          data: { requestId: randomUUID(), product: "extension", quantity: 1 },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await create("900")).status).toBe(201);
+    expect((await create("901")).status).toBe(409);
+  });
+
+  test("invoice authentication is returned only by payment and purchase responses and settles once", async () => {
+    const admin = await signup("invoice-authentication@example.test");
+    const method = await registerTestCard(admin.token);
+    const id = randomUUID();
+    expect(
+      (
+        await request("billing", "/internal/rpc/createInvoice", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: {
+            json: {
+              businessId: admin.actor.businessId,
+              requestId: id,
+              kind: "purchase",
+              items: [{ description: "Authentication test", amountCents: "100" }],
+            },
+          },
+        })
+      ).status,
+    ).toBe(200);
+    stripe.actionMethods.add(method.id);
+    try {
+      const response = await request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+        token: admin.token,
+        data: {},
+      });
+      const result = await response.json();
+      expect(response.status).toBe(200);
+      expect(result).toMatchObject({
+        attempts: [{ status: "requires_action" }],
+        nextAction: {
+          type: "authenticate",
+          clientSecret: "pi_secret_test",
+          paymentMethodId: method.id,
+          publishableKey: "pk_integration_only",
+        },
+      });
+      const read = await request("billing", `/api/v1/billing/invoices/${id}`, {
+        token: admin.token,
+      });
+      expect(await read.json()).not.toHaveProperty("nextAction");
+      expect(
+        (
+          await request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+            token: (await signup("foreign-auth@example.test")).token,
+            data: {},
+          })
+        ).status,
+      ).toBe(404);
+      const [attempt] =
+        await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id=${id}`;
+      const payment = stripe.payments.get(attempt!.payment_intent_id)!;
+      const before = stripe.charged.size;
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        await page.route(`${origin}/config.json`, (route) =>
+          route.fulfill({ json: { stripeJsUrl: `${origin}/test-stripe.js` } }),
+        );
+        await page.route(`${origin}/test-stripe.js`, (route) =>
+          route.fulfill({
+            contentType: "text/javascript",
+            body: "window.Stripe = key => ({ confirmCardPayment: (secret, data) => window.authenticateInvoice(key, secret, data) });",
+          }),
+        );
+        await page.exposeFunction(
+          "authenticateInvoice",
+          (key: string, secret: string, data: { payment_method: string }) => {
+            expect(key).toBe("pk_integration_only");
+            expect(secret).toBe("pi_secret_test");
+            expect(data.payment_method).toBe(method.id);
+            payment.status = "succeeded";
+            payment.amount_received = payment.amount;
+            stripe.charged.add(payment.id);
+            return {};
+          },
+        );
+        await page.goto(`${origin}/login`);
+        await page.getByTestId("login-email").fill("invoice-authentication@example.test");
+        await page.getByTestId("login-password").fill("a-secure-test-password");
+        await page.getByTestId("login-submit").click();
+        await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+        await page.goto(`${origin}/billing/invoices/${id}`);
+        await page.getByRole("button", { name: "Pay $1.00 with saved card", exact: true }).click();
+        await eventually(async () => {
+          const response = await request("billing", `/api/v1/billing/invoices/${id}`, {
+            token: admin.token,
+          });
+          const detail = (await response.json()) as PublicApiOutputs["invoices"]["get"];
+          expect(detail.invoice.status).toBe("paid");
+        });
+      } finally {
+        await browser.close();
+      }
+      const settled = await request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+        token: admin.token,
+        data: {},
+      });
+      expect(await settled.json()).not.toHaveProperty("nextAction");
+      expect(stripe.charged.size).toBe(before + 1);
+      expect(
+        await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id=${id}`,
+      ).toHaveLength(1);
+      const purchaseId = randomUUID();
+      const purchase = await request("billing", "/api/v1/billing/subscriptions", {
+        token: admin.token,
+        data: { requestId: purchaseId, product: "plan" },
+      });
+      expect(await purchase.json()).toMatchObject({
+        billing: {
+          nextAction: {
+            type: "authenticate",
+            clientSecret: "pi_secret_test",
+            paymentMethodId: method.id,
+          },
+        },
+      });
+      const internal = await request("billing", "/internal/rpc/resumeSubscription", {
+        headers: { authorization: `Bearer ${internalToken}` },
+        data: { json: { businessId: admin.actor.businessId, purchaseId } },
+      });
+      const resumed = (await internal.json()) as {
+        json: PublicApiOutputs["subscriptions"]["purchase"];
+      };
+      expect(resumed.json.billing).not.toHaveProperty("nextAction");
+      await sql`UPDATE billing.subscription_items SET period_end = now() - interval '1 second' WHERE id = ${purchaseId}`;
+      expect(
+        (
+          await request("billing", `/api/v1/billing/invoices/${purchaseId}/pay`, {
+            token: admin.token,
+            data: {},
+          })
+        ).status,
+      ).toBe(409);
+    } finally {
+      stripe.actionMethods.delete(method.id);
+    }
+  });
   test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
     expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
     const admin = await signup("invoices@example.test");
@@ -3594,7 +3797,7 @@ describe("billing and number lifecycle regression", () => {
       didww.flags.failRouting = false;
     }
     expect(await (await read(routedId)).json()).toMatchObject({
-      status: "routing",
+      status: "processing",
       phoneNumber: null,
     });
     const postsAfterRouting = didww.orderPosts;
@@ -4729,7 +4932,7 @@ describe("billing and number lifecycle regression", () => {
 
 describe("billing policy recovery regression", () => {
   test("overdue billing blocks only external legs and card replacement restores permission after all debt is paid", async () => {
-    const admin = await signup("billing-policy@example.test");
+    const admin = await signupWithPlan("billing-policy@example.test");
     const businessId = admin.actor.businessId;
     await eventually(async () => {
       expect(

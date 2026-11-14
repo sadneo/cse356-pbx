@@ -2,11 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Alert, Button, Descriptions, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
-import { api, orpc } from "../api.ts";
+import { orpc } from "../api.ts";
 import { BillingTabs } from "../billing-tabs.tsx";
 import { ErrorNotice, Page } from "../components.tsx";
 import { useSubmission } from "../forms.tsx";
 import { InvoiceStatus } from "../invoice-status.tsx";
+import { payInvoice } from "../billing.ts";
 import { date, dateTime, usd } from "../money.ts";
 
 export const Route = createFileRoute("/_authenticated/billing_/invoices_/$id")({
@@ -33,11 +34,9 @@ function InvoiceDetail() {
   const { error, submit } = useSubmission();
   const pay = () =>
     submit(async () => {
-      queryClient.setQueryData(
-        orpc.invoices.get.queryKey({ input: { id } }),
-        await api.invoices.pay({ id }),
-      );
-      await queryClient.invalidateQueries({ queryKey: orpc.invoices.list.key() });
+      await payInvoice(id);
+      await queryClient.invalidateQueries({ queryKey: orpc.invoices.key() });
+      await queryClient.invalidateQueries({ queryKey: orpc.subscriptions.key() });
       await queryClient.invalidateQueries({ queryKey: orpc.account.key() });
     });
   const invoice = detail.data?.invoice;
