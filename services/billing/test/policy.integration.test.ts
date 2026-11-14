@@ -42,6 +42,7 @@ beforeEach(async () => {
   businessId = randomUUID();
   vi.stubEnv("STRIPE_API_URL", origin);
   vi.stubEnv("STRIPE_SECRET_KEY", "integration-only-stripe-key");
+  vi.stubEnv("STRIPE_PUBLIC_KEY", "pk_fixture");
   const billing = new Billing(
     drizzle(sql),
     createGateway(origin, "integration-only-stripe-key"),
@@ -738,6 +739,48 @@ test("purchase recovery stops checking card authentication after an hour", async
     intent.amount_received = intent.amount;
     await cycleService(db, invoiceService(db)).recover();
     expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
+    intent.status = "requires_action";
+    expect(
+      (await invoiceService(db).collect(businessId, requestId, { authenticate: true })).nextAction,
+    ).toBeDefined();
+    intent.status = "succeeded";
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
+  } finally {
+    stripe.actionMethods.clear();
+  }
+});
+
+test("a late renewal authentication is picked up without the browser callback", async () => {
+  const db = drizzle(sql);
+  const { invoiceId } = await unpaidRenewal();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.declinedMethods.clear();
+  stripe.actionMethods.add(account!.payment_method_id);
+  try {
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE invoice_id = ${invoiceId}`;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, invoiceId)).attempts[0]?.status).toBe(
+      "requires_action",
+    );
+    await sql`UPDATE billing.payment_attempts SET created_at = now() - interval '2 days' WHERE invoice_id = ${invoiceId}`;
+    await sql`UPDATE billing.invoices SET created_at = now() - interval '2 days' WHERE id = ${invoiceId}`;
+    await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE invoice_id = ${invoiceId}`;
+    await cycleService(db, invoiceService(db)).recover();
+    expect(
+      await sql`SELECT next_attempt_at > now() + interval '1 hour' AS later FROM billing.billing_cycles WHERE invoice_id = ${invoiceId}`,
+    ).toEqual([{ later: true }]);
+    expect(
+      (await invoiceService(db).collect(businessId, invoiceId, { authenticate: true })).nextAction,
+    ).toBeDefined();
+    const intent = [...stripe.payments.values()].find(
+      (p) => p.metadata.invoice_id === invoiceId && p.status === "requires_action",
+    )!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    stripe.charged.add(intent.id);
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, invoiceId)).invoice.status).toBe("paid");
   } finally {
     stripe.actionMethods.clear();
   }

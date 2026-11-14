@@ -258,7 +258,8 @@ lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
-Scheduled recovery also reconciles pending payment attempts for public subscription purchases.
+Scheduled recovery also reconciles processing payment attempts for public subscription purchases,
+and attempts awaiting card authentication for one hour after creation or the latest Pay request.
 Declined purchase attempts require an explicit retry. Number purchase recovery belongs to Provisioning.
 
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
@@ -268,9 +269,13 @@ Retries retrieve that intent first, including after a process restart. Concurren
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
-available for reconciliation. Unknown payment results are reconciled promptly; definitive declines
-use the regular retry delay. Collection claims expire quickly so a restart after a successful
-gateway charge can recover without waiting for the full decline retry delay.
+available for reconciliation. Unknown payment results are reconciled promptly, and so are
+authentication results for one hour after creation or the latest Pay request; a Pay request also
+moves the renewal's next scheduled check to that moment. Declines and abandoned authentication
+follow a backoff schedule measured from invoice creation. After two weeks automatic retries stop:
+the invoice stays open and past due, and a card replacement or manual payment still collects it.
+Collection claims expire quickly so a restart after a successful gateway charge can recover without
+waiting for the next scheduled retry.
 
 ## Past-due policy and recovery
 

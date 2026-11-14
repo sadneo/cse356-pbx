@@ -12,6 +12,7 @@ import { chargeableNow, periodDates } from "./period.ts";
 import { checkIntent, paymentGateway } from "./gateway.ts";
 import {
   accounts,
+  billingCycles,
   invoices,
   invoiceLines,
   paymentAttempts,
@@ -367,6 +368,17 @@ export function invoiceService(
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
       if (!intent.client_secret)
         throw new ORPCError("BAD_GATEWAY", { message: "Payment authentication is unavailable" });
+      const requestedAt = new Date();
+      await db.transaction(async (tx) => {
+        await tx
+          .update(paymentAttempts)
+          .set({ authenticationRequestedAt: requestedAt })
+          .where(eq(paymentAttempts.id, attempt.id));
+        await tx
+          .update(billingCycles)
+          .set({ nextAttemptAt: requestedAt })
+          .where(eq(billingCycles.invoiceId, invoiceId));
+      });
       return {
         ...result,
         nextAction: {
@@ -397,7 +409,10 @@ export function invoiceService(
               eq(paymentAttempts.status, "pending"),
               and(
                 eq(paymentAttempts.status, "requires_action"),
-                gt(paymentAttempts.createdAt, new Date(Date.now() - 3_600_000)),
+                or(
+                  gt(paymentAttempts.createdAt, new Date(Date.now() - 3_600_000)),
+                  gt(paymentAttempts.authenticationRequestedAt, new Date(Date.now() - 3_600_000)),
+                ),
               ),
             ),
             eq(invoices.kind, "purchase"),

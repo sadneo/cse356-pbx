@@ -78,6 +78,13 @@
       "when": 1794636779739,
       "tag": "0010_retry_backoff",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794640188194,
+      "tag": "0011_authentication_request",
+      "breakpoints": true
     }
   ]
 }

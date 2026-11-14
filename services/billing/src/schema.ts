@@ -155,6 +155,7 @@ export const paymentAttempts = billing.table(
     paymentIntentId: text("payment_intent_id").unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    authenticationRequestedAt: timestamp("authentication_requested_at", { withTimezone: true }),
   },
   (table) => [
     unique("payment_attempts_invoice_sequence_unique").on(table.invoiceId, table.sequence),

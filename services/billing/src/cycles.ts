@@ -198,6 +198,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
           method: paymentAttempts.paymentMethodId,
           status: paymentAttempts.status,
           startedAt: paymentAttempts.createdAt,
+          authenticationRequestedAt: paymentAttempts.authenticationRequestedAt,
           current: accounts.paymentMethodId,
         })
         .from(paymentAttempts)
@@ -207,7 +208,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         .limit(1);
       if (
         latest?.status === "pending" ||
-        (latest?.status === "requires_action" && Date.now() - latest.startedAt.getTime() < hour) ||
+        (latest?.status === "requires_action" &&
+          Date.now() - (latest.authenticationRequestedAt ?? latest.startedAt).getTime() < hour) ||
         (latest?.status === "failed" && latest.method !== latest.current)
       )
         await db
