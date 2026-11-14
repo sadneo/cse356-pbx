@@ -22,7 +22,7 @@ dockerTools.buildLayeredImage {
     mkdir -m 1777 tmp
   '';
   config = {
-    Cmd = [ (lib.getExe application) ];
+    Entrypoint = [ (lib.getExe application) ];
     WorkingDir = "/app";
     User = "1000:1000";
     Env = [
