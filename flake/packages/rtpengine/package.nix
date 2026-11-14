@@ -19,6 +19,9 @@
   hiredis,
   libpcap,
   libmysqlclient,
+  ffmpeg-headless,
+  bcg729,
+  spandsp,
 }:
 
 stdenv.mkDerivation rec {
@@ -50,11 +53,12 @@ stdenv.mkDerivation rec {
     hiredis
     libpcap
     libmysqlclient
+    ffmpeg-headless
+    bcg729
+    spandsp
   ];
   postPatch = "patchShebangs utils";
-  # shortcut: userspace forwarding with matching codecs; add transcoding/kernel support when tested.
   makeFlags = [
-    "with_transcoding=no"
     "without_nftables=yes"
     "RTPENGINE_VERSION=${version}"
   ];
