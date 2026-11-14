@@ -1,10 +1,7 @@
 import { intlPricePerMinute, type Prices, type RateDecks } from "./rating.ts";
-import intl from "./rates/intl.json" with { type: "json" };
-import us from "./rates/us.json" with { type: "json" };
 import { numberSubscriptionProducts, type SubscriptionProduct } from "@pbx/contracts/api";
 
-/** Course PSTN vendor rate decks, in USD per minute. */
-export const rateDecks: RateDecks = { us, intl };
+export { rateDecks } from "@pbx/contracts/rates";
 
 /** What we charge, in USD per seven-day billing period unless noted. */
 export const pricing = {
