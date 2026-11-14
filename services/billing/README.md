@@ -99,7 +99,7 @@ Why big.js over decimal.js (same author):
 
 Prices live in `billing.price_lists`, one row per saved version; the highest version is live and
 every billing replica reads it per request. Rows are never updated, so the table is the price
-history. Migration `0013_operator_prices` seeds version 1 from `initialPrices` in
+history. The baseline migration seeds version 1 from `initialPrices` in
 `src/catalog.ts`. Prices are per seven-day period unless noted.
 
 Recurring items are paid in advance. Call usage is postpaid and billed after each period.
@@ -329,8 +329,6 @@ periodic worker also initializes policy snapshots for existing accounts. Invoice
 and compensation mark the account's policy unpublished in the same transaction. The worker reads
 those accounts and newly expired deadlines, so stable active and past-due accounts avoid repeated
 locking. An interrupted publication remains discoverable after a restart.
-Migration `0006_policy_recovery` marks existing accounts unpublished once so deployment recalculates
-their financial policy from stored invoices and coverage history.
 
 Telephony stores the latest snapshot per business and ignores older revisions. Its local policy
 checks the deadline directly, so the 24-hour cutoff also applies before the next status event.
@@ -416,9 +414,8 @@ the scan.
   costs), `test/competitors.test.ts` (each group's response format and fetch limits).
 - Integration: `test/integration.test.ts` covers leg intake (each external leg stored once despite
   duplicate CDRs) and the price list served from the built bundle.
-- `test/schema.integration.test.ts` checks fresh, populated-upgrade and repeated migrations,
-  same-batch pending status, foreign keys, uniqueness, and amount constraints. The account-status
-  migration takes an accounts-table lock; schedule upgrades accordingly.
+- `test/schema.integration.test.ts` checks repeated migrations, foreign keys, uniqueness, and
+  amount constraints.
 - `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
   completion, lost responses, stale setup, ownership, settlement, replacement, grace expiry, price
   list versioning, and signup settlement after a price change.

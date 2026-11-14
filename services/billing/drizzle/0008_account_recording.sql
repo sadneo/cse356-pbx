@@ -1,1 +1,0 @@
-ALTER TABLE "billing"."accounts" ADD COLUMN "recording" boolean DEFAULT false NOT NULL;

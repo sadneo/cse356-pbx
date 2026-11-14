@@ -1,1 +1,0 @@
-ALTER TABLE "billing"."billing_cycles" ALTER COLUMN "next_attempt_at" DROP NOT NULL;

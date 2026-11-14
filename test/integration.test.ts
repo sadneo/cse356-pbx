@@ -1810,51 +1810,6 @@ describe("deployed workspace slice", () => {
       keys: [{ accessKeyId: storageEnv.S3_ACCESS_KEY_ID }],
     });
   });
-  test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
-    const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
-    await sql`CREATE DATABASE ${sql(database)}`;
-    const url = new URL(pg.getConnectionUri());
-    url.pathname = `/${database}`;
-    const legacy = postgres(url.toString(), { max: 1 });
-    try {
-      await legacy`CREATE EXTENSION pg_trgm`;
-      await legacy`CREATE SCHEMA calls_media`;
-      for (const name of ["0000_initial", "0001_numeric_amounts"])
-        await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
-      const session = randomUUID(),
-        a = randomUUID(),
-        b = randomUUID();
-      await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
-      for (const [business, start, end] of [
-        [a, "2026-01-01", "2026-01-02"],
-        [b, "2026-02-01", "2026-02-02"],
-      ])
-        await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
-          VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
-      await legacy.unsafe(
-        await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"),
-      );
-      expect(
-        await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`,
-      ).toEqual([
-        {
-          business_id: a,
-          started_at: "2026-01-01 00:00:00+00",
-          ended_at: "2026-01-02 00:00:00+00",
-        },
-        {
-          business_id: b,
-          started_at: "2026-02-01 00:00:00+00",
-          ended_at: "2026-02-02 00:00:00+00",
-        },
-      ]);
-      await expect(
-        legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`,
-      ).rejects.toMatchObject({ code: "23503" });
-    } finally {
-      await legacy.end();
-    }
-  });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signupWithPlan("sip-adapter@example.test");
     const response = await request("pbx", "/api/v1/extensions", {
