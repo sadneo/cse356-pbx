@@ -1,0 +1,1 @@
+ALTER TABLE "pbx"."extensions" ADD COLUMN "external_numbers" jsonb DEFAULT '[]'::jsonb NOT NULL;

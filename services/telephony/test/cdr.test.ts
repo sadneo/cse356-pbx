@@ -60,6 +60,7 @@ test("directory XML escapes names and refuses disabled accounts", () => {
     forwardAlways: null,
     forwardBusy: null,
     forwardNoAnswer: null,
+    externalNumbers: [],
     revision: 1,
   };
   expect(directoryXml(extension, "sip.example.com")).toContain("A &lt; B &amp; &quot;C&quot;");

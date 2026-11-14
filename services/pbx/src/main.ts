@@ -41,15 +41,17 @@ async function lockBusiness(tx: Transaction, businessId: string) {
   );
 }
 
-// Destinations are extension numbers, extension voicemail boxes, or feature ids. Call after
-// lockBusiness.
+// Destinations are extension numbers, extension voicemail boxes, feature ids, or outside numbers
+// (E.164, already validated by the contract). Call after lockBusiness.
 async function requireDestinations(
   tx: Transaction,
   businessId: string,
   self: { id: string; number?: string },
   targets: (string | null | undefined)[],
 ) {
-  const wanted = [...new Set(targets.filter((target): target is string => !!target))];
+  const wanted = [
+    ...new Set(targets.filter((target): target is string => !!target && !target.startsWith("+"))),
+  ];
   if (wanted.some((target) => target === self.id || target === self.number))
     throw new ORPCError("BAD_REQUEST", { message: "A destination cannot point at itself" });
   const numbers = wanted.filter((target) => /^\d+$/.test(target));
@@ -284,6 +286,8 @@ const router = implementer.router({
         changes.assignedUserId = await assignment(input.assignedUserId, context.actor);
       for (const key of ["forwardAlways", "forwardBusy", "forwardNoAnswer"] as const)
         if (input[key] !== undefined) changes[key] = input[key];
+      if (input.externalNumbers !== undefined)
+        changes.externalNumbers = [...new Set(input.externalNumbers)];
       const updated = await db.transaction(async (tx) => {
         const [current] = await tx
           .select({ number: extensions.number })

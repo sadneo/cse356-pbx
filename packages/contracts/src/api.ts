@@ -9,6 +9,19 @@ export const e164 = z
   .string()
   .regex(/^\+[1-9]\d{5,14}$/)
   .describe("The phone number in E.164 format, e.g. +16315550100.");
+export const externalNumber = z
+  .string()
+  .transform((value) =>
+    value.startsWith("011")
+      ? `+${value.slice(3)}`
+      : /^1?[2-9]\d{9}$/.test(value)
+        ? `+1${value.slice(-10)}`
+        : value,
+  )
+  .pipe(e164)
+  .describe(
+    "Outside phone number as E.164 (+16315550100), 011 followed by the international number, or a US number as 10 digits or 1 plus 10 digits. Stored as E.164.",
+  );
 const text = z.string().min(1).max(200);
 const password = z
   .string()
@@ -298,9 +311,15 @@ const voicemailBox = z
   .regex(/^vm:\d{2,8}$/)
   .describe("Voicemail box of the extension with this number, written vm:<number>.");
 const destination = z
-  .union([dialNumber, voicemailBox, id])
+  .union([dialNumber, voicemailBox, id, externalNumber])
   .describe(
-    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business.",
+    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), the id of a ring group or IVR menu in the same business, or an outside phone number (stored as E.164; each call placed to it is charged).",
+  );
+const externalNumbers = z
+  .array(externalNumber)
+  .max(10)
+  .describe(
+    "Outside phone numbers that ring at the same time as the extension's devices; the first to answer takes the call. Each leg placed to them is charged.",
   );
 
 export const extensionSchema = z
@@ -326,6 +345,7 @@ export const extensionSchema = z
     forwardNoAnswer: destination
       .nullable()
       .describe("Destination that receives unanswered or offline calls, or null."),
+    externalNumbers,
     revision: z
       .int()
       .positive()
@@ -340,6 +360,7 @@ export const extensionSnapshotSchema = extensionSchema.extend({
   forwardAlways: extensionSchema.shape.forwardAlways.default(null),
   forwardBusy: extensionSchema.shape.forwardBusy.default(null),
   forwardNoAnswer: extensionSchema.shape.forwardNoAnswer.default(null),
+  externalNumbers: externalNumbers.default([]),
   sipHa1: z
     .string()
     .regex(/^[0-9a-f]{32}$/)
@@ -465,7 +486,7 @@ export const pbxApi = {
     set: operation(
       "PATCH",
       "/number-routes/{id}",
-      "Route incoming calls to one of the business's phone numbers. The destination must exist. Administrator only; changes reach telephony asynchronously.",
+      "Route incoming calls to one of the business's phone numbers. The destination must exist in the business or be an outside phone number. Administrator only; changes reach telephony asynchronously.",
     )
       .input(numberRouteSchema.pick({ id: true, destination: true }).strict())
       .output(numberRouteSchema),
@@ -477,7 +498,7 @@ export const pbxApi = {
     create: operation(
       "POST",
       "/call-features",
-      "Create a ring group or IVR menu. Every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      "Create a ring group or IVR menu. Every destination must exist in the business or be an outside phone number. Administrator only; changes reach telephony asynchronously.",
       201,
     )
       .input(z.object(callFeatureFields).strict())
@@ -533,7 +554,7 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/extensions/{id}",
-      "Change extension display name, assignment, enabled state, or forwarding. Forward targets must exist in the business. Administrator only; changes reach telephony asynchronously.",
+      "Change extension display name, assignment, enabled state, forwarding, or outside numbers rung with it. Forward targets must exist in the business or be outside phone numbers. Administrator only; changes reach telephony asynchronously.",
     )
       .input(
         extensionSchema
@@ -557,6 +578,9 @@ export const pbxApi = {
               .nullable()
               .optional()
               .describe("New no-answer forward destination, or null to clear."),
+            externalNumbers: externalNumbers
+              .optional()
+              .describe("Replacement list of outside numbers to ring with this extension."),
           })
           .strict(),
       )

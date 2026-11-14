@@ -19,6 +19,7 @@ export const extensions = pbx.table(
     forwardAlways: text("forward_always"),
     forwardBusy: text("forward_busy"),
     forwardNoAnswer: text("forward_no_answer"),
+    externalNumbers: jsonb("external_numbers").$type<string[]>().notNull().default([]),
     revision: integer("revision").notNull().default(1),
   },
   (table) => [
