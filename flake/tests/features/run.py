@@ -20,6 +20,7 @@ parser.add_argument("target")
 parser.add_argument("--busy", help="Register this user and answer its call with 486")
 parser.add_argument("--no-callee", action="store_true", help="No extension answers")
 parser.add_argument("--source", help="Local address the caller sends from")
+parser.add_argument("--ringing", help="Also register phone_a from a second phone running this scenario")
 args = parser.parse_args()
 
 
@@ -48,9 +49,17 @@ with tempfile.TemporaryDirectory() as directory:
     pathlib.Path(directory, "tone.ulaw").write_bytes(bytes([0x00] * 8 + [0x80] * 8) * 1500)
     caller = shutil.copy(args.caller_scenario, directory)
     try:
+        callee = args.callee_scenario
+        if args.ringing:
+            register("phone_a", 6004)
+            receivers.append(answer(args.ringing, "phone_a", 6004, 8300, directory))
+            # Real phones ring before one is answered, so the other phone's 180 arrives first.
+            callee = pathlib.Path(directory, "slow-callee.xml")
+            callee.write_text(pathlib.Path(args.callee_scenario).read_text().replace(
+                '<Reference variables="1"/>', '<Reference variables="1"/><pause milliseconds="1000"/>'))
         if not args.no_callee:
             register("phone_a", 6000)
-            receivers.append(answer(args.callee_scenario, "phone_a", 6000, 8100, directory))
+            receivers.append(answer(callee, "phone_a", 6000, 8100, directory))
         if args.busy:
             register(args.busy, 6002)
             receivers.append(answer(args.busy_scenario, args.busy, 6002, 8200, directory))

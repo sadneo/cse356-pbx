@@ -284,6 +284,7 @@ pkgs.testers.runNixOSTest (
       try:
           for name, arguments in [
               ("an extension forwarding to a ring group rings its member", direct + "105"),
+              ("an extension call rings every registered phone and the first answer wins", direct + "101 --ringing ${../kamailio/calls/cancel.xml}"),
               ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP}"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),

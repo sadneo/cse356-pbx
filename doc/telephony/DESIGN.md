@@ -35,7 +35,8 @@ into an unprivileged read-only image. [The platform module](../../flake/nixos/pl
 sets placement, runtime addresses, resource requests/limits, Secret mounts, and host firewall ports.
 UDP/TCP SIP, SIPS, and browser WSS listeners have real-protocol VM coverage. Authentication uses
 Telephony's enabled-only directory view; contacts live in a separate Kamailio-owned schema.
-Direct same-business calls select one registered contact and use the colocated RTPEngine relay.
+Direct same-business calls ring every registered contact at once, each with its own RTPEngine offer
+for its transport; the first to answer becomes the dialog's callee and the others are canceled.
 UDP/TCP PCMU calls have real-protocol coverage. The persistent local-cluster test verifies SIP.js
 clients over trusted WSS, two-way decoded audio, hold/resume, callee hangup, relay cleanup, and
 certificate/database persistence across a VM restart. Browser-to-desk-phone interworking and
@@ -291,10 +292,10 @@ and failover remain separate acceptance work.
 Acceptance: two businesses can both have extension `101`; calls reach only the caller's business.
 Protocol tests cover answer, reject, cancel, and hangup. A browser and a desk client exchange audio.
 
-The first call path admits UDP clients and selects one contact. SDP offers and answers anchor plain
+The first call path admits UDP clients. SDP offers and answers anchor plain
 RTP through the local relay, using the signaling peer's address for NAT traversal. Dialog requests
-are bound to the admitted peers' source addresses and ports; re-INVITE, hold, transfer, browser
-media, and parallel ringing remain follow-up work. Process replacement interrupts active calls.
+are bound to the admitted peers' source addresses and ports; re-INVITE, hold, transfer, and browser
+media remain follow-up work. Process replacement interrupts active calls.
 
 The [Kamailio VM suite](../../flake/tests/kamailio/default.nix) checks tenant-local calls, busy
 rejection, cancellation, hangup, unknown/offline/disabled destinations, identity spoofing, forged

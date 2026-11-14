@@ -26,7 +26,7 @@ view for Kamailio. Calls/media owns call history and Garage-backed audio; Billin
 policy; Provisioning owns numbers. Their service guides define current state and remaining work.
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
-and DB-only contact storage. Direct same-business calls select one registered contact and use
+and DB-only contact storage. Direct same-business calls ring every registered contact and use
 the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
