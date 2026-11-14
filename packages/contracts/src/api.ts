@@ -298,9 +298,21 @@ const voicemailBox = z
   .regex(/^vm:\d{2,8}$/)
   .describe("Voicemail box of the extension with this number, written vm:<number>.");
 const destination = z
-  .union([dialNumber, voicemailBox, id])
+  .union([dialNumber, voicemailBox, id, e164])
   .describe(
-    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business.",
+    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), the id of a call feature in the same business, or an external phone number in E.164. Calls to external numbers are billed as outgoing calls.",
+  );
+// Only an IVR menu can replay itself.
+const menuDestination = z
+  .union([destination, z.literal("repeat").describe("Replay this menu.")])
+  .describe(`${destination.description} An IVR menu also accepts repeat, which replays the menu.`);
+
+const simultaneousNumbers = z
+  .array(e164)
+  .max(10)
+  .refine((numbers) => new Set(numbers).size === numbers.length, "Numbers must be unique")
+  .describe(
+    "External phone numbers in E.164 that ring at the same time as the extension's devices; the first to answer takes the call. Each ringing number is billed as an outgoing call.",
   );
 
 export const extensionSchema = z
@@ -326,6 +338,7 @@ export const extensionSchema = z
     forwardNoAnswer: destination
       .nullable()
       .describe("Destination that receives unanswered or offline calls, or null."),
+    simultaneousNumbers,
     revision: z
       .int()
       .positive()
@@ -340,6 +353,8 @@ export const extensionSnapshotSchema = extensionSchema.extend({
   forwardAlways: extensionSchema.shape.forwardAlways.default(null),
   forwardBusy: extensionSchema.shape.forwardBusy.default(null),
   forwardNoAnswer: extensionSchema.shape.forwardNoAnswer.default(null),
+  simultaneousNumbers: simultaneousNumbers.default([]),
+  deleted: z.boolean().default(false).describe("Whether this snapshot removes the extension."),
   sipHa1: z
     .string()
     .regex(/^[0-9a-f]{32}$/)
@@ -378,6 +393,15 @@ const ringGroupConfig = z
       .min(1)
       .max(20)
       .describe("Members in ring order."),
+    timeoutSeconds: z
+      .int()
+      .min(5)
+      .max(600)
+      .nullable()
+      .default(null)
+      .describe(
+        "How long the whole group rings before the no-answer destination, or null to ring every member for its full time.",
+      ),
     noAnswerDestination: destination
       .nullable()
       .describe("Destination when no member answers, or null to hang up."),
@@ -388,7 +412,7 @@ const ivrMenuConfig = z
   .object({
     kind: z.literal("ivr_menu").describe("IVR menu: routes the caller by keypad digit."),
     entries: z
-      .record(z.string().regex(/^[0-9*#]$/), destination)
+      .record(z.string().regex(/^[0-9*#]$/), menuDestination)
       .describe(
         "Map from a single keypad digit (0-9, *, #) to its destination; a menu id nests that menu.",
       ),
@@ -404,10 +428,10 @@ const ivrMenuConfig = z
       .describe(
         "Times the menu replays after a timeout or invalid digit before taking the action.",
       ),
-    timeoutDestination: destination
+    timeoutDestination: menuDestination
       .nullable()
       .describe("Destination when the caller never presses a digit, or null to hang up."),
-    invalidDestination: destination
+    invalidDestination: menuDestination
       .nullable()
       .describe("Destination after repeated invalid digits, or null to hang up."),
     greetingAssetId: id
@@ -568,7 +592,7 @@ export const pbxApi = {
     create: operation(
       "POST",
       "/extensions",
-      "Create an extension within the business's purchased capacity, optionally assigning a business user. Disabled extensions count toward capacity. Returns 409 when the limit is reached. Returns the SIP password exactly once. Runtime provisioning is asynchronous. Administrator only.",
+      "Create an extension within the business's purchased capacity, optionally assigning a business user. Disabled extensions count toward capacity; deleted ones do not. Returns 409 when the limit is reached. Returns the SIP password exactly once. Runtime provisioning is asynchronous. Administrator only.",
       201,
     )
       .input(
@@ -593,7 +617,7 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/extensions/{id}",
-      "Change extension display name, assignment, enabled state, or forwarding. Forward targets must exist in the business. Administrator only; changes reach telephony asynchronously.",
+      "Change extension display name, assignment, enabled state, forwarding, or simultaneously ringing external numbers. Forward targets must exist in the business. Administrator only; changes reach telephony asynchronously.",
     )
       .input(
         extensionSchema
@@ -617,10 +641,20 @@ export const pbxApi = {
               .nullable()
               .optional()
               .describe("New no-answer forward destination, or null to clear."),
+            simultaneousNumbers: simultaneousNumbers
+              .optional()
+              .describe("Replacement list of external numbers that ring with the extension."),
           })
           .strict(),
       )
       .output(extensionSchema),
+    delete: operation(
+      "DELETE",
+      "/extensions/{id}",
+      "Delete an extension: its devices stop registering and calling, and it no longer counts toward extension capacity. Purchased capacity keeps renewing until its subscription stops renewal. Voicemail messages stay in the disabled mailbox. Fails with 409 while forwarding, a call feature, or a phone number routes to the extension's number or voicemail box. Administrator only.",
+    )
+      .input(z.object({ id }).strict())
+      .output(ok),
   },
   softphone: operation(
     "GET",

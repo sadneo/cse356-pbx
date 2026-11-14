@@ -1,20 +1,14 @@
 import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
 import { Decimal } from "./decimal.ts";
+import {
+  findRoute,
+  type RateDecks,
+  type RateRow,
+  type Route,
+  type Vendor,
+} from "@pbx/contracts/rates";
 
-export type Vendor = NonNullable<CallLegEnded["vendor"]>;
-
-/** One row of a PSTN vendor rate deck; the rate is USD per minute as a decimal string. */
-export interface RateRow {
-  prefix: string;
-  destination: string;
-  ratePerMinute: string;
-}
-
-export type RateDecks = Record<Vendor, readonly RateRow[]>;
-
-export interface Route extends RateRow {
-  vendor: Vendor;
-}
+export { billableSeconds, findRoute, type RateDecks, type RateRow, type Route, type Vendor };
 
 /** Customer prices in USD per minute, as decimal strings. */
 export interface Prices {
@@ -26,22 +20,6 @@ export interface Prices {
   intlMultiplier: string;
   /** ... but never less than this. */
   intlMinimumPerMinute: string;
-}
-
-export { billableSeconds };
-
-/** Longest matching prefix across both vendor decks; null when no deck routes the number. */
-export function findRoute(decks: RateDecks, e164: string): Route | null {
-  const digits = e164.startsWith("+") ? e164.slice(1) : e164;
-  if (!/^\d+$/.test(digits)) return null;
-  let best: Route | null = null;
-  for (const vendor of ["us", "intl"] as const) {
-    for (const row of decks[vendor]) {
-      if (digits.startsWith(row.prefix) && (!best || row.prefix.length > best.prefix.length))
-        best = { ...row, vendor };
-    }
-  }
-  return best;
 }
 
 /** USD per minute times seconds, as exact cents. */

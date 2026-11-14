@@ -1,0 +1,1 @@
+ALTER TABLE "pbx"."extensions" ADD COLUMN "simultaneous_numbers" text[] DEFAULT '{}' NOT NULL;

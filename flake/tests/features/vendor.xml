@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SIPp's verifyauth reads only Authorization, so the challenge is 401 rather than 407. -->
+<scenario name="PSTN vendor that challenges, then answers and echoes RTP">
+  <recv request="INVITE" timeout="10000">
+    <action>
+      <ereg regexp="^INVITE sip:\+12125551234@" search_in="msg" check_it="true" assign_to="1"/>
+      <ereg regexp="From: [^\r\n]*sip:\+16315550100@" search_in="msg" check_it="true" assign_to="2"/>
+    </action>
+  </recv>
+  <send><![CDATA[
+    SIP/2.0 401 Unauthorized
+    [last_Via:]
+    [last_From:]
+    [last_To:];tag=challenge-[call_number]
+    [last_Call-ID:]
+    [last_CSeq:]
+    WWW-Authenticate: Digest realm="vendor.test", nonce="vm-test-nonce", algorithm=MD5
+    Content-Length: 0
+
+  ]]></send>
+  <recv request="ACK" timeout="5000"/>
+  <recv request="INVITE" rrs="true" timeout="5000">
+    <action>
+      <verifyauth assign_to="3" username="vendor-user" password="vendor-pass"/>
+    </action>
+  </recv>
+  <nop test="3" next="answer"/>
+  <send next="end"><![CDATA[
+    SIP/2.0 403 Bad Credentials
+    [last_Via:]
+    [last_From:]
+    [last_To:];tag=vendor-[call_number]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Content-Length: 0
+
+  ]]></send>
+  <label id="answer"/>
+  <send retrans="500"><![CDATA[
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:];tag=vendor-[call_number]
+    [last_Call-ID:]
+    [last_CSeq:]
+    [last_Record-Route:]
+    Contact: <sip:vendor@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=vendor 1 1 IN IP4 [local_ip]
+    s=PSTN call
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 0
+    a=rtpmap:0 PCMU/8000
+    a=sendrecv
+  ]]></send>
+  <recv request="ACK" timeout="5000"/>
+  <recv request="BYE" timeout="10000"/>
+  <send><![CDATA[
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Content-Length: 0
+
+  ]]></send>
+  <label id="end"/>
+  <Reference variables="1,2"/>
+</scenario>

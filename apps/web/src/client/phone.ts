@@ -4,8 +4,11 @@ import {
   Registerer,
   RegistererState,
   SessionState,
+  SIPExtension,
   UserAgent,
   Web,
+  type Notification,
+  type Referral,
   type Session,
 } from "sip.js";
 import { ORPCError } from "@orpc/client";
@@ -80,15 +83,24 @@ export class Phone {
         displayName: settings.displayName,
         transportOptions: { server: settings.wsUrl },
         logConfiguration: false,
+        // An attended transfer replaces the consultation call with the transferred one.
+        sipExtensionReplaces: SIPExtension.Supported,
         logBuiltinEnabled: false,
         sessionDescriptionHandlerFactoryOptions: { constraints: { audio: true, video: false } },
         delegate: {
           onInvite: (invitation) => {
-            if (this.disposed || this.current) {
+            // SIP.js has already matched a Replaces header to one of this phone's calls.
+            const replacing = invitation.request.hasHeader("replaces");
+            if (this.disposed || (this.current && !replacing)) {
               void invitation.reject({ statusCode: 486 }).catch(() => undefined);
               return;
             }
             this.attach(invitation);
+            if (replacing) {
+              // The transferred caller takes over a call this phone already answered.
+              void invitation.accept().catch(() => undefined);
+              return;
+            }
             this.update({ incoming: true, status: "Incoming call" });
           },
           onDisconnect: () =>
@@ -139,6 +151,14 @@ export class Phone {
   private attach(session: Session, secondary = false) {
     if (secondary) this.consultation = session;
     else this.current = session;
+    session.delegate = {
+      onRefer: (referral) =>
+        void this.follow(session, referral).catch((error: unknown) =>
+          this.update({
+            status: `Transfer failed: ${error instanceof Error ? error.message : "call failed"}`,
+          }),
+        ),
+    };
     this.update({ active: true });
     session.stateChange.addListener((state) => {
       if (this.disposed) return;
@@ -221,9 +241,30 @@ export class Phone {
     this.update({ held: value, status: value ? "On hold" : "In call" });
   }
 
+  /** Being transferred: call the target, then leave the transferor. */
+  private async follow(session: Session, referral: Referral) {
+    await referral.accept();
+    const call = referral.makeInviter();
+    this.attach(call);
+    await call.invite();
+    if (session.state === SessionState.Established) await session.bye();
+  }
+
+  /** Hangs up `calls` once the transferee reports its new call answered. */
+  private transferred(calls: (Session | undefined)[]) {
+    return (notification: Notification) => {
+      notification.accept();
+      if (!/^SIP\/2\.0 2\d\d/.test(notification.request.body)) return;
+      for (const call of calls)
+        if (call?.state === SessionState.Established) void call.bye().catch(() => undefined);
+    };
+  }
+
   async transfer(value: string) {
     if (!this.current) throw new Error("No active call");
-    await this.current.refer(this.destination(value));
+    await this.current.refer(this.destination(value), {
+      onNotify: this.transferred([this.current]),
+    });
   }
 
   async consult(value: string) {
@@ -244,7 +285,9 @@ export class Phone {
   async complete() {
     if (!this.current || this.consultation?.state !== SessionState.Established)
       throw new Error("Consultation call not answered");
-    await this.current.refer(this.consultation);
+    await this.current.refer(this.consultation, {
+      onNotify: this.transferred([this.current, this.consultation]),
+    });
   }
 
   async dtmf(digit: string) {

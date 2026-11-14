@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Alert, Button, Table, Tag, Typography } from "antd";
+import { Alert, Button, Popconfirm, Space, Table, Tag, Typography } from "antd";
 import { z } from "zod";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
@@ -21,10 +21,18 @@ function Extensions() {
   const { actor } = Route.useRouteContext();
   const extensions = useQuery(orpc.extensions.list.queryOptions({ input: {} }));
   const [editing, setEditing] = useState<Extension>();
+  const queryClient = useQueryClient();
+  const { error, submit } = useSubmission();
+  const remove = (extension: Extension) =>
+    submit(async () => {
+      await api.extensions.delete({ id: extension.id });
+      if (editing?.id === extension.id) setEditing(undefined);
+      await queryClient.invalidateQueries({ queryKey: orpc.extensions.key() });
+    });
   return (
     <Page>
       <Typography.Title level={2}>Extensions</Typography.Title>
-      <ErrorNotice error={extensions.error} />
+      <ErrorNotice error={extensions.error ?? error} />
       <Table
         rowKey="id"
         pagination={false}
@@ -46,10 +54,14 @@ function Extensions() {
             title: "Forwarding",
             key: "forwarding",
             render: (_, extension: Extension) =>
-              forwards
-                .filter(([key]) => extension[key])
-                .map(([key, label]) => `${label}: ${extension[key]}`)
-                .join("; ") || "None",
+              [
+                ...forwards
+                  .filter(([key]) => extension[key])
+                  .map(([key, label]) => `${label}: ${extension[key]}`),
+                ...(extension.simultaneousNumbers.length
+                  ? [`Also rings: ${extension.simultaneousNumbers.join(", ")}`]
+                  : []),
+              ].join("; ") || "None",
           },
           ...(actor.role === "admin"
             ? [
@@ -57,7 +69,17 @@ function Extensions() {
                   title: "Actions",
                   key: "actions",
                   render: (_: unknown, extension: Extension) => (
-                    <Button onClick={() => setEditing(extension)}>Edit forwarding</Button>
+                    <Space>
+                      <Button onClick={() => setEditing(extension)}>Edit forwarding</Button>
+                      <Popconfirm
+                        title={`Delete extension ${extension.number}?`}
+                        description="Its phones stop working. Voicemail messages are kept."
+                        okText="Delete"
+                        onConfirm={() => remove(extension)}
+                      >
+                        <Button danger>Delete</Button>
+                      </Popconfirm>
+                    </Space>
                   ),
                 },
               ]
@@ -161,6 +183,7 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
       forwardAlways: extension.forwardAlways ?? "",
       forwardBusy: extension.forwardBusy ?? "",
       forwardNoAnswer: extension.forwardNoAnswer ?? "",
+      simultaneousNumbers: extension.simultaneousNumbers,
     },
     onSubmit: ({ value }) =>
       submit(async () => {
@@ -169,6 +192,7 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
           forwardAlways: value.forwardAlways || null,
           forwardBusy: value.forwardBusy || null,
           forwardNoAnswer: value.forwardNoAnswer || null,
+          simultaneousNumbers: value.simultaneousNumbers,
         });
         await queryClient.invalidateQueries({ queryKey: orpc.extensions.key() });
         onDone();
@@ -186,9 +210,17 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
         <form.Form submit="Save forwarding" pending="Saving...">
           {forwards.map(([name, label]) => (
             <form.AppField key={name} name={name}>
-              {(field) => <field.Select label={label} options={options} />}
+              {(field) => <field.Destination label={label} options={options} />}
             </form.AppField>
           ))}
+          <form.AppField name="simultaneousNumbers">
+            {(field) => (
+              <field.Tags
+                label="External numbers that ring with this extension"
+                placeholder="+12125550100"
+              />
+            )}
+          </form.AppField>
         </form.Form>
       </form.AppForm>
       <Button onClick={onDone}>Cancel</Button>

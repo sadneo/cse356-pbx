@@ -44,3 +44,23 @@ test("full secret generation requires and retains both provider keys", () => {
     stringData: { apiKey: "didww-test-fixture" },
   });
 });
+
+test("PSTN vendor secrets require all four vendor credentials", () => {
+  const keys = {
+    PSTN_US_USERNAME: "us-user",
+    PSTN_US_PASSWORD: "us-pass",
+    PSTN_INTL_USERNAME: "intl-user",
+    PSTN_INTL_PASSWORD: "intl-pass",
+  };
+  expect(generate(["--pstn"], { ...keys, PSTN_INTL_PASSWORD: "" }).status).not.toBe(0);
+  const result = generate(["--pstn"], keys);
+  expect(result.status).toBe(0);
+  expect(parse(result.stdout).items).toEqual([
+    {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: { name: "pbx-pstn", namespace: "pbx" },
+      stringData: keys,
+    },
+  ]);
+});

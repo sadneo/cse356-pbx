@@ -15,13 +15,17 @@ VALUES
     ('00000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001',
      '104', 'Offline phone', 'phone_d', md5('phone_d:pbx.test:vm-phone-password'), true,
      NULL, '101', 1);
--- Features have no number; this extension forwards every call to the ring group.
+-- Features have no number; these extensions forward every call to the ring group or an external
+-- number.
 INSERT INTO telephony.sip_directory
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, forward_always, revision)
 VALUES
     ('00000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001',
      '105', 'Group line', 'phone_e', md5('phone_e:pbx.test:vm-phone-password'), true,
-     '20000000-0000-4000-8000-000000000001', 1);
+     '20000000-0000-4000-8000-000000000001', 1),
+    ('00000000-0000-4000-8000-000000000006', '10000000-0000-4000-8000-000000000001',
+     '106', 'External line', 'phone_f', md5('phone_f:pbx.test:vm-phone-password'), true,
+     '+12125551234', 1);
 INSERT INTO telephony.call_features (id, business_id, name, config, revision)
 VALUES
     ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',

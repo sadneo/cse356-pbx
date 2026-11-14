@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, eq, gt, isNull, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
@@ -39,7 +39,7 @@ import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia }
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
-import { authorizeExternalLeg, callerE164 } from "./policy.ts";
+import { authorizeExternalLeg, callerE164, routeOutbound } from "./policy.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -86,13 +86,14 @@ await consume(sql, "telephony", connection, "telephony.billing", async (tx, b) =
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, e) => {
   // Full snapshots, not deltas: a newer revision can safely supersede an older one.
   await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
-      forward_always, forward_busy, forward_no_answer, revision)
+      forward_always, forward_busy, forward_no_answer, simultaneous_numbers, deleted, revision)
     VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled},
-      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.revision})
+      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.simultaneousNumbers}, ${e.deleted}, ${e.revision})
     ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
       display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
       enabled = EXCLUDED.enabled, forward_always = EXCLUDED.forward_always, forward_busy = EXCLUDED.forward_busy,
-      forward_no_answer = EXCLUDED.forward_no_answer, revision = EXCLUDED.revision
+      forward_no_answer = EXCLUDED.forward_no_answer, simultaneous_numbers = EXCLUDED.simultaneous_numbers,
+      deleted = EXCLUDED.deleted, revision = EXCLUDED.revision
     WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
 });
 await consume(sql, "telephony", connection, "telephony.call_features", async (tx, f) => {
@@ -169,6 +170,7 @@ const dialplanRequest = z.object({
   "variable_sip_h_X-PBX-Business": text,
   "variable_sip_h_X-PBX-Reason": text,
   "variable_sip_h_X-PBX-Caller": text,
+  "variable_sip_h_X-PBX-Extension": text,
   variable_pbx_divert: text,
   variable_pbx_forwarded: z.literal("true").optional().catch(undefined),
   variable_pbx_digit: z
@@ -178,6 +180,13 @@ const dialplanRequest = z.object({
   variable_pbx_ivr_tries: count,
   variable_pbx_hops: count,
 });
+
+// Numbers a business owns and that still receive calls, including those awaiting release.
+const liveNumber = () =>
+  and(
+    ne(numbers.status, "released"),
+    or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
+  );
 
 // The business's current owner of an incoming call's number and that number's route. A route
 // left behind by a previous owner of a resold number does not match the business.
@@ -189,13 +198,7 @@ async function numberRoute(number: string) {
       numberRoutes,
       and(eq(numberRoutes.id, numbers.id), eq(numberRoutes.businessId, numbers.businessId)),
     )
-    .where(
-      and(
-        eq(numbers.e164, number),
-        ne(numbers.status, "released"),
-        or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
-      ),
-    );
+    .where(and(eq(numbers.e164, number), liveNumber()));
   return row?.destination ? { businessId: row.businessId, destination: row.destination } : null;
 }
 
@@ -222,18 +225,38 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     ? request["variable_sip_h_X-PBX-Reason"]
     : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
   if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
-  const match =
-    /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
-      destination,
-    );
+  const match = incoming
+    ? null
+    : /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?|(\+?\d{9,20}))$/.exec(
+        destination,
+      );
   if (
     (!match && !incoming) ||
-    (match && isPublic && !match[1] && !match[2]) ||
+    // Publicly, Kamailio hands over extension numbers, *98, and external numbers its extensions dial.
+    (match && isPublic && !match[1] && !match[2] && !match[6]) ||
+    (isPublic &&
+      match?.[6] &&
+      (reason || !uuidPattern.test(request["variable_sip_h_X-PBX-Extension"]))) ||
     (!isPublic && match?.[2]) ||
     (match?.[5] && !uuidPattern.test(match[5])) ||
     (match?.[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
+  const extensionBy = async (condition: SQL | undefined) =>
+    (
+      await db
+        .select()
+        .from(sipDirectory)
+        .where(
+          and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
+        )
+    )[0];
+  // The extension dialing an external number, which Kamailio identifies.
+  const calling =
+    isPublic && match?.[6]
+      ? await extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
+      : undefined;
+  if (isPublic && match?.[6] && !calling) return notFound;
   const [account] = await db
     .select()
     .from(billingAccounts)
@@ -257,24 +280,19 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     // Until Billing republishes an older account, its schedules use UTC.
     timezone: account?.timezone ?? "UTC",
     caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
+    extension: calling ? { id: calling.id, number: calling.number } : null,
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),
   };
-  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match?.slice(1) ?? [];
-  const extensionBy = async (condition: SQL | undefined) =>
-    (
-      await db
-        .select()
-        .from(sipDirectory)
-        .where(
-          and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
-        )
-    )[0];
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId, external] =
+    match?.slice(1) ?? [];
   let target: DialTarget | undefined;
   if (caller && blocklist?.numbers.includes(caller)) {
     target = { blocked: true };
   } else if (route) {
     target = { routed: route.destination };
+  } else if (external) {
+    target = { external };
   } else if (voicemailCheck) {
     const owner = await extensionBy(
       eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
@@ -374,6 +392,34 @@ app.post("/internal/calls/authorize", async (c) => {
     .where(eq(billingAccounts.businessId, parsed.data.businessId));
   return c.json(authorizeExternalLeg(parsed.data, policy));
 });
+// Kamailio asks before every PSTN leg (route[PSTN] in kamailio.cfg). A 200 reply is
+// "<vendor>;<e164>;<caller id>"; a 403 reply is "<reason>;<e164, or empty if not a number>".
+const outboundRequest = z.object({
+  businessId: z.uuid(),
+  dialed: z.string().regex(/^\+?\d{1,20}$/),
+});
+app.post("/internal/calls/outbound", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const parsed = outboundRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid outbound route request" });
+  const { businessId, dialed } = parsed.data;
+  const [policy] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, businessId));
+  // shortcut: the lowest live number is every call's caller ID; add a per-extension choice if wanted.
+  const [callerId] = await db
+    .select({ e164: numbers.e164 })
+    .from(numbers)
+    .where(and(eq(numbers.businessId, businessId), liveNumber()))
+    .orderBy(asc(numbers.e164))
+    .limit(1);
+  const route = routeOutbound(dialed, policy, callerId?.e164);
+  return route.allowed
+    ? c.text(`${route.vendor};${route.e164};${route.callerId}`)
+    : c.text(`${route.reason};${route.e164 ?? ""}`, 403);
+});
 app.post("/internal/freeswitch/xml", async (c) => {
   requireInternal(c.req.raw.headers);
   const input = await c.req.parseBody();
@@ -442,6 +488,12 @@ app.post("/internal/freeswitch/cdr", async (c) => {
   } catch {
     throw new ORPCError("BAD_REQUEST", { message: "Invalid CDR document" });
   }
+  const variables = input.variables as Record<string, unknown> | undefined;
+  // shortcut: the leg FreeSWITCH places to finish an attended transfer to a party it was not
+  // bridged to has no accounting variables, so it is not recorded; the transferred caller's own
+  // leg still covers the call. Carry the business onto that leg to record it too.
+  if (variables && !variables.pbx_business_id && variables["sip_h_X-FS-Refer-For"])
+    return c.json({ stored: false }, 202);
   const parsed = parseFreeSwitchCdr(input);
   const stored = await db.transaction(async (tx) => {
     const [receipt] = await tx

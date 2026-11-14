@@ -79,7 +79,11 @@ pkgs.testers.runNixOSTest (
       server.succeed("${media.stream} | podman load")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
-      database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
+      database = (
+          "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
+          "-e TELEPHONY_URL=http://127.0.0.1:3000 -e INTERNAL_TOKEN=vm-internal-token "
+          "-e PSTN_US_HOST=192.0.2.2:5060 -e PSTN_INTL_HOST=192.0.2.3:5060 "
+      )
       for _ in range(2):
           server.succeed(f"podman run --rm --network host {database}${image.imageRef} --migrate")
       server.succeed("mkdir -p /run/test-tls")
@@ -191,6 +195,14 @@ pkgs.testers.runNixOSTest (
               assert records.count("200|t|102|101") == 3, records
               assert "487|f|102|101" in records, records
               assert len(records) == 4, records
+
+          with subtest("an attended transfer's Replaces INVITE reaches the consulted phone in the same business only"):
+              client.succeed(calls + "caller_a phone_a 6000 200 --replaces phone_t")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              transferred = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT caller, callee, sip_code FROM telephony.kamailio_cdrs WHERE caller = '105'\"").strip()
+              assert transferred == "105|101|200", transferred
+              client.succeed(calls + "caller_a phone_a 6000 200 --replaces caller_b --replaces-expected 403")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")

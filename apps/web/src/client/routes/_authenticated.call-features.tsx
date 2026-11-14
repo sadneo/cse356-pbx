@@ -58,6 +58,9 @@ type Digit = keyof typeof digitFields;
 const digits: Digit[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", "#"];
 const digitField = (digit: Digit) => digitFields[digit];
 
+const menuLabel = (value: string | null, label: (value: string | null) => string) =>
+  value === "repeat" ? "repeat menu" : label(value);
+
 function describe(config: Feature["config"], label: (value: string | null) => string): string {
   if (config.kind === "schedule") {
     const open = weekdays
@@ -73,11 +76,13 @@ function describe(config: Feature["config"], label: (value: string | null) => st
   if (config.kind === "ring_group")
     return `${config.strategy === "simultaneous" ? "All at once" : "In order"}: ${config.members
       .map((member) => `${member.number} (${member.seconds}s)`)
-      .join(", ")}; no answer: ${label(config.noAnswerDestination)}`;
+      .join(
+        ", ",
+      )}${config.timeoutSeconds ? `; at most ${config.timeoutSeconds}s` : ""}; no answer: ${label(config.noAnswerDestination)}`;
   const entries = Object.entries(config.entries)
-    .map(([digit, target]) => `${digit} -> ${label(target)}`)
+    .map(([digit, target]) => `${digit} -> ${menuLabel(target, label)}`)
     .join(", ");
-  return `${entries || "No entries"}; timeout: ${label(config.timeoutDestination)}; invalid: ${label(config.invalidDestination)}; repeats: ${config.repeats}`;
+  return `${entries || "No entries"}; timeout: ${menuLabel(config.timeoutDestination, label)}; invalid: ${menuLabel(config.invalidDestination, label)}; repeats: ${config.repeats}`;
 }
 
 function CallFeatures() {
@@ -172,6 +177,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
       strategy: group?.strategy ?? "simultaneous",
       members:
         group?.members.map((member) => `${member.number}:${member.seconds}`).join(", ") ?? "",
+      groupTimeout: group?.timeoutSeconds ? String(group.timeoutSeconds) : "",
       noAnswerDestination: group?.noAnswerDestination ?? "",
       ...(Object.fromEntries(
         digits.map((digit) => [digitField(digit), menu?.entries[digit] ?? ""]),
@@ -204,6 +210,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                   kind: "ring_group",
                   strategy: value.strategy === "sequential" ? "sequential" : "simultaneous",
                   members: members(value.members),
+                  timeoutSeconds: value.groupTimeout ? Number(value.groupTimeout) : null,
                   noAnswerDestination: value.noAnswerDestination || null,
                 }
               : {
@@ -231,6 +238,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
     { value: "", label: "Hang up" },
     ...targets.options.filter((option) => option.value !== feature?.id),
   ];
+  const menuDestinations = [...destinations, { value: "repeat", label: "Repeat the menu" }];
   return (
     <>
       <Typography.Title level={3}>
@@ -260,10 +268,12 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                     </form.AppField>
                   ))}
                   <form.AppField name="openDestination">
-                    {(field) => <field.Select label="During open hours" options={destinations} />}
+                    {(field) => (
+                      <field.Destination label="During open hours" options={destinations} />
+                    )}
                   </form.AppField>
                   <form.AppField name="closedDestination">
-                    {(field) => <field.Select label="When closed" options={destinations} />}
+                    {(field) => <field.Destination label="When closed" options={destinations} />}
                   </form.AppField>
                 </>
               ) : kind === "ring_group" ? (
@@ -284,8 +294,18 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                       <field.Input label="Members as number:seconds, comma separated (101:20, 102:15)" />
                     )}
                   </form.AppField>
+                  <form.AppField name="groupTimeout">
+                    {(field) => (
+                      <field.Input
+                        label="Seconds the whole group rings (empty: each member's full time)"
+                        type="number"
+                      />
+                    )}
+                  </form.AppField>
                   <form.AppField name="noAnswerDestination">
-                    {(field) => <field.Select label="When nobody answers" options={destinations} />}
+                    {(field) => (
+                      <field.Destination label="When nobody answers" options={destinations} />
+                    )}
                   </form.AppField>
                 </>
               ) : (
@@ -296,9 +316,9 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                   {digits.map((digit) => (
                     <form.AppField key={digit} name={digitField(digit)}>
                       {(field) => (
-                        <field.Select
+                        <field.Destination
                           label={`Digit ${digit}`}
-                          options={[{ value: "", label: "Not used" }, ...destinations.slice(1)]}
+                          options={[{ value: "", label: "Not used" }, ...menuDestinations.slice(1)]}
                         />
                       )}
                     </form.AppField>
@@ -311,12 +331,15 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                   </form.AppField>
                   <form.AppField name="timeoutDestination">
                     {(field) => (
-                      <field.Select label="When no digit is pressed" options={destinations} />
+                      <field.Destination
+                        label="When no digit is pressed"
+                        options={menuDestinations}
+                      />
                     )}
                   </form.AppField>
                   <form.AppField name="invalidDestination">
                     {(field) => (
-                      <field.Select label="After invalid digits" options={destinations} />
+                      <field.Destination label="After invalid digits" options={menuDestinations} />
                     )}
                   </form.AppField>
                 </>

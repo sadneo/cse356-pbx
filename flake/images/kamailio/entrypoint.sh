@@ -14,6 +14,13 @@ fi
 : "${KAM_SIP_IP:?KAM_SIP_IP is required}"
 : "${KAM_PUBLIC_IP:?KAM_PUBLIC_IP is required}"
 : "${KAM_DID_IP:?KAM_DID_IP is required}"
+: "${TELEPHONY_URL:?TELEPHONY_URL is required}"
+: "${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}"
+: "${PSTN_US_HOST:?PSTN_US_HOST is required}"
+: "${PSTN_INTL_HOST:?PSTN_INTL_HOST is required}"
+# Vendor credentials may be absent; outbound calls then fail at the vendor's challenge.
+export PSTN_US_USERNAME="${PSTN_US_USERNAME-}" PSTN_US_PASSWORD="${PSTN_US_PASSWORD-}"
+export PSTN_INTL_USERNAME="${PSTN_INTL_USERNAME-}" PSTN_INTL_PASSWORD="${PSTN_INTL_PASSWORD-}"
 
 # Values become native Kamailio preprocessor definitions, rather than shell templates.
 for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_DID_IP; do

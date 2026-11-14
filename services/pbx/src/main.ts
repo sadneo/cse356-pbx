@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
@@ -47,7 +47,8 @@ async function lockBusiness(tx: Transaction, businessId: string) {
   );
 }
 
-// Destinations are extension numbers, extension voicemail boxes, or feature ids. Call after
+// Destinations are extension numbers, extension voicemail boxes, feature ids, external numbers,
+// or an IVR menu's repeat. Only the first three name something that must exist. Call after
 // lockBusiness.
 async function requireDestinations(
   tx: Transaction,
@@ -55,7 +56,13 @@ async function requireDestinations(
   self: { id: string; number?: string },
   targets: (string | null | undefined)[],
 ) {
-  const wanted = [...new Set(targets.filter((target): target is string => !!target))];
+  const wanted = [
+    ...new Set(
+      targets.filter(
+        (target): target is string => !!target && target !== "repeat" && !target.startsWith("+"),
+      ),
+    ),
+  ];
   if (wanted.some((target) => target === self.id || target === self.number))
     throw new ORPCError("BAD_REQUEST", { message: "A destination cannot point at itself" });
   const numbers = wanted.filter((target) => /^\d+$/.test(target));
@@ -101,18 +108,20 @@ function featureDestinations(config: CallFeatureSnapshot["config"]) {
   }
 }
 
-// What still routes calls to a feature, by display name. Call after lockBusiness.
-async function featureReferences(tx: Transaction, businessId: string, id: string) {
+// What still routes calls to any of the targets, other than the item `selfId` itself, by display
+// name. Call after lockBusiness.
+async function references(tx: Transaction, businessId: string, selfId: string, targets: string[]) {
   const forwarding = await tx
     .select({ number: extensions.number })
     .from(extensions)
     .where(
       and(
         eq(extensions.businessId, businessId),
+        ne(extensions.id, selfId),
         or(
-          eq(extensions.forwardAlways, id),
-          eq(extensions.forwardBusy, id),
-          eq(extensions.forwardNoAnswer, id),
+          inArray(extensions.forwardAlways, targets),
+          inArray(extensions.forwardBusy, targets),
+          inArray(extensions.forwardNoAnswer, targets),
         ),
       ),
     );
@@ -123,11 +132,15 @@ async function featureReferences(tx: Transaction, businessId: string, id: string
   const routes = await tx
     .select({ id: numberRoutes.id })
     .from(numberRoutes)
-    .where(and(eq(numberRoutes.businessId, businessId), eq(numberRoutes.destination, id)));
+    .where(
+      and(eq(numberRoutes.businessId, businessId), inArray(numberRoutes.destination, targets)),
+    );
   return [
     ...forwarding.map((extension) => `extension ${extension.number}`),
     ...features
-      .filter((feature) => featureDestinations(feature.config).includes(id))
+      .filter((feature) =>
+        featureDestinations(feature.config).some((target) => !!target && targets.includes(target)),
+      )
       .map((feature) => feature.name),
     ...(routes.length ? [`${routes.length} phone number(s)`] : []),
   ];
@@ -247,9 +260,9 @@ const router = implementer.router({
       const businessId = context.actor.businessId;
       await db.transaction(async (tx) => {
         await lockBusiness(tx, businessId);
-        const references = await featureReferences(tx, businessId, input.id);
-        if (references.length)
-          throw new ORPCError("CONFLICT", { message: `Still used by ${references.join(", ")}` });
+        const users = await references(tx, businessId, input.id, [input.id]);
+        if (users.length)
+          throw new ORPCError("CONFLICT", { message: `Still used by ${users.join(", ")}` });
         const [row] = await tx
           .delete(callFeatures)
           .where(and(eq(callFeatures.id, input.id), eq(callFeatures.businessId, businessId)))
@@ -323,7 +336,9 @@ const router = implementer.router({
           })
           .returning();
         if (!row) throw new Error("Extension insert returned no row");
-        await tx.insert(outbox).values(event("extension.upserted", row.id, row.revision, row));
+        await tx
+          .insert(outbox)
+          .values(event("extension.upserted", row.id, row.revision, { ...row, deleted: false }));
         return row;
       });
       return {
@@ -341,6 +356,8 @@ const router = implementer.router({
         changes.assignedUserId = await assignment(input.assignedUserId, context.actor);
       for (const key of ["forwardAlways", "forwardBusy", "forwardNoAnswer"] as const)
         if (input[key] !== undefined) changes[key] = input[key];
+      if (input.simultaneousNumbers !== undefined)
+        changes.simultaneousNumbers = input.simultaneousNumbers;
       const updated = await db.transaction(async (tx) => {
         const [current] = await tx
           .select({ number: extensions.number })
@@ -364,10 +381,43 @@ const router = implementer.router({
           )
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Extension not found" });
-        await tx.insert(outbox).values(event("extension.upserted", row.id, row.revision, row));
+        await tx
+          .insert(outbox)
+          .values(event("extension.upserted", row.id, row.revision, { ...row, deleted: false }));
         return row;
       });
       return publicExtension(updated);
+    }),
+    delete: base.extensions.delete.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
+      await db.transaction(async (tx) => {
+        await lockBusiness(tx, businessId);
+        const [current] = await tx
+          .select({ number: extensions.number })
+          .from(extensions)
+          .where(and(eq(extensions.id, input.id), eq(extensions.businessId, businessId)));
+        if (!current) throw new ORPCError("NOT_FOUND", { message: "Extension not found" });
+        const users = await references(tx, businessId, input.id, [
+          current.number,
+          `vm:${current.number}`,
+        ]);
+        if (users.length)
+          throw new ORPCError("CONFLICT", { message: `Still used by ${users.join(", ")}` });
+        const [row] = await tx
+          .delete(extensions)
+          .where(and(eq(extensions.id, input.id), eq(extensions.businessId, businessId)))
+          .returning();
+        // The tombstone disables the SIP identity and mailbox downstream.
+        await tx.insert(outbox).values(
+          event("extension.upserted", row!.id, row!.revision + 1, {
+            ...row!,
+            enabled: false,
+            deleted: true,
+            revision: row!.revision + 1,
+          }),
+        );
+      });
+      return { ok: true as const };
     }),
   },
 });

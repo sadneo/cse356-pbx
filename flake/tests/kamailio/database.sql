@@ -9,4 +9,6 @@ VALUES
     ('00000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000001',
      '102', 'Caller A', 'caller_a', md5('caller_a:pbx.test:vm-phone-password'), true, 1),
     ('00000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000002',
-     '102', 'Caller B', 'caller_b', md5('caller_b:pbx.test:vm-phone-password'), true, 1);
+     '102', 'Caller B', 'caller_b', md5('caller_b:pbx.test:vm-phone-password'), true, 1),
+    ('00000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001',
+     '105', 'Transferee', 'phone_t', md5('phone_t:pbx.test:vm-phone-password'), true, 1);

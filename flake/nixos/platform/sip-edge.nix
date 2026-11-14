@@ -55,6 +55,23 @@ let
       };
     }
   ];
+  # Optional so the edge serves internal calls before vendor credentials are provisioned.
+  pstnEnv =
+    map
+      (key: {
+        name = key;
+        valueFrom.secretKeyRef = {
+          name = "pbx-pstn";
+          inherit key;
+          optional = true;
+        };
+      })
+      [
+        "PSTN_US_USERNAME"
+        "PSTN_US_PASSWORD"
+        "PSTN_INTL_USERNAME"
+        "PSTN_INTL_PASSWORD"
+      ];
   ports = [
     {
       name = "sip-udp";
@@ -105,6 +122,16 @@ in
       type = lib.types.str;
       default = "130.245.136.142";
       description = "IPv4 address the DID provider sends incoming calls from; Kamailio accepts them without authentication.";
+    };
+    pstnUsHost = lib.mkOption {
+      type = lib.types.str;
+      default = "us-vendor.cse356.compas.cs.stonybrook.edu:5060";
+      description = "US PSTN vendor SIP host and port; credentials are in the pbx-pstn Secret.";
+    };
+    pstnIntlHost = lib.mkOption {
+      type = lib.types.str;
+      default = "intl-vendor.cse356.compas.cs.stonybrook.edu:5060";
+      description = "International PSTN vendor SIP host and port; credentials are in the pbx-pstn Secret.";
     };
     mediaPorts = lib.mkOption {
       type = lib.types.submodule {
@@ -237,14 +264,28 @@ in
                       image = cfg.image.imageRef;
                       imagePullPolicy = "Never";
                       inherit ports;
+                      # TELEPHONY_URL, for outbound call routing.
+                      envFrom = [ { configMapRef.name = "pbx-config"; } ];
                       env =
                         databaseEnv
+                        ++ pstnEnv
+                        ++ [
+                          {
+                            name = "INTERNAL_TOKEN";
+                            valueFrom.secretKeyRef = {
+                              name = "pbx-internal";
+                              key = "token";
+                            };
+                          }
+                        ]
                         ++ lib.mapAttrsToList (name: value: { inherit name value; }) {
                           KAM_SIP_IP = cfg.privateAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IP = cfg.didAddress;
                           SIP_REALM = platform.sipRealm;
                           PUBLIC_ORIGIN = platform.publicOrigin;
+                          PSTN_US_HOST = cfg.pstnUsHost;
+                          PSTN_INTL_HOST = cfg.pstnIntlHost;
                         };
                       securityContext = {
                         allowPrivilegeEscalation = false;
