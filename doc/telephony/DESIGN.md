@@ -96,7 +96,12 @@ business hours, voicemail, and call recording run in a FreeSWITCH container in t
   and must fit in 255 bytes, so recordings omit their source leg and voicemail omits its session.
 - A recording business's calls pass through FreeSWITCH, which bridges back to the extension and
   records the whole call; busy and no-answer outcomes of that bridge divert like Kamailio's.
-- External destinations are not implemented.
+- External destinations are not implemented. When they are, pick each external leg's vendor with
+  `findRoute(rateDecks, e164)` from `@pbx/contracts/routing` and export it as `pbx_vendor`; an
+  `intl` route needs the international calling add-on, and a number with no route cannot be called.
+  Billing rates legs with the same lookup and marks a leg sent to a different vendor unrateable, so
+  a separate rule (for example, "+1 goes to the US vendor") leaves calls to Canada, Puerto Rico, or
+  Jamaica unbilled.
 
 The [feature-call VM suite](../../flake/tests/features/default.nix) places real SIPp calls through
 Kamailio, FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage: a forward to a ring group, a

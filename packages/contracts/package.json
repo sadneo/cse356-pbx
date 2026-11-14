@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./api": "./src/api.ts"
+    "./api": "./src/api.ts",
+    "./routing": "./src/routing.ts"
   },
   "dependencies": {
     "@orpc/contract": "1.16.2",

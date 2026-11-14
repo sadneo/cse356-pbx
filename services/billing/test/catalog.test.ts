@@ -1,12 +1,7 @@
 import { expect, test } from "vitest";
 import { usdAmount } from "@pbx/contracts/api";
-import {
-  catalogView,
-  ceilings,
-  pricing,
-  rateDecks,
-  tollFreeInCostPerMinute,
-} from "../src/catalog.ts";
+import { rateDecks } from "@pbx/contracts/routing";
+import { catalogView, ceilings, pricing, tollFreeInCostPerMinute } from "../src/catalog.ts";
 import { Decimal } from "../src/decimal.ts";
 import { intlPricePerMinute } from "../src/rating.ts";
 

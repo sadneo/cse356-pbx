@@ -2,7 +2,8 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "
 import { ORPCError } from "@orpc/server";
 import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
-import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
+import { rateDecks } from "@pbx/contracts/routing";
+import { pricing, tollFreeInCostPerMinute } from "./catalog.ts";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";

@@ -13,7 +13,8 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
-import { catalogView, pricing, rateDecks } from "./catalog.ts";
+import { rateDecks } from "@pbx/contracts/routing";
+import { catalogView, pricing } from "./catalog.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";

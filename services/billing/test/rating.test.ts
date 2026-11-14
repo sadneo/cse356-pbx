@@ -1,12 +1,11 @@
 import { expect, test } from "vitest";
+import type { RateDecks } from "@pbx/contracts/routing";
 import { Decimal } from "../src/decimal.ts";
 import {
   billableSeconds,
   costCents,
-  findRoute,
   rateLeg,
   type Prices,
-  type RateDecks,
   type RatingInput,
 } from "../src/rating.ts";
 
@@ -47,18 +46,6 @@ test("answered time bills in 30/6 increments", () => {
   expect([0, 1, 12, 30, 31, 40, 61, 90].map(billableSeconds)).toEqual([
     0, 30, 30, 30, 36, 42, 66, 90,
   ]);
-});
-
-test("the longest prefix across both decks picks the vendor, and unlisted destinations have no route", () => {
-  expect(findRoute(decks, "+12125550100")).toMatchObject({ vendor: "us", prefix: "1" });
-  expect(findRoute(decks, "+18085550100")).toMatchObject({ vendor: "us", prefix: "1808" });
-  expect(findRoute(decks, "+12045550100")).toMatchObject({ vendor: "intl", prefix: "1204" });
-  expect(findRoute(decks, "+17875550100")).toMatchObject({
-    vendor: "intl",
-    destination: "Puerto Rico",
-  });
-  expect(findRoute(decks, "+4915112345678")).toMatchObject({ prefix: "4915" });
-  expect(findRoute(decks, "+84912345678")).toBeNull();
 });
 
 test("vendor cost is per answered second without 30/6", () => {

@@ -131,10 +131,11 @@ Existing subscription items keep the unit price they were bought at.
 
 ## Rating
 
-`rateLeg` in `src/rating.ts` (not yet wired to `usage_legs`):
+`rateLeg` in `src/rating.ts`:
 
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
-- The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
+- The longest prefix across both course rate decks picks the vendor and rate. The decks and
+  `findRoute` live in `@pbx/contracts/routing`, which Telephony must use to pick outbound vendors.
 - US minutes use the plan's shared included minutes first, then the per-minute price.
   International and incoming toll-free time is always per minute.
 - The plan includes 250 US minutes per account per seven-day period. An unpaid renewal retains
