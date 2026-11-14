@@ -1,7 +1,7 @@
 // The *98 voicemail conversation, run by FreeSWITCH's mod_httapi. Each request carries the state
 // that the previous document stored in <params>, plus the digits collected by one of its
 // playbacks. Keys follow Cisco Unity Connection (doc/requirements/PROJECT.md, Voicemail).
-import { counted, escapeXml, fileString } from "./xml.ts";
+import { counted, fileString, renderXml, type XmlNode } from "./xml.ts";
 
 export type Folder = "new" | "saved";
 
@@ -41,21 +41,22 @@ interface State {
   next: string;
 }
 
-function document(state: Partial<State>, work: string[]) {
-  const params = Object.entries(state)
-    .map(([key, value]) => `<${key}>${escapeXml(value)}</${key}>`)
-    .join("");
-  return `<?xml version="1.0"?>
-<document type="xml/freeswitch-httapi"><params>${params}</params><work>
-${work.join("\n")}
-</work></document>`;
-}
+// Work steps run in order, so they go in a "#" list, which keeps mixed element names ordered.
+const document = (state: Partial<State>, work: XmlNode[]) =>
+  renderXml({ document: { "@type": "xml/freeswitch-httapi", params: state, work: { "#": work } } });
 
-const playback = (file: string, attributes: Record<string, string> = {}, binds: string[] = []) =>
-  `<playback file="${escapeXml(file)}"${Object.entries(attributes)
-    .map(([key, value]) => ` ${key}="${escapeXml(value)}"`)
-    .join("")}>${binds.map((bind) => `<bind>${escapeXml(bind)}</bind>`).join("")}</playback>`;
-const goodbye = [playback(vm("goodbye")), `<hangup cause="NORMAL_CLEARING"/>`];
+const playback = (
+  file: string,
+  attributes: Record<string, string> = {},
+  binds: string[] = [],
+): XmlNode => ({
+  playback: {
+    "@file": file,
+    ...Object.fromEntries(Object.entries(attributes).map(([key, value]) => [`@${key}`, value])),
+    bind: binds,
+  },
+});
+const goodbye = [playback(vm("goodbye")), { hangup: { "@cause": "NORMAL_CLEARING" } }];
 
 /** `intro` plays first; keys work from the first prompt on. */
 async function menu(box: Mailbox, intro: string[] = []) {
