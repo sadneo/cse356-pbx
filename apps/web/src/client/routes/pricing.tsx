@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Button, Card, Flex, Tag, Typography } from "antd";
+import { Button, Card, Flex, Typography } from "antd";
 import { orpc } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { PriceList } from "../prices.tsx";
@@ -17,16 +17,9 @@ function Pricing() {
           <Typography.Text strong>cattle-not-pets PBX</Typography.Text>
           <Link to="/login">Log in</Link>
         </Flex>
-        <div>
-          <Tag color="green">Straightforward pricing. No signup fee.</Tag>
-          <Typography.Title>More business phone for your budget.</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            Designed for fast, reliable business conversations. Give your team room to grow with
-            shared calling minutes, affordable extensions, and clear rates before you sign up.
-          </Typography.Paragraph>
-        </div>
+        <Typography.Title level={2}>Pricing</Typography.Title>
         <ErrorNotice error={catalog.error} />
-        <Card loading={catalog.isPending} title="One simple business plan">
+        <Card loading={catalog.isPending} title="Plan">
           {plan && (
             <Flex vertical gap="middle" align="start">
               <Flex align="baseline" gap="small">
@@ -34,14 +27,11 @@ function Pricing() {
                 <Typography.Text type="secondary">USD / 7 days</Typography.Text>
               </Flex>
               <Typography.Paragraph>
-                {plan.includedExtensions} extensions and {plan.includedUsMinutes} shared US calling
-                minutes per account, every billing period.
+                {plan.includedExtensions} extensions and {plan.includedUsMinutes} shared US minutes
+                per billing period.
               </Typography.Paragraph>
-              <Typography.Text type="secondary">
-                No signup fee. Choose your numbers and add only what your business needs.
-              </Typography.Text>
-              <Button type="primary" size="large" href="/signup">
-                Get started
+              <Button type="primary" href="/signup">
+                Sign up
               </Button>
             </Flex>
           )}
