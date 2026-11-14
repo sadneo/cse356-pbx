@@ -97,6 +97,7 @@ services:
     environment:
       <<: *env
       DATABASE_URL: postgresql://pbx_telephony:pbx-local-dev@postgres/pbx
+      TELEPHONY_URL: http://telephony:3000
 
   calls-media:
     <<: *service
