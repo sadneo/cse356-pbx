@@ -192,10 +192,20 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
       })) as PublicApiOutputs["auth"]["signup"];
       expect(admin.actor.businessId).toMatch(/^[0-9a-f-]{36}$/);
       // Only the disposable cluster is activated; gateway verification has separate coverage.
+      // A paid base plan includes the extensions the phones need.
+      const businessId = admin.actor.businessId;
       await remote(
         "k3s kubectl exec -n pbx postgres-1 -- psql -U postgres -d pbx -v ON_ERROR_STOP=1 -c " +
           `"INSERT INTO billing.accounts (business_id, status, timezone, paid_through) VALUES ` +
-          `('${admin.actor.businessId}', 'active', 'America/New_York', now() + interval '7 days')"`,
+          `('${businessId}', 'active', 'America/New_York', now() + interval '7 days'); ` +
+          `WITH invoice AS (INSERT INTO billing.invoices (business_id, kind, period_start, period_end, ` +
+          `created_at, total_cents, status, gateway_customer_id, setup_intent_id, payment_method_id, paid_at) ` +
+          `VALUES ('${businessId}', 'signup', now() - interval '1 day', now() + interval '6 days', now(), 0, ` +
+          `'paid', 'fixture', 'fixture', 'fixture', now()) RETURNING id) ` +
+          `INSERT INTO billing.subscription_items (id, business_id, product, resource_ref, quantity, ` +
+          `unit_price, initial_invoice_id, effective_at, period_start, period_end, included_extensions, ` +
+          `included_us_minutes) SELECT gen_random_uuid(), '${businessId}', 'plan', 'plan', 1, 0, id, ` +
+          `now() - interval '1 day', now() - interval '1 day', now() + interval '6 days', 5, 250 FROM invoice"`,
       );
       const bob = (await request(
         "/users",
