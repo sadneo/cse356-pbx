@@ -86,10 +86,20 @@ async function requireDestinations(
     });
 }
 
-const featureDestinations = (config: CallFeatureSnapshot["config"]) =>
-  config.kind === "ring_group"
-    ? [config.noAnswerDestination, ...config.members.map((member) => member.number)]
-    : [...Object.values(config.entries), config.timeoutDestination, config.invalidDestination];
+function featureDestinations(config: CallFeatureSnapshot["config"]) {
+  switch (config.kind) {
+    case "ring_group":
+      return [config.noAnswerDestination, ...config.members.map((member) => member.number)];
+    case "ivr_menu":
+      return [
+        ...Object.values(config.entries),
+        config.timeoutDestination,
+        config.invalidDestination,
+      ];
+    case "schedule":
+      return [config.openDestination, config.closedDestination];
+  }
+}
 
 // What still routes calls to a feature, by display name. Call after lockBusiness.
 async function featureReferences(tx: Transaction, businessId: string, id: string) {

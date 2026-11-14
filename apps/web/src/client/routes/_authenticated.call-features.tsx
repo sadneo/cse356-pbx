@@ -2,10 +2,10 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Button, Popconfirm, Space, Table, Typography } from "antd";
-import type { PublicApiOutputs } from "@pbx/contracts/api";
+import { type PublicApiOutputs, weekdays } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Page, useDialTargets, useGreetings } from "../components.tsx";
-import { useAppForm, useSubmission } from "../forms.tsx";
+import { ErrorNotice, featureKinds, Page, useDialTargets, useGreetings } from "../components.tsx";
+import { type TimeRange, useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/call-features")({ component: CallFeatures });
 
@@ -22,6 +22,21 @@ const members = (text: string) =>
       const [number = "", seconds = ""] = item.split(":").map((part) => part.trim());
       return { number, seconds: Number(seconds) };
     });
+
+type Weekday = (typeof weekdays)[number];
+const dayNames: Record<Weekday, string> = {
+  mon: "Monday",
+  tue: "Tuesday",
+  wed: "Wednesday",
+  thu: "Thursday",
+  fri: "Friday",
+  sat: "Saturday",
+  sun: "Sunday",
+};
+const hoursField = (day: Weekday) => `hours_${day}` as const;
+type Hours = Extract<Config, { kind: "schedule" }>["hours"];
+const dayHours = (hours: Hours, day: Weekday): TimeRange[] =>
+  hours.filter((interval) => interval.day === day).map(({ open, close }) => ({ open, close }));
 
 // Form field names cannot hold "*" or "#", so each keypad digit gets a plain key.
 const digitFields = {
@@ -44,6 +59,17 @@ const digits: Digit[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "*", 
 const digitField = (digit: Digit) => digitFields[digit];
 
 function describe(config: Feature["config"], label: (value: string | null) => string): string {
+  if (config.kind === "schedule") {
+    const open = weekdays
+      .map((day) => [day, dayHours(config.hours, day)] as const)
+      .filter(([, ranges]) => ranges.length)
+      .map(
+        ([day, ranges]) =>
+          `${dayNames[day].slice(0, 3)} ${ranges.map((range) => `${range.open}-${range.close}`).join(", ")}`,
+      )
+      .join("; ");
+    return `${open || "Always closed"}; open: ${label(config.openDestination)}; closed: ${label(config.closedDestination)}`;
+  }
   if (config.kind === "ring_group")
     return `${config.strategy === "simultaneous" ? "All at once" : "In order"}: ${config.members
       .map((member) => `${member.number} (${member.seconds}s)`)
@@ -68,10 +94,10 @@ function CallFeatures() {
     });
   return (
     <Page>
-      <Typography.Title level={2}>Ring groups and IVR menus</Typography.Title>
+      <Typography.Title level={2}>Ring groups, menus, and business hours</Typography.Title>
       <Typography.Paragraph>
-        Route a phone number to a ring group or menu on the Phone numbers page, or reach one from an
-        extension's forwarding or another menu.
+        Route a phone number to one of these on the Phone numbers page, or reach one from an
+        extension's forwarding or another feature. Business hours follow your account's time zone.
       </Typography.Paragraph>
       <ErrorNotice error={features.error ?? error} />
       <Table
@@ -79,14 +105,13 @@ function CallFeatures() {
         pagination={false}
         loading={features.isPending}
         dataSource={features.data ?? []}
-        locale={{ emptyText: features.isPending ? "Loading..." : "No ring groups or menus yet." }}
+        locale={{ emptyText: features.isPending ? "Loading..." : "No call features yet." }}
         columns={[
           { title: "Name", dataIndex: "name" },
           {
             title: "Type",
             key: "kind",
-            render: (_, feature: Feature) =>
-              feature.config.kind === "ring_group" ? "Ring group" : "IVR menu",
+            render: (_, feature: Feature) => featureKinds[feature.config.kind],
           },
           {
             title: "Routing",
@@ -124,7 +149,7 @@ function CallFeatures() {
           />
         ) : (
           <Button type="primary" onClick={() => setEditing("new")}>
-            Add ring group or menu
+            Add call feature
           </Button>
         ))}
     </Page>
@@ -139,6 +164,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
   const config = feature?.config;
   const group = config?.kind === "ring_group" ? config : undefined;
   const menu = config?.kind === "ivr_menu" ? config : undefined;
+  const schedule = config?.kind === "schedule" ? config : undefined;
   const form = useAppForm({
     defaultValues: {
       kind: config?.kind ?? "ring_group",
@@ -155,30 +181,44 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
       timeoutDestination: menu?.timeoutDestination ?? "",
       invalidDestination: menu?.invalidDestination ?? "",
       greetingAssetId: menu?.greetingAssetId ?? "",
+      ...(Object.fromEntries(
+        weekdays.map((day) => [hoursField(day), dayHours(schedule?.hours ?? [], day)]),
+      ) as Record<ReturnType<typeof hoursField>, TimeRange[]>),
+      openDestination: schedule?.openDestination ?? "",
+      closedDestination: schedule?.closedDestination ?? "",
     },
     onSubmit: ({ value }) =>
       submit(async () => {
         const config: Config =
-          value.kind === "ring_group"
+          value.kind === "schedule"
             ? {
-                kind: "ring_group",
-                strategy: value.strategy === "sequential" ? "sequential" : "simultaneous",
-                members: members(value.members),
-                noAnswerDestination: value.noAnswerDestination || null,
-              }
-            : {
-                kind: "ivr_menu",
-                entries: Object.fromEntries(
-                  digits
-                    .map((digit) => [digit, value[digitField(digit)]] as const)
-                    .filter(([, target]) => target),
+                kind: "schedule",
+                hours: weekdays.flatMap((day) =>
+                  value[hoursField(day)].map((range) => ({ day, ...range })),
                 ),
-                timeoutSeconds: Number(value.timeoutSeconds),
-                repeats: Number(value.repeats),
-                timeoutDestination: value.timeoutDestination || null,
-                invalidDestination: value.invalidDestination || null,
-                greetingAssetId: value.greetingAssetId || null,
-              };
+                openDestination: value.openDestination || null,
+                closedDestination: value.closedDestination || null,
+              }
+            : value.kind === "ring_group"
+              ? {
+                  kind: "ring_group",
+                  strategy: value.strategy === "sequential" ? "sequential" : "simultaneous",
+                  members: members(value.members),
+                  noAnswerDestination: value.noAnswerDestination || null,
+                }
+              : {
+                  kind: "ivr_menu",
+                  entries: Object.fromEntries(
+                    digits
+                      .map((digit) => [digit, value[digitField(digit)]] as const)
+                      .filter(([, target]) => target),
+                  ),
+                  timeoutSeconds: Number(value.timeoutSeconds),
+                  repeats: Number(value.repeats),
+                  timeoutDestination: value.timeoutDestination || null,
+                  invalidDestination: value.invalidDestination || null,
+                  greetingAssetId: value.greetingAssetId || null,
+                };
         const body = { name: value.name, config };
         if (feature) await api.callFeatures.update({ id: feature.id, ...body });
         else await api.callFeatures.create(body);
@@ -194,7 +234,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
   return (
     <>
       <Typography.Title level={3}>
-        {feature ? `Edit ${feature.name}` : "Add ring group or menu"}
+        {feature ? `Edit ${feature.name}` : "Add call feature"}
       </Typography.Title>
       <ErrorNotice error={error ?? targets.error ?? greetings.error} />
       <form.AppForm>
@@ -203,10 +243,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
             {(field) => (
               <field.Select
                 label="Type"
-                options={[
-                  { value: "ring_group", label: "Ring group" },
-                  { value: "ivr_menu", label: "IVR menu" },
-                ]}
+                options={Object.entries(featureKinds).map(([value, label]) => ({ value, label }))}
               />
             )}
           </form.AppField>
@@ -215,7 +252,21 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
           </form.AppField>
           <form.Subscribe selector={(state) => state.values.kind}>
             {(kind) =>
-              kind === "ring_group" ? (
+              kind === "schedule" ? (
+                <>
+                  {weekdays.map((day) => (
+                    <form.AppField key={day} name={hoursField(day)}>
+                      {(field) => <field.TimeRanges label={`${dayNames[day]} open hours`} />}
+                    </form.AppField>
+                  ))}
+                  <form.AppField name="openDestination">
+                    {(field) => <field.Select label="During open hours" options={destinations} />}
+                  </form.AppField>
+                  <form.AppField name="closedDestination">
+                    {(field) => <field.Select label="When closed" options={destinations} />}
+                  </form.AppField>
+                </>
+              ) : kind === "ring_group" ? (
                 <>
                   <form.AppField name="strategy">
                     {(field) => (

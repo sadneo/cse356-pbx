@@ -102,6 +102,28 @@ export function counted(count: number): string[] {
   return [digit(String(count - ones)), ...(ones ? [digit(String(ones))] : [])];
 }
 
+type Schedule = Extract<CallFeatureSnapshot["config"], { kind: "schedule" }>;
+
+/** Whether `now`, read on the business's local clock, falls in one of the open intervals. */
+export function isOpen(hours: Schedule["hours"], now: Date, timeZone: string): boolean {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value]),
+  );
+  const day = String(parts.weekday).toLowerCase();
+  const time = `${parts.hour}:${parts.minute}`;
+  return hours.some(
+    (interval) => interval.day === day && interval.open <= time && time < interval.close,
+  );
+}
+
 export const divertReasons = ["always", "busy", "noanswer", "record"] as const;
 export type DivertReason = (typeof divertReasons)[number];
 export type MediaKind = "asset" | "mailbox" | "message";
@@ -131,6 +153,8 @@ export interface CallContext {
   hops: number;
   /** Whether the business pays for call recording. Only read on the first step. */
   recording: boolean;
+  /** The business's IANA time zone, for business hours. */
+  timezone: string;
   /**
    * Caller number, at most 16 characters before percent-encoding, which makes it inert in
    * FreeSWITCH data and file names.
@@ -327,6 +351,11 @@ function route(call: CallContext, target: DialTarget): Action[] {
       action("bridge", legs(config.members, config.strategy === "simultaneous" ? "," : "|", true)),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
     ];
+  }
+
+  if (config.kind === "schedule") {
+    const open = isOpen(config.hours, call.now, call.timezone);
+    return [transfer(open ? config.openDestination : config.closedDestination, "NORMAL_CLEARING")];
   }
 
   const menu = `ivr_${target.feature.id}`;

@@ -41,6 +41,7 @@ export const billingAccountUpdatedSchema = z.object({
     .boolean()
     .default(false)
     .describe("Whether the international-calling add-on is paid up."),
+  timezone: z.string().describe("Immutable IANA business time zone."),
   revision: z.int().positive(),
 });
 
@@ -84,7 +85,10 @@ export const eventSchema = z
       (event.aggregateId !== event.payload.businessId ||
         event.aggregateVersion !== event.payload.revision)
     )
-      context.addIssue({ code: "custom", message: "Billing account does not match its envelope" });
+      context.addIssue({
+        code: "custom",
+        message: "Billing account does not match its envelope",
+      });
     if (
       (event.type === "extension.upserted" ||
         event.type === "call_feature.upserted" ||

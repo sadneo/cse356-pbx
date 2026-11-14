@@ -75,10 +75,11 @@ if (process.argv.includes("--configure-kamailio")) {
 }
 const { channel, connection } = await broker();
 await consume(sql, "telephony", connection, "telephony.billing", async (tx, b) => {
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.revision})
+  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, timezone, revision)
+    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.timezone}, ${b.revision})
     ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      recording = EXCLUDED.recording, international = EXCLUDED.international, revision = EXCLUDED.revision
+      recording = EXCLUDED.recording, international = EXCLUDED.international, timezone = EXCLUDED.timezone,
+      revision = EXCLUDED.revision
     WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.extensions", async (tx, e) => {
@@ -226,9 +227,10 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     (match?.[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
-  const [policy] = isPublic
-    ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
-    : [];
+  const [account] = await db
+    .select()
+    .from(billingAccounts)
+    .where(eq(billingAccounts.businessId, businessId));
   const call: CallContext = {
     businessId,
     context,
@@ -239,7 +241,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     digit: request.variable_pbx_digit,
     tries: request.variable_pbx_ivr_tries,
     hops: request.variable_pbx_hops,
-    recording: policy?.recording ?? false,
+    recording: account?.recording ?? false,
+    // Until Billing republishes an older account, its schedules use UTC.
+    timezone: account?.timezone ?? "UTC",
     caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),

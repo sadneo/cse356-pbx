@@ -677,6 +677,59 @@ describe("deployed workspace slice", () => {
     await sql`UPDATE telephony.numbers SET business_id = ${businessId}, release_at = now() - interval '1 second' WHERE id = ${numberId}`;
     expect(await dialplan(incoming)).toContain("not found");
     await sql`UPDATE telephony.numbers SET release_at = NULL WHERE id = ${numberId}`;
+
+    // Business hours pick a destination by the time of the call in the business's time zone.
+    await eventually(async () =>
+      expect(
+        await sql`SELECT timezone FROM telephony.billing_accounts WHERE business_id = ${businessId}`,
+      ).toEqual([{ timezone: "America/New_York" }]),
+    );
+    const schedule = async (hours: { day: string; open: string; close: string }[]) => {
+      const created = await post("/api/v1/call-features", {
+        name: `Hours ${hours.length}`,
+        config: { kind: "schedule", hours, openDestination: menuId, closedDestination: "vm:101" },
+      });
+      expect(created.status).toBe(201);
+      return ((await created.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
+    };
+    expect(
+      (
+        await post("/api/v1/call-features", {
+          name: "Backwards",
+          config: {
+            kind: "schedule",
+            hours: [{ day: "mon", open: "17:00", close: "09:00" }],
+            openDestination: null,
+            closedDestination: null,
+          },
+        })
+      ).status,
+    ).toBe(400);
+    const alwaysOpen = await schedule(
+      ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((day) => ({
+        day,
+        open: "00:00",
+        close: "24:00",
+      })),
+    );
+    const alwaysClosed = await schedule([]);
+    await eventually(async () => {
+      expect(
+        await dialplan({
+          "Caller-Context": business,
+          "Caller-Destination-Number": `feature_${alwaysOpen}`,
+        }),
+      ).toContain(`data="feature_${menuId} XML ${business}"`);
+      expect(
+        await dialplan({
+          "Caller-Context": business,
+          "Caller-Destination-Number": `feature_${alwaysClosed}`,
+        }),
+      ).toContain(`data="vm_101 XML ${business}"`);
+    });
+    for (const id of [alwaysOpen, alwaysClosed])
+      expect((await post(`/api/v1/call-features/${id}`, {}, "DELETE")).status).toBe(200);
+
     expect((await setRoute(numberId, null)).status).toBe(200);
     await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
 
@@ -2228,6 +2281,67 @@ describe("deployed workspace slice", () => {
       "/missing.css",
     ]) {
       expect((await request("web", path)).status).toBe(404);
+    }
+  });
+
+  test("browser business hours save picked times", async () => {
+    const owner = await signupWithPlan("browser-hours@example.test");
+    expect(
+      (
+        await request("pbx", "/api/v1/extensions", {
+          token: owner.token,
+          data: { number: "101", displayName: "Front desk" },
+        })
+      ).status,
+    ).toBe(201);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email: "browser-hours@example.test", password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/call-features`);
+      await page.getByRole("button", { name: "Add call feature", exact: true }).click();
+      await page.getByLabel("Type", { exact: true }).click();
+      await page.getByRole("option", { name: "Business hours", exact: true }).click();
+      await page.getByLabel("Name", { exact: true }).fill("Office hours");
+      const addHours = page.getByRole("button", { name: "Add hours", exact: true });
+      await addHours.nth(0).click(); // Monday keeps the default 09:00-17:00.
+      await addHours.nth(1).click();
+      // Tuesday runs to the end of the day, which the picker shows as 23:59.
+      const tuesday = page.getByLabel("Tuesday open hours 1", { exact: true });
+      // Confirming the opening time moves focus to the closing time.
+      const opens = tuesday.and(page.getByPlaceholder("Opens"));
+      await opens.click();
+      await opens.fill("08:30");
+      await opens.press("Enter");
+      await expect
+        .poll(() => page.evaluate("document.activeElement?.getAttribute('placeholder')"))
+        .toBe("Closes");
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("23:59");
+      await page.keyboard.press("Enter");
+      await page.getByLabel("During open hours", { exact: true }).click();
+      await page.getByRole("option", { name: "101 - Front desk", exact: true }).click();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByRole("cell", { name: "Business hours", exact: true }).waitFor();
+      const features = (await (
+        await request("pbx", "/api/v1/call-features", { token: owner.token })
+      ).json()) as PublicApiOutputs["callFeatures"]["list"];
+      expect(features.map((feature) => feature.config)).toEqual([
+        {
+          kind: "schedule",
+          hours: [
+            { day: "mon", open: "09:00", close: "17:00" },
+            { day: "tue", open: "08:30", close: "24:00" },
+          ],
+          openDestination: "101",
+          closedDestination: null,
+        },
+      ]);
+    } finally {
+      await browser.close();
     }
   });
 

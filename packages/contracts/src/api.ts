@@ -419,9 +419,39 @@ const ivrMenuConfig = z
   })
   .describe("IVR menu settings.");
 
+export const weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+const clock = z
+  .string()
+  .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/)
+  .describe("Time of day as HH:MM; 24:00 is the end of the day.");
+
+const scheduleConfig = z
+  .object({
+    kind: z
+      .literal("schedule")
+      .describe("Business hours: routes by the time of the call in the business's time zone."),
+    hours: z
+      .array(
+        z
+          .object({ day: z.enum(weekdays), open: clock, close: clock })
+          .refine((interval) => interval.open < interval.close, "Opening must precede closing")
+          .describe("One open interval on a weekday."),
+      )
+      .max(50)
+      .describe("Weekly open intervals; any other time is closed."),
+    openDestination: destination
+      .nullable()
+      .describe("Destination during open hours, or null to hang up."),
+    closedDestination: destination
+      .nullable()
+      .describe("Destination outside open hours, or null to hang up."),
+  })
+  .describe("Business hours settings.");
+
 export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
   ringGroupConfig,
   ivrMenuConfig,
+  scheduleConfig,
 ]);
 
 const callFeatureFields = {
@@ -436,7 +466,9 @@ export const callFeatureSchema = z
     ...callFeatureFields,
     revision: z.int().positive().describe("Configuration revision."),
   })
-  .describe("Ring group or IVR menu, reached from phone numbers and other destinations by its id.");
+  .describe(
+    "Ring group, IVR menu, or business hours, reached from phone numbers and other destinations by its id.",
+  );
 
 export const callFeatureSnapshotSchema = callFeatureSchema.extend({
   deleted: z.boolean().describe("Whether this snapshot removes the feature."),
@@ -471,13 +503,17 @@ export const pbxApi = {
       .output(numberRouteSchema),
   },
   callFeatures: {
-    list: operation("GET", "/call-features", "List the business's ring groups and IVR menus.")
+    list: operation(
+      "GET",
+      "/call-features",
+      "List the business's ring groups, IVR menus, and business hours.",
+    )
       .input(empty)
       .output(z.array(callFeatureSchema).describe("Business call features.")),
     create: operation(
       "POST",
       "/call-features",
-      "Create a ring group or IVR menu. Every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      "Create a ring group, IVR menu, or business hours. Every destination must exist. Administrator only; changes reach telephony asynchronously.",
       201,
     )
       .input(z.object(callFeatureFields).strict())
@@ -485,14 +521,14 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/call-features/{id}",
-      "Replace a ring group or IVR menu's name and settings. Administrator only.",
+      "Replace a call feature's name and settings. Administrator only.",
     )
       .input(z.object({ id, ...callFeatureFields }).strict())
       .output(callFeatureSchema),
     delete: operation(
       "DELETE",
       "/call-features/{id}",
-      "Delete a ring group or IVR menu. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
+      "Delete a call feature. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),

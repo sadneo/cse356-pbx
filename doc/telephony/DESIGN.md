@@ -53,7 +53,7 @@ echo call.
 ## Feature calls
 
 Incoming DID calls, extension forwarding (always, busy, no answer), ring groups, IVR menus,
-voicemail, and call recording run in a FreeSWITCH container in the sip-edge pod, listening on
+business hours, voicemail, and call recording run in a FreeSWITCH container in the sip-edge pod, listening on
 `127.0.0.1:5080`.
 
 - Kamailio's `telephony.kamailio_dial` view resolves a dialed internal number to an extension; only
@@ -72,6 +72,8 @@ voicemail, and call recording run in a FreeSWITCH container in the sip-edge pod,
 - FreeSWITCH fetches each step's dialplan from Telephony
   ([xml.ts](../../services/telephony/src/xml.ts)). Call state lives in channel variables, so any
   Telephony replica can answer. Extension legs return through Kamailio.
+- Business hours transfer to their open or closed destination by the call's time on the business's
+  local clock. The time zone comes from Billing's account snapshot.
 - Destinations are extension numbers, extension voicemail boxes (`vm:<number>`), or feature ids.
   PBX refuses to delete a feature while a forward, another feature, or a number route points at
   it. Forwarded and ring group legs never forward again; a diverted call without a forward target,

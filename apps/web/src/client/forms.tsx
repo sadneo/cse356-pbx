@@ -1,6 +1,17 @@
 import { useId, useState, type HTMLInputTypeAttribute, type ReactNode } from "react";
 import { createFormHook, createFormHookContexts, useSelector } from "@tanstack/react-form";
-import { Button, Form as AntForm, Input as AntInput, Select as AntSelect } from "antd";
+import {
+  Button,
+  Form as AntForm,
+  Input as AntInput,
+  Select as AntSelect,
+  Space,
+  TimePicker,
+} from "antd";
+import dayjs, { type Dayjs } from "dayjs";
+import customParseFormat from "dayjs/plugin/customParseFormat";
+
+dayjs.extend(customParseFormat);
 
 const { fieldContext, formContext, useFieldContext, useFormContext } = createFormHookContexts();
 
@@ -107,6 +118,60 @@ function Select({ label, ...props }: SelectProps) {
   );
 }
 
+export type TimeRange = { open: string; close: string };
+// Times are HH:mm strings. The API ends a day at 24:00, which a picker shows as 23:59.
+const pickerTime = (time: string) => dayjs(time === "24:00" ? "23:59" : time, "HH:mm");
+const apiTime = (time: Dayjs, closing: boolean) =>
+  closing && time.format("HH:mm") === "23:59" ? "24:00" : time.format("HH:mm");
+
+/** A list of same-day time ranges, such as one weekday's open hours. */
+function TimeRanges({ label }: { label: string }) {
+  const field = useFieldContext<TimeRange[]>();
+  const ranges = useSelector(field.store, (state) => state.value);
+  return (
+    <Item label={label}>
+      {(id) => (
+        <Space id={id} wrap>
+          {ranges.map((range, index) => (
+            <Space.Compact key={index}>
+              <TimePicker.RangePicker
+                aria-label={`${label} ${index + 1}`}
+                format="HH:mm"
+                placeholder={["Opens", "Closes"]}
+                minuteStep={5}
+                allowClear={false}
+                // Enter confirms a typed time; it must not also submit the surrounding form.
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.preventDefault();
+                }}
+                value={[pickerTime(range.open), pickerTime(range.close)]}
+                onChange={(times) => {
+                  const [open, close] = times ?? [];
+                  if (open && close)
+                    field.handleChange(
+                      ranges.with(index, {
+                        open: apiTime(open, false),
+                        close: apiTime(close, true),
+                      }),
+                    );
+                }}
+              />
+              <Button onClick={() => field.handleChange(ranges.filter((_, i) => i !== index))}>
+                Remove
+              </Button>
+            </Space.Compact>
+          ))}
+          <Button
+            onClick={() => field.handleChange([...ranges, { open: "09:00", close: "17:00" }])}
+          >
+            Add hours
+          </Button>
+        </Space>
+      )}
+    </Item>
+  );
+}
+
 type FormProps = {
   children: ReactNode;
   submit: string;
@@ -133,7 +198,7 @@ function Form({ children, submit, pending = submit, submitTestId }: FormProps) {
 export const { useAppForm } = createFormHook({
   fieldContext,
   formContext,
-  fieldComponents: { Input, Select, TextArea },
+  fieldComponents: { Input, Select, TextArea, TimeRanges },
   formComponents: { Form },
 });
 

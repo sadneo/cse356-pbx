@@ -21,6 +21,8 @@ export const billingAccounts = telephony.table("billing_accounts", {
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
   recording: boolean("recording").notNull().default(false),
   international: boolean("international").notNull().default(false),
+  // Null until Billing republishes accounts created before snapshots carried it.
+  timezone: text("timezone"),
   revision: integer("revision").notNull(),
 });
 
