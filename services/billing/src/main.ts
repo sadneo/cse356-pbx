@@ -25,6 +25,7 @@ import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
 import { scanRunner, type BillingScan } from "./scans.ts";
+import { logger } from "@pbx/runtime/log";
 
 // The worker (one replica) runs the scheduled scans; API replicas run none.
 const worker = process.argv.includes("--worker");
@@ -51,7 +52,9 @@ const cycles = cycleService(db, billingInvoices);
 const policy = billingPolicyService(db);
 function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
   const tick = () =>
-    runScan(name, work).catch(() => console.error("Billing scheduled scan failed", name));
+    runScan(name, work).catch((error: unknown) =>
+      logger.error({ err: error, scan: name }, "Billing scheduled scan failed"),
+    );
   setInterval(() => {
     void tick();
   }, interval).unref();

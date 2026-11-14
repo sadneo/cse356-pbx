@@ -15,6 +15,7 @@ import {
   subscriptionItems,
   subscriptionPeriods,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
@@ -552,8 +553,11 @@ export class Billing {
           try {
             if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
             else await this.paidCard(row);
-          } catch {
-            console.error("billing_reconciliation_deferred", { businessId: row.businessId });
+          } catch (error) {
+            logger.error(
+              { err: error, businessId: row.businessId },
+              "billing_reconciliation_deferred",
+            );
           }
         }
       }),

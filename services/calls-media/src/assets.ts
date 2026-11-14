@@ -10,6 +10,7 @@ import { requireInternal, type createApp, type RequestContext } from "@pbx/runti
 import { parseWav } from "./wav.ts";
 import type { ObjectStore } from "./storage.ts";
 import { audioAssets, callRecordings, voicemailMailboxes, voicemailMessages } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 export type Deps = Awaited<ReturnType<typeof database>> & { store: ObjectStore };
 export type Db = PgDatabase<PostgresJsQueryResultHKT>;
@@ -290,14 +291,14 @@ export async function sweepAssets(deps: Deps) {
         if (reference) return;
         try {
           await deps.store.remove(row.objectKey);
-        } catch {
-          console.error("audio_cleanup_failed");
+        } catch (error) {
+          logger.error({ err: error }, "audio_cleanup_failed");
           return;
         }
         await tx.delete(audioAssets).where(eq(audioAssets.id, id));
       });
-    } catch {
-      console.error("audio_cleanup_failed");
+    } catch (error) {
+      logger.error({ err: error }, "audio_cleanup_failed");
     }
   }
 }
@@ -308,8 +309,8 @@ export function startSweep(deps: Deps) {
     running = true;
     try {
       await sweepAssets(deps);
-    } catch {
-      console.error("audio_cleanup_failed");
+    } catch (error) {
+      logger.error({ err: error }, "audio_cleanup_failed");
     } finally {
       running = false;
     }

@@ -6,6 +6,7 @@
 // only after its receiver accepts it.
 import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { logger } from "@pbx/runtime/log";
 
 export const spoolRoutes = ["recordings", "voicemail-messages", "cdr", "kamailio-cdr"] as const;
 /** FreeSWITCH is still writing files modified more recently than this. */
@@ -30,7 +31,7 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
       const status = await upload(route, query, await readFile(path)).catch(() => 0);
       if (status >= 200 && status < 300) await unlink(path);
       else if (!(status === 0 || status === 404 || status >= 500) || now - mtimeMs > retryMs) {
-        console.error("Spooled upload rejected", route, status);
+        logger.error({ route, status }, "Spooled upload rejected");
         await mkdir(join(dir, "failed", route), { recursive: true });
         await rename(path, join(dir, "failed", route, name));
       }
