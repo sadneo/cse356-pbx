@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- codec-deposit.py fills in the @...@ markers. -->
+<scenario name="Leave a voicemail message with a single-codec phone">
+  <send retrans="500"><![CDATA[
+    INVITE sip:[service]@pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:[from_user]@pbx.test>;tag=[call_number]
+    To: <sip:[service]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 1 INVITE
+    Contact: <sip:[from_user]@[local_ip]:[local_port]>
+    Max-Forwards: 10
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=caller 1 1 IN IP4 [local_ip]
+    s=Voicemail call
+    c=IN IP4 [local_ip]
+    t=0 0
+    @MEDIA@
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="407" auth="true" timeout="5000"/>
+  <send><![CDATA[
+    ACK sip:[service]@pbx.test SIP/2.0
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 1 ACK
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+    INVITE sip:[service]@pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:[from_user]@pbx.test>;tag=[call_number]
+    To: <sip:[service]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 2 INVITE
+    Contact: <sip:[from_user]@[local_ip]:[local_port]>
+    [authentication]
+    Max-Forwards: 10
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=caller 1 1 IN IP4 [local_ip]
+    s=Voicemail call
+    c=IN IP4 [local_ip]
+    t=0 0
+    @MEDIA@
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="183" optional="true"/>
+  <recv response="200" rrs="true" timeout="5000"/>
+  <send><![CDATA[
+    ACK [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 2 ACK
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <!-- Phones send RTP from the start; FreeSWITCH playback paces itself on inbound media. -->
+  <nop><action><exec play_pcap_audio="@PCAP@"/></action></nop>
+  <!-- About eight seconds of prompts and beep, then four seconds of message. -->
+  <pause milliseconds="12000"/>
+  <send retrans="500"><![CDATA[
+    BYE [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 3 BYE
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200" timeout="5000"/>
+</scenario>

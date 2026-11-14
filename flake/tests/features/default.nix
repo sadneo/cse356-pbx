@@ -6,6 +6,7 @@ let
   freeswitch = pkgs.callPackage ../../images/freeswitch { };
   telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
   callsMedia = pkgs.callPackage ../../../services/calls-media/package.nix { };
+  codecs = pkgs.callPackage ../codecs { };
   storage = {
     S3_ENDPOINT = "http://127.0.0.1:3900";
     S3_REGION = "garage";
@@ -77,6 +78,8 @@ pkgs.testers.runNixOSTest (
       environment.systemPackages = [
         pkgs.openssl
         pkgs.netcat
+        pkgs.curl
+        codecs.audio
       ];
       services.postgresql = {
         enable = true;
@@ -176,6 +179,7 @@ pkgs.testers.runNixOSTest (
     nodes.client.environment.systemPackages = [
       pkgs.sipp
       pkgs.python3
+      codecs.audio
     ];
     # Answering phones' RTP echo ports.
     nodes.client.networking.firewall.allowedUDPPorts = [
@@ -259,9 +263,10 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
-      with subtest("FreeSWITCH runs unprivileged with only the free G.729 codec"):
+      with subtest("FreeSWITCH runs unprivileged with the free G.729 codec and Opus"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
           server.succeed(cli + "'module_exists mod_bcg729' | grep -qx true")
+          server.succeed(cli + "'module_exists mod_opus' | grep -qx true")
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
           server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
       # Dialplan steps appear in the container log if a call fails.
@@ -301,6 +306,19 @@ pkgs.testers.runNixOSTest (
               idle()
               deleted = sql(f"SELECT deleted_at IS NOT NULL AND asset_id IS NULL FROM calls_media.voicemail_messages WHERE mailbox_id = '{mailbox}'")
               assert deleted == "t", deleted
+          with subtest("each codec leaves an audible voicemail"):
+              business = sql(f"SELECT business_id FROM calls_media.voicemail_mailboxes WHERE id = '{mailbox}'")
+              current = f"SELECT id FROM calls_media.voicemail_messages WHERE mailbox_id = '{mailbox}' AND deleted_at IS NULL"
+              curl = "curl -sf -H 'authorization: Bearer ${services.INTERNAL_TOKEN}' "
+              messages_url = "http://127.0.0.1:3001/internal/voicemail-messages/"
+              for codec in ["PCMU", "PCMA", "G729", "G723", "opus"]:
+                  client.succeed(f"codec-python ${./codec-deposit.py} ${serverIP} ${./codec-deposit.xml} {codec}")
+                  idle()
+                  server.wait_until_succeeds(f"[ -n \"$({psql(current)})\" ]", timeout=120)
+                  message = sql(current)
+                  server.succeed(f"{curl}'{messages_url}{message}/content?businessId={business}' -o /tmp/{codec}.wav")
+                  server.succeed(f"codec-audio wav /tmp/{codec}.wav 600")
+                  server.succeed(f"{curl}-X DELETE '{messages_url}{message}?businessId={business}'")
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM telephony.cdr_receipts')}) -gt 0 ]", timeout=60)
           with subtest("a direct call the database misses reaches call accounting through the spool"):
