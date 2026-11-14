@@ -1,5 +1,5 @@
 {
-  "id": "1a22aea6-1b61-4d40-a984-46b8cc864489",
+  "id": "a1d09981-ef0a-474e-95c2-e54b6315e172",
   "prevId": "8392d241-4d5a-4ec0-bfaf-bd172516b7bb",
   "version": "7",
   "dialect": "postgresql",
@@ -196,7 +196,10 @@
           "type": "uuid",
           "primaryKey": true,
           "notNull": true,
-          "default": "gen_random_uuid()"
+          "generated": {
+            "as": "overlay(overlay(md5(length(call_id)::text || ':' || call_id || from_tag) placing '3' from 13) placing '8' from 17)::uuid",
+            "type": "stored"
+          }
         },
         "call_id": {
           "name": "call_id",
@@ -262,13 +265,7 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "kamailio_cdrs_dialog_unique": {
-          "name": "kamailio_cdrs_dialog_unique",
-          "nullsNotDistinct": false,
-          "columns": ["call_id", "from_tag"]
-        }
-      },
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

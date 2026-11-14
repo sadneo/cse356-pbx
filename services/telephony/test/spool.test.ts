@@ -58,3 +58,21 @@ test("missing mailboxes and outages are retried for a day, then set aside", asyn
   });
   expect(await ls(dir, "failed/recordings")).toEqual(["stale.wav"]);
 });
+
+test("Kamailio's newest call record file stays until Kamailio rotates past it", async () => {
+  const dir = await spool({});
+  await mkdir(join(dir, "kamailio-cdr"));
+  const old = new Date(Date.now() - 5 * 60_000);
+  for (const epoch of [1700000000, 1700000060, 1700000120]) {
+    const path = join(dir, "kamailio-cdr", `cdr_${epoch}.jsonl`);
+    await writeFile(path, `${epoch}\n`);
+    await utimes(path, old, old);
+  }
+  const sent: string[] = [];
+  await drainSpool(dir, async (route, _query, body) => {
+    sent.push(`${route}:${body.toString().trim()}`);
+    return 202;
+  });
+  expect(sent).toEqual(["kamailio-cdr:1700000000", "kamailio-cdr:1700000060"]);
+  expect(await ls(dir, "kamailio-cdr")).toEqual(["cdr_1700000120.jsonl"]);
+});

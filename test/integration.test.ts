@@ -2702,6 +2702,34 @@ describe("deployed workspace slice", () => {
       ]);
     });
     expect(await sql`SELECT id FROM telephony.kamailio_cdrs WHERE call_id = ${callId}`).toEqual([]);
+    // A spooled copy of the same dialog, as after an insert that timed out but committed.
+    const epoch = (iso: string) => Date.parse(iso) / 1000;
+    const spooled = {
+      callId,
+      fromTag: "tag",
+      businessId: admin.actor.businessId,
+      extensionId: "",
+      caller: "102",
+      callee: "101",
+      startedAt: epoch("2026-11-12T12:00:00Z"),
+      answeredAt: epoch("2026-11-12T12:00:02Z"),
+      endedAt: epoch("2026-11-12T12:00:33Z"),
+      sipCode: 200,
+    };
+    const replay = await request("telephony", "/internal/kamailio/cdr", {
+      token: internalToken,
+      data: spooled,
+    });
+    expect(replay.status).toBe(202);
+    await eventually(async () =>
+      expect(await sql`SELECT id FROM telephony.kamailio_cdrs WHERE call_id = ${callId}`).toEqual(
+        [],
+      ),
+    );
+    expect(
+      await sql`SELECT count(*)::int AS legs FROM telephony.cdr_receipts r
+        WHERE r.source = 'kamailio' AND r.payload->>'businessId' = ${admin.actor.businessId}`,
+    ).toEqual([{ legs: 1 }]);
   });
 
   test("the public price list is served from the rate decks shipped in the billing artifact", async () => {

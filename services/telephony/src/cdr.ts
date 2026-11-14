@@ -1,6 +1,7 @@
 import type { CallLegEnded } from "@pbx/contracts";
 import { ORPCError } from "@orpc/server";
 import { callLegSchema, callVendor, id } from "@pbx/contracts/api";
+import { z } from "zod";
 
 function epoch(value: unknown, required: boolean): string | null {
   const seconds = Number(value);
@@ -24,6 +25,43 @@ export interface KamailioCdr {
   answeredAt: Date | null;
   endedAt: Date;
   sipCode: number;
+}
+
+const epochDate = z
+  .number()
+  .positive()
+  .transform((seconds) => new Date(seconds * 1000));
+// One line of Kamailio's spool (route[CALL_RECORD] in kamailio.cfg); empty strings are nulls.
+const spooledCdr = z.object({
+  callId: z.string().min(1),
+  fromTag: z.string().min(1),
+  businessId: id,
+  extensionId: z.union([id, z.literal("").transform(() => null)]),
+  caller: z.string(),
+  callee: z.string(),
+  startedAt: epochDate,
+  answeredAt: z.union([epochDate, z.literal(0).transform(() => null)]),
+  endedAt: epochDate,
+  sipCode: z.int().min(100).max(699),
+});
+
+/** Parses a spooled file; the whole file is rejected if any line is invalid. Blank lines are skipped. */
+export function parseKamailioSpool(text: string) {
+  const parsed = z.array(spooledCdr).safeParse(
+    text
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => {
+        try {
+          return JSON.parse(line) as unknown;
+        } catch {
+          return line;
+        }
+      }),
+  );
+  if (!parsed.success)
+    throw new ORPCError("BAD_REQUEST", { message: "Invalid Kamailio call record" });
+  return parsed.data;
 }
 
 /** A direct extension-to-extension call; the row id identifies both the session and its one leg. */

@@ -34,7 +34,7 @@ import {
 import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
-import { kamailioLeg, parseFreeSwitchCdr } from "./cdr.ts";
+import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
 import { authorizeExternalLeg } from "./policy.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
@@ -347,6 +347,13 @@ app.post("/internal/freeswitch/voicemail", async (c) => {
     mediaUrl(origin, businessId, "message", id),
   );
   return c.body(xml, 200, { "content-type": "text/xml" });
+});
+// Spooled records Kamailio could not insert itself; importKamailioCdrs takes it from there.
+app.post("/internal/kamailio/cdr", async (c) => {
+  requireInternal(c.req.raw.headers);
+  const rows = parseKamailioSpool(await c.req.text());
+  if (rows.length) await db.insert(kamailioCdrs).values(rows).onConflictDoNothing();
+  return c.json({ received: rows.length }, 202);
 });
 app.post("/internal/freeswitch/cdr", async (c) => {
   requireInternal(c.req.raw.headers);
