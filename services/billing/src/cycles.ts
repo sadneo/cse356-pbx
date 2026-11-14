@@ -19,6 +19,18 @@ import {
   type Database,
 } from "./schema.ts";
 
+const hour = 3_600_000;
+const retryHours = [1, 3, 12, 24, 72, 168];
+const retryWindow = 14 * 24 * hour;
+
+export function nextRetry(invoiceCreatedAt: Date, now: number): Date | null {
+  const giveUp = invoiceCreatedAt.getTime() + retryWindow;
+  if (now >= giveUp) return null;
+  let at = invoiceCreatedAt.getTime();
+  for (let i = 0; at <= now; i++) at += retryHours[Math.min(i, retryHours.length - 1)]! * hour;
+  return new Date(Math.min(at, giveUp));
+}
+
 export function cycleService(db: Database, billing: ReturnType<typeof invoiceService>) {
   async function close(businessId: string) {
     await db.transaction(async (tx) => {
@@ -156,6 +168,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         id: billingCycles.id,
         businessId: billingCycles.businessId,
         invoiceId: billingCycles.invoiceId,
+        createdAt: invoices.createdAt,
       })
       .from(billingCycles)
       .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
@@ -184,6 +197,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         .select({
           method: paymentAttempts.paymentMethodId,
           status: paymentAttempts.status,
+          startedAt: paymentAttempts.createdAt,
           current: accounts.paymentMethodId,
         })
         .from(paymentAttempts)
@@ -193,7 +207,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         .limit(1);
       if (
         latest?.status === "pending" ||
-        latest?.status === "requires_action" ||
+        (latest?.status === "requires_action" && Date.now() - latest.startedAt.getTime() < hour) ||
         (latest?.status === "failed" && latest.method !== latest.current)
       )
         await db
@@ -203,7 +217,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       else if (latest?.status !== "succeeded")
         await db
           .update(billingCycles)
-          .set({ nextAttemptAt: new Date(Date.now() + 15 * 60_000) })
+          .set({ nextAttemptAt: nextRetry(row.createdAt, Date.now()) })
           .where(eq(billingCycles.id, row.id));
     }
   }

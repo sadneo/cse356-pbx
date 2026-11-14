@@ -71,6 +71,13 @@
       "when": 1794604805110,
       "tag": "0009_international_add_on",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794636779739,
+      "tag": "0010_retry_backoff",
+      "breakpoints": true
     }
   ]
 }

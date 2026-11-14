@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import {
   publicSubscriptionProducts,
@@ -393,7 +393,13 @@ export function invoiceService(
         .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
         .where(
           and(
-            inArray(paymentAttempts.status, ["pending", "requires_action"]),
+            or(
+              eq(paymentAttempts.status, "pending"),
+              and(
+                eq(paymentAttempts.status, "requires_action"),
+                gt(paymentAttempts.createdAt, new Date(Date.now() - 3_600_000)),
+              ),
+            ),
             eq(invoices.kind, "purchase"),
             eq(invoices.status, "open"),
             eq(invoices.collectionBlocked, false),

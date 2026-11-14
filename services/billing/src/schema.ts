@@ -239,7 +239,7 @@ export const billingCycles = billing.table(
       .notNull()
       .unique()
       .references(() => invoices.id),
-    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
     unique("billing_cycles_business_period_unique").on(table.businessId, table.periodStart),

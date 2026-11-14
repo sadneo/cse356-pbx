@@ -699,6 +699,30 @@ test.each(["processing", "requires_action"] as const)(
   },
 );
 
+test("purchase recovery stops checking card authentication after an hour", async () => {
+  const db = drizzle(sql);
+  const requestId = randomUUID();
+  const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
+  stripe.actionMethods.add(account!.payment_method_id);
+  try {
+    await subscriptionService(db, invoiceService(db)).purchase({
+      businessId,
+      requestId,
+      product: "extension",
+      quantity: 1,
+      resourceRef: null,
+    });
+    await sql`UPDATE billing.payment_attempts SET created_at = now() - interval '61 minutes' WHERE invoice_id = ${requestId}`;
+    const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
+    intent.status = "succeeded";
+    intent.amount_received = intent.amount;
+    await cycleService(db, invoiceService(db)).recover();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
+  } finally {
+    stripe.actionMethods.clear();
+  }
+});
+
 test.each(["extension", "local_number"] as const)(
   "purchase recovery leaves declined %s payments alone",
   async (product) => {
