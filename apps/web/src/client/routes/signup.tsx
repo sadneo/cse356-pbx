@@ -51,13 +51,10 @@ function Signup() {
   return (
     <AuthPage>
       <Typography.Title level={2}>Create a business</Typography.Title>
-      <Typography.Paragraph type="secondary">
-        More business phone for your budget. Designed for fast, reliable business conversations.
-      </Typography.Paragraph>
       {plan && (
         <Alert
           type="info"
-          title={`$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. Next, securely add a card and pay the prorated first invoice.`}
+          title={`$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. The first invoice is prorated.`}
         />
       )}
       <ErrorNotice error={error} />
@@ -73,7 +70,7 @@ function Signup() {
         </form.Form>
       </form.AppForm>
       <Link to="/login">Already have an account? Log in</Link>
-      <Link to="/pricing">View all prices before signing up</Link>
+      <Link to="/pricing">Pricing</Link>
     </AuthPage>
   );
 }

@@ -31,10 +31,7 @@ function Billing() {
   const status = account.data?.status;
   return (
     <Flex vertical gap="large" className="billing">
-      <div>
-        <BillingTabs admin={actor.role === "admin"} pending={status === "pending"} />
-        <Typography.Text type="secondary">Manage your plan and payment card.</Typography.Text>
-      </div>
+      <BillingTabs admin={actor.role === "admin"} pending={status === "pending"} />
       <ErrorNotice error={account.error ?? catalog.error} />
       <Card
         title={
@@ -108,9 +105,6 @@ function Billing() {
             <CardSetup replace={editing} onReconciled={reconciled} />
           ) : (
             <Flex vertical gap="middle" align="start">
-              <Typography.Text type="secondary">
-                Your saved card is charged for each billing period.
-              </Typography.Text>
               <Button onClick={() => setEditing(true)}>Update payment card</Button>
             </Flex>
           )}

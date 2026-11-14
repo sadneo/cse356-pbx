@@ -139,7 +139,6 @@ function CreateExtension() {
           title="Save this password now; it will not be returned again."
           description={
             <>
-              <Typography.Paragraph>Runtime provisioning is asynchronous.</Typography.Paragraph>
               <pre
                 id="credentials"
                 data-testid="extension-credentials"
