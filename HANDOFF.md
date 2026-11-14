@@ -32,8 +32,8 @@ protocol coverage, including browser hold/resume, callee hangup, and relay clean
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
 service. Extension forwarding, ring groups, IVR menus with uploaded greetings, voicemail
 (including `*98`), and call recording run through FreeSWITCH in the sip-edge pod (see the telephony
-design); a VM suite verifies real calls with audio. PSTN integration, number activation, and
-support remain product work.
+design); a VM suite verifies real calls with audio. Outbound PSTN calls and support remain product
+work.
 
 The OpenStack cluster runs the HTTP/event slice, Garage, and the fixed-host SIP edge; the
 deployment runbook records what has live verification.

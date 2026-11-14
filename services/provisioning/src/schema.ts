@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   index,
+  integer,
   pgSchema,
   text,
   timestamp,
@@ -9,11 +10,13 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { database } from "@pbx/runtime/database";
+import { event, messagingTables } from "@pbx/runtime/messaging";
 import { numberKinds, numberStatuses, numberOrderStatuses } from "@pbx/contracts/api";
 
 export type Database = Awaited<ReturnType<typeof database>>["db"];
 
 const provisioning = pgSchema("provisioning");
+export const { outbox, inbox } = messagingTables(provisioning);
 
 export const numberKind = provisioning.enum("number_kind", numberKinds);
 
@@ -59,6 +62,8 @@ export const numbers = provisioning.table(
     e164: text("e164").notNull(),
     kind: numberKind("kind").notNull(),
     status: numberStatus("status").notNull().default("active"),
+    // Counts changes to the published snapshot (status, release time).
+    revision: integer("revision").notNull().default(1),
     didwwDidId: text("didww_did_id").notNull(),
     orderId: uuid("order_id")
       .unique()
@@ -80,6 +85,17 @@ export const numbers = provisioning.table(
     index("numbers_lifecycle_idx").on(table.status, table.nextAttemptAt),
   ],
 );
+
+/** Telephony routes incoming calls from these snapshots; publish one with each revision. */
+export const numberEvent = (row: typeof numbers.$inferSelect) =>
+  event("number.upserted", row.id, row.revision, {
+    id: row.id,
+    businessId: row.businessId,
+    number: row.e164,
+    status: row.status,
+    releaseAt: row.releaseAt?.toISOString() ?? null,
+    revision: row.revision,
+  });
 
 export const isDue = (column: AnyPgColumn) =>
   sql`${column} <= greatest(now(), ${new Date().toISOString()}::timestamptz)`;

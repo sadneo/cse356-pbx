@@ -13,9 +13,10 @@ fi
 : "${PUBLIC_ORIGIN:?PUBLIC_ORIGIN is required}"
 : "${KAM_SIP_IP:?KAM_SIP_IP is required}"
 : "${KAM_PUBLIC_IP:?KAM_PUBLIC_IP is required}"
+: "${KAM_DID_IP:?KAM_DID_IP is required}"
 
 # Values become native Kamailio preprocessor definitions, rather than shell templates.
-for name in KAM_SIP_IP KAM_PUBLIC_IP; do
+for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_DID_IP; do
   if [[ ! ${!name} =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "$name must be an IPv4 address" >&2
     exit 1

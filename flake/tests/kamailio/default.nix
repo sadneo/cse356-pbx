@@ -4,6 +4,7 @@ let
   image = pkgs.callPackage ../../images/kamailio { };
   media = pkgs.callPackage ../../images/rtpengine { };
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
+  telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
 in
 pkgs.testers.runNixOSTest (
   { config, ... }:
@@ -46,17 +47,6 @@ pkgs.testers.runNixOSTest (
         '';
         ensureDatabases = [ "pbx" ];
       };
-      environment.etc."sip-test-tables.sql".source = ../../../services/telephony/drizzle/0000_initial.sql;
-      environment.etc."sip-test-view.sql".source =
-        ../../../services/telephony/drizzle/0001_kamailio_directory.sql;
-      environment.etc."sip-test-billing.sql".source =
-        ../../../services/telephony/drizzle/0002_billing_accounts.sql;
-      environment.etc."sip-test-features.sql".source =
-        ../../../services/telephony/drizzle/0003_call_features.sql;
-      environment.etc."sip-test-recording.sql".source =
-        ../../../services/telephony/drizzle/0004_recording.sql;
-      environment.etc."sip-test-cdrs.sql".source =
-        ../../../services/telephony/drizzle/0006_kamailio_cdrs.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl
@@ -72,9 +62,21 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("multi-user.target")
       client.wait_for_unit("multi-user.target")
       server.wait_for_unit("postgresql.service")
+      server.succeed(
+          "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
+          "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-telephony-password'; "
+          "CREATE ROLE pbx_kamailio LOGIN NOINHERIT PASSWORD 'vm-test-database-password'; "
+          "CREATE SCHEMA telephony AUTHORIZATION pbx_telephony; "
+          "CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio\""
+      )
+      for step in ["--migrate", "--configure-kamailio"]:
+          server.succeed(
+              "DATABASE_URL=postgres://pbx_telephony:vm-telephony-password@127.0.0.1/pbx "
+              f"${lib.getExe telephony} {step}"
+          )
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
-      server.succeed("podman load < ${image}")
-      server.succeed("podman load < ${media}")
+      server.succeed("${image.stream} | podman load")
+      server.succeed("${media.stream} | podman load")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
@@ -101,7 +103,7 @@ pkgs.testers.runNixOSTest (
           output = server.fail(
               "podman run --rm --network none " + database +
               "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=http://untrusted.test "
-              "-e KAM_SIP_IP=127.0.0.1 -e KAM_PUBLIC_IP=127.0.0.1 ${image.imageRef} 2>&1"
+              "-e KAM_SIP_IP=127.0.0.1 -e KAM_PUBLIC_IP=127.0.0.1 -e KAM_DID_IP=192.0.2.1 ${image.imageRef} 2>&1"
           )
           assert "HTTPS origin" in output, output
 
@@ -115,7 +117,7 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} ${image.imageRef}"
+                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=192.0.2.1 ${image.imageRef}"
               )
               for port in [5060, 5061, 8443]:
                   server.wait_for_open_port(port, addr="${serverIP}", timeout=timedelta(seconds=60))

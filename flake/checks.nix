@@ -2,7 +2,6 @@
 
 {
   perSystem = { pkgs, lib, ... }: {
-    checks.freeswitch-vm = pkgs.callPackage ./tests/freeswitch { };
     checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch/entrypoint.nix { };
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };

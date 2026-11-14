@@ -70,8 +70,8 @@ function CallFeatures() {
     <Page>
       <Typography.Title level={2}>Ring groups and IVR menus</Typography.Title>
       <Typography.Paragraph>
-        A ring group or menu with a number can be dialed from any extension. Leave the number empty
-        for a submenu that is reached only from another menu.
+        Route a phone number to a ring group or menu on the Phone numbers page, or reach one from an
+        extension's forwarding or another menu.
       </Typography.Paragraph>
       <ErrorNotice error={features.error ?? error} />
       <Table
@@ -81,11 +81,6 @@ function CallFeatures() {
         dataSource={features.data ?? []}
         locale={{ emptyText: features.isPending ? "Loading..." : "No ring groups or menus yet." }}
         columns={[
-          {
-            title: "Number",
-            dataIndex: "number",
-            render: (number: string | null) => number ?? "None",
-          },
           { title: "Name", dataIndex: "name" },
           {
             title: "Type",
@@ -147,7 +142,6 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
   const form = useAppForm({
     defaultValues: {
       kind: config?.kind ?? "ring_group",
-      number: feature?.number ?? "",
       name: feature?.name ?? "",
       strategy: group?.strategy ?? "simultaneous",
       members:
@@ -185,7 +179,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                 invalidDestination: value.invalidDestination || null,
                 greetingAssetId: value.greetingAssetId || null,
               };
-        const body = { number: value.number || null, name: value.name, config };
+        const body = { name: value.name, config };
         if (feature) await api.callFeatures.update({ id: feature.id, ...body });
         else await api.callFeatures.create(body);
         await queryClient.invalidateQueries({ queryKey: orpc.callFeatures.key() });
@@ -215,9 +209,6 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                 ]}
               />
             )}
-          </form.AppField>
-          <form.AppField name="number">
-            {(field) => <field.Input label="Number (optional)" />}
           </form.AppField>
           <form.AppField name="name">
             {(field) => <field.Input label="Name" required />}

@@ -50,6 +50,20 @@
       "when": 1794614245631,
       "tag": "0006_kamailio_cdrs",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794635902337,
+      "tag": "0007_feature_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794635910946,
+      "tag": "0008_number_routing",
+      "breakpoints": true
     }
   ]
 }

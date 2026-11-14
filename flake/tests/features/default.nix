@@ -52,6 +52,8 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
+    # The client plays the DID provider from a second address, so its phones still authenticate.
+    providerIP = "192.168.1.250";
   in
   {
     name = "feature-calls";
@@ -116,10 +118,10 @@ pkgs.testers.runNixOSTest (
           BILLING_URL = "http://127.0.0.1:9";
           PORT = "3001";
         };
-        preStart = "${pkgs.nodejs_24}/bin/node ${callsMedia}/app/main.mjs --migrate";
+        preStart = "${lib.getExe callsMedia} --migrate";
         serviceConfig = {
           DynamicUser = true;
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${callsMedia}/app/main.mjs";
+          ExecStart = "${lib.getExe callsMedia}";
         };
       };
       # Shares FreeSWITCH's spool and user, as in the sip-edge pod.
@@ -134,7 +136,7 @@ pkgs.testers.runNixOSTest (
         serviceConfig = {
           User = "freeswitch";
           Group = "freeswitch";
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs --upload-spool";
+          ExecStart = "${lib.getExe telephony} --upload-spool";
         };
       };
       systemd.services.telephony = {
@@ -153,10 +155,10 @@ pkgs.testers.runNixOSTest (
           SIP_REALM = "pbx.test";
           PUBLIC_ORIGIN = "https://pbx.test";
         };
-        preStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs --migrate";
+        preStart = "${lib.getExe telephony} --migrate";
         serviceConfig = {
           DynamicUser = true;
-          ExecStart = "${pkgs.nodejs_24}/bin/node ${telephony}/app/main.mjs";
+          ExecStart = "${lib.getExe telephony}";
         };
       };
       systemd.tmpfiles.rules = [
@@ -166,6 +168,10 @@ pkgs.testers.runNixOSTest (
         "d /var/lib/freeswitch-test/log 0700 1000 1000 -"
         "d /var/spool/pbx 0700 1000 1000 -"
       ];
+      # Public, disposable fixture; exercises XML escaping through the preprocessor.
+      environment.etc."freeswitch-test-password".text = ''
+        vm-test<&"password
+      '';
     };
     nodes.client.environment.systemPackages = [
       pkgs.sipp
@@ -185,6 +191,7 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("postgresql.service")
       server.wait_for_unit("rabbitmq.service")
       client.wait_for_unit("multi-user.target")
+      client.succeed("ip addr add ${providerIP}/24 dev eth1")
       server.succeed(
           "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
           "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-database-password'; "
@@ -196,6 +203,10 @@ pkgs.testers.runNixOSTest (
           "CREATE SCHEMA kamailio AUTHORIZATION pbx_kamailio\""
       )
       server.succeed("systemctl start garage telephony calls-media")
+      server.succeed(
+          "DATABASE_URL=postgres://pbx_telephony:vm-database-password@127.0.0.1/pbx "
+          "${lib.getExe telephony} --configure-kamailio"
+      )
       server.wait_for_open_port(3000)
       server.wait_for_open_port(3001)
       server.wait_for_open_port(3900)
@@ -209,8 +220,8 @@ pkgs.testers.runNixOSTest (
       def sql(query):
           return server.succeed(psql(query)).strip()
 
-      for image in ["${kamailio}", "${media}", "${freeswitch}"]:
-          server.succeed(f"podman load < {image}")
+      for image in ["${kamailio.stream}", "${media.stream}", "${freeswitch.stream}"]:
+          server.succeed(f"{image} | podman load")
       container = "podman run -d --network host --read-only --cap-drop ALL --security-opt no-new-privileges "
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-kamailio-password "
       server.succeed(f"podman run --rm --network host {database}${kamailio.imageRef} --migrate")
@@ -227,7 +238,7 @@ pkgs.testers.runNixOSTest (
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} ${kamailio.imageRef}"
+          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} ${kamailio.imageRef}"
       )
       server.succeed(
           container + "--name freeswitch --tmpfs /tmp:mode=1777 "
@@ -238,15 +249,21 @@ pkgs.testers.runNixOSTest (
           "-v /var/lib/freeswitch-test/state:/var/lib/freeswitch "
           "-v /var/lib/freeswitch-test/log:/var/log/freeswitch "
           "-v /var/spool/pbx:/var/spool/pbx "
-          "-e FS_EVENT_SOCKET_PASSWORD=vm-esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
+          "-v /etc/freeswitch-test-password:/secrets/esl-password:ro "
+          "-e FS_EVENT_SOCKET_PASSWORD_FILE=/secrets/esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
           "-e SIP_REALM=pbx.test -e FS_SIP_IP=127.0.0.1 -e FS_SIP_PORT=5080 -e FS_RTP_IP=${serverIP} "
           "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml ${freeswitch.imageRef}"
       )
       server.wait_for_open_port(9900, addr="127.0.0.1")
       server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
-      cli = "podman exec freeswitch fs_cli -p vm-esl-password -x "
+      cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
+      with subtest("FreeSWITCH runs unprivileged with only the free G.729 codec"):
+          assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
+          server.succeed(cli + "'module_exists mod_bcg729' | grep -qx true")
+          server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
+          server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
       # Dialplan steps appear in the container log if a call fails.
       server.succeed(cli + "'fsctl loglevel info'")
       server.succeed(cli + "'load mod_logfile'")
@@ -266,8 +283,8 @@ pkgs.testers.runNixOSTest (
 
       try:
           for name, arguments in [
-              ("a ring group number rings its member", direct + "200"),
-              ("a menu digit routes to an extension", call.format(caller="${./ivr-caller.xml}") + "300"),
+              ("an extension forwarding to a ring group rings its member", direct + "105"),
+              ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP}"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),
           ]:
@@ -304,6 +321,10 @@ pkgs.testers.runNixOSTest (
               client.succeed(direct + "101")
               idle()
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM calls_media.call_recordings')}) -eq 1 ]", timeout=120)
+          with subtest("containers stop cleanly"):
+              for name in ["freeswitch", "kamailio"]:
+                  server.succeed(f"podman stop --time 30 {name}")
+                  assert server.succeed(f"podman inspect --format '{{{{.State.ExitCode}}}}' {name}").strip() == "0"
       except Exception:
           for name, lines in [("kamailio", 80), ("freeswitch", 200), ("rtpengine", 40)]:
               print(server.execute(f"podman logs --tail {lines} {name}")[1])

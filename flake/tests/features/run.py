@@ -19,6 +19,7 @@ parser.add_argument("busy_scenario")
 parser.add_argument("target")
 parser.add_argument("--busy", help="Register this user and answer its call with 486")
 parser.add_argument("--no-callee", action="store_true", help="No extension answers")
+parser.add_argument("--source", help="Local address the caller sends from")
 args = parser.parse_args()
 
 
@@ -57,6 +58,7 @@ with tempfile.TemporaryDirectory() as directory:
             ["sipp", f"{args.address}:5060", "-sf", caller, "-s", args.target,
              "-au", "caller_a", "-ap", "vm-phone-password", "-key", "from_user", "caller_a",
              "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1", "-timeout", "25s", "-nostdin",
+             *(["-i", args.source] if args.source else []),
              *([] if args.no_callee else ["-audiotolerance", "0.5", "-rtpcheck_debug"]),
              "-trace_err", "-trace_msg"],
             timeout=35, cwd=directory,

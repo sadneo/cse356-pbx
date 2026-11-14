@@ -22,10 +22,7 @@ dockerTools.buildLayeredImage {
     mkdir -m 1777 tmp
   '';
   config = {
-    Cmd = [
-      "${lib.getExe nodejs_24}"
-      "/app/main.mjs"
-    ];
+    Entrypoint = [ (lib.getExe application) ];
     WorkingDir = "/app";
     User = "1000:1000";
     Env = [

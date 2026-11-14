@@ -27,19 +27,26 @@ export const extensions = pbx.table(
   ],
 );
 
-// Ring groups and IVR menus share the extension number space; see claimNumber in main.ts.
 export const callFeatures = pbx.table(
   "call_features",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     businessId: uuid("business_id").notNull(),
-    number: text("number"), // Null for features reached only from other destinations.
     name: text("name").notNull(),
     config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
     revision: integer("revision").notNull().default(1),
   },
-  (table) => [
-    unique("call_feature_business_number_unique").on(table.businessId, table.number),
-    index("call_features_business_idx").on(table.businessId),
-  ],
+  (table) => [index("call_features_business_idx").on(table.businessId)],
+);
+
+// Keyed by Provisioning's number id; ownership is checked there when a route is set.
+export const numberRoutes = pbx.table(
+  "number_routes",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    destination: text("destination"),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [index("number_routes_business_idx").on(table.businessId)],
 );

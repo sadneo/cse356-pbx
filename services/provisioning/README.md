@@ -5,15 +5,15 @@ Served at `/api/v1/numbers`.
 
 ## Status
 
-| Feature                           | State           |
-| --------------------------------- | --------------- |
-| Search available numbers          | Implemented     |
-| List the business's numbers       | Implemented     |
-| Purchase and durable order status | Implemented     |
-| Order recovery and compensation   | Implemented     |
-| Release and scheduled release     | Implemented     |
-| Assign an existing inbound trunk  | Implemented     |
-| Events (e.g. `number.activated`)  | Not implemented |
+| Feature                           | State       |
+| --------------------------------- | ----------- |
+| Search available numbers          | Implemented |
+| List the business's numbers       | Implemented |
+| Purchase and durable order status | Implemented |
+| Order recovery and compensation   | Implemented |
+| Release and scheduled release     | Implemented |
+| Assign an existing inbound trunk  | Implemented |
+| Number snapshot events            | Implemented |
 
 ## API
 
@@ -39,19 +39,20 @@ Contracts live in `packages/contracts/src/api.ts` (`provisioningApi`).
 ## Internal number directory
 
 `provisioningClient()` from `@pbx/runtime/auth` uses `PROVISIONING_URL` and the internal token.
-The deployment ConfigMap provides the service URL. Both operations read only Provisioning's database.
+The deployment ConfigMap provides the service URL.
 
 - `ownedNumber({ businessId, numberId })` confirms that an unreleased number belongs to the
-  authenticated business. Unknown, released, and other-business numbers return `NOT_FOUND`.
-  PBX must derive `businessId` from its authenticated actor when configuring a destination.
-- `lookupNumber({ number })` accepts a normalized E.164 number with `+` and returns its current
-  owner. Unknown or released numbers return `null`. Release-scheduled numbers remain discoverable
-  until `releaseAt`; once that deadline passes, lookup returns `null` even before the worker finishes.
+  authenticated business and returns `{ numberId, businessId, number, status }`. Unknown, released,
+  and other-business numbers return `NOT_FOUND`. PBX calls it, with `businessId` from its
+  authenticated actor, before saving a number's route.
 
-Both return `{ numberId, businessId, number, status }` when a match exists. A resold number resolves
-to its new owner. Telephony can use this mapping to resolve an incoming DID; PBX owns destination
-configuration and Telephony owns applying that destination. These routing consumers remain separate
-integration work. The directory does not decide overdue calling policy.
+## Events
+
+`number.upserted` carries a number's full snapshot (`numberSnapshotSchema` in the contracts):
+owner, E.164 number, status, and `releaseAt`. Purchase, scheduled release, a Billing-side renewal
+change, and final release each publish a new revision. Telephony keeps a projection and resolves
+incoming calls from it, so calls keep working while Provisioning is down. A release-scheduled
+number keeps receiving calls until `releaseAt`, even before the lifecycle worker releases it.
 
 ## Data
 
@@ -64,6 +65,7 @@ completed compensation; number release must also close the originating claim. Re
 expiring database leases shared by HTTP requests and background workers.
 
 `numbers`: one row per DID bought for a business, linked to its originating order when available.
+`revision` versions the published snapshot.
 Coverage, release time, recovery lease, next attempt, and last error support durable lifecycle work.
 
 Lifecycle work verifies lease ownership under a row lock and holds that lock through provider calls.

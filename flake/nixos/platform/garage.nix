@@ -103,11 +103,7 @@ let
         {
           name = "configure";
           image = callsMediaImage;
-          command = [
-            "node"
-            "/app/main.mjs"
-            "--configure-storage"
-          ];
+          args = [ "--configure-storage" ];
           env = [
             {
               name = "GARAGE_ADMIN_URL";

@@ -397,7 +397,7 @@ admin_token = "${garageToken}"
     const path = request.url ?? "/";
     const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
-      : /^\/api\/v1\/(extensions|call-features|me\/softphone)(?:\/|\?|$)/.test(path)
+      : /^\/api\/v1\/(extensions|call-features|number-routes|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
         : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
               path,
@@ -457,7 +457,7 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
-  test("routes forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
+  test("routes phone numbers, forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
     const owner = await signupWithPlan("call-features@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
@@ -471,12 +471,11 @@ describe("deployed workspace slice", () => {
     ).json()) as PublicApiOutputs["extensions"]["list"];
     const ext101 = extensions.find((extension) => extension.number === "101")!;
 
-    // Destinations must exist; numbers are shared across extensions and features.
+    // Destinations must exist.
     expect(
       (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
     ).toBe(400);
     const group = {
-      number: "200",
       name: "Sales",
       config: {
         kind: "ring_group",
@@ -488,13 +487,11 @@ describe("deployed workspace slice", () => {
         noAnswerDestination: null,
       },
     };
-    expect((await post("/api/v1/call-features", { ...group, number: "101" })).status).toBe(409);
     const createdGroup = await post("/api/v1/call-features", group);
     expect(createdGroup.status).toBe(201);
     const groupId = ((await createdGroup.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
     // Nested menus: a digit routes to a numberless submenu by id.
     const createdSubmenu = await post("/api/v1/call-features", {
-      number: null,
       name: "Support menu",
       config: {
         kind: "ivr_menu",
@@ -509,37 +506,37 @@ describe("deployed workspace slice", () => {
     const submenuId = ((await createdSubmenu.json()) as PublicApiOutputs["callFeatures"]["create"])
       .id;
     const menu = {
-      number: "300",
       name: "Main menu",
       config: {
         kind: "ivr_menu",
-        entries: { "1": "200", "2": submenuId },
+        entries: { "1": groupId, "2": submenuId },
         timeoutSeconds: 5,
         repeats: 0,
         timeoutDestination: "101",
         invalidDestination: null,
       },
     };
-    expect(
-      (
-        await post("/api/v1/call-features", {
-          ...menu,
-          config: { ...menu.config, timeoutDestination: "300" },
-        })
-      ).status,
-    ).toBe(400);
     const createdMenu = await post("/api/v1/call-features", menu);
     expect(createdMenu.status).toBe(201);
     const menuId = ((await createdMenu.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
-    expect((await post("/api/v1/extensions", { number: "300", displayName: "Taken" })).status).toBe(
+    expect(
+      (
+        await post(
+          `/api/v1/call-features/${menuId}`,
+          { ...menu, config: { ...menu.config, timeoutDestination: menuId } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(400);
+    expect((await post("/api/v1/extensions", { number: "101", displayName: "Taken" })).status).toBe(
       409,
     );
-    // Forward targets may be internal numbers or feature ids.
+    // Forward targets may be extension numbers or feature ids.
     expect(
       (
         await post(
           `/api/v1/extensions/${ext101.id}`,
-          { forwardNoAnswer: "200", forwardBusy: menuId },
+          { forwardNoAnswer: groupId, forwardBusy: menuId },
           "PATCH",
         )
       ).status,
@@ -558,8 +555,6 @@ describe("deployed workspace slice", () => {
         ).toEqual([
           ["101", false, 0, 0],
           ["102", false, 0, 0],
-          ["200", true, 0, 0],
-          ["300", true, 0, 0],
         ]);
       });
     } finally {
@@ -568,7 +563,7 @@ describe("deployed workspace slice", () => {
     await eventually(async () =>
       expect(
         await sql`SELECT forward_no_answer, forward_busy FROM telephony.sip_directory WHERE id = ${ext101.id}`,
-      ).toEqual([{ forward_no_answer: "200", forward_busy: menuId }]),
+      ).toEqual([{ forward_no_answer: groupId, forward_busy: menuId }]),
     );
 
     // FreeSWITCH carries pbx_business_id from the first Telephony step into later transfers.
@@ -596,7 +591,7 @@ describe("deployed workspace slice", () => {
       "variable_sip_h_X-PBX-Business": businessId,
       "variable_sip_h_X-PBX-Reason": "noanswer",
     };
-    expect(await dialplan(diverted)).toContain(`data="200 XML ${business}"`);
+    expect(await dialplan(diverted)).toContain(`data="feature_${groupId} XML ${business}"`);
     expect(await dialplan({ ...diverted, "variable_sip_h_X-PBX-Reason": "busy" })).toContain(
       `data="feature_${menuId} XML ${business}"`,
     );
@@ -608,14 +603,14 @@ describe("deployed workspace slice", () => {
     );
     const ringing = await dialplan({
       "Caller-Context": business,
-      "Caller-Destination-Number": "200",
+      "Caller-Destination-Number": `feature_${groupId}`,
     });
     expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
     expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
     expect(
       await dialplan({
         "Caller-Context": business,
-        "Caller-Destination-Number": "200",
+        "Caller-Destination-Number": `feature_${groupId}`,
         variable_pbx_business_id: randomUUID(),
       }),
     ).toContain("CALL_REJECTED");
@@ -625,7 +620,7 @@ describe("deployed workspace slice", () => {
         "Caller-Destination-Number": `ivr_${menuId}_result`,
         variable_pbx_digit: "1",
       }),
-    ).toContain(`data="200 XML ${business}"`);
+    ).toContain(`data="feature_${groupId} XML ${business}"`);
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -648,10 +643,68 @@ describe("deployed workspace slice", () => {
     expect(submenu).toContain('data="pbx_ivr_tries=0"');
     expect(submenu).toContain(`ivr_${submenuId}_result XML ${business}`);
 
+    // The DID provider's calls carry no business; the number's current owner picks its route.
+    // Telephony's number projection is seeded directly; the number lifecycle test covers events.
+    const numberId = randomUUID();
+    const did = "+16315550931";
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, ${did}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+    await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+      VALUES (${numberId}, ${businessId}, ${did}, 'active', 1)`;
+    const incoming = { "Caller-Context": "public", "Caller-Destination-Number": did };
+    expect(await dialplan(incoming)).toContain("not found");
+    const setRoute = (id: string, destination: string | null) =>
+      post(`/api/v1/number-routes/${id}`, { destination }, "PATCH");
+    expect((await setRoute(randomUUID(), menuId)).status).toBe(404);
+    expect((await setRoute(numberId, randomUUID())).status).toBe(400);
+    expect((await setRoute(numberId, menuId)).status).toBe(200);
+    expect(
+      await (await request("pbx", "/api/v1/number-routes", { token: owner.token })).json(),
+    ).toMatchObject([{ id: numberId, destination: menuId }]);
+    const answered = await eventually(async () => {
+      const xml = await dialplan(incoming);
+      expect(xml).toContain(`data="feature_${menuId} XML ${business}"`);
+      return xml;
+    });
+    expect(answered).toContain('data="pbx_direction=incoming"');
+    expect(answered).toContain(`data="pbx_did=${did}"`);
+    expect(await dialplan({ ...incoming, "Caller-Destination-Number": "+16315550932" })).toContain(
+      "not found",
+    );
+    // A route left behind by the number's previous owner does not apply after resale.
+    await sql`UPDATE telephony.numbers SET business_id = ${randomUUID()} WHERE id = ${numberId}`;
+    expect(await dialplan(incoming)).toContain("not found");
+    await sql`UPDATE telephony.numbers SET business_id = ${businessId}, release_at = now() - interval '1 second' WHERE id = ${numberId}`;
+    expect(await dialplan(incoming)).toContain("not found");
+    await sql`UPDATE telephony.numbers SET release_at = NULL WHERE id = ${numberId}`;
+    expect((await setRoute(numberId, null)).status).toBe(200);
+    await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
+
+    // A feature that something still routes to cannot be deleted.
+    const blocked = await post(`/api/v1/call-features/${groupId}`, {}, "DELETE");
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { message: string }).message).toBe(
+      "Still used by extension 101, Main menu",
+    );
+    expect(
+      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: null }, "PATCH")).status,
+    ).toBe(200);
+    expect(
+      (
+        await post(
+          `/api/v1/call-features/${menuId}`,
+          { ...menu, config: { ...menu.config, entries: { "2": submenuId } } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(200);
     expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
     await eventually(async () =>
       expect(
-        await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
+        await dialplan({
+          "Caller-Context": business,
+          "Caller-Destination-Number": `feature_${groupId}`,
+        }),
       ).toContain("not found"),
     );
     // An older snapshot delivered after the deletion must not recreate the feature.
@@ -662,9 +715,6 @@ describe("deployed workspace slice", () => {
     await eventually(async () =>
       expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
     );
-    expect(
-      await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
-    ).toContain("not found");
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -708,7 +758,6 @@ describe("deployed workspace slice", () => {
     const menu = await request("pbx", "/api/v1/call-features", {
       token: owner.token,
       data: {
-        number: "300",
         name: "Main menu",
         config: {
           kind: "ivr_menu",
@@ -727,9 +776,8 @@ describe("deployed workspace slice", () => {
     // The menu greeting is a signed Telephony URL that streams the uploaded WAV.
     const entry = await eventually(async () => {
       const xml = await dialplan({
-        "Caller-Context": "public",
-        "Caller-Destination-Number": "300",
-        "variable_sip_h_X-PBX-Business": businessId,
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": `feature_${menuId}`,
       });
       expect(xml).toContain("play_and_get_digits");
       return xml;
@@ -3062,7 +3110,7 @@ describe("deployed workspace slice", () => {
 });
 
 describe("billing and number lifecycle regression", () => {
-  test("provisioning directory RPC enforces internal access and resolves current number ownership", async () => {
+  test("provisioning directory RPC enforces internal access and confirms current number ownership", async () => {
     const owner = await signup("number-directory-owner@example.test", false);
     const other = await signup("number-directory-other@example.test", false);
     const businessId = owner.actor.businessId;
@@ -3071,76 +3119,35 @@ describe("billing and number lifecycle regression", () => {
     await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
       VALUES (${numberId}, ${businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
     const expected = { numberId, businessId, number, status: "active" };
-    for (const [method, input] of [
-      ["ownedNumber", { businessId, numberId }],
-      ["lookupNumber", { number }],
-    ] as const) {
+    for (const token of ["", owner.token])
       expect(
         (
-          await request("provisioning", `/internal/rpc/${method}`, {
-            data: { json: input },
+          await request("provisioning", "/internal/rpc/ownedNumber", {
+            token,
+            data: { json: { businessId, numberId } },
           })
         ).status,
       ).toBe(401);
-      expect(
-        (
-          await request("provisioning", `/internal/rpc/${method}`, {
-            token: owner.token,
-            data: { json: input },
-          })
-        ).status,
-      ).toBe(401);
-    }
     vi.stubEnv("PROVISIONING_URL", required(urls, "provisioning"));
     vi.stubEnv("INTERNAL_TOKEN", internalToken);
     try {
       const client = provisioningClient();
       expect(await client.ownedNumber({ businessId, numberId })).toEqual(expected);
-      expect(await client.lookupNumber({ number })).toEqual(expected);
       await expect(
         client.ownedNumber({ businessId: other.actor.businessId, numberId }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(
         client.ownedNumber({ businessId, numberId: randomUUID() }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
-      expect(await client.lookupNumber({ number: "+16315550872" })).toBeNull();
-      await expect(client.lookupNumber({ number: "6315550871" })).rejects.toMatchObject({
-        code: "BAD_REQUEST",
-      });
-
       await sql`UPDATE provisioning.numbers SET status = 'release_scheduled', release_at = now() + interval '1 hour' WHERE id = ${numberId}`;
       expect(await client.ownedNumber({ businessId, numberId })).toEqual({
         ...expected,
         status: "release_scheduled",
       });
-      expect(await client.lookupNumber({ number })).toEqual({
-        ...expected,
-        status: "release_scheduled",
-      });
-      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second' WHERE id = ${numberId}`;
-      expect(await client.lookupNumber({ number })).toBeNull();
       await sql`UPDATE provisioning.numbers SET status = 'released' WHERE id = ${numberId}`;
       await expect(client.ownedNumber({ businessId, numberId })).rejects.toMatchObject({
         code: "NOT_FOUND",
       });
-      expect(await client.lookupNumber({ number })).toBeNull();
-
-      const replacementId = randomUUID();
-      await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
-        VALUES (${replacementId}, ${other.actor.businessId}, ${number}, 'local', ${randomUUID()}, now() + interval '1 day')`;
-      const replacement = {
-        numberId: replacementId,
-        businessId: other.actor.businessId,
-        number,
-        status: "active",
-      };
-      expect(await client.lookupNumber({ number })).toEqual(replacement);
-      expect(
-        await client.ownedNumber({ businessId: other.actor.businessId, numberId: replacementId }),
-      ).toEqual(replacement);
-      await expect(
-        client.ownedNumber({ businessId, numberId: replacementId }),
-      ).rejects.toMatchObject({ code: "NOT_FOUND" });
     } finally {
       vi.unstubAllEnvs();
     }
@@ -4728,6 +4735,19 @@ describe("billing and number lifecycle regression", () => {
     const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
     if (!purchased.phoneNumber) throw new Error("Expected owned number");
     const numberId = purchased.phoneNumber.id;
+    // Telephony keeps its own copy of the number, so incoming calls never wait on Provisioning.
+    const projected = (expected: Record<string, unknown>) =>
+      eventually(async () => {
+        const [row] =
+          await sql`SELECT business_id, e164, status, release_at FROM telephony.numbers WHERE id = ${numberId}`;
+        expect(row).toMatchObject(expected);
+      });
+    await projected({
+      business_id: admin.actor.businessId,
+      e164: "+16315550301",
+      status: "active",
+      release_at: null,
+    });
     const provider = [...didww.dids.values()].find((did) => did.number === "16315550301");
     if (!provider) throw new Error("Expected provider DID");
     const posts = didww.orderPosts;
@@ -4749,6 +4769,7 @@ describe("billing and number lifecycle regression", () => {
       releaseAt: purchased.coverageEnd,
     });
     expect(provider).toMatchObject({ terminated: false, trunkId: "trunk-test" });
+    await projected({ status: "release_scheduled", release_at: new Date(purchased.coverageEnd!) });
     expect((await release()).status).toBe(200);
     const [billing] =
       await sql`SELECT renew FROM billing.subscription_items WHERE id = ${purchaseId}`;
@@ -4806,6 +4827,7 @@ describe("billing and number lifecycle regression", () => {
       },
       { timeout: 30_000, interval: 100 },
     );
+    await projected({ status: "released" });
     const owned = (await (
       await request("provisioning", "/api/v1/numbers", { token: admin.token })
     ).json()) as PublicApiOutputs["numbers"]["list"];
