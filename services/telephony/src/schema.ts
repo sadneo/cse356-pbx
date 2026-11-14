@@ -10,7 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { CallFeatureSnapshot } from "@pbx/contracts";
+import type { CallFeatureSnapshot, NumberSnapshot } from "@pbx/contracts";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const telephony = pgSchema("telephony");
@@ -80,17 +80,34 @@ export const cdrReceipts = telephony.table(
 );
 
 // Consumer-owned projection of PBX ring groups and IVR menus.
-export const callFeatures = telephony.table(
-  "call_features",
+export const callFeatures = telephony.table("call_features", {
+  id: uuid("id").primaryKey(),
+  businessId: uuid("business_id").notNull(),
+  name: text("name").notNull(),
+  config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
+  revision: integer("revision").notNull(),
+  // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
+  deleted: boolean("deleted").notNull().default(false),
+});
+
+// Consumer-owned projection of Provisioning's phone numbers; incoming calls resolve their DID here.
+export const numbers = telephony.table(
+  "numbers",
   {
     id: uuid("id").primaryKey(),
     businessId: uuid("business_id").notNull(),
-    number: text("number"), // Null for features reached only from other destinations.
-    name: text("name").notNull(),
-    config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
+    e164: text("e164").notNull(),
+    status: text("status").$type<NumberSnapshot["status"]>().notNull(),
+    releaseAt: timestamp("release_at", { withTimezone: true }),
     revision: integer("revision").notNull(),
-    // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
-    deleted: boolean("deleted").notNull().default(false),
   },
-  (table) => [unique("call_feature_business_number_unique").on(table.businessId, table.number)],
+  (table) => [index("numbers_e164_idx").on(table.e164)],
 );
+
+// Consumer-owned projection of PBX number routes, keyed by Provisioning's number id.
+export const numberRoutes = telephony.table("number_routes", {
+  id: uuid("id").primaryKey(),
+  businessId: uuid("business_id").notNull(),
+  destination: text("destination"),
+  revision: integer("revision").notNull(),
+});

@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, ne, or } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { numbers, type Database } from "./schema.ts";
 
@@ -24,19 +24,6 @@ export function numberDirectoryService(db: Database) {
         );
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Phone number not found" });
       return row;
-    },
-    lookupNumber: async (number: string) => {
-      const [row] = await db
-        .select(fields)
-        .from(numbers)
-        .where(
-          and(
-            eq(numbers.e164, number),
-            ne(numbers.status, "released"),
-            or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
-          ),
-        );
-      return row ?? null;
     },
   };
 }

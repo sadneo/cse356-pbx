@@ -13,6 +13,7 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
+import { broker, startOutbox } from "@pbx/runtime/messaging";
 import { didwwClient } from "./didww.ts";
 import { numbers } from "./schema.ts";
 import { numberOrderService } from "./orders.ts";
@@ -23,6 +24,8 @@ const { sql, db } = await database(
   "provisioning",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
+const { channel } = await broker();
+startOutbox(sql, "provisioning", channel);
 const didww = didwwClient({
   baseUrl: requiredEnv("DIDWW_URL"),
   apiKey: requiredEnv("DIDWW_API_KEY"),
@@ -94,9 +97,6 @@ const internalRouter = internal
   .router({
     ownedNumber: internal.ownedNumber.handler(({ input }) =>
       directory.ownedNumber(input.businessId, input.numberId),
-    ),
-    lookupNumber: internal.lookupNumber.handler(({ input }) =>
-      directory.lookupNumber(input.number),
     ),
   });
 

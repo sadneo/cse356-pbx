@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { and, eq, inArray, ne, sql as expression } from "drizzle-orm";
+import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { identityClient, paidActor, sipHa1 } from "@pbx/runtime/auth";
+import { identityClient, paidActor, provisioningClient, sipHa1 } from "@pbx/runtime/auth";
 import {
   createApp,
   databaseErrors,
@@ -15,7 +15,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
-import { callFeatures, extensions, outbox } from "./schema.ts";
+import { callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
@@ -33,36 +33,21 @@ async function assignment(id: string | null | undefined, who: Actor): Promise<st
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-// Extensions and call features share one number space per business. The lock serializes claims
-// across both tables, which unique constraints alone cannot do. Numberless features skip the check
-// but still take the lock, so destination checks see a stable set of features.
-async function claimNumber(
-  tx: Transaction,
-  businessId: string,
-  number: string | null,
-  selfId: string,
-) {
+// Serializes configuration changes per business, so destination checks see a stable set of
+// extensions and features.
+async function lockBusiness(tx: Transaction, businessId: string) {
   await tx.execute(
     expression`SELECT pg_advisory_xact_lock(hashtext('pbx.numbers'), hashtext(${businessId}))`,
   );
-  if (number === null) return;
-  const scope = (table: typeof extensions | typeof callFeatures) =>
-    tx
-      .select({ id: table.id })
-      .from(table)
-      .where(and(eq(table.businessId, businessId), eq(table.number, number), ne(table.id, selfId)));
-  if ((await scope(extensions)).length || (await scope(callFeatures)).length)
-    throw new ORPCError("CONFLICT", { message: `Number ${number} is already in use` });
 }
 
-// Destinations are internal numbers, extension voicemail boxes, or feature ids. Call after
-// claimNumber (see the lock above).
+// Destinations are extension numbers, extension voicemail boxes, or feature ids. Call after
+// lockBusiness.
 async function requireDestinations(
   tx: Transaction,
   businessId: string,
-  self: { id: string; number: string | null },
+  self: { id: string; number?: string },
   targets: (string | null | undefined)[],
-  extensionsOnly = false,
 ) {
   const wanted = [...new Set(targets.filter((target): target is string => !!target))];
   if (wanted.some((target) => target === self.id || target === self.number))
@@ -71,31 +56,17 @@ async function requireDestinations(
   const mailboxes = wanted.filter((target) => target.startsWith("vm:"));
   const ids = wanted.filter((target) => !/^\d+$/.test(target) && !target.startsWith("vm:"));
   const found = new Set<string>();
-  if (numbers.length) {
-    for (const table of extensionsOnly ? [extensions] : [extensions, callFeatures]) {
-      const rows = await tx
-        .select({ number: table.number })
-        .from(table)
-        .where(and(eq(table.businessId, businessId), inArray(table.number, numbers)));
-      for (const row of rows) if (row.number) found.add(row.number);
-    }
-  }
-  if (mailboxes.length && !extensionsOnly) {
+  const extensionNumbers = [...numbers, ...mailboxes.map((target) => target.slice(3))];
+  if (extensionNumbers.length) {
     const rows = await tx
       .select({ number: extensions.number })
       .from(extensions)
       .where(
-        and(
-          eq(extensions.businessId, businessId),
-          inArray(
-            extensions.number,
-            mailboxes.map((target) => target.slice(3)),
-          ),
-        ),
+        and(eq(extensions.businessId, businessId), inArray(extensions.number, extensionNumbers)),
       );
-    for (const row of rows) found.add(`vm:${row.number}`);
+    for (const row of rows) found.add(row.number).add(`vm:${row.number}`);
   }
-  if (ids.length && !extensionsOnly) {
+  if (ids.length) {
     const rows = await tx
       .select({ id: callFeatures.id })
       .from(callFeatures)
@@ -105,33 +76,45 @@ async function requireDestinations(
   const missing = wanted.filter((target) => !found.has(target));
   if (missing.length)
     throw new ORPCError("BAD_REQUEST", {
-      message: `Unknown ${extensionsOnly ? "member extension" : "destination"} ${missing.join(", ")}`,
+      message: `Unknown destination ${missing.join(", ")}`,
     });
 }
 
-async function requireFeatureDestinations(
-  tx: Transaction,
-  businessId: string,
-  self: { id: string; number: string | null },
-  config: CallFeatureSnapshot["config"],
-) {
-  if (config.kind === "ring_group") {
-    await requireDestinations(tx, businessId, self, [config.noAnswerDestination]);
-    // Members are bridged back through Kamailio, which dials extensions by number.
-    await requireDestinations(
-      tx,
-      businessId,
-      self,
-      config.members.map((member) => member.number),
-      true,
+const featureDestinations = (config: CallFeatureSnapshot["config"]) =>
+  config.kind === "ring_group"
+    ? [config.noAnswerDestination, ...config.members.map((member) => member.number)]
+    : [...Object.values(config.entries), config.timeoutDestination, config.invalidDestination];
+
+// What still routes calls to a feature, by display name. Call after lockBusiness.
+async function featureReferences(tx: Transaction, businessId: string, id: string) {
+  const forwarding = await tx
+    .select({ number: extensions.number })
+    .from(extensions)
+    .where(
+      and(
+        eq(extensions.businessId, businessId),
+        or(
+          eq(extensions.forwardAlways, id),
+          eq(extensions.forwardBusy, id),
+          eq(extensions.forwardNoAnswer, id),
+        ),
+      ),
     );
-  } else {
-    await requireDestinations(tx, businessId, self, [
-      ...Object.values(config.entries),
-      config.timeoutDestination,
-      config.invalidDestination,
-    ]);
-  }
+  const features = await tx
+    .select({ name: callFeatures.name, config: callFeatures.config })
+    .from(callFeatures)
+    .where(eq(callFeatures.businessId, businessId));
+  const routes = await tx
+    .select({ id: numberRoutes.id })
+    .from(numberRoutes)
+    .where(and(eq(numberRoutes.businessId, businessId), eq(numberRoutes.destination, id)));
+  return [
+    ...forwarding.map((extension) => `extension ${extension.number}`),
+    ...features
+      .filter((feature) => featureDestinations(feature.config).includes(id))
+      .map((feature) => feature.name),
+    ...(routes.length ? [`${routes.length} phone number(s)`] : []),
+  ];
 }
 
 const featureEvent = (row: typeof callFeatures.$inferSelect, deleted = false) =>
@@ -147,6 +130,37 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  numberRoutes: {
+    list: base.numberRoutes.list
+      .use(authenticated)
+      .handler(async ({ context }) =>
+        db.select().from(numberRoutes).where(eq(numberRoutes.businessId, context.actor.businessId)),
+      ),
+    set: base.numberRoutes.set.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
+      await provisioningClient().ownedNumber({ businessId, numberId: input.id });
+      return db.transaction(async (tx) => {
+        await lockBusiness(tx, businessId);
+        await requireDestinations(tx, businessId, { id: input.id }, [input.destination]);
+        // A resold number may still carry its previous owner's route; ownership was just checked.
+        const [row] = await tx
+          .insert(numberRoutes)
+          .values({ id: input.id, businessId, destination: input.destination })
+          .onConflictDoUpdate({
+            target: numberRoutes.id,
+            set: {
+              businessId,
+              destination: input.destination,
+              revision: expression`${numberRoutes.revision} + 1`,
+            },
+          })
+          .returning();
+        if (!row) throw new Error("Number route upsert returned no row");
+        await tx.insert(outbox).values(event("number_route.upserted", row.id, row.revision, row));
+        return row;
+      });
+    }),
+  },
   callFeatures: {
     list: base.callFeatures.list
       .use(authenticated)
@@ -157,13 +171,8 @@ const router = implementer.router({
       const businessId = context.actor.businessId;
       const id = randomUUID();
       return db.transaction(async (tx) => {
-        await claimNumber(tx, businessId, input.number, id);
-        await requireFeatureDestinations(
-          tx,
-          businessId,
-          { id, number: input.number },
-          input.config,
-        );
+        await lockBusiness(tx, businessId);
+        await requireDestinations(tx, businessId, { id }, featureDestinations(input.config));
         const [row] = await tx
           .insert(callFeatures)
           .values({ id, businessId, ...input })
@@ -177,13 +186,8 @@ const router = implementer.router({
       const businessId = context.actor.businessId;
       const { id, ...changes } = input;
       return db.transaction(async (tx) => {
-        await claimNumber(tx, businessId, input.number, id);
-        await requireFeatureDestinations(
-          tx,
-          businessId,
-          { id, number: input.number },
-          input.config,
-        );
+        await lockBusiness(tx, businessId);
+        await requireDestinations(tx, businessId, { id }, featureDestinations(input.config));
         const [row] = await tx
           .update(callFeatures)
           .set({ ...changes, revision: expression`${callFeatures.revision} + 1` })
@@ -195,15 +199,15 @@ const router = implementer.router({
       });
     }),
     delete: base.callFeatures.delete.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
       await db.transaction(async (tx) => {
+        await lockBusiness(tx, businessId);
+        const references = await featureReferences(tx, businessId, input.id);
+        if (references.length)
+          throw new ORPCError("CONFLICT", { message: `Still used by ${references.join(", ")}` });
         const [row] = await tx
           .delete(callFeatures)
-          .where(
-            and(
-              eq(callFeatures.id, input.id),
-              eq(callFeatures.businessId, context.actor.businessId),
-            ),
-          )
+          .where(and(eq(callFeatures.id, input.id), eq(callFeatures.businessId, businessId)))
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Call feature not found" });
         await tx.insert(outbox).values(featureEvent({ ...row, revision: row.revision + 1 }, true));
@@ -249,7 +253,6 @@ const router = implementer.router({
       const sipUsername = `e_${id.replaceAll("-", "")}`;
       const sipPassword = randomBytes(24).toString("base64url");
       const created = await db.transaction(async (tx) => {
-        await claimNumber(tx, context.actor.businessId, input.number, id);
         const [row] = await tx
           .insert(extensions)
           .values({
@@ -289,7 +292,7 @@ const router = implementer.router({
             and(eq(extensions.id, input.id), eq(extensions.businessId, context.actor.businessId)),
           );
         if (!current) throw new ORPCError("NOT_FOUND", { message: "Extension not found" });
-        await claimNumber(tx, context.actor.businessId, current.number, input.id);
+        await lockBusiness(tx, context.actor.businessId);
         await requireDestinations(
           tx,
           context.actor.businessId,

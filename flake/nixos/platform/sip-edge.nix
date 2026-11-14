@@ -101,6 +101,11 @@ in
       default = "";
       description = "Public IPv4 address advertised in SIP signaling.";
     };
+    didAddress = lib.mkOption {
+      type = lib.types.str;
+      default = "130.245.136.142";
+      description = "IPv4 address the DID provider sends incoming calls from; Kamailio accepts them without authentication.";
+    };
     mediaPorts = lib.mkOption {
       type = lib.types.submodule {
         options = {
@@ -237,6 +242,7 @@ in
                         ++ lib.mapAttrsToList (name: value: { inherit name value; }) {
                           KAM_SIP_IP = cfg.privateAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
+                          KAM_DID_IP = cfg.didAddress;
                           SIP_REALM = platform.sipRealm;
                           PUBLIC_ORIGIN = platform.publicOrigin;
                         };

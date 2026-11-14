@@ -15,11 +15,26 @@ VALUES
     ('00000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000001',
      '104', 'Offline phone', 'phone_d', md5('phone_d:pbx.test:vm-phone-password'), true,
      NULL, '101', 1);
-INSERT INTO telephony.call_features (id, business_id, number, name, config, revision)
+-- Features have no number; this extension forwards every call to the ring group.
+INSERT INTO telephony.sip_directory
+    (id, business_id, number, display_name, sip_username, sip_ha1, enabled, forward_always, revision)
 VALUES
-    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', '200',
+    ('00000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001',
+     '105', 'Group line', 'phone_e', md5('phone_e:pbx.test:vm-phone-password'), true,
+     '20000000-0000-4000-8000-000000000001', 1);
+INSERT INTO telephony.call_features (id, business_id, name, config, revision)
+VALUES
+    ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
      'Group', '{"kind":"ring_group","strategy":"simultaneous","members":[{"number":"101","seconds":10}],"noAnswerDestination":null}',
      1),
-    ('20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', '300',
+    ('20000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001',
      'Menu', '{"kind":"ivr_menu","entries":{"1":"101"},"timeoutSeconds":5,"repeats":0,"timeoutDestination":null,"invalidDestination":null}',
      1);
+INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+VALUES
+    ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+     '+16315550100', 'active', 1);
+INSERT INTO telephony.number_routes (id, business_id, destination, revision)
+VALUES
+    ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',
+     '20000000-0000-4000-8000-000000000002', 1);

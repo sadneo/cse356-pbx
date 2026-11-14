@@ -52,6 +52,8 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
+    # The client plays the DID provider from a second address, so its phones still authenticate.
+    providerIP = "192.168.1.250";
   in
   {
     name = "feature-calls";
@@ -189,6 +191,7 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("postgresql.service")
       server.wait_for_unit("rabbitmq.service")
       client.wait_for_unit("multi-user.target")
+      client.succeed("ip addr add ${providerIP}/24 dev eth1")
       server.succeed(
           "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
           "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-database-password'; "
@@ -235,7 +238,7 @@ pkgs.testers.runNixOSTest (
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} ${kamailio.imageRef}"
+          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} ${kamailio.imageRef}"
       )
       server.succeed(
           container + "--name freeswitch --tmpfs /tmp:mode=1777 "
@@ -280,8 +283,8 @@ pkgs.testers.runNixOSTest (
 
       try:
           for name, arguments in [
-              ("a ring group number rings its member", direct + "200"),
-              ("a menu digit routes to an extension", call.format(caller="${./ivr-caller.xml}") + "300"),
+              ("an extension forwarding to a ring group rings its member", direct + "105"),
+              ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP}"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),
           ]:

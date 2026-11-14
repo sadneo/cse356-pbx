@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, gt, isNull, ne, or, type SQL } from "drizzle-orm";
+import { z } from "zod";
 import { implement, ORPCError } from "@orpc/server";
-import { callAuthorizationSchema, telephonyApi } from "@pbx/contracts/api";
+import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
@@ -18,6 +19,8 @@ import {
   callFeatures,
   cdrReceipts,
   kamailioCdrs,
+  numberRoutes,
+  numbers,
   outbox,
   sipDirectory,
 } from "./schema.ts";
@@ -97,13 +100,30 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
 await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
   if (message.type !== "call_feature.upserted") return;
   const f = message.payload;
-  // A tombstone releases its number for reuse.
-  const number = f.deleted ? null : f.number;
-  await tx`INSERT INTO telephony.call_features (id, business_id, number, name, config, revision, deleted)
-    VALUES (${f.id}, ${f.businessId}, ${number}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
-    ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, name = EXCLUDED.name, config = EXCLUDED.config,
+  await tx`INSERT INTO telephony.call_features (id, business_id, name, config, revision, deleted)
+    VALUES (${f.id}, ${f.businessId}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config,
       revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
     WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
+});
+await consume(sql, "telephony", connection, "telephony.numbers", async (tx, message) => {
+  if (message.type !== "number.upserted") return;
+  const n = message.payload;
+  await tx`INSERT INTO telephony.numbers (id, business_id, e164, status, release_at, revision)
+    VALUES (${n.id}, ${n.businessId}, ${n.number}, ${n.status}, ${n.releaseAt}, ${n.revision})
+    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, e164 = EXCLUDED.e164,
+      status = EXCLUDED.status, release_at = EXCLUDED.release_at, revision = EXCLUDED.revision
+    WHERE telephony.numbers.revision < EXCLUDED.revision`;
+});
+await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, message) => {
+  if (message.type !== "number_route.upserted") return;
+  const r = message.payload;
+  // A resold number's route changes business; PBX checked ownership before publishing.
+  await tx`INSERT INTO telephony.number_routes (id, business_id, destination, revision)
+    VALUES (${r.id}, ${r.businessId}, ${r.destination}, ${r.revision})
+    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, destination = EXCLUDED.destination,
+      revision = EXCLUDED.revision
+    WHERE telephony.number_routes.revision < EXCLUDED.revision`;
 });
 startOutbox(sql, "telephony", channel);
 
@@ -140,55 +160,101 @@ setInterval(() => {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+// FreeSWITCH's dialplan request fields Telephony reads. Missing or malformed optional fields fall
+// back to their neutral value.
+const text = z.string().catch("");
+const count = z.coerce.number().int().min(0).catch(0);
+const dialplanRequest = z.object({
+  "Caller-Context": text,
+  "Caller-Destination-Number": text,
+  "Caller-Caller-ID-Number": text,
+  "variable_sip_h_X-PBX-Business": text,
+  "variable_sip_h_X-PBX-Reason": text,
+  "variable_sip_h_X-PBX-Caller": text,
+  variable_pbx_divert: text,
+  variable_pbx_forwarded: z.literal("true").optional().catch(undefined),
+  variable_pbx_digit: z
+    .string()
+    .regex(/^[0-9*#]$/)
+    .catch(""),
+  variable_pbx_ivr_tries: count,
+  variable_pbx_hops: count,
+});
+
+// The business's current owner of an incoming call's number and that number's route. A route
+// left behind by a previous owner of a resold number does not match the business.
+async function numberRoute(number: string) {
+  const [row] = await db
+    .select({ businessId: numbers.businessId, destination: numberRoutes.destination })
+    .from(numbers)
+    .innerJoin(
+      numberRoutes,
+      and(eq(numberRoutes.id, numbers.id), eq(numberRoutes.businessId, numbers.businessId)),
+    )
+    .where(
+      and(
+        eq(numbers.e164, number),
+        ne(numbers.status, "released"),
+        or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
+      ),
+    );
+  return row?.destination ? { businessId: row.businessId, destination: row.destination } : null;
+}
+
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
-// FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address.
+// FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address. Calls from the
+// DID provider carry no business; their E.164 destination identifies it.
 async function dialplan(input: Record<string, unknown>, origin: string): Promise<string> {
-  const value = (key: string) => (typeof input[key] === "string" ? input[key] : "");
-  const context = value("Caller-Context");
+  const request = dialplanRequest.parse(input);
+  const context = request["Caller-Context"];
   const isPublic = context === "public";
-  const businessId = isPublic
-    ? value("variable_sip_h_X-PBX-Business")
-    : context.slice("business_".length);
+  const destination = request["Caller-Destination-Number"];
+  const incoming =
+    isPublic && !request["variable_sip_h_X-PBX-Business"] && e164.safeParse(destination).success;
+  const route = incoming ? await numberRoute(destination) : null;
+  if (incoming && !route) return notFound;
+  const businessId =
+    route?.businessId ??
+    (isPublic ? request["variable_sip_h_X-PBX-Business"] : context.slice("business_".length));
   if (!uuidPattern.test(businessId) || (!isPublic && context !== `business_${businessId}`))
     return notFound;
   // Public calls carry Kamailio's reason; FreeSWITCH's own failed bridges set pbx_divert.
-  const divert = value("variable_pbx_divert");
+  const divert = request.variable_pbx_divert;
   const reason = isPublic
-    ? value("variable_sip_h_X-PBX-Reason")
+    ? request["variable_sip_h_X-PBX-Reason"]
     : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
   if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
-  const destination = value("Caller-Destination-Number");
   const match =
     /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
       destination,
     );
   if (
-    !match ||
-    (isPublic && !match[1] && !match[2]) ||
-    (!isPublic && match[2]) ||
-    (match[5] && !uuidPattern.test(match[5])) ||
-    (match[4] === "feature" && destination.endsWith("_result"))
+    (!match && !incoming) ||
+    (match && isPublic && !match[1] && !match[2]) ||
+    (!isPublic && match?.[2]) ||
+    (match?.[5] && !uuidPattern.test(match[5])) ||
+    (match?.[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
-  const count = (key: string) => Math.max(0, Number.parseInt(value(key), 10) || 0);
   const [policy] = isPublic
     ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
     : [];
   const call: CallContext = {
     businessId,
     context,
+    did: incoming ? destination : null,
     destination,
     reason: (reason || null) as CallContext["reason"],
-    forwarded: value("variable_pbx_forwarded") === "true",
-    digit: /^[0-9*#]$/.test(value("variable_pbx_digit")) ? value("variable_pbx_digit") : "",
-    tries: count("variable_pbx_ivr_tries"),
-    hops: count("variable_pbx_hops"),
+    forwarded: request.variable_pbx_forwarded === "true",
+    digit: request.variable_pbx_digit,
+    tries: request.variable_pbx_ivr_tries,
+    hops: request.variable_pbx_hops,
     recording: policy?.recording ?? false,
-    caller: encodeURIComponent(value("Caller-Caller-ID-Number").slice(0, 16)),
+    caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),
   };
-  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match.slice(1);
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match?.slice(1) ?? [];
   const extensionBy = async (condition: SQL | undefined) =>
     (
       await db
@@ -199,9 +265,11 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         )
     )[0];
   let target: DialTarget | undefined;
-  if (voicemailCheck) {
+  if (route) {
+    target = { routed: route.destination };
+  } else if (voicemailCheck) {
     const owner = await extensionBy(
-      eq(sipDirectory.sipUsername, value("variable_sip_h_X-PBX-Caller")),
+      eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
     );
     if (owner)
       target = {
@@ -220,8 +288,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   } else if (number) {
     const extension = await extensionBy(eq(sipDirectory.number, number));
     if (extension) target = { extension };
-  }
-  if (!target && !call.reason && !voicemailCheck && !mailboxNumber) {
+  } else if (featureId) {
     const [feature] = await db
       .select()
       .from(callFeatures)
@@ -229,7 +296,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         and(
           eq(callFeatures.businessId, businessId),
           eq(callFeatures.deleted, false),
-          number ? eq(callFeatures.number, number) : eq(callFeatures.id, featureId!),
+          eq(callFeatures.id, featureId),
         ),
       );
     if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")) target = { feature };
