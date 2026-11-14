@@ -2823,7 +2823,7 @@ describe("deployed workspace slice", () => {
       await page.getByText(`$${catalog.plan.price}`, { exact: true }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/pricing");
       expect(await page.getByRole("main").innerText()).toContain(
-        `${catalog.plan.includedExtensions} extensions and ${catalog.plan.includedUsMinutes} shared US calling minutes`,
+        `${catalog.plan.includedExtensions} extensions and ${catalog.plan.includedUsMinutes} shared US minutes`,
       );
       for (const [label, price] of [
         ["Local number", `$${catalog.phoneNumbers.local}`],
@@ -2833,7 +2833,7 @@ describe("deployed workspace slice", () => {
         expect(await page.getByRole("row").filter({ hasText: label }).innerText()).toContain(price);
       }
       expect(await page.context().cookies()).toEqual([]);
-      await page.getByRole("link", { name: "Get started", exact: true }).click();
+      await page.getByRole("link", { name: "Sign up", exact: true }).click();
       await page.getByRole("heading", { name: "Create a business" }).waitFor();
     } finally {
       await browser.close();
