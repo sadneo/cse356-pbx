@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Alert, Button, Card, Descriptions, Flex, Input, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Flex, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { loadStripe, type CardElement, type Stripe } from "../billing.ts";
 import { completeSetup } from "../billing-flow.ts";
 import { BillingTabs } from "../billing-tabs.tsx";
+import { PriceList } from "../prices.tsx";
 import { ErrorNotice } from "../components.tsx";
 
 export const Route = createFileRoute("/_authenticated/billing")({ component: Billing });
@@ -117,86 +118,6 @@ function Billing() {
       )}
       {catalog.data && <PriceList catalog={catalog.data} />}
     </Flex>
-  );
-}
-
-function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] }) {
-  const [query, setQuery] = useState("");
-  const search = query.trim().toLowerCase().replace(/^\+/, "");
-  const destinations = catalog.destinations.filter(
-    (row) =>
-      !search || row.destination.toLowerCase().includes(search) || row.prefix.startsWith(search),
-  );
-  return (
-    <Card title="Price list">
-      <Flex vertical gap="middle">
-        <Typography.Text type="secondary">
-          Recurring prices are per 7-day billing period and prorated when bought mid-period. Calls
-          are billed after each period: at least 30 seconds, then per started 6 seconds.
-        </Typography.Text>
-        <Descriptions
-          column={1}
-          size="small"
-          bordered
-          items={[
-            { key: "extension", label: "Additional extension", children: `$${catalog.extension}` },
-            { key: "local", label: "Local number", children: `$${catalog.phoneNumbers.local}` },
-            {
-              key: "tollFree",
-              label: "Toll-free number",
-              children: `$${catalog.phoneNumbers.tollFree}`,
-            },
-            {
-              key: "intl",
-              label: "International calling add-on",
-              children: `$${catalog.addOns.internationalCalling}`,
-            },
-            {
-              key: "recording",
-              label: "Call recording add-on",
-              children: `$${catalog.addOns.callRecording}`,
-            },
-            {
-              key: "us",
-              label: "US calls after included minutes",
-              children: `$${catalog.usage.usPerMinute} / min`,
-            },
-            {
-              key: "tollFreeIn",
-              label: "Incoming toll-free calls",
-              children: `$${catalog.usage.incomingTollFreePerMinute} / min`,
-            },
-          ]}
-        />
-        <Input.Search
-          aria-label="Search destinations"
-          placeholder="Search by country or prefix"
-          allowClear
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <Table
-          rowKey="prefix"
-          size="small"
-          dataSource={destinations}
-          pagination={{ pageSize: 10, showSizeChanger: false }}
-          columns={[
-            { title: "Destination", dataIndex: "destination" },
-            { title: "Prefix", dataIndex: "prefix", render: (prefix: string) => `+${prefix}` },
-            {
-              title: "Region",
-              dataIndex: "region",
-              render: (region: string) =>
-                region === "us" ? "US" : "International (add-on required)",
-            },
-            {
-              title: "Price per minute",
-              dataIndex: "pricePerMinute",
-              render: (price: string) => `$${price}`,
-            },
-          ]}
-        />
-      </Flex>
-    </Card>
   );
 }
 

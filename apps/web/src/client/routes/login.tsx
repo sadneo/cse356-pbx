@@ -56,6 +56,7 @@ function Login() {
         </form.Form>
       </form.AppForm>
       <Link to="/signup">Create a business</Link>
+      <Link to="/pricing">See plans and prices</Link>
     </AuthPage>
   );
 }

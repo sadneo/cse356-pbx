@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from "./routes/__root";
 import { Route as AuthenticatedRouteImport } from "./routes/_authenticated";
 import { Route as LoginRouteImport } from "./routes/login";
+import { Route as PricingRouteImport } from "./routes/pricing";
 import { Route as SignupRouteImport } from "./routes/signup";
 import { Route as AuthenticatedIndexRouteImport } from "./routes/_authenticated.index";
 import { Route as AuthenticatedBillingRouteImport } from "./routes/_authenticated.billing";
@@ -36,6 +37,11 @@ const AuthenticatedRoute = AuthenticatedRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: "/login",
   path: "/login",
+  getParentRoute: () => rootRouteImport,
+} as any);
+const PricingRoute = PricingRouteImport.update({
+  id: "/pricing",
+  path: "/pricing",
   getParentRoute: () => rootRouteImport,
 } as any);
 const SignupRoute = SignupRouteImport.update({
@@ -133,6 +139,7 @@ const AuthenticatedNumbersOrdersIdRoute =
 export interface FileRoutesByFullPath {
   "/": typeof AuthenticatedIndexRoute;
   "/login": typeof LoginRoute;
+  "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
   "/call-features": typeof AuthenticatedCallFeaturesRoute;
@@ -152,6 +159,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   "/login": typeof LoginRoute;
+  "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/billing": typeof AuthenticatedBillingRoute;
   "/call-features": typeof AuthenticatedCallFeaturesRoute;
@@ -174,6 +182,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport;
   "/_authenticated": typeof AuthenticatedRouteWithChildren;
   "/login": typeof LoginRoute;
+  "/pricing": typeof PricingRoute;
   "/signup": typeof SignupRoute;
   "/_authenticated/billing": typeof AuthenticatedBillingRoute;
   "/_authenticated/call-features": typeof AuthenticatedCallFeaturesRoute;
@@ -197,6 +206,7 @@ export interface FileRouteTypes {
   fullPaths:
     | "/"
     | "/login"
+    | "/pricing"
     | "/signup"
     | "/billing"
     | "/call-features"
@@ -216,6 +226,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo;
   to:
     | "/login"
+    | "/pricing"
     | "/signup"
     | "/billing"
     | "/call-features"
@@ -237,6 +248,7 @@ export interface FileRouteTypes {
     | "__root__"
     | "/_authenticated"
     | "/login"
+    | "/pricing"
     | "/signup"
     | "/_authenticated/billing"
     | "/_authenticated/call-features"
@@ -259,6 +271,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren;
   LoginRoute: typeof LoginRoute;
+  PricingRoute: typeof PricingRoute;
   SignupRoute: typeof SignupRoute;
   OperatorSupportRoute: typeof OperatorSupportRoute;
 }
@@ -277,6 +290,13 @@ declare module "@tanstack/react-router" {
       path: "/login";
       fullPath: "/login";
       preLoaderRoute: typeof LoginRouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    "/pricing": {
+      id: "/pricing";
+      path: "/pricing";
+      fullPath: "/pricing";
+      preLoaderRoute: typeof PricingRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     "/signup": {
@@ -445,6 +465,7 @@ const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   LoginRoute: LoginRoute,
+  PricingRoute: PricingRoute,
   SignupRoute: SignupRoute,
   OperatorSupportRoute: OperatorSupportRoute,
 };

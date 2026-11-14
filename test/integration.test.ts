@@ -2668,6 +2668,33 @@ describe("deployed workspace slice", () => {
     );
   });
 
+  test("public pricing shows live billing rates before signup without a session", async () => {
+    const response = await request("billing", "/api/v1/billing/catalog");
+    const catalog = (await response.json()) as PublicApiOutputs["catalog"];
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`${origin}/pricing`);
+      await page.getByText(`$${catalog.plan.price}`, { exact: true }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/pricing");
+      expect(await page.getByRole("main").innerText()).toContain(
+        `${catalog.plan.includedExtensions} extensions and ${catalog.plan.includedUsMinutes} shared US calling minutes`,
+      );
+      for (const [label, price] of [
+        ["Local number", `$${catalog.phoneNumbers.local}`],
+        ["Toll-free number", `$${catalog.phoneNumbers.tollFree}`],
+        ["Incoming toll-free calls", `$${catalog.usage.incomingTollFreePerMinute} / min`],
+      ] as const) {
+        expect(await page.getByRole("row").filter({ hasText: label }).innerText()).toContain(price);
+      }
+      expect(await page.context().cookies()).toEqual([]);
+      await page.getByRole("link", { name: "Get started", exact: true }).click();
+      await page.getByRole("heading", { name: "Create a business" }).waitFor();
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("phone numbers require a session and start empty for a new business", async () => {
     expect((await request("provisioning", "/api/v1/numbers")).status).toBe(401);
     const admin = await signup("numbers@example.test");

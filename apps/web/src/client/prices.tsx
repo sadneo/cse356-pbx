@@ -1,0 +1,84 @@
+import { useState } from "react";
+import { Card, Descriptions, Flex, Input, Table, Typography } from "antd";
+import type { PublicApiOutputs } from "@pbx/contracts/api";
+
+export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] }) {
+  const [query, setQuery] = useState("");
+  const search = query.trim().toLowerCase().replace(/^\+/, "");
+  const destinations = catalog.destinations.filter(
+    (row) =>
+      !search || row.destination.toLowerCase().includes(search) || row.prefix.startsWith(search),
+  );
+  return (
+    <Card title="Price list">
+      <Flex vertical gap="middle">
+        <Typography.Text type="secondary">
+          Recurring prices are per 7-day billing period and prorated when bought mid-period. Calls
+          are billed after each period: at least 30 seconds, then per started 6 seconds.
+        </Typography.Text>
+        <Descriptions
+          column={1}
+          size="small"
+          bordered
+          items={[
+            { key: "extension", label: "Additional extension", children: `$${catalog.extension}` },
+            { key: "local", label: "Local number", children: `$${catalog.phoneNumbers.local}` },
+            {
+              key: "tollFree",
+              label: "Toll-free number",
+              children: `$${catalog.phoneNumbers.tollFree}`,
+            },
+            {
+              key: "intl",
+              label: "International calling add-on",
+              children: `$${catalog.addOns.internationalCalling}`,
+            },
+            {
+              key: "recording",
+              label: "Call recording add-on",
+              children: `$${catalog.addOns.callRecording}`,
+            },
+            {
+              key: "us",
+              label: "US calls after included minutes",
+              children: `$${catalog.usage.usPerMinute} / min`,
+            },
+            {
+              key: "tollFreeIn",
+              label: "Incoming toll-free calls",
+              children: `$${catalog.usage.incomingTollFreePerMinute} / min`,
+            },
+          ]}
+        />
+        <Input.Search
+          aria-label="Search destinations"
+          placeholder="Search by country or prefix"
+          allowClear
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <Table
+          rowKey="prefix"
+          size="small"
+          scroll={{ x: 600 }}
+          dataSource={destinations}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          columns={[
+            { title: "Destination", dataIndex: "destination" },
+            { title: "Prefix", dataIndex: "prefix", render: (prefix: string) => `+${prefix}` },
+            {
+              title: "Region",
+              dataIndex: "region",
+              render: (region: string) =>
+                region === "us" ? "US" : "International (add-on required)",
+            },
+            {
+              title: "Price per minute",
+              dataIndex: "pricePerMinute",
+              render: (price: string) => `$${price}`,
+            },
+          ]}
+        />
+      </Flex>
+    </Card>
+  );
+}
