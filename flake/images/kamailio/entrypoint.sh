@@ -32,4 +32,10 @@ for file in /secrets/tls/tls.crt /secrets/tls/tls.key; do
   fi
 done
 
+# Call records the database missed wait here for Telephony's spool uploader.
+if ! mkdir -p /var/spool/pbx/kamailio-cdr; then
+  echo "A writable /var/spool/pbx is required" >&2
+  exit 1
+fi
+
 exec "$@"

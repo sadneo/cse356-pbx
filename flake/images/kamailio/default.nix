@@ -3,6 +3,7 @@
   callPackage,
   dockerTools,
   iana-etc,
+  coreutils,
   postgresql,
   writeShellApplication,
 }:
@@ -11,7 +12,10 @@ let
   kamailio = callPackage ../../packages/kamailio/package.nix { };
   entrypoint = writeShellApplication {
     name = "kamailio-entrypoint";
-    runtimeInputs = [ postgresql ];
+    runtimeInputs = [
+      coreutils
+      postgresql
+    ];
     text = builtins.readFile ./entrypoint.sh;
   };
   image = dockerTools.buildLayeredImage {

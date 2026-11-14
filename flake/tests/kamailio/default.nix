@@ -88,7 +88,7 @@ pkgs.testers.runNixOSTest (
       )
       # Disposable test key, readable by the unprivileged container.
       server.succeed("chmod 0644 /run/test-tls/tls.key")
-      server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio")
+      server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio /run/test-spool")
       client.succeed("cat > /run/test-ca.crt <<'CERT'\n" + server.succeed("cat /run/test-tls/tls.crt") + "CERT")
       client.succeed(
           "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
@@ -111,6 +111,7 @@ pkgs.testers.runNixOSTest (
                   "podman run -d --name kamailio --network host --read-only "
                   "--cap-drop ALL --security-opt no-new-privileges "
                   "-v /run/test-kamailio:/run/kamailio "
+                  "-v /run/test-spool:/var/spool/pbx "
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "

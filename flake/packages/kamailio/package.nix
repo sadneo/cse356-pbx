@@ -11,6 +11,7 @@ kamailio.overrideAttrs (old: {
     url = "https://www.kamailio.org/pub/kamailio/6.1.5/src/kamailio-6.1.5_src.tar.gz";
     hash = "sha256-RE8MoD7DWBoZ9aYW2LNd3NOrNHGWfJSmonQu57QfrCw=";
   };
+  patches = (old.patches or [ ]) ++ [ ./file-out-destroy.patch ];
   modules = [
     "sl"
     "tm"
@@ -28,6 +29,8 @@ kamailio.overrideAttrs (old: {
     "sqlops"
     "rtpengine"
     "siputils"
+    "file_out"
+    "rtimer"
   ];
   buildInputs = old.buildInputs ++ [
     libunistring

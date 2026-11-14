@@ -16,7 +16,8 @@ let
     log = "/var/log/freeswitch";
     tmp = "/tmp";
   };
-  # Recordings, voicemail, and undelivered CDRs outlive the pod until the uploader delivers them.
+  # Recordings, voicemail, and undelivered FreeSWITCH and Kamailio call records outlive the pod
+  # until the uploader delivers them.
   spoolPath = "/var/lib/pbx-sip-edge/spool";
   spoolMount = {
     name = "spool";
@@ -267,6 +268,7 @@ in
                           name = "run";
                           mountPath = "/run/kamailio";
                         }
+                        spoolMount
                       ];
                     }
                     {

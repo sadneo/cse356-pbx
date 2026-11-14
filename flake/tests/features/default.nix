@@ -225,6 +225,7 @@ pkgs.testers.runNixOSTest (
       )
       server.succeed(
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
+          "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} ${kamailio.imageRef}"
       )
@@ -285,6 +286,16 @@ pkgs.testers.runNixOSTest (
               assert deleted == "t", deleted
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM telephony.cdr_receipts')}) -gt 0 ]", timeout=60)
+          with subtest("a direct call the database misses reaches call accounting through the spool"):
+              sql("REVOKE INSERT ON telephony.kamailio_cdrs FROM pbx_kamailio")
+              try:
+                  client.succeed(direct + "101")
+                  idle()
+              finally:
+                  sql("GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio")
+              # Kamailio rotates its spool file within about 70 s; the uploader then waits 30 s.
+              kamailio_legs = "SELECT count(*) FROM telephony.cdr_receipts WHERE source = 'kamailio'"
+              server.wait_until_succeeds(f"[ $({psql(kamailio_legs)}) -eq 1 ]", timeout=180)
           with subtest("a recording business records an answered extension call"):
               sql(
                   "INSERT INTO telephony.billing_accounts (business_id, status, recording, revision) "
