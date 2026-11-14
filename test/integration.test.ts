@@ -775,13 +775,19 @@ describe("deployed workspace slice", () => {
       ...params(playing),
       during: "3",
     });
-    expect(
-      await (
-        await request("calls-media", `/api/v1/mailboxes/${extension.id}/messages?folder=deleted`, {
-          token: owner.token,
-        })
-      ).json(),
-    ).toMatchObject({ items: [{ id: messageId, folder: "deleted" }] });
+    for (const folder of ["new", "saved"])
+      expect(
+        await (
+          await request(
+            "calls-media",
+            `/api/v1/mailboxes/${extension.id}/messages?folder=${folder}`,
+            {
+              token: owner.token,
+            },
+          )
+        ).json(),
+      ).toMatchObject({ items: [] });
+    expect((await fetch(messageUrl!)).status).toBe(404);
   });
 
   test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
