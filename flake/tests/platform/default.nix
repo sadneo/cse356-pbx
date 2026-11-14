@@ -55,6 +55,15 @@ let
         apiVersion = "v1";
         kind = "Secret";
         metadata = {
+          name = "pbx-freeswitch";
+          namespace = "pbx";
+        };
+        stringData.eventSocketPassword = "vm-test-event-socket-password";
+      }
+      {
+        apiVersion = "v1";
+        kind = "Secret";
+        metadata = {
           name = "pbx-garage";
           namespace = "pbx";
         };
