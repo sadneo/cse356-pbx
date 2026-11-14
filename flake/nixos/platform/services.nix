@@ -12,11 +12,6 @@ let
   names = builtins.attrNames catalog;
   hasDatabase = name: catalog.${name}.databaseRole != null;
 
-  command = [
-    "node"
-    "/app/main.mjs"
-  ];
-
   containerSecurity = {
     allowPrivilegeEscalation = false;
     readOnlyRootFilesystem = true;
@@ -110,21 +105,21 @@ let
             lib.optional (hasDatabase name) {
               name = "migrate";
               image = imageRefs.${name};
-              command = command ++ [ "--migrate" ];
+              args = [ "--migrate" ];
               env = [ (secretEnv "DATABASE_URL" "pbx-${name}-database" "DATABASE_URL") ];
               securityContext = containerSecurity;
             }
             ++ lib.optional (name == "telephony" && sipEdgeEnabled) {
               name = "configure-kamailio";
               image = imageRefs.${name};
-              command = command ++ [ "--configure-kamailio" ];
+              args = [ "--configure-kamailio" ];
               env = [ (secretEnv "DATABASE_URL" "pbx-telephony-database" "DATABASE_URL") ];
               securityContext = containerSecurity;
             };
 
           containers = [
             {
-              inherit name command;
+              inherit name;
               image = imageRefs.${name};
               env = env name;
               envFrom = [ { configMapRef.name = "pbx-config"; } ];

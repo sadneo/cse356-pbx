@@ -325,10 +325,6 @@ in
                     {
                       name = "spool-uploader";
                       image = platform.imageRefs.telephony;
-                      command = [
-                        "node"
-                        "/app/main.mjs"
-                      ];
                       args = [ "--upload-spool" ];
                       envFrom = [ { configMapRef.name = "pbx-config"; } ];
                       env = [
