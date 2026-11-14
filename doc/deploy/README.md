@@ -120,7 +120,8 @@ ssh cluster-2 'k3s kubectl get events -n pbx --sort-by=.metadata.creationTimesta
 ssh cluster-1 'journalctl -u k3s --no-pager -n 100'
 ```
 
-Replace `pbx` after `deployment/` and `-c` with the application name as needed. Services currently
+Replace `pbx` after `deployment/` and `-c` with the application name as needed. Billing's scheduled
+scans run in `deployment/billing-worker` (container `billing`). Services currently
 log mainly errors, so an empty log is not itself a failure. CrashLoopBackOff retries the container;
 fix the logged cause rather than deleting stateful resources. Initial migrations may retry while
 dependencies start.

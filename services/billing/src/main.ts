@@ -24,11 +24,13 @@ import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
 import { scanRunner, type BillingScan } from "./scans.ts";
 
+// The worker (one replica) runs the scheduled scans; API replicas run none.
+const worker = process.argv.includes("--worker");
 // Four concurrent scan sessions leave five connections for domain transactions.
 const { sql, db } = await database(
   "billing",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
-  { max: 9 },
+  { max: worker ? 9 : 5 },
 );
 const runScan = scanRunner(sql);
 const billing = new Billing(
@@ -53,10 +55,12 @@ function schedule(name: BillingScan, interval: number, work: () => Promise<void>
   }, interval).unref();
   void tick();
 }
-schedule("policy", 5_000, policy.recover);
-schedule("cycles", 5_000, cycles.recover);
-schedule("usage", 1_000, usage.recover);
-schedule("onboarding", 15_000, () => billing.resume());
+if (worker) {
+  schedule("policy", 5_000, policy.recover);
+  schedule("cycles", 5_000, cycles.recover);
+  schedule("usage", 1_000, usage.recover);
+  schedule("onboarding", 15_000, () => billing.resume());
+}
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);

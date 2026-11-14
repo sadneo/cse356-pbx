@@ -30,30 +30,32 @@
         deployments = builtins.filter (
           resource: resource.kind == "Deployment"
         ) cfg.services.k3s.manifests."40-pbx-services".content;
+        # billing-worker runs billing's image.
+        app = deployment: lib.removeSuffix "-worker" deployment.metadata.name;
       in
       assert cfg.services.k3s.images == [ ];
-      assert builtins.length deployments == builtins.length names;
+      assert builtins.length deployments == builtins.length names + 1;
       assert lib.all (
         deployment:
         let
           spec = deployment.spec.template.spec;
         in
-        (builtins.head spec.containers).image == refs.${deployment.metadata.name}
-        && lib.all (container: container.image == refs.${deployment.metadata.name}) spec.initContainers
+        (builtins.head spec.containers).image == refs.${app deployment}
+        && lib.all (container: container.image == refs.${app deployment}) spec.initContainers
         && lib.all (
           container:
           lib.all (
             env:
             env.name != "STRIPE_SECRET_KEY"
             || (
-              deployment.metadata.name == "billing"
+              app deployment == "billing"
               && env.valueFrom.secretKeyRef.name == "pbx-billing-gateway"
               && env.valueFrom.secretKeyRef.key == "STRIPE_SECRET_KEY"
             )
           ) container.env
         ) (spec.containers ++ spec.initContainers)
         && (
-          deployment.metadata.name != "billing"
+          app deployment != "billing"
           || lib.any (env: env.name == "STRIPE_SECRET_KEY") (builtins.head spec.containers).env
         )
       ) deployments;

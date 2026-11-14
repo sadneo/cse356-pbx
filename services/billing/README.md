@@ -352,15 +352,20 @@ references become IDs there; invoice and compensation logic still verifies owner
 
 ## Scheduled recovery
 
-`src/main.ts` schedules policy, cycle, usage, and onboarding recovery. Each tick reserves a PostgreSQL
-connection and takes a session advisory lock through `src/scans.ts`. Replicas skip a tick while
-another session owns that scan, and overlapping ticks within one process also skip. Different scans
-can run concurrently. Billing's connection pool leaves capacity for domain transactions while all
-four scans hold their coordination connections.
+Billing started with `--worker` schedules policy, cycle, usage, and onboarding recovery; without it,
+the process serves the API and consumes events but runs no scans. Kubernetes runs one
+`billing-worker` Deployment with that flag, replaced with `Recreate`, alongside the scalable
+`billing` API Deployment. Compose runs a single billing process with the flag.
+
+Each tick reserves a PostgreSQL connection and takes a session advisory lock through `src/scans.ts`.
+A second session skips a tick while another owns that scan, and overlapping ticks within one process
+also skip. Different scans can run concurrently. The worker's connection pool leaves capacity for
+domain transactions while all four scans hold their coordination connections. Session locks do not
+survive transaction-mode connection pooling, so the worker needs a direct database connection.
 
 Completion or failure releases the lock; ending the database session also releases it. A lost lock
 session can overlap with work already in progress, so row locks, durable claims, unique constraints,
-and gateway idempotency remain necessary. Compose and Kubernetes use the same scheduling entrypoint.
+and gateway idempotency remain necessary.
 
 The `billing.legs` consumer rates each new leg right after its intake transaction commits, before
 acknowledging the message. That rating gives up after a two-second wait for the account lock. Any

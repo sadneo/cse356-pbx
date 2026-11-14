@@ -98,7 +98,9 @@ async function eventually<T>(check: () => Promise<T>): Promise<T> {
 
 async function startService(name: Application) {
   const { entry, env } = required(commands, name);
-  const child = spawn(process.execPath, [entry], { env, stdio: ["ignore", "pipe", "pipe"] });
+  // Billing's scheduled scans run only in its worker process.
+  const args = name === "billing" ? [entry, "--worker"] : [entry];
+  const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
   processes.push(child);
   running.set(name, child);
   child.stdout?.on("data", (chunk) => logs.push(`${name}: ${chunk}`));
