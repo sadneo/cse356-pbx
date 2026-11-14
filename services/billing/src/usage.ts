@@ -69,13 +69,16 @@ function accepted(rows: Awaited<ReturnType<typeof plans>>) {
 }
 
 export function usageService(db: Database) {
-  async function rate(id: string) {
+  /** `lockTimeout` (e.g. "2s") gives up on a busy account instead of waiting for its lock. */
+  async function rate(id: string, lockTimeout?: string) {
     const [candidate] = await db
       .select({ businessId: usageLegs.businessId })
       .from(usageLegs)
       .where(eq(usageLegs.id, id));
     if (!candidate) return;
     await db.transaction(async (tx) => {
+      if (lockTimeout)
+        await tx.execute(sql`SELECT set_config('lock_timeout', ${lockTimeout}, true)`);
       const [account] = await tx
         .select()
         .from(accounts)
@@ -262,6 +265,7 @@ export function usageService(db: Database) {
   }
 
   return {
+    rate,
     recover,
     summary: async (businessId: string) =>
       db.transaction(async (tx) => {

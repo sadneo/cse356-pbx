@@ -501,6 +501,35 @@ test("restarting a cancelled account without any debt", async () => {
   expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "active" }]);
 });
 
+test("inline rating gives up on a locked account and leaves the leg for the scan", async () => {
+  const db = drizzle(sql);
+  const usage = usageService(db);
+  const id = await insertUsageLeg();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let locked!: () => void;
+  const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+  const holder = sql.begin(async (tx) => {
+    await tx`SELECT 1 FROM billing.accounts WHERE business_id = ${businessId} FOR UPDATE`;
+    locked();
+    await held;
+  });
+  await lockTaken;
+  try {
+    await expect(usage.rate(id, "100ms")).rejects.toMatchObject({ cause: { code: "55P03" } });
+  } finally {
+    release();
+    await holder;
+  }
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "pending" },
+  ]);
+  await usage.recover();
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
+    { rating_status: "rated" },
+  ]);
+});
+
 test("included US minutes survive rating before the renewal scan", async () => {
   const db = drizzle(sql);
   await shiftPeriod(7);

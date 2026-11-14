@@ -61,12 +61,15 @@ const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.legs", async (tx, c) => {
-  await tx`INSERT INTO billing.usage_legs
+  const [leg] = await tx`INSERT INTO billing.usage_legs
     (business_id, session_id, source, source_leg_id, direction, caller, callee, did, external, vendor,
      started_at, answered_at, ended_at, answered_seconds, outcome, payload)
     VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
       ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome}, ${JSON.stringify(c)}::jsonb)
-    ON CONFLICT (source, source_leg_id) DO NOTHING`;
+    ON CONFLICT (source, source_leg_id) DO NOTHING
+    RETURNING id`;
+  // Rate right away after commit; a leg left pending by an error or busy account goes to the scan.
+  return leg ? () => usage.rate(leg.id as string, "2s") : undefined;
 });
 
 const implementer = implement(billingApi).$context<RequestContext>();

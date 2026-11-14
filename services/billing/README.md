@@ -5,16 +5,16 @@ Owns prices, usage rating, billing periods, accounts, signup payments, and invoi
 
 ## Status
 
-| Feature                                           | State                         |
-| ------------------------------------------------- | ----------------------------- |
-| Public price list (`GET /billing/catalog`)        | Implemented                   |
-| Intake of billable call legs (`billing.legs`)     | Implemented                   |
-| Call rating, billing periods, proration           | Implemented as pure functions |
-| Accounts (`GET /billing/account`)                 | Read-only financial status    |
-| Card setup, signup invoices and payment recovery  | Implemented                   |
-| Paid-access check for pending businesses (402)    | Implemented                   |
-| Purchases, recurring collection, included minutes | Implemented                   |
-| Calling restrictions for past-due accounts        | Implemented                   |
+| Feature                                           | State                      |
+| ------------------------------------------------- | -------------------------- |
+| Public price list (`GET /billing/catalog`)        | Implemented                |
+| Intake of billable call legs (`billing.legs`)     | Implemented                |
+| Call rating, billing periods, proration           | Implemented                |
+| Accounts (`GET /billing/account`)                 | Read-only financial status |
+| Card setup, signup invoices and payment recovery  | Implemented                |
+| Paid-access check for pending businesses (402)    | Implemented                |
+| Purchases, recurring collection, included minutes | Implemented                |
+| Calling restrictions for past-due accounts        | Implemented                |
 
 Identity remains login-capable throughout onboarding. Billing provisions a pending account when
 an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
@@ -131,7 +131,7 @@ Existing subscription items keep the unit price they were bought at.
 
 ## Rating
 
-`rateLeg` in `src/rating.ts` (not yet wired to `usage_legs`):
+`rateLeg` in `src/rating.ts` computes a leg's charge; `src/usage.ts` applies it to stored legs:
 
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
 - The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
@@ -361,6 +361,12 @@ four scans hold their coordination connections.
 Completion or failure releases the lock; ending the database session also releases it. A lost lock
 session can overlap with work already in progress, so row locks, durable claims, unique constraints,
 and gateway idempotency remain necessary. Compose and Kubernetes use the same scheduling entrypoint.
+
+The `billing.legs` consumer rates each new leg right after its intake transaction commits, before
+acknowledging the message. That rating gives up after a two-second wait for the account lock. Any
+error is logged and the leg stays pending for the usage scan, so a failing leg never blocks the
+queue or restarts the consumer. Legs waiting on a period close or plan payment are also retried by
+the scan.
 
 ## Tests
 
