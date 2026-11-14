@@ -319,7 +319,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
       await alice.getByTestId("softphone-call").click();
       await callee.getByTestId("softphone-incoming").waitFor({ state: "visible" });
       await callee.getByTestId("softphone-answer").click();
-      for (const page of pages) {
+      for (const page of [alice, callee]) {
         await expect.poll(() => status(page).textContent(), { timeout: 30_000 }).toBe("In call");
         await expect
           .poll(
@@ -344,7 +344,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
           )
           .toEqual([direction]);
       }
-      for (const page of pages) {
+      for (const page of [alice, callee]) {
         const before = await receivedAudio(page);
         await expect
           .poll(
