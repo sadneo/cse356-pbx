@@ -4,8 +4,11 @@ import {
   Registerer,
   RegistererState,
   SessionState,
+  SIPExtension,
   UserAgent,
   Web,
+  type Notification,
+  type Referral,
   type Session,
 } from "sip.js";
 import { ORPCError } from "@orpc/client";
@@ -82,8 +85,15 @@ export class Phone {
         logConfiguration: false,
         logBuiltinEnabled: false,
         sessionDescriptionHandlerFactoryOptions: { constraints: { audio: true, video: false } },
+        sipExtensionReplaces: SIPExtension.Supported,
         delegate: {
           onInvite: (invitation) => {
+            // Completing an attended transfer replaces the current call; SIP.js then ends it.
+            if (!this.disposed && this.current && invitation.replacee === this.current) {
+              this.attach(invitation);
+              void invitation.accept().catch(() => undefined);
+              return;
+            }
             if (this.disposed || this.current) {
               void invitation.reject({ statusCode: 486 }).catch(() => undefined);
               return;
@@ -139,6 +149,9 @@ export class Phone {
   private attach(session: Session, secondary = false) {
     if (secondary) this.consultation = session;
     else this.current = session;
+    session.delegate = {
+      onRefer: (referral) => void this.follow(session, referral).catch(() => undefined),
+    };
     this.update({ active: true });
     session.stateChange.addListener((state) => {
       if (this.disposed) return;
@@ -223,7 +236,36 @@ export class Phone {
 
   async transfer(value: string) {
     if (!this.current) throw new Error("No active call");
-    await this.current.refer(this.destination(value));
+    await this.current.refer(this.destination(value), {
+      onNotify: (notification) => this.referred(notification),
+    });
+  }
+
+  // The transferred party reports its call to the target; leave once that call is answered.
+  private referred(notification: Notification) {
+    void notification.accept();
+    const status = Number(/^SIP\/2\.0 (\d{3})/.exec(notification.request.body)?.[1]);
+    if (status >= 200 && status < 300) void this.hangup().catch(() => undefined);
+    else if (status >= 300) this.update({ status: "Transfer failed" });
+  }
+
+  // The far end transfers this call: call the target, then leave the original call.
+  private async follow(previous: Session, referral: Referral) {
+    if (this.consultation) {
+      await referral.reject();
+      return;
+    }
+    await referral.accept();
+    const call = referral.makeInviter();
+    this.attach(call, true);
+    call.stateChange.addListener((state) => {
+      if (state !== SessionState.Established || this.consultation !== call) return;
+      this.consultation = undefined;
+      this.current = call;
+      this.update({ held: false, canComplete: false });
+      if (previous.state === SessionState.Established) void previous.bye().catch(() => undefined);
+    });
+    await call.invite();
   }
 
   async consult(value: string) {
@@ -244,7 +286,9 @@ export class Phone {
   async complete() {
     if (!this.current || this.consultation?.state !== SessionState.Established)
       throw new Error("Consultation call not answered");
-    await this.current.refer(this.consultation);
+    await this.current.refer(this.consultation, {
+      onNotify: (notification) => this.referred(notification),
+    });
   }
 
   async dtmf(digit: string) {

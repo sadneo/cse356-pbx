@@ -100,14 +100,27 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
   const registered = async (page: Page) => {
     await expect.poll(() => status(page).textContent(), { timeout: 30_000 }).toBe("Registered");
   };
+  // Counts the newest call's audio; a transfer briefly leaves the previous call connected.
   const receivedAudio = (page: Page) =>
     page.evaluate<{ packets: number; energy: number }>(`
-    Promise.all(window.__sipPeers.filter(p => p.connectionState === 'connected')
+    Promise.all(window.__sipPeers.slice(-1).filter(p => p.connectionState === 'connected')
       .map(p => p.getStats())).then(reports => reports.flatMap(report => [...report.values()])
         .filter(s => s.type === 'inbound-rtp' && s.kind === 'audio')
         .reduce((total, s) => ({packets: total.packets + (s.packetsReceived ?? 0),
           energy: total.energy + (s.totalAudioEnergy ?? 0)}), {packets: 0, energy: 0}))
   `);
+  const talking = async (page: Page) => {
+    await expect.poll(() => status(page).textContent(), { timeout: 30_000 }).toBe("In call");
+    await expect
+      .poll(
+        async () => {
+          const audio = await receivedAudio(page);
+          return audio.packets > 20 && audio.energy > 0;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  };
 
   afterAll(async () => {
     await browser?.close();
@@ -202,9 +215,15 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
         { name: "Bob", email: "bob@example.test", password: "local-cluster-test-password" },
         admin.token,
       )) as PublicApiOutputs["users"]["create"];
+      const carol = (await request(
+        "/users",
+        { name: "Carol", email: "carol@example.test", password: "local-cluster-test-password" },
+        admin.token,
+      )) as PublicApiOutputs["users"]["create"];
       for (const [number, assignedUserId] of [
         ["101", admin.actor.userId],
         ["102", bob.id],
+        ["103", carol.id],
       ]) {
         await request(
           "/extensions",
@@ -242,7 +261,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
         ],
       });
       const pages: Page[] = [];
-      for (const name of ["alice", "bob"]) {
+      for (const name of ["alice", "bob", "carol"]) {
         const context = await browser.newContext({ permissions: ["microphone"] });
         await context.addInitScript(`
           window.__sipPeers = [];
@@ -256,8 +275,8 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
           const record = (event: string, { payload }: { payload: string | Buffer }) => {
             const text = payload.toString();
             if (
-              text.startsWith("BYE ") ||
-              (text.startsWith("SIP/2.0 ") && /\r\nCSeq: \d+ BYE\r\n/i.test(text))
+              /^(?:BYE|REFER|NOTIFY) /.test(text) ||
+              (text.startsWith("SIP/2.0 ") && /\r\nCSeq: \d+ (?:BYE|REFER|NOTIFY)\r\n/i.test(text))
             ) {
               messages.push(
                 `${name} ${event}: ${text.replace(/^(?:Proxy-)?Authorization:.*$/gim, "Authorization: [redacted]")}`,
@@ -274,8 +293,8 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
         await registered(page);
         pages.push(page);
       }
-      const [alice, callee] = pages;
-      if (!alice || !callee) throw new Error("Missing browser phone");
+      const [alice, callee, transferTarget] = pages;
+      if (!alice || !callee || !transferTarget) throw new Error("Missing browser phone");
       console.info(
         new Date().toISOString(),
         "Phones registered; checking decoded audio, hold/resume, and callee hangup",
@@ -284,18 +303,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
       await alice.getByTestId("softphone-call").click();
       await callee.getByTestId("softphone-incoming").waitFor({ state: "visible" });
       await callee.getByTestId("softphone-answer").click();
-      for (const page of pages) {
-        await expect.poll(() => status(page).textContent(), { timeout: 30_000 }).toBe("In call");
-        await expect
-          .poll(
-            async () => {
-              const audio = await receivedAudio(page);
-              return audio.packets > 20 && audio.energy > 0;
-            },
-            { timeout: 30_000 },
-          )
-          .toBe(true);
-      }
+      for (const page of [alice, callee]) await talking(page);
       for (const direction of ["recvonly", "sendrecv"]) {
         await alice.getByTestId("softphone-hold").click();
         await expect
@@ -309,7 +317,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
           )
           .toEqual([direction]);
       }
-      for (const page of pages) {
+      for (const page of [alice, callee]) {
         const before = await receivedAudio(page);
         await expect
           .poll(
@@ -321,9 +329,25 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
           )
           .toBe(true);
       }
+      console.info(new Date().toISOString(), "Checking blind and attended transfer");
+      // Alice transfers Bob to Carol.
+      await alice.getByTestId("softphone-number").fill("103");
+      await alice.getByTestId("softphone-transfer-blind").click();
+      await transferTarget.getByTestId("softphone-incoming").waitFor({ state: "visible" });
+      await transferTarget.getByTestId("softphone-answer").click();
+      for (const page of [callee, transferTarget]) await talking(page);
+      await registered(alice);
+      // Carol holds Bob, consults Alice, and hands Bob over to her.
+      await transferTarget.getByTestId("softphone-number").fill("101");
+      await transferTarget.getByTestId("softphone-transfer-attended").click();
+      await alice.getByTestId("softphone-incoming").waitFor({ state: "visible" });
+      await alice.getByTestId("softphone-answer").click();
+      await transferTarget.getByTestId("softphone-transfer-complete").click();
+      await registered(transferTarget);
+      for (const page of [alice, callee]) await talking(page);
       await callee.getByTestId("softphone-hangup").click();
       for (const page of pages) await registered(page);
-      console.info(new Date().toISOString(), "Both phones ended the call; checking relay cleanup");
+      console.info(new Date().toISOString(), "Phones ended their calls; checking relay cleanup");
       expect(
         await remote(
           "echo 'list numsessions' | k3s kubectl exec -i -n pbx deployment/kamailio-1 " +
@@ -347,7 +371,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
       expect((await run(launcher, ["ca"], { env })).stdout).toBe(ca);
       await vi.waitFor(
         async () => {
-          expect(await request("/extensions", undefined, admin.token)).toHaveLength(2);
+          expect(await request("/extensions", undefined, admin.token)).toHaveLength(3);
         },
         { timeout: 120_000, interval: 1000 },
       );
