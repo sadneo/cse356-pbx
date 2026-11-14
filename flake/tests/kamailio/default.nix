@@ -192,6 +192,16 @@ pkgs.testers.runNixOSTest (
               assert "487|f|102|101" in records, records
               assert len(records) == 4, records
 
+          with subtest("desk phones hold, resume, and transfer calls within their business"):
+              transfer = "python3 ${./calls/transfer.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} "
+              # 105 belongs to the other business, so the transferred call is refused.
+              for mode in ["blind", "attended", "refused --target 105"]:
+                  client.succeed(transfer + mode)
+                  server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              # One record per answered dialog: the consultation call and both transferred calls.
+              records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT caller || '>' || callee FROM telephony.kamailio_cdrs WHERE callee = '104' AND answered_at IS NOT NULL\"").split()
+              assert sorted(records) == ["101>104", "102>104", "102>104"], records
+
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")
               try:
