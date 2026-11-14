@@ -390,9 +390,10 @@ const ringGroupConfig = z
           })
           .describe("Ring group member."),
       )
-      .min(1)
       .max(20)
-      .describe("Members in ring order."),
+      .describe(
+        "Members in ring order. A group without members goes straight to its no-answer destination.",
+      ),
     timeoutSeconds: z
       .int()
       .min(5)
@@ -576,7 +577,7 @@ export const pbxApi = {
     delete: operation(
       "DELETE",
       "/call-features/{id}",
-      "Delete a call feature. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
+      "Delete a call feature. Forwarding to it is cleared, other features drop it (a digit or ring group member is removed; an action hangs up), and phone numbers routed to it reject calls. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),
@@ -651,7 +652,7 @@ export const pbxApi = {
     delete: operation(
       "DELETE",
       "/extensions/{id}",
-      "Delete an extension: its devices stop registering and calling, and it no longer counts toward extension capacity. Purchased capacity keeps renewing until its subscription stops renewal. Voicemail messages stay in the disabled mailbox. Fails with 409 while forwarding, a call feature, or a phone number routes to the extension's number or voicemail box. Administrator only.",
+      "Delete an extension: its devices stop registering and calling, and it no longer counts toward extension capacity. Purchased capacity keeps renewing until its subscription stops renewal. Voicemail messages stay in the disabled mailbox. Routes to the extension's number or voicemail box are cleared: forwarding to it is removed, call features drop it (a digit or ring group member is removed; an action hangs up), and phone numbers routed to it reject calls. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),
