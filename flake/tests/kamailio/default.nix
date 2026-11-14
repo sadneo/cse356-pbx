@@ -73,8 +73,8 @@ pkgs.testers.runNixOSTest (
       client.wait_for_unit("multi-user.target")
       server.wait_for_unit("postgresql.service")
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
-      server.succeed("podman load < ${image}")
-      server.succeed("podman load < ${media}")
+      server.succeed("${image.stream} | podman load")
+      server.succeed("${media.stream} | podman load")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "

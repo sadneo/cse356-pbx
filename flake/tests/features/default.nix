@@ -213,8 +213,8 @@ pkgs.testers.runNixOSTest (
       def sql(query):
           return server.succeed(psql(query)).strip()
 
-      for image in ["${kamailio}", "${media}", "${freeswitch}"]:
-          server.succeed(f"podman load < {image}")
+      for image in ["${kamailio.stream}", "${media.stream}", "${freeswitch.stream}"]:
+          server.succeed(f"{image} | podman load")
       container = "podman run -d --network host --read-only --cap-drop ALL --security-opt no-new-privileges "
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-kamailio-password "
       server.succeed(f"podman run --rm --network host {database}${kamailio.imageRef} --migrate")
