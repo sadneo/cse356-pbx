@@ -1,11 +1,13 @@
-// Delivers FreeSWITCH's recordings, voicemail, and undelivered CDRs. FreeSWITCH writes audio to
-// <spool>/<route>/<query>.wav, where <route> is the Calls/media internal upload route and <query>
-// its metadata (see xml.ts), and CDRs it could not post to <spool>/cdr/<uuid>.cdr.json. A file is
-// removed only after its receiver accepts it.
+// Delivers FreeSWITCH's recordings, voicemail, and undelivered CDRs, and Kamailio's undelivered
+// call records. FreeSWITCH writes audio to <spool>/<route>/<query>.wav, where <route> is the
+// Calls/media internal upload route and <query> its metadata (see xml.ts), and CDRs it could not
+// post to <spool>/cdr/<uuid>.cdr.json. Kamailio appends JSON lines to
+// <spool>/kamailio-cdr/cdr_<epoch>.jsonl and rotates to a new file every minute. A file is removed
+// only after its receiver accepts it.
 import { mkdir, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
-export const spoolRoutes = ["recordings", "voicemail-messages", "cdr"] as const;
+export const spoolRoutes = ["recordings", "voicemail-messages", "cdr", "kamailio-cdr"] as const;
 /** FreeSWITCH is still writing files modified more recently than this. */
 const settleMs = 30_000;
 /** Missing mailboxes may still be on their way from PBX; other failures may be outages. */
@@ -15,8 +17,12 @@ export type Upload = (route: string, query: string, body: Buffer) => Promise<num
 
 export async function drainSpool(dir: string, upload: Upload, now = Date.now()) {
   for (const route of spoolRoutes) {
-    const files = await readdir(join(dir, route)).catch(() => []);
-    for (const name of files.filter((file) => /\.(wav|json)$/.test(file))) {
+    const files = (await readdir(join(dir, route)).catch(() => []))
+      .filter((file) => /\.(wav|json|jsonl)$/.test(file))
+      .sort();
+    // Kamailio still has its newest file open; equal-width epochs keep name order by age.
+    if (route === "kamailio-cdr") files.pop();
+    for (const name of files) {
       const path = join(dir, route, name);
       const { mtimeMs } = await stat(path);
       if (now - mtimeMs < settleMs) continue;
@@ -32,22 +38,24 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
   }
 }
 
+const telephonyRoutes: Record<string, [path: string, contentType: string]> = {
+  cdr: ["/internal/freeswitch/cdr", "application/json"],
+  "kamailio-cdr": ["/internal/kamailio/cdr", "application/jsonl"],
+};
+
 export function spoolUpload(callsMediaUrl: string, telephonyUrl: string, token: string): Upload {
-  return async (route, query, body) =>
-    (
-      await fetch(
-        route === "cdr"
-          ? `${telephonyUrl}/internal/freeswitch/cdr`
-          : `${callsMediaUrl}/internal/${route}?${query}`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": route === "cdr" ? "application/json" : "audio/wav",
-          },
-          body,
-          signal: AbortSignal.timeout(60_000),
+  return async (route, query, body) => {
+    const [path, contentType] = telephonyRoutes[route] ?? [];
+    return (
+      await fetch(path ? `${telephonyUrl}${path}` : `${callsMediaUrl}/internal/${route}?${query}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": contentType ?? "audio/wav",
         },
-      )
+        body,
+        signal: AbortSignal.timeout(60_000),
+      })
     ).status;
+  };
 }

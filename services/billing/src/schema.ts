@@ -51,6 +51,8 @@ export const accounts = billing.table(
     policyPublished: boolean("policy_published").notNull().default(false),
     // Last published call-recording entitlement.
     recording: boolean("recording").notNull().default(false),
+    // Last published international-calling entitlement.
+    international: boolean("international").notNull().default(false),
     revision: integer("revision").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

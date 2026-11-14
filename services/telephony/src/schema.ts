@@ -9,6 +9,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import type { CallFeatureSnapshot } from "@pbx/contracts";
 import { messagingTables } from "@pbx/runtime/messaging";
 
@@ -19,7 +20,29 @@ export const billingAccounts = telephony.table("billing_accounts", {
   status: text("status").$type<"pending" | "active" | "past_due">().notNull(),
   pastDueAt: timestamp("past_due_at", { withTimezone: true }),
   recording: boolean("recording").notNull().default(false),
+  international: boolean("international").notNull().default(false),
   revision: integer("revision").notNull(),
+});
+
+// Kamailio inserts one row per finished dialog; Telephony imports and deletes them. The id derives
+// from the dialog, so a record that arrives twice (database and spool) imports as one call leg.
+export const kamailioCdrs = telephony.table("kamailio_cdrs", {
+  id: uuid("id")
+    .primaryKey()
+    // Version 3 (md5) UUID: the version and variant digits make it a valid RFC 9562 UUID.
+    .generatedAlwaysAs(
+      sql`overlay(overlay(md5(length(call_id)::text || ':' || call_id || from_tag) placing '3' from 13) placing '8' from 17)::uuid`,
+    ),
+  callId: text("call_id").notNull(),
+  fromTag: text("from_tag").notNull(),
+  businessId: uuid("business_id").notNull(),
+  extensionId: uuid("extension_id"),
+  caller: text("caller").notNull(),
+  callee: text("callee").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+  sipCode: integer("sip_code").notNull(),
 });
 
 // Consumer-owned projection: never import the PBX module's tables.

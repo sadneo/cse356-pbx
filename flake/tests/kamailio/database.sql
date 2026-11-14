@@ -9,9 +9,11 @@ SET ROLE pbx_telephony;
 \i /etc/sip-test-billing.sql
 \i /etc/sip-test-features.sql
 \i /etc/sip-test-recording.sql
+\i /etc/sip-test-cdrs.sql
 GRANT USAGE ON SCHEMA telephony TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_subscriber TO pbx_kamailio;
 GRANT SELECT ON telephony.kamailio_dial TO pbx_kamailio;
+GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio;
 INSERT INTO telephony.sip_directory
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, revision)
 VALUES

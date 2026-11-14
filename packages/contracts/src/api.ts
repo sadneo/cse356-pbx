@@ -574,10 +574,19 @@ export const callLegSchema = z
     direction: z
       .enum(["incoming", "outgoing", "internal"])
       .describe("Business-relative call direction."),
-    caller: text.describe("Calling number or SIP user."),
-    callee: text.describe("Called number or SIP user."),
+    caller: text.describe(
+      "Calling party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
+    ),
+    callee: text.describe(
+      "Called party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
+    ),
     extensionId: id.nullable().describe("Related extension, if known."),
-    did: z.string().nullable().describe("Related DID, if any."),
+    did: z
+      .string()
+      .nullable()
+      .describe(
+        "The business's phone number in E.164 with a leading + (e.g. +16315550100): the number dialed for incoming legs, the caller ID shown for outgoing legs, or null for internal legs.",
+      ),
     external: z
       .boolean()
       .describe(
@@ -603,6 +612,12 @@ export const centsAmount = decimalAmount.describe("Exact decimal amount of USD c
 
 export const callLegItemSchema = callLegSchema.extend({
   id,
+  billableSeconds: z
+    .int()
+    .nonnegative()
+    .describe(
+      "Answered time after 30/6 rounding: 0 if unanswered, at least 30, then whole 6-second increments. The charge also depends on the rate and included minutes.",
+    ),
   costCents: centsAmount
     .nullable()
     .describe(
@@ -657,7 +672,7 @@ export const mediaCursorInput = z.tuple([z.iso.datetime({ offset: true }), id]);
 const nextMediaCursor = z.string().nullable().describe("Next-page cursor, or null at the end.");
 const wavFile = z.file().mime("audio/wav").describe("16-bit PCM mono, 8 kHz WAV audio.");
 export const voicemailFolder = z
-  .enum(["new", "saved", "deleted"])
+  .enum(["new", "saved"])
   .describe("Message folder, independently of heard state.");
 export const voicemailPatchInput = z
   .object({
@@ -682,7 +697,7 @@ export const internalVoicemailInput = z
   .strict();
 export const voicemailMessageSchema = z.object({
   id,
-  caller: z.string().describe("Calling number or SIP user."),
+  caller: callLegSchema.shape.caller,
   sessionId: id.nullable().describe("Related call session, if known."),
   receivedAt: z.iso.datetime().describe("Deposit time in UTC."),
   folder: voicemailFolder,
@@ -690,7 +705,7 @@ export const voicemailMessageSchema = z.object({
   durationMs: z.int().nonnegative().describe("Audio duration in milliseconds."),
 });
 const mailboxSchema = z.object({
-  id,
+  id: id.describe("Mailbox identifier; the same as its extension's identifier."),
   extensionNumber: z.string().describe("Mailbox extension number."),
   displayName: z.string().describe("Mailbox display name."),
   greetingAssetId: id
@@ -714,7 +729,7 @@ export const callsApi = {
     list: operation(
       "GET",
       "/mailboxes",
-      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes.",
+      "List accessible voicemail mailboxes and folder counts; administrators see all business mailboxes. Each extension has one mailbox whose id is the extension id.",
     )
       .input(empty)
       .output(z.array(mailboxSchema)),
@@ -735,7 +750,7 @@ export const callsApi = {
     messages: operation(
       "GET",
       "/mailboxes/{id}/messages",
-      "List accessible mailbox messages, newest first, independently of heard state.",
+      "List an extension's voicemail messages, newest first, independently of heard state. The mailbox id is the extension id.",
     )
       .input(mediaPageInput.extend({ id, folder: voicemailFolder.default("new") }))
       .output(
@@ -749,7 +764,7 @@ export const callsApi = {
     content: operation(
       "GET",
       "/voicemail-messages/{id}/content",
-      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted content returns 404.",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted messages return 404. Playing does not change `heard`; mark a message heard with `PATCH /voicemail-messages/{id}`.",
     )
       .input(z.object({ id }))
       .output(wavFile),
@@ -763,7 +778,7 @@ export const callsApi = {
     delete: operation(
       "DELETE",
       "/voicemail-messages/{id}",
-      "Move an accessible voicemail to deleted and hide its content; audio is retained pending retention policy.",
+      "Permanently delete an accessible voicemail and its audio.",
     )
       .input(z.object({ id }))
       .output(ok),
@@ -772,14 +787,14 @@ export const callsApi = {
     list: operation(
       "GET",
       "/recordings",
-      "List business recordings as an administrator, newest first.",
+      "List business recordings as an administrator, newest first. Only recordings whose audio is ready to play are listed.",
     )
       .input(
         mediaPageInput.extend({ sessionId: id.optional().describe("Filter by call session.") }),
       )
       .output(
         z.object({
-          items: z.array(recordingSchema).describe("Live recordings."),
+          items: z.array(recordingSchema).describe("Recordings ready to play."),
           nextCursor: nextMediaCursor,
         }),
       ),
@@ -906,6 +921,10 @@ export const callAuthorizationSchema = z
     external: z
       .boolean()
       .describe("True for every new placed external leg, including forwarded or transferred legs."),
+    international: z
+      .boolean()
+      .default(false)
+      .describe("True when the leg's destination needs the international calling add-on."),
   })
   .strict()
   .describe("Internal call authorization input; requires the internal service token.");

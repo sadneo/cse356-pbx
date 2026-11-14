@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseFreeSwitchCdr } from "../src/cdr.ts";
+import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "../src/cdr.ts";
 import { directoryXml } from "../src/xml.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -64,4 +64,68 @@ test("directory XML escapes names and refuses disabled accounts", () => {
   };
   expect(directoryXml(extension, "sip.example.com")).toContain("A &lt; B &amp; &quot;C&quot;");
   expect(directoryXml({ ...extension, enabled: false }, "sip.example.com")).toContain("not found");
+});
+
+test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
+  const row = {
+    id,
+    businessId: id,
+    extensionId: id,
+    caller: "102",
+    callee: "101",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: new Date("2026-11-12T12:00:02Z"),
+    endedAt: new Date("2026-11-12T12:00:33.900Z"),
+    sipCode: 200,
+  };
+  expect(kamailioLeg(row)).toMatchObject({
+    source: "kamailio",
+    sourceLegId: id,
+    sessionId: id,
+    direction: "internal",
+    external: false,
+    answeredSeconds: 31,
+    outcome: "answered",
+  });
+  const failed = { ...row, answeredAt: null };
+  expect(kamailioLeg({ ...failed, sipCode: 486 })).toMatchObject({
+    outcome: "busy",
+    answeredSeconds: 0,
+  });
+  expect(kamailioLeg({ ...failed, sipCode: 487 }).outcome).toBe("no_answer");
+  expect(kamailioLeg({ ...failed, sipCode: 500 }).outcome).toBe("failed");
+});
+
+test("Kamailio spool files parse as dialog records and reject the whole file on a bad line", () => {
+  const line = (fields: object) =>
+    JSON.stringify({
+      callId: "call@host",
+      fromTag: "tag",
+      businessId: id,
+      extensionId: id,
+      caller: "102",
+      callee: "101",
+      startedAt: 1700000000.25,
+      answeredAt: 1700000002,
+      endedAt: 1700000012.5,
+      sipCode: 200,
+      ...fields,
+    });
+  // Kamailio writes blank heartbeat lines so its file rotates on time.
+  expect(
+    parseKamailioSpool(
+      `\n${line({})}\n\n${line({ extensionId: "", answeredAt: 0, sipCode: 487 })}\n`,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      extensionId: id,
+      startedAt: new Date(1700000000250),
+      answeredAt: new Date(1700000002000),
+      endedAt: new Date(1700000012500),
+    }),
+    expect.objectContaining({ extensionId: null, answeredAt: null, sipCode: 487 }),
+  ]);
+  expect(parseKamailioSpool("\n\n")).toEqual([]);
+  for (const bad of [`${line({})}\n{"callId"`, line({ businessId: "" }), line({ endedAt: 0 })])
+    expect(() => parseKamailioSpool(bad)).toThrowError(expect.objectContaining({ status: 400 }));
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, getTableColumns, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, isNull, lt, sql } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, ExtensionSnapshot } from "@pbx/contracts";
 import {
@@ -15,6 +15,7 @@ import { requireInternal, type createApp, type RequestContext } from "@pbx/runti
 import {
   afterCursor,
   assetResponse,
+  discardAsset,
   mediaCursor,
   nextCursor,
   readyGreeting,
@@ -86,9 +87,32 @@ async function messageAccess(deps: Deps, business: string, id: string, who?: Act
   const [row] = await deps.db
     .select({ mailboxId: voicemailMessages.mailboxId })
     .from(voicemailMessages)
-    .where(and(eq(voicemailMessages.id, id), eq(voicemailMessages.businessId, business)));
+    .where(liveMessage(business, id));
   if (!row) throw notFound();
   await mailbox(deps.db, business, row.mailboxId, who);
+}
+const liveMessage = (business: string, id: string) =>
+  and(
+    eq(voicemailMessages.id, id),
+    eq(voicemailMessages.businessId, business),
+    isNull(voicemailMessages.deletedAt),
+  );
+async function deleteMessage(deps: Deps, business: string, id: string) {
+  await deps.db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ assetId: voicemailMessages.assetId, deletedAt: voicemailMessages.deletedAt })
+      .from(voicemailMessages)
+      .where(and(eq(voicemailMessages.id, id), eq(voicemailMessages.businessId, business)))
+      .for("update");
+    if (!row) throw notFound();
+    if (row.deletedAt) return;
+    await tx
+      .update(voicemailMessages)
+      .set({ assetId: null, deletedAt: sql`now()` })
+      .where(eq(voicemailMessages.id, id));
+    // voicemail_live_asset guarantees an asset while deleted_at is null.
+    await discardAsset(tx, row.assetId!);
+  });
 }
 export async function listMessages(
   deps: Deps,
@@ -119,20 +143,12 @@ export async function listMessages(
   };
 }
 export async function updateMessage(deps: Deps, business: string, id: string, patch: Patch) {
-  const where = and(eq(voicemailMessages.id, id), eq(voicemailMessages.businessId, business));
+  const where = liveMessage(business, id);
   return deps.db.transaction(async (tx) => {
     const [updated] = await tx
       .update(voicemailMessages)
       .set({
-        ...(patch.folder === undefined
-          ? {}
-          : {
-              folder: patch.folder,
-              deletedAt:
-                patch.folder === "deleted"
-                  ? sql`coalesce(${voicemailMessages.deletedAt}, now())`
-                  : null,
-            }),
+        ...(patch.folder === undefined ? {} : { folder: patch.folder }),
         ...(patch.heard === undefined
           ? {}
           : { heardAt: patch.heard ? sql`coalesce(${voicemailMessages.heardAt}, now())` : null }),
@@ -153,7 +169,6 @@ async function content(deps: Deps, business: string, id: string, signal: AbortSi
       and(
         eq(voicemailMessages.id, id),
         eq(voicemailMessages.businessId, business),
-        ne(voicemailMessages.folder, "deleted"),
         isNull(voicemailMessages.deletedAt),
         eq(audioAssets.status, "ready"),
       ),
@@ -173,6 +188,7 @@ export function voicemailHandlers(deps: Deps) {
             and(
               eq(voicemailMessages.mailboxId, voicemailMailboxes.id),
               eq(voicemailMessages.folder, folder),
+              isNull(voicemailMessages.deletedAt),
             ),
           );
         return deps.db
@@ -252,7 +268,7 @@ export function voicemailHandlers(deps: Deps) {
       delete: base.voicemailMessages.delete.handler(async ({ input, context }) => {
         const who = await paidActor(context.headers);
         await messageAccess(deps, who.businessId, input.id, who);
-        await updateMessage(deps, who.businessId, input.id, { folder: "deleted" });
+        await deleteMessage(deps, who.businessId, input.id);
         return { ok: true };
       }),
     },
@@ -383,8 +399,8 @@ export function registerVoicemailRoutes(app: ReturnType<typeof createApp>, deps:
     requireInternal(c.req.raw.headers);
     const { businessId } = parse(internalBusinessInput, c.req.query()),
       id = parse(uuid, c.req.param("id"));
-    await messageAccess(deps, businessId, id);
-    await updateMessage(deps, businessId, id, { folder: "deleted" });
+    // Repeats succeed so phone-side retries are safe.
+    await deleteMessage(deps, businessId, id);
     return c.json({ ok: true });
   });
 }

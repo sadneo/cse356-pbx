@@ -55,6 +55,8 @@ pkgs.testers.runNixOSTest (
         ../../../services/telephony/drizzle/0003_call_features.sql;
       environment.etc."sip-test-recording.sql".source =
         ../../../services/telephony/drizzle/0004_recording.sql;
+      environment.etc."sip-test-cdrs.sql".source =
+        ../../../services/telephony/drizzle/0006_kamailio_cdrs.sql;
     };
     nodes.client.environment.systemPackages = [
       pkgs.openssl
@@ -86,7 +88,7 @@ pkgs.testers.runNixOSTest (
       )
       # Disposable test key, readable by the unprivileged container.
       server.succeed("chmod 0644 /run/test-tls/tls.key")
-      server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio")
+      server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio /run/test-spool")
       client.succeed("cat > /run/test-ca.crt <<'CERT'\n" + server.succeed("cat /run/test-tls/tls.crt") + "CERT")
       client.succeed(
           "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
@@ -109,6 +111,7 @@ pkgs.testers.runNixOSTest (
                   "podman run -d --name kamailio --network host --read-only "
                   "--cap-drop ALL --security-opt no-new-privileges "
                   "-v /run/test-kamailio:/run/kamailio "
+                  "-v /run/test-spool:/var/spool/pbx "
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
@@ -178,6 +181,14 @@ pkgs.testers.runNixOSTest (
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("direct calls leave one call record per dialog"):
+              # Answered and cancelled dialogs. Busy and offline calls divert to FreeSWITCH, which
+              # reports them; rejected requests never create a dialog.
+              records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT sip_code, answered_at IS NOT NULL, caller, callee FROM telephony.kamailio_cdrs ORDER BY sip_code, caller\"").split()
+              assert records.count("200|t|102|101") == 3, records
+              assert "487|f|102|101" in records, records
+              assert len(records) == 4, records
 
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")

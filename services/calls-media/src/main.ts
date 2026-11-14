@@ -13,7 +13,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
-import type { CallLegEnded } from "@pbx/contracts";
+import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
 import { callLegs, callSessions } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
@@ -193,6 +193,7 @@ function legItem(row: typeof callLegs.$inferSelect) {
       endedAt: row.endedAt.toISOString(),
     }),
     id: row.id,
+    billableSeconds: billableSeconds(row.answeredSeconds),
     costCents: row.costCents,
     chargeCents: row.chargeCents,
   };

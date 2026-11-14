@@ -775,13 +775,19 @@ describe("deployed workspace slice", () => {
       ...params(playing),
       during: "3",
     });
-    expect(
-      await (
-        await request("calls-media", `/api/v1/mailboxes/${extension.id}/messages?folder=deleted`, {
-          token: owner.token,
-        })
-      ).json(),
-    ).toMatchObject({ items: [{ id: messageId, folder: "deleted" }] });
+    for (const folder of ["new", "saved"])
+      expect(
+        await (
+          await request(
+            "calls-media",
+            `/api/v1/mailboxes/${extension.id}/messages?folder=${folder}`,
+            {
+              token: owner.token,
+            },
+          )
+        ).json(),
+      ).toMatchObject({ items: [] });
+    expect((await fetch(messageUrl!)).status).toBe(404);
   });
 
   test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
@@ -1122,9 +1128,15 @@ describe("deployed workspace slice", () => {
     ).toBe(200);
     expect((await producerUpload(deposit)).status).toBe(200);
     expect(await list(true, "saved")).toMatchObject({ items: [] });
-    expect(await list(false, "deleted")).toMatchObject({
-      items: [{ id, folder: "deleted", heard: true }],
-    });
+    expect(await list(false, "new")).toMatchObject({ items: [] });
+    expect(
+      (
+        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+          token: owner.token,
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(404);
     for (const path of [
       `/api/v1/voicemail-messages/${id}/content`,
       `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
@@ -1137,9 +1149,13 @@ describe("deployed workspace slice", () => {
         ).status,
       ).toBe(404);
     await restartService("calls-media");
+    // The message row stays, without audio, so the producer retry above stayed deduplicated.
     expect(
-      await sql`SELECT a.id FROM calls_media.audio_assets a JOIN calls_media.voicemail_messages m ON m.asset_id = a.id WHERE m.id = ${id}`,
-    ).toHaveLength(1);
+      await sql`SELECT asset_id, deleted_at IS NOT NULL AS deleted FROM calls_media.voicemail_messages WHERE id = ${id}`,
+    ).toEqual([{ asset_id: null, deleted: true }]);
+    expect(
+      await sql`SELECT count(*)::int AS live FROM calls_media.audio_assets WHERE kind = 'voicemail' AND business_id = ${a.actor.businessId} AND status = 'ready'`,
+    ).toEqual([{ live: 0 }]);
     expect(
       (
         await producerUpload(
@@ -2634,6 +2650,7 @@ describe("deployed workspace slice", () => {
       await request("calls-media", "/api/v1/calls?q=201555", { token: admin.token })
     ).json()) as PublicApiOutputs["calls"]["list"];
     expect(rated.items.find((item) => item.sourceLegId === legs[0])).toMatchObject({
+      billableSeconds: 30,
       costCents: "0.508",
       chargeCents: "6.6",
     });
@@ -2657,6 +2674,62 @@ describe("deployed workspace slice", () => {
         ),
       );
     });
+  });
+
+  test("Kamailio dialog records reach call history once as internal legs", async () => {
+    const admin = await signup("kamailio-cdr@example.test");
+    const callId = randomUUID();
+    const insert = () => sql`INSERT INTO telephony.kamailio_cdrs
+      (call_id, from_tag, business_id, caller, callee, started_at, answered_at, ended_at, sip_code)
+      VALUES (${callId}, 'tag', ${admin.actor.businessId}, '102', '101',
+        '2026-11-12T12:00:00Z', '2026-11-12T12:00:02Z', '2026-11-12T12:00:33Z', 200)
+      ON CONFLICT DO NOTHING`;
+    await insert();
+    await eventually(async () => {
+      const result = (await (
+        await request("calls-media", "/api/v1/calls", { token: admin.token })
+      ).json()) as PublicApiOutputs["calls"]["list"];
+      expect(result.items).toMatchObject([
+        {
+          source: "kamailio",
+          direction: "internal",
+          caller: "102",
+          callee: "101",
+          answeredSeconds: 31,
+          billableSeconds: 36,
+          outcome: "answered",
+        },
+      ]);
+    });
+    expect(await sql`SELECT id FROM telephony.kamailio_cdrs WHERE call_id = ${callId}`).toEqual([]);
+    // A spooled copy of the same dialog, as after an insert that timed out but committed.
+    const epoch = (iso: string) => Date.parse(iso) / 1000;
+    const spooled = {
+      callId,
+      fromTag: "tag",
+      businessId: admin.actor.businessId,
+      extensionId: "",
+      caller: "102",
+      callee: "101",
+      startedAt: epoch("2026-11-12T12:00:00Z"),
+      answeredAt: epoch("2026-11-12T12:00:02Z"),
+      endedAt: epoch("2026-11-12T12:00:33Z"),
+      sipCode: 200,
+    };
+    const replay = await request("telephony", "/internal/kamailio/cdr", {
+      token: internalToken,
+      data: spooled,
+    });
+    expect(replay.status).toBe(202);
+    await eventually(async () =>
+      expect(await sql`SELECT id FROM telephony.kamailio_cdrs WHERE call_id = ${callId}`).toEqual(
+        [],
+      ),
+    );
+    expect(
+      await sql`SELECT count(*)::int AS legs FROM telephony.cdr_receipts r
+        WHERE r.source = 'kamailio' AND r.payload->>'businessId' = ${admin.actor.businessId}`,
+    ).toEqual([{ legs: 1 }]);
   });
 
   test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
@@ -3363,6 +3436,24 @@ describe("billing and number lifecycle regression", () => {
     expect((await update(extId, true)).status).toBe(409);
     expect((await update(planId, true)).status).toBe(200);
     expect((await update(extId, true)).status).toBe(200);
+    // Paid add-ons reach the call-time decision through Billing's account event.
+    const authorize = async (international: boolean) =>
+      (
+        await request("telephony", "/internal/calls/authorize", {
+          headers: { authorization: `Bearer ${internalToken}` },
+          data: { businessId: admin.actor.businessId, external: true, international },
+        })
+      ).json();
+    await eventually(async () =>
+      expect(await authorize(true)).toEqual({
+        allowed: false,
+        reason: "international_not_enabled",
+      }),
+    );
+    expect((await purchase("international_calling")).status).toBe(200);
+    await eventually(async () =>
+      expect(await authorize(true)).toEqual({ allowed: true, reason: "permitted" }),
+    );
     const other = await signup("other-subscriptions@example.test");
     expect((await update(planId, false, other.token)).status).toBe(404);
     const expiredId = randomUUID();
