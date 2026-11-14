@@ -163,7 +163,9 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     endedAt,
     answeredSeconds,
     outcome:
-      v.pbx_outcome === "blocked"
+      // Kamailio refuses a PSTN leg the business may not place with "Blocked <reason>".
+      v.pbx_outcome === "blocked" ||
+      String(v.sip_invite_failure_phrase ?? "").startsWith("Blocked ")
         ? "blocked"
         : answeredAt
           ? "answered"

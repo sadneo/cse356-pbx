@@ -342,8 +342,11 @@ pkgs.testers.runNixOSTest (
               # Canada is on the international vendor's deck; the business has no add-on.
               client.execute(direct + "12045550100 --no-callee")
               idle()
-              blocked = "SELECT payload->>'callee', payload->>'external' FROM telephony.cdr_receipts WHERE payload->>'outcome' = 'blocked'"
+              blocked = "SELECT payload->>'callee', payload->>'external' FROM telephony.cdr_receipts WHERE payload->>'outcome' = 'blocked' AND source = 'kamailio'"
               server.wait_until_succeeds(f"[ \"$({psql(blocked)})\" = '+12045550100|false' ]", timeout=60)
+              # FreeSWITCH's leg for the same call is blocked too.
+              caller_leg = "SELECT payload->>'outcome' FROM telephony.cdr_receipts WHERE source = 'freeswitch' AND payload->>'callee' = '12045550100'"
+              server.wait_until_succeeds(f"{psql(caller_leg)} | grep -qx blocked", timeout=60)
           with subtest("an answered call through FreeSWITCH blind-transfers to another extension"):
               client.succeed(call.format(caller="${./transfer-caller.xml}") + "105 --transfer ${./transferor.xml}")
               idle()
