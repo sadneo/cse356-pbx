@@ -1008,13 +1008,15 @@ export const callAuthorizationSchema = z
   .describe("Internal call authorization input; requires the internal service token.");
 
 export const usdAmount = decimalAmount.describe("Exact decimal amount of US dollars.");
+const usd = (description: string) =>
+  usdAmount.describe(`${description} US dollars as a decimal string, e.g. "8.99".`);
 
 export const catalogSchema = z
   .object({
     currency: z.literal("USD").describe("Currency of every price."),
     plan: z
       .object({
-        price: usdAmount.describe("Base plan price per seven-day billing period."),
+        price: usd("Base plan price per seven-day billing period."),
         includedExtensions: z.int().describe("Extensions included in the plan."),
         includedUsMinutes: z
           .int()
@@ -1023,27 +1025,27 @@ export const catalogSchema = z
           ),
       })
       .describe("The base plan every account has."),
-    extension: usdAmount.describe("Price of each additional extension per billing period."),
+    extension: usd("Price of each additional extension per billing period."),
     phoneNumbers: z
       .object({
-        local: usdAmount.describe("Local number price per billing period."),
-        tollFree: usdAmount.describe("Toll-free number price per billing period."),
+        local: usd("Local number price per billing period."),
+        tollFree: usd("Toll-free number price per billing period."),
       })
       .describe("Phone number prices."),
     addOns: z
       .object({
-        internationalCalling: usdAmount.describe(
+        internationalCalling: usd(
           "International calling add-on price per billing period; without it, calls outside the US are blocked.",
         ),
-        callRecording: usdAmount.describe("Call recording add-on price per billing period."),
+        callRecording: usd("Call recording add-on price per billing period."),
       })
       .describe("Add-on prices."),
     usage: z
       .object({
-        usPerMinute: usdAmount.describe(
+        usPerMinute: usd(
           "Price per minute of US calls after the plan's included US minutes are used.",
         ),
-        incomingTollFreePerMinute: usdAmount.describe(
+        incomingTollFreePerMinute: usd(
           "Price per minute of answered incoming calls to a toll-free number.",
         ),
       })
@@ -1063,7 +1065,7 @@ export const catalogSchema = z
               .describe(
                 "us destinations use included US minutes; international ones (including non-US +1 countries and US territories) need the international calling add-on.",
               ),
-            pricePerMinute: usdAmount.describe("Customer price per minute for this prefix."),
+            pricePerMinute: usd("Customer price per minute for this prefix."),
           })
           .describe("Per-minute price for a destination prefix."),
       )
@@ -1233,7 +1235,7 @@ export const subscriptionSchema = z
     id: id.describe("Subscription item and original purchase identifier."),
     product: z.enum(subscriptionProducts).describe("Purchased recurring product."),
     quantity: z.int().positive().describe("Purchased units."),
-    unitPrice: usdAmount.describe("Price per unit per seven-day period, fixed at purchase."),
+    unitPrice: usd("Price per unit per seven-day period, fixed at purchase."),
     resourceRef: text.describe("Referenced number, purchase ID, or singleton product."),
     status: z
       .enum(["pending_payment", "active", "cancel_scheduled", "ended"])
