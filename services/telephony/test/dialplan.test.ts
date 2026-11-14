@@ -214,6 +214,24 @@ test("ring groups ring members in parallel or in order, then take the no-answer 
   );
 });
 
+test("a ring group without members takes its no-answer action at once", () => {
+  const empty = {
+    id: menuId,
+    config: {
+      kind: "ring_group" as const,
+      strategy: "simultaneous" as const,
+      members: [],
+      timeoutSeconds: null,
+      noAnswerDestination: "300",
+    },
+  };
+  const xml = actions(
+    dialplanXml({ ...base, destination: `feature_${menuId}` }, { feature: empty }),
+  );
+  expect(xml.some((a) => a.startsWith("bridge"))).toBe(false);
+  expect(xml.at(-1)).toBe(`transfer 300 XML business_${businessId}`);
+});
+
 test("a ring group timeout cuts every member's ring time to fit", () => {
   const members = [
     { number: "101", seconds: 10 },

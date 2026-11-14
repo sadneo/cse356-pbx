@@ -22,6 +22,19 @@ test("external B-legs are retained rather than discarded", () => {
   expect(result.outcome).toBe("answered");
 });
 
+test("a leg whose external call Kamailio refused is blocked, unlike a vendor's refusal", () => {
+  const refused = { ...variables, answer_epoch: "0", billsec: "0", hangup_cause: "CALL_REJECTED" };
+  expect(
+    parseFreeSwitchCdr({
+      variables: { ...refused, sip_invite_failure_phrase: "Blocked international_not_enabled" },
+    }).outcome,
+  ).toBe("blocked");
+  expect(
+    parseFreeSwitchCdr({ variables: { ...refused, sip_invite_failure_phrase: "Forbidden" } })
+      .outcome,
+  ).toBe("busy");
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),

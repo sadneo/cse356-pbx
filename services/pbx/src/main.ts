@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { and, eq, inArray, ne, or, sql as expression } from "drizzle-orm";
+import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
@@ -108,16 +108,47 @@ function featureDestinations(config: CallFeatureSnapshot["config"]) {
   }
 }
 
-// What still routes calls to any of the targets, other than the item `selfId` itself, by display
-// name. Call after lockBusiness.
-async function references(tx: Transaction, businessId: string, selfId: string, targets: string[]) {
+/** Feature settings without routes to `targets`: members and digits drop out, actions hang up. */
+function withoutTargets(
+  config: CallFeatureSnapshot["config"],
+  targets: string[],
+): CallFeatureSnapshot["config"] {
+  const clear = (destination: string | null) =>
+    destination !== null && targets.includes(destination) ? null : destination;
+  switch (config.kind) {
+    case "ring_group":
+      return {
+        ...config,
+        members: config.members.filter((member) => !targets.includes(member.number)),
+        noAnswerDestination: clear(config.noAnswerDestination),
+      };
+    case "ivr_menu":
+      return {
+        ...config,
+        entries: Object.fromEntries(
+          Object.entries(config.entries).filter(([, destination]) => clear(destination) !== null),
+        ),
+        timeoutDestination: clear(config.timeoutDestination),
+        invalidDestination: clear(config.invalidDestination),
+      };
+    case "schedule":
+      return {
+        ...config,
+        openDestination: clear(config.openDestination),
+        closedDestination: clear(config.closedDestination),
+      };
+  }
+}
+
+// Removes every route to a deleted extension or feature and publishes each changed snapshot.
+// Call after lockBusiness.
+async function clearReferences(tx: Transaction, businessId: string, targets: string[]) {
   const forwarding = await tx
-    .select({ number: extensions.number })
+    .select()
     .from(extensions)
     .where(
       and(
         eq(extensions.businessId, businessId),
-        ne(extensions.id, selfId),
         or(
           inArray(extensions.forwardAlways, targets),
           inArray(extensions.forwardBusy, targets),
@@ -125,25 +156,43 @@ async function references(tx: Transaction, businessId: string, selfId: string, t
         ),
       ),
     );
+  for (const extension of forwarding) {
+    const changes: Partial<typeof extensions.$inferInsert> = {};
+    for (const key of ["forwardAlways", "forwardBusy", "forwardNoAnswer"] as const)
+      if (targets.includes(extension[key] ?? "")) changes[key] = null;
+    const [row] = await tx
+      .update(extensions)
+      .set({ ...changes, revision: expression`${extensions.revision} + 1` })
+      .where(eq(extensions.id, extension.id))
+      .returning();
+    await tx
+      .insert(outbox)
+      .values(event("extension.upserted", row!.id, row!.revision, { ...row!, deleted: false }));
+  }
   const features = await tx
-    .select({ name: callFeatures.name, config: callFeatures.config })
+    .select()
     .from(callFeatures)
     .where(eq(callFeatures.businessId, businessId));
+  for (const feature of features) {
+    if (!featureDestinations(feature.config).some((target) => target && targets.includes(target)))
+      continue;
+    const [row] = await tx
+      .update(callFeatures)
+      .set({
+        config: withoutTargets(feature.config, targets),
+        revision: expression`${callFeatures.revision} + 1`,
+      })
+      .where(eq(callFeatures.id, feature.id))
+      .returning();
+    await tx.insert(outbox).values(featureEvent(row!));
+  }
   const routes = await tx
-    .select({ id: numberRoutes.id })
-    .from(numberRoutes)
-    .where(
-      and(eq(numberRoutes.businessId, businessId), inArray(numberRoutes.destination, targets)),
-    );
-  return [
-    ...forwarding.map((extension) => `extension ${extension.number}`),
-    ...features
-      .filter((feature) =>
-        featureDestinations(feature.config).some((target) => !!target && targets.includes(target)),
-      )
-      .map((feature) => feature.name),
-    ...(routes.length ? [`${routes.length} phone number(s)`] : []),
-  ];
+    .update(numberRoutes)
+    .set({ destination: null, revision: expression`${numberRoutes.revision} + 1` })
+    .where(and(eq(numberRoutes.businessId, businessId), inArray(numberRoutes.destination, targets)))
+    .returning();
+  for (const row of routes)
+    await tx.insert(outbox).values(event("number_route.upserted", row.id, row.revision, row));
 }
 
 const featureEvent = (row: typeof callFeatures.$inferSelect, deleted = false) =>
@@ -260,14 +309,12 @@ const router = implementer.router({
       const businessId = context.actor.businessId;
       await db.transaction(async (tx) => {
         await lockBusiness(tx, businessId);
-        const users = await references(tx, businessId, input.id, [input.id]);
-        if (users.length)
-          throw new ORPCError("CONFLICT", { message: `Still used by ${users.join(", ")}` });
         const [row] = await tx
           .delete(callFeatures)
           .where(and(eq(callFeatures.id, input.id), eq(callFeatures.businessId, businessId)))
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Call feature not found" });
+        await clearReferences(tx, businessId, [input.id]);
         await tx.insert(outbox).values(featureEvent({ ...row, revision: row.revision + 1 }, true));
       });
       return { ok: true as const };
@@ -397,12 +444,7 @@ const router = implementer.router({
           .from(extensions)
           .where(and(eq(extensions.id, input.id), eq(extensions.businessId, businessId)));
         if (!current) throw new ORPCError("NOT_FOUND", { message: "Extension not found" });
-        const users = await references(tx, businessId, input.id, [
-          current.number,
-          `vm:${current.number}`,
-        ]);
-        if (users.length)
-          throw new ORPCError("CONFLICT", { message: `Still used by ${users.join(", ")}` });
+        await clearReferences(tx, businessId, [current.number, `vm:${current.number}`]);
         const [row] = await tx
           .delete(extensions)
           .where(and(eq(extensions.id, input.id), eq(extensions.businessId, businessId)))

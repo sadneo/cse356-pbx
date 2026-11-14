@@ -409,20 +409,15 @@ function route(call: CallContext, target: DialTarget): Action[] {
 
   const config = target.feature.config;
   if (config.kind === "ring_group") {
+    const members = ringing(config.members, config.strategy, config.timeoutSeconds);
+    if (!members.length) return [transfer(config.noAnswerDestination, "NO_ANSWER")];
     // shortcut: members ring only their devices, not their simultaneous numbers; render each
     // member's numbers into the bridge if groups need them.
     return [
       action("set", "hangup_after_bridge=true"),
       action("set", "continue_on_fail=true"),
       action("set", "ignore_early_media=true"),
-      action(
-        "bridge",
-        legs(
-          ringing(config.members, config.strategy, config.timeoutSeconds),
-          config.strategy === "simultaneous" ? "," : "|",
-          true,
-        ),
-      ),
+      action("bridge", legs(members, config.strategy === "simultaneous" ? "," : "|", true)),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
     ];
   }

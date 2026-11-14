@@ -761,25 +761,21 @@ describe("deployed workspace slice", () => {
     expect((await setRoute(numberId, null)).status).toBe(200);
     await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
 
-    // A feature that something still routes to cannot be deleted.
-    const blocked = await post(`/api/v1/call-features/${groupId}`, {}, "DELETE");
-    expect(blocked.status).toBe(409);
-    expect(((await blocked.json()) as { message: string }).message).toBe(
-      "Still used by extension 101, Main menu",
-    );
-    expect(
-      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: null }, "PATCH")).status,
-    ).toBe(200);
-    expect(
-      (
-        await post(
-          `/api/v1/call-features/${menuId}`,
-          { ...menu, config: { ...menu.config, entries: { "2": submenuId } } },
-          "PATCH",
-        )
-      ).status,
-    ).toBe(200);
+    // Deleting a feature clears the forwarding and menu digit that routed to it.
     expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
+    const afterDelete = (await (
+      await request("pbx", "/api/v1/extensions", { token: owner.token })
+    ).json()) as PublicApiOutputs["extensions"]["list"];
+    expect(afterDelete.find((extension) => extension.id === ext101.id)).toMatchObject({
+      forwardNoAnswer: null,
+      forwardBusy: menuId,
+    });
+    const menus = (await (
+      await request("pbx", "/api/v1/call-features", { token: owner.token })
+    ).json()) as PublicApiOutputs["callFeatures"]["list"];
+    expect(menus.find((feature) => feature.id === menuId)?.config).toMatchObject({
+      entries: { "2": submenuId },
+    });
     await eventually(async () =>
       expect(
         await dialplan({
@@ -3079,7 +3075,7 @@ describe("deployed workspace slice", () => {
     });
   });
 
-  test("deleting an extension frees its number and capacity once nothing routes to it", async () => {
+  test("deleting an extension clears routes to it and frees its number and capacity", async () => {
     const owner = await signupWithPlan("extension-delete@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
@@ -3094,20 +3090,33 @@ describe("deployed workspace slice", () => {
     expect(
       (await post(`/api/v1/extensions/${first}`, { forwardBusy: "vm:102" }, "PATCH")).status,
     ).toBe(200);
-    const blocked = await post(`/api/v1/extensions/${second}`, {}, "DELETE");
-    expect(blocked.status).toBe(409);
-    expect(((await blocked.json()) as { message: string }).message).toBe(
-      "Still used by extension 101",
-    );
-    expect((await post(`/api/v1/extensions/${first}`, { forwardBusy: null }, "PATCH")).status).toBe(
-      200,
-    );
+    const group = await post("/api/v1/call-features", {
+      name: "Group",
+      config: {
+        kind: "ring_group",
+        strategy: "simultaneous",
+        members: [{ number: "102", seconds: 15 }],
+        noAnswerDestination: "102",
+      },
+    });
+    expect(group.status).toBe(201);
+    const groupId = ((await group.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
     expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(200);
+    // Forwarding to it is cleared, and the group loses its only member and its action.
+    const features = (await (
+      await request("pbx", "/api/v1/call-features", { token: owner.token })
+    ).json()) as PublicApiOutputs["callFeatures"]["list"];
+    expect(features.find((feature) => feature.id === groupId)?.config).toMatchObject({
+      members: [],
+      noAnswerDestination: null,
+    });
     expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(404);
     const listed = (await (
       await request("pbx", "/api/v1/extensions", { token: owner.token })
     ).json()) as PublicApiOutputs["extensions"]["list"];
-    expect(listed.map((extension) => extension.number)).toEqual(["101"]);
+    expect(listed.map((extension) => [extension.number, extension.forwardBusy])).toEqual([
+      ["101", null],
+    ]);
     // The number is free again, and the deleted extension no longer authenticates.
     const replacement = await create("102");
     await eventually(async () =>
