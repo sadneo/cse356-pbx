@@ -7,6 +7,7 @@
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
     checks.rtpengine-codecs = pkgs.callPackage ./tests/rtpengine/codecs.nix { };
+    checks.codec-audio = (pkgs.callPackage ./tests/codecs { }).check;
     packages.platform-vm = pkgs.callPackage ./tests/platform { };
     checks.registry-release =
       let
