@@ -60,6 +60,7 @@ export const sipDirectory = telephony.table(
     forwardAlways: text("forward_always"),
     forwardBusy: text("forward_busy"),
     forwardNoAnswer: text("forward_no_answer"),
+    externalNumbers: jsonb("external_numbers").$type<string[]>().notNull().default([]),
     revision: integer("revision").notNull(),
   },
   (table) => [

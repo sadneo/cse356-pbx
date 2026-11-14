@@ -1,0 +1,1 @@
+ALTER TABLE "telephony"."sip_directory" ADD COLUMN "external_numbers" jsonb DEFAULT '[]'::jsonb NOT NULL;

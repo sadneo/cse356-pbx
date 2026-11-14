@@ -231,3 +231,49 @@ test("incoming DID calls are accounted as incoming and transfer to the number's 
   expect(xml).toContain(`data="pbx_did=${did}"`);
   expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
 });
+
+test("forwarding, IVR digits, ring-group no-answer, and number routes transfer to outside numbers", () => {
+  const outside = "+16315550199";
+  const step = `transfer ${outside} XML business_${businessId}`;
+  const forwarded = { ...extension, forwardAlways: outside };
+  expect(
+    actions(
+      dialplanXml({ ...base, context: "public", reason: "always" }, { extension: forwarded }),
+    ),
+  ).toContain(step);
+  const result = { ...base, destination: `ivr_${menuId}_result`, digit: "1" };
+  const dialed = { ...menu, config: { ...menu.config, entries: { "1": outside } } };
+  expect(actions(dialplanXml(result, { feature: dialed })).at(-1)).toBe(step);
+  const group = {
+    id: menuId,
+    config: {
+      kind: "ring_group" as const,
+      strategy: "simultaneous" as const,
+      members: [{ number: "101", seconds: 10 }],
+      noAnswerDestination: outside,
+    },
+  };
+  expect(actions(dialplanXml({ ...base, destination: "200" }, { feature: group })).at(-1)).toBe(
+    step,
+  );
+  expect(actions(dialplanXml(base, { routed: outside }))).toContain(step);
+});
+
+test("each outside leg gets its own financial check; unauthorized businesses are blocked", () => {
+  const call = { ...base, destination: "+16315550199" };
+  const leg = (status: "active" | "past_due" | undefined) =>
+    actions(
+      dialplanXml(call, {
+        external: {
+          number: call.destination,
+          policy: status && { status, pastDueAt: null, international: false },
+        },
+      }),
+    );
+  for (const blocked of [leg("past_due"), leg(undefined)])
+    expect(blocked.slice(-2)).toEqual(["set pbx_outcome=blocked", "hangup CALL_REJECTED"]);
+  expect(leg("active")).not.toContain("set pbx_outcome=blocked");
+  expect(
+    dialplanXml(call, { external: { number: call.destination, policy: undefined } }),
+  ).toContain('expression="^\\+16315550199$"');
+});

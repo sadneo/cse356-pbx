@@ -1,4 +1,5 @@
 import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
+import { authorizeExternalLeg } from "./policy.ts";
 
 export const escapeXml = (value: string): string =>
   value.replace(
@@ -100,7 +101,14 @@ export type DialTarget =
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
-  | { routed: string };
+  | { routed: string }
+  | { external: ExternalLeg };
+
+/** An outside number (E.164) and the business's billing policy, read for this leg. */
+export interface ExternalLeg {
+  number: string;
+  policy: Parameters<typeof authorizeExternalLeg>[1];
+}
 
 const action = (application: string, data?: string) =>
   `<action application="${application}"${data === undefined ? "" : ` data="${escapeXml(data)}"`}/>`;
@@ -150,13 +158,14 @@ function firstStep(call: CallContext): string[] {
 function route(call: CallContext, target: DialTarget): string[] {
   if (call.hops >= maxHops) return [action("hangup", "EXCHANGE_ROUTING_ERROR")];
   const business = `XML business_${call.businessId}`;
-  // Destinations are extension numbers, voicemail boxes (vm:<number>), or feature ids.
+  // Destinations are extension numbers, voicemail boxes (vm:<number>), feature ids, or outside
+  // numbers (E.164).
   const transfer = (destination: string | null, cause: string) =>
     destination
       ? action(
           "transfer",
           `${
-            /^\d+$/.test(destination)
+            /^\+?\d+$/.test(destination)
               ? destination
               : destination.startsWith("vm:")
                 ? `vm_${destination.slice(3)}`
@@ -178,6 +187,8 @@ function route(call: CallContext, target: DialTarget): string[] {
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
+
+  if ("external" in target) return externalLeg(call, target.external);
 
   if ("voicemail" in target) {
     return [
@@ -300,4 +311,13 @@ function route(call: CallContext, target: DialTarget): string[] {
     ),
     action("transfer", `${menu}_result ${business}`),
   ];
+}
+
+/** Places one leg to an outside number, with a fresh financial check for that leg. */
+export function externalLeg(call: CallContext, leg: ExternalLeg): string[] {
+  if (!authorizeExternalLeg({ external: true }, leg.policy, call.now).allowed)
+    return [action("set", "pbx_outcome=blocked"), action("hangup", "CALL_REJECTED")];
+  // shortcut: no vendor route exists yet, so authorized legs fail; swap in the outbound PSTN leg
+  // (vendor, caller ID, international check, CDR vars, bridge) once it lands.
+  return [action("hangup", "SERVICE_UNAVAILABLE")];
 }

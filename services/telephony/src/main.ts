@@ -88,13 +88,13 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
   const e = message.payload;
   // Full snapshots, not deltas: a newer revision can safely supersede an older one.
   await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
-      forward_always, forward_busy, forward_no_answer, revision)
+      forward_always, forward_busy, forward_no_answer, external_numbers, revision)
     VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled},
-      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.revision})
+      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${JSON.stringify(e.externalNumbers)}::jsonb, ${e.revision})
     ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
       display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
       enabled = EXCLUDED.enabled, forward_always = EXCLUDED.forward_always, forward_busy = EXCLUDED.forward_busy,
-      forward_no_answer = EXCLUDED.forward_no_answer, revision = EXCLUDED.revision
+      forward_no_answer = EXCLUDED.forward_no_answer, external_numbers = EXCLUDED.external_numbers, revision = EXCLUDED.revision
     WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
 });
 await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
@@ -228,17 +228,20 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
       destination,
     );
+  // Our own transfers reach outside numbers by their E.164 destination.
+  const external = !isPublic && e164.safeParse(destination).success;
   if (
-    (!match && !incoming) ||
+    (!match && !incoming && !external) ||
     (match && isPublic && !match[1] && !match[2]) ||
     (!isPublic && match?.[2]) ||
     (match?.[5] && !uuidPattern.test(match[5])) ||
     (match?.[4] === "feature" && destination.endsWith("_result"))
   )
     return notFound;
-  const [policy] = isPublic
-    ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
-    : [];
+  const [policy] =
+    isPublic || external
+      ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
+      : [];
   const call: CallContext = {
     businessId,
     context,
@@ -267,6 +270,8 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   let target: DialTarget | undefined;
   if (route) {
     target = { routed: route.destination };
+  } else if (external) {
+    target = { external: { number: destination, policy } };
   } else if (voicemailCheck) {
     const owner = await extensionBy(
       eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
