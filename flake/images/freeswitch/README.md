@@ -9,13 +9,13 @@ Run these commands from the repository root:
 ```sh
 nix build .#freeswitch-image --no-link
 nix build .#checks.x86_64-linux.freeswitch-entrypoint --no-link
-nix build .#checks.x86_64-linux.freeswitch-vm --no-link -L
+nix build .#checks.x86_64-linux.feature-calls-vm --no-link -L
 ```
 
-The VM test requires KVM. It runs the real Telephony service with PostgreSQL/RabbitMQ and remote
-SIPp clients. It checks directory authentication, disabled/unknown users, backend failure, and PCMU
-RTP payloads through a test-only echo dialplan. Blocking RTP must fail media validation while SIP
-remains reachable. Startup, read-only execution, event-socket authentication, and shutdown are covered.
+The VM test requires KVM. It runs the image behind Kamailio with the real Telephony and
+Calls/media services and places calls through the dialplan, voicemail, and recording paths. It also
+checks unprivileged read-only execution, bundled modules, event-socket authentication with an
+XML-escaped password file, and clean shutdown.
 
 ## Runtime settings
 

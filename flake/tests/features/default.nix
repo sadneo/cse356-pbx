@@ -166,6 +166,10 @@ pkgs.testers.runNixOSTest (
         "d /var/lib/freeswitch-test/log 0700 1000 1000 -"
         "d /var/spool/pbx 0700 1000 1000 -"
       ];
+      # Public, disposable fixture; exercises XML escaping through the preprocessor.
+      environment.etc."freeswitch-test-password".text = ''
+        vm-test<&"password
+      '';
     };
     nodes.client.environment.systemPackages = [
       pkgs.sipp
@@ -238,15 +242,21 @@ pkgs.testers.runNixOSTest (
           "-v /var/lib/freeswitch-test/state:/var/lib/freeswitch "
           "-v /var/lib/freeswitch-test/log:/var/log/freeswitch "
           "-v /var/spool/pbx:/var/spool/pbx "
-          "-e FS_EVENT_SOCKET_PASSWORD=vm-esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
+          "-v /etc/freeswitch-test-password:/secrets/esl-password:ro "
+          "-e FS_EVENT_SOCKET_PASSWORD_FILE=/secrets/esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
           "-e SIP_REALM=pbx.test -e FS_SIP_IP=127.0.0.1 -e FS_SIP_PORT=5080 -e FS_RTP_IP=${serverIP} "
           "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml ${freeswitch.imageRef}"
       )
       server.wait_for_open_port(9900, addr="127.0.0.1")
       server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
-      cli = "podman exec freeswitch fs_cli -p vm-esl-password -x "
+      cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
+      with subtest("FreeSWITCH runs unprivileged with only the free G.729 codec"):
+          assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
+          server.succeed(cli + "'module_exists mod_bcg729' | grep -qx true")
+          server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
+          server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
       # Dialplan steps appear in the container log if a call fails.
       server.succeed(cli + "'fsctl loglevel info'")
       server.succeed(cli + "'load mod_logfile'")
@@ -304,6 +314,10 @@ pkgs.testers.runNixOSTest (
               client.succeed(direct + "101")
               idle()
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM calls_media.call_recordings')}) -eq 1 ]", timeout=120)
+          with subtest("containers stop cleanly"):
+              for name in ["freeswitch", "kamailio"]:
+                  server.succeed(f"podman stop --time 30 {name}")
+                  assert server.succeed(f"podman inspect --format '{{{{.State.ExitCode}}}}' {name}").strip() == "0"
       except Exception:
           for name, lines in [("kamailio", 80), ("freeswitch", 200), ("rtpengine", 40)]:
               print(server.execute(f"podman logs --tail {lines} {name}")[1])
