@@ -33,6 +33,16 @@ CODECS = {
 FFMPEG = {"PCMU": ("mulaw", 160), "PCMA": ("alaw", 160), "G723": ("g723_1", 24)}
 
 
+def sdp_media(codec: str, direction: str = "sendrecv") -> str:
+    """SDP media lines offering only this codec, indented for SIPp scenarios."""
+    spec = CODECS[codec]
+    lines = [f"m=audio [media_port] RTP/AVP {spec.pt}", f"a=rtpmap:{spec.pt} {spec.rtpmap}"]
+    if spec.fmtp:
+        lines.append(f"a=fmtp:{spec.pt} {spec.fmtp}")
+    lines += [f"a=ptime:{spec.ptime_ms}", f"a={direction}"]
+    return "\n    ".join(lines)
+
+
 def tone(freq_hz: float, seconds: float) -> bytes:
     t = numpy.arange(int(RATE * seconds)) / RATE
     return (numpy.sin(2 * numpy.pi * freq_hz * t) * 10000).astype("<i2").tobytes()
@@ -209,7 +219,7 @@ def read_rtp(path: str, port: int) -> list[tuple[int, bytes]]:
     return packets
 
 
-def check(capture: str, port: int, codec: str, expected: float) -> bool:
+def check(capture: str, port: int, codec: str, expected: float, minimum: float = 2) -> bool:
     packets = read_rtp(capture, port)
     payloads = [payload for pt, payload in packets if pt == CODECS[codec].pt]
     pcm = decode(codec, payloads) if payloads else b""
@@ -218,7 +228,15 @@ def check(capture: str, port: int, codec: str, expected: float) -> bool:
     types = sorted({pt for pt, _ in packets})
     print(f"{codec} on port {port}: {len(packets)} packets (types {types}), "
           f"{seconds:.1f} s decoded, {frequency:.0f} Hz (expected {expected:.0f} Hz)")
-    return seconds >= 2 and abs(frequency - expected) <= 25
+    return seconds >= minimum and abs(frequency - expected) <= 25
+
+
+def check_wav(path: str, expected: float, minimum: float = 2) -> bool:
+    pcm = ffmpeg(["-i", path, *pcm_output()], b"")
+    seconds = len(pcm) / 2 / RATE
+    frequency = dominant_frequency(pcm)
+    print(f"{path}: {seconds:.1f} s, {frequency:.0f} Hz (expected {expected:.0f} Hz)")
+    return seconds >= minimum and abs(frequency - expected) <= 25
 
 
 def main(arguments: list[str]) -> int:
@@ -228,8 +246,11 @@ def main(arguments: list[str]) -> int:
         write_pcap(out, codec, encode(codec, tone(float(freq), float(seconds))))
         return 0
     if command == "check":
-        capture, port, codec, freq = rest
-        return 0 if check(capture, int(port), codec, float(freq)) else 1
+        capture, port, codec, freq, *minimum = rest
+        return 0 if check(capture, int(port), codec, float(freq), *map(float, minimum)) else 1
+    if command == "wav":
+        path, freq = rest
+        return 0 if check_wav(path, float(freq)) else 1
     if command == "selftest":
         import selftest  # noqa: F401
         return 0

@@ -5,6 +5,7 @@ let
   media = pkgs.callPackage ../../images/rtpengine { };
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
+  codecs = pkgs.callPackage ../codecs { };
 in
 pkgs.testers.runNixOSTest (
   { config, ... }:
@@ -51,6 +52,8 @@ pkgs.testers.runNixOSTest (
     nodes.client.environment.systemPackages = [
       pkgs.openssl
       pkgs.sipp
+      pkgs.tcpdump
+      codecs.audio
       python
     ];
     nodes.client.networking.firewall.allowedUDPPorts = [ 8100 ];
@@ -199,6 +202,18 @@ pkgs.testers.runNixOSTest (
               finally:
                   server.succeed("iptables -D INPUT -p udp --dport 20000:20199 -j DROP")
               client.succeed(calls + "caller_a phone_a 6000 200")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("every pair of phone codecs has two-way audio"):
+              names = ["PCMU", "PCMA", "G729", "G723", "opus"]
+              codec_call = "codec-python ${./codecs/run.py} ${serverIP} ${../sip/register.py} ${../sip/register.xml} ${./codecs} "
+              for caller in names:
+                  for callee in names:
+                      client.succeed(codec_call + f"{caller} {callee}")
+                      server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("hold and resume keep transcoding"):
+              client.succeed(codec_call + "G723 opus --hold")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 
           with subtest("disabled destinations and failed media service reject new calls"):

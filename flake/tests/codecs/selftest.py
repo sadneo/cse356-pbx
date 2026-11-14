@@ -20,3 +20,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert {len(p) for p in payloads} == {20}, {len(p) for p in payloads}
     # A silent or wrong-pitch capture must not pass.
     assert abs(audio.dominant_frequency(audio.tone(1400, 2)) - 600) > 25
+    assert "a=fmtp:18 annexb=no" in audio.sdp_media("G729")
+    assert audio.sdp_media("G723", "sendonly").endswith("a=ptime:30\n    a=sendonly")
+    wav = os.path.join(directory, "tone.wav")
+    open(wav, "wb").write(audio.ffmpeg([*audio.pcm_input(), "-f", "wav", "-"], audio.tone(600, 3)))
+    assert audio.check_wav(wav, 600)
+    assert not audio.check_wav(wav, 1400)

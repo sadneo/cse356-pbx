@@ -1,9 +1,9 @@
 { pkgs, lib }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.numpy ]);
   # Encodes, decodes, and inspects test tones for every phone codec.
-  audio = pkgs.writeShellScriptBin "codec-audio" ''
+  python = pkgs.python3.withPackages (ps: [ ps.numpy ]);
+  environment = ''
     export PATH=${lib.makeBinPath [ pkgs.ffmpeg-headless ]}:$PATH
     export LD_LIBRARY_PATH=${
       lib.makeLibraryPath [
@@ -12,8 +12,21 @@ let
       ]
     }
     export PYTHONPATH=${./.}
-    exec ${python}/bin/python3 ${./audio.py} "$@"
   '';
+  audio = pkgs.symlinkJoin {
+    name = "codec-audio";
+    paths = [
+      (pkgs.writeShellScriptBin "codec-audio" ''
+        ${environment}
+        exec ${python}/bin/python3 ${./audio.py} "$@"
+      '')
+      # Runs test scripts that import audio.py.
+      (pkgs.writeShellScriptBin "codec-python" ''
+        ${environment}
+        exec ${python}/bin/python3 "$@"
+      '')
+    ];
+  };
 in
 {
   inherit audio;
