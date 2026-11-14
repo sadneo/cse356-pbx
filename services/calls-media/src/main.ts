@@ -62,13 +62,11 @@ async function storeLeg(txDb: ReturnType<typeof inTransaction>, c: CallLegEnded)
     })
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
 }
-await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, message) => {
-  if (message.type === "call.leg.ended") await storeLeg(inTransaction(tx), message.payload);
+await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, c) => {
+  await storeLeg(inTransaction(tx), c);
 });
-await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, message) => {
-  if (message.type !== "call.leg.rated") return;
-  const c = message.payload,
-    txDb = inTransaction(tx);
+await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, c) => {
+  const txDb = inTransaction(tx);
   await storeLeg(txDb, c.leg);
   await txDb
     .update(callLegs)
@@ -86,9 +84,8 @@ await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, 
 
 const base = implement(callsApi).$context<RequestContext>();
 const deps = { sql, db, store: objectStore() };
-await consume(sql, "calls_media", connection, "calls_media.extensions", async (tx, message) => {
-  if (message.type === "extension.upserted")
-    await mailboxUpsert(inTransaction(tx), message.payload);
+await consume(sql, "calls_media", connection, "calls_media.extensions", async (tx, e) => {
+  await mailboxUpsert(inTransaction(tx), e);
 });
 const router = base.router({
   ...voicemailHandlers(deps),

@@ -150,12 +150,15 @@ export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
   };
 }
 
-export async function consume(
+export async function consume<Q extends keyof typeof subscriptions>(
   sql: Sql,
   schema: string,
   connection: ChannelModel,
-  queue: keyof typeof subscriptions,
-  handle: (transaction: Transaction, event: Event) => Promise<void>,
+  queue: Q,
+  handle: (
+    transaction: Transaction,
+    payload: EventPayloads[(typeof subscriptions)[Q]],
+  ) => Promise<void>,
 ) {
   const channel = await connection.createConfirmChannel();
   channel.on("error", () => process.exit(1));
@@ -186,7 +189,8 @@ export async function consume(
       await sql.begin(async (tx) => {
         const inserted =
           await tx`INSERT INTO ${tx(`${schema}.inbox`)} (id) VALUES (${value.id}) ON CONFLICT DO NOTHING RETURNING id`;
-        if (inserted.length) await handle(tx, value);
+        if (inserted.length)
+          await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]]);
       });
       channel.ack(message);
     } catch (error) {

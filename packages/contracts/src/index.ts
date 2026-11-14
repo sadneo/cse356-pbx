@@ -44,17 +44,6 @@ export const billingAccountUpdatedSchema = z.object({
   revision: z.int().positive(),
 });
 
-export interface EventPayloads {
-  "extension.upserted": ExtensionSnapshot;
-  "call.leg.ended": CallLegEnded;
-  "call_feature.upserted": CallFeatureSnapshot;
-  "number_route.upserted": NumberRouteSnapshot;
-  "number.upserted": NumberSnapshot;
-  "call.leg.rated": z.infer<typeof callLegRatedSchema>;
-  "billing.account.updated": z.infer<typeof billingAccountUpdatedSchema>;
-}
-
-export type EventType = keyof EventPayloads;
 const envelope = {
   id: z.uuid(),
   contractVersion: z.literal(1),
@@ -119,6 +108,10 @@ export const eventSchema = z
   });
 
 export type Event = z.infer<typeof eventSchema>;
+export type EventType = Event["type"];
+export type EventPayloads = {
+  [K in EventType]: Extract<Event, { type: K }>["payload"];
+};
 
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
