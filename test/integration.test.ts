@@ -701,6 +701,150 @@ describe("deployed workspace slice", () => {
     ).toContain("not found");
   });
 
+  test("outside numbers are destinations everywhere and each leg is authorized", async () => {
+    const owner = await signup("external-destinations@example.test");
+    const other = await signup("external-other@example.test");
+    const businessId = owner.actor.businessId;
+    const post = (path: string, data: unknown, method = "POST", token = owner.token) =>
+      request("pbx", path, { token, method, data });
+    const created = await post("/api/v1/extensions", { number: "101", displayName: "Desk" });
+    const ext = (await created.json()) as PublicApiOutputs["extensions"]["create"];
+    const patch = (data: object, token = owner.token) =>
+      post(`/api/v1/extensions/${ext.id}`, data, "PATCH", token);
+
+    // Every outbound dialing form is accepted and stored as E.164.
+    const forwarded = await patch({
+      forwardAlways: "6315550101",
+      forwardBusy: "011442071838750",
+      forwardNoAnswer: "+16315550103",
+      externalNumbers: ["16315550104", "+16315550104", "6315550105"],
+    });
+    expect(forwarded.status).toBe(200);
+    expect(await forwarded.json()).toMatchObject({
+      forwardAlways: "+16315550101",
+      forwardBusy: "+442071838750",
+      forwardNoAnswer: "+16315550103",
+      externalNumbers: ["+16315550104", "+16315550105"],
+    });
+    for (const invalid of [
+      { forwardAlways: "123456789" },
+      { forwardAlways: "+0123456" },
+      { externalNumbers: ["101"] },
+      { externalNumbers: Array.from({ length: 11 }, (_, i) => `+1631555020${i}`) },
+    ])
+      expect((await patch(invalid)).status, JSON.stringify(invalid)).toBe(400);
+    // Another business can neither change nor see this extension's numbers.
+    expect((await patch({ externalNumbers: [] }, other.token)).status).toBe(404);
+    expect(
+      await (await request("pbx", "/api/v1/extensions", { token: other.token })).json(),
+    ).toEqual([]);
+
+    const ivr = await post("/api/v1/call-features", {
+      name: "Menu",
+      config: {
+        kind: "ivr_menu",
+        entries: { "1": "6315550106" },
+        timeoutSeconds: 5,
+        repeats: 0,
+        timeoutDestination: "+16315550107",
+        invalidDestination: null,
+      },
+    });
+    expect(ivr.status).toBe(201);
+    const menu = (await ivr.json()) as PublicApiOutputs["callFeatures"]["create"];
+    expect(menu.config).toMatchObject({
+      entries: { "1": "+16315550106" },
+      timeoutDestination: "+16315550107",
+    });
+    const group = await post("/api/v1/call-features", {
+      name: "Group",
+      config: {
+        kind: "ring_group",
+        strategy: "sequential",
+        members: [{ number: "101", seconds: 10 }],
+        noAnswerDestination: "16315550108",
+      },
+    });
+    expect(group.status).toBe(201);
+    expect(
+      ((await group.json()) as PublicApiOutputs["callFeatures"]["create"]).config,
+    ).toMatchObject({ noAnswerDestination: "+16315550108" });
+    const numberId = randomUUID();
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, '+16315550940', 'local', ${randomUUID()}, now() + interval '1 day')`;
+    const routed = await post(
+      `/api/v1/number-routes/${numberId}`,
+      { destination: "6315550109" },
+      "PATCH",
+    );
+    expect(await routed.json()).toMatchObject({ destination: "+16315550109" });
+
+    await eventually(async () =>
+      expect(
+        await sql`SELECT forward_always, external_numbers FROM telephony.sip_directory WHERE id = ${ext.id}`,
+      ).toEqual([
+        { forward_always: "+16315550101", external_numbers: ["+16315550104", "+16315550105"] },
+      ]),
+    );
+    // An older snapshot delivered late does not undo the newer list.
+    expect((await patch({ externalNumbers: ["+16315550110"] })).status).toBe(200);
+    await eventually(async () =>
+      expect(
+        await sql`SELECT external_numbers FROM telephony.sip_directory WHERE id = ${ext.id}`,
+      ).toEqual([{ external_numbers: ["+16315550110"] }]),
+    );
+    const replayId = randomUUID();
+    await sql`INSERT INTO pbx.outbox (id, type, aggregate_id, aggregate_version, payload)
+      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
+      FROM pbx.outbox WHERE aggregate_id = ${ext.id} AND aggregate_version = ${ext.revision + 1} LIMIT 1`;
+    await eventually(async () =>
+      expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
+    );
+    expect(
+      await sql`SELECT external_numbers FROM telephony.sip_directory WHERE id = ${ext.id}`,
+    ).toEqual([{ external_numbers: ["+16315550110"] }]);
+
+    const dialplan = async (params: Record<string, string>) =>
+      (
+        await fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${Buffer.from(`freeswitch:${internalToken}`).toString("base64")}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ section: "dialplan", ...params }),
+        })
+      ).text();
+    const business = `business_${businessId}`;
+    expect(
+      await dialplan({
+        "Caller-Context": "public",
+        "Caller-Destination-Number": "101",
+        "variable_sip_h_X-PBX-Business": businessId,
+        "variable_sip_h_X-PBX-Reason": "always",
+      }),
+    ).toContain(`data="+16315550101 XML ${business}"`);
+    const outside = {
+      "Caller-Context": business,
+      "Caller-Destination-Number": "+16315550101",
+      variable_pbx_business_id: businessId,
+    };
+    await eventually(async () => {
+      const xml = await dialplan(outside);
+      expect(xml).toContain(`<context name="${business}">`);
+      expect(xml).not.toContain("pbx_outcome=blocked");
+    });
+    await sql`UPDATE telephony.billing_accounts SET status = 'past_due' WHERE business_id = ${businessId}`;
+    expect(await dialplan(outside)).toContain('data="pbx_outcome=blocked"');
+    // Without a billing projection the leg fails closed.
+    await sql`DELETE FROM telephony.billing_accounts WHERE business_id = ${businessId}`;
+    expect(await dialplan(outside)).toContain('data="pbx_outcome=blocked"');
+    // Another business cannot place legs in this business's context.
+    expect(
+      await dialplan({ ...outside, variable_pbx_business_id: other.actor.businessId }),
+    ).toContain("CALL_REJECTED");
+  });
+
   test("FreeSWITCH plays stored greetings and runs voicemail through Telephony", async () => {
     const owner = await signup("voicemail-flow@example.test");
     const businessId = owner.actor.businessId;
@@ -2443,6 +2587,40 @@ describe("deployed workspace slice", () => {
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
       await page.getByRole("link", { name: "Extensions", exact: true }).click();
       await page.getByText("No extensions yet.", { exact: true }).waitFor();
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("an administrator forwards an extension to an outside number in the browser", async () => {
+    const owner = await signup("browser-external@example.test");
+    expect(
+      (
+        await request("pbx", "/api/v1/extensions", {
+          token: owner.token,
+          data: { number: "601", displayName: "Front desk" },
+        })
+      ).status,
+    ).toBe(201);
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page.context().request.post(`${origin}/api/v1/auth/login`, {
+        data: { email: "browser-external@example.test", password: "a-secure-test-password" },
+      });
+      await page.goto(`${origin}/extensions`);
+      await page.getByRole("button", { name: "Edit forwarding", exact: true }).click();
+      await page.getByRole("combobox", { name: "Forward always" }).click();
+      await page.keyboard.type("6315550111");
+      await page.getByRole("option", { name: "External number 6315550111", exact: true }).click();
+      await page
+        .getByLabel("Outside numbers to ring at the same time, comma separated")
+        .fill("6315550112, +442071838750");
+      await page.getByRole("button", { name: "Save forwarding", exact: true }).click();
+      const row = page.getByRole("row").filter({ hasText: "Front desk" });
+      await row.getByText("Forward always: +16315550111", { exact: true }).waitFor();
+      await row.getByText("+16315550112, +442071838750", { exact: true }).waitFor();
     } finally {
       await browser.close();
     }
