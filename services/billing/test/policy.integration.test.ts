@@ -120,6 +120,26 @@ test("an unpaid renewal can stop future charges while its debt and reactivation 
   expect((await collection.get(businessId, invoiceId)).invoice).toEqual(before.invoice);
 });
 
+test("declined renewals follow the retry schedule and stop after two weeks", async () => {
+  const { invoiceId } = await unpaidRenewal();
+  const attempts = () =>
+    sql`SELECT count(*)::int AS count FROM billing.payment_attempts WHERE invoice_id = ${invoiceId}`;
+  expect(
+    await sql`SELECT c.next_attempt_at - i.created_at = interval '1 hour' AS scheduled FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.invoice_id = ${invoiceId}`,
+  ).toEqual([{ scheduled: true }]);
+  expect(await attempts()).toEqual([{ count: 1 }]);
+  await sql`UPDATE billing.invoices SET created_at = now() - interval '15 days' WHERE id = ${invoiceId}`;
+  await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE invoice_id = ${invoiceId}`;
+  const cycles = cycleService(drizzle(sql), invoiceService(drizzle(sql)));
+  await cycles.recover();
+  expect(await attempts()).toEqual([{ count: 2 }]);
+  expect(
+    await sql`SELECT next_attempt_at FROM billing.billing_cycles WHERE invoice_id = ${invoiceId}`,
+  ).toEqual([{ next_attempt_at: null }]);
+  await cycles.recover();
+  expect(await attempts()).toEqual([{ count: 2 }]);
+});
+
 test("unchanged overdue accounts with open invoices are not locked on each policy scan", async () => {
   await unpaidRenewal();
   await sql`UPDATE billing.billing_cycles SET period_start = now() - interval '25 hours' WHERE business_id = ${businessId}`;
