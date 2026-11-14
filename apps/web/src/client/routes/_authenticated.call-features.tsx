@@ -234,7 +234,9 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                     )}
                   </form.AppField>
                   <form.AppField name="noAnswerDestination">
-                    {(field) => <field.Select label="When nobody answers" options={destinations} />}
+                    {(field) => (
+                      <field.Select label="When nobody answers" options={destinations} external />
+                    )}
                   </form.AppField>
                 </>
               ) : (
@@ -248,6 +250,7 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                         <field.Select
                           label={`Digit ${digit}`}
                           options={[{ value: "", label: "Not used" }, ...destinations.slice(1)]}
+                          external
                         />
                       )}
                     </form.AppField>
@@ -260,12 +263,16 @@ function FeatureForm({ feature, onDone }: { feature: Feature | undefined; onDone
                   </form.AppField>
                   <form.AppField name="timeoutDestination">
                     {(field) => (
-                      <field.Select label="When no digit is pressed" options={destinations} />
+                      <field.Select
+                        label="When no digit is pressed"
+                        options={destinations}
+                        external
+                      />
                     )}
                   </form.AppField>
                   <form.AppField name="invalidDestination">
                     {(field) => (
-                      <field.Select label="After invalid digits" options={destinations} />
+                      <field.Select label="After invalid digits" options={destinations} external />
                     )}
                   </form.AppField>
                 </>

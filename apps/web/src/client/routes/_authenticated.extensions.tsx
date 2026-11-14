@@ -51,6 +51,11 @@ function Extensions() {
                 .map(([key, label]) => `${label}: ${extension[key]}`)
                 .join("; ") || "None",
           },
+          {
+            title: "Also rings",
+            key: "externalNumbers",
+            render: (_, extension: Extension) => extension.externalNumbers.join(", ") || "None",
+          },
           ...(actor.role === "admin"
             ? [
                 {
@@ -162,6 +167,7 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
       forwardAlways: extension.forwardAlways ?? "",
       forwardBusy: extension.forwardBusy ?? "",
       forwardNoAnswer: extension.forwardNoAnswer ?? "",
+      externalNumbers: extension.externalNumbers.join(", "),
     },
     onSubmit: ({ value }) =>
       submit(async () => {
@@ -170,6 +176,10 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
           forwardAlways: value.forwardAlways || null,
           forwardBusy: value.forwardBusy || null,
           forwardNoAnswer: value.forwardNoAnswer || null,
+          externalNumbers: value.externalNumbers
+            .split(",")
+            .map((number) => number.trim())
+            .filter(Boolean),
         });
         await queryClient.invalidateQueries({ queryKey: orpc.extensions.key() });
         onDone();
@@ -187,9 +197,14 @@ function EditForwarding({ extension, onDone }: { extension: Extension; onDone: (
         <form.Form submit="Save forwarding" pending="Saving...">
           {forwards.map(([name, label]) => (
             <form.AppField key={name} name={name}>
-              {(field) => <field.Select label={label} options={options} />}
+              {(field) => <field.Select label={label} options={options} external />}
             </form.AppField>
           ))}
+          <form.AppField name="externalNumbers">
+            {(field) => (
+              <field.Input label="Outside numbers to ring at the same time, comma separated" />
+            )}
+          </form.AppField>
         </form.Form>
       </form.AppForm>
       <Button onClick={onDone}>Cancel</Button>

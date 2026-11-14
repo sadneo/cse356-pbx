@@ -1,6 +1,12 @@
 import { useId, useState, type HTMLInputTypeAttribute, type ReactNode } from "react";
 import { createFormHook, createFormHookContexts, useSelector } from "@tanstack/react-form";
-import { Button, Form as AntForm, Input as AntInput, Select as AntSelect } from "antd";
+import {
+  Button,
+  Form as AntForm,
+  Input as AntInput,
+  Select as AntSelect,
+  type SelectProps as SelectComponentProps,
+} from "antd";
 
 const { fieldContext, formContext, useFieldContext, useFormContext } = createFormHookContexts();
 
@@ -81,20 +87,46 @@ function TextArea({ label }: { label: string }) {
   );
 }
 
+type Option = { value: string; label: string };
+
+/** A call destination picker that also takes a typed outside phone number; PBX validates it. */
+export function DestinationSelect({
+  options = [],
+  ...props
+}: SelectComponentProps<string, Option>) {
+  const [search, setSearch] = useState("");
+  const typed = search.trim();
+  return (
+    <AntSelect
+      virtual={false}
+      {...props}
+      showSearch={{ onSearch: setSearch, optionFilterProp: "label" }}
+      options={
+        /^(\+\d{6,15}|\d{9,18})$/.test(typed)
+          ? [...options, { value: typed, label: `External number ${typed}` }]
+          : options
+      }
+    />
+  );
+}
+
 type SelectProps = {
   label: string;
   disabled?: boolean;
-  options: { value: string; label: string }[];
+  options: Option[];
+  /** Also accept a typed outside phone number. */
+  external?: boolean;
 };
 
-function Select({ label, ...props }: SelectProps) {
+function Select({ label, external, ...props }: SelectProps) {
   const field = useFieldContext<string>();
   const value = useSelector(field.store, (state) => state.value);
+  const Control = external ? DestinationSelect : AntSelect;
   return (
     <Item label={label}>
       {(id) => (
         // Non-virtual options keep real role="option" elements for assistive technology.
-        <AntSelect
+        <Control
           {...props}
           id={id}
           virtual={false}

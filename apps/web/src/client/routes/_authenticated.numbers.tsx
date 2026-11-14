@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Alert, Button, Popconfirm, Select, Table, Tag, Typography } from "antd";
+import { Alert, Button, Popconfirm, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { ErrorNotice, Page, useDialTargets } from "../components.tsx";
-import { useSubmission } from "../forms.tsx";
+import { DestinationSelect, useSubmission } from "../forms.tsx";
 import { date } from "../money.ts";
 
 export const Route = createFileRoute("/_authenticated/numbers")({ component: Numbers });
@@ -89,7 +89,7 @@ function Numbers() {
             key: "route",
             render: (_: unknown, number: PhoneNumber) =>
               admin ? (
-                <Select
+                <DestinationSelect
                   aria-label={`Route for ${number.number}`}
                   style={{ minWidth: 240 }}
                   value={routeOf(number) ?? ""}
