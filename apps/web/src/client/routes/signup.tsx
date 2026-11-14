@@ -51,6 +51,9 @@ function Signup() {
   return (
     <AuthPage>
       <Typography.Title level={2}>Create a business</Typography.Title>
+      <Typography.Paragraph type="secondary">
+        More business phone for your budget. Designed for fast, reliable business conversations.
+      </Typography.Paragraph>
       {plan && (
         <Alert
           type="info"
@@ -70,6 +73,7 @@ function Signup() {
         </form.Form>
       </form.AppForm>
       <Link to="/login">Already have an account? Log in</Link>
+      <Link to="/pricing">View all prices before signing up</Link>
     </AuthPage>
   );
 }

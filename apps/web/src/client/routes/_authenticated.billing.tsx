@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { Alert, Button, Card, Flex, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { loadStripe, type CardElement, type Stripe } from "../billing.ts";
 import { completeSetup } from "../billing-flow.ts";
+import { BillingTabs } from "../billing-tabs.tsx";
+import { PriceList } from "../prices.tsx";
 import { ErrorNotice } from "../components.tsx";
 
 export const Route = createFileRoute("/_authenticated/billing")({ component: Billing });
@@ -30,7 +32,7 @@ function Billing() {
   return (
     <Flex vertical gap="large" className="billing">
       <div>
-        <Typography.Title level={2}>Billing</Typography.Title>
+        <BillingTabs admin={actor.role === "admin"} pending={status === "pending"} />
         <Typography.Text type="secondary">Manage your plan and payment card.</Typography.Text>
       </div>
       <ErrorNotice error={account.error ?? catalog.error} />
@@ -85,6 +87,13 @@ function Billing() {
           type="warning"
           showIcon
           title="Payment is past due. Saving a card alone does not settle overdue invoices."
+          description={
+            actor.role === "admin" ? (
+              <Link to="/billing/invoices">Pay open invoices</Link>
+            ) : (
+              "Ask your administrator to pay the open invoices."
+            )
+          }
         />
       )}
       {status && (
@@ -107,6 +116,7 @@ function Billing() {
           )}
         </Card>
       )}
+      {catalog.data && <PriceList catalog={catalog.data} />}
     </Flex>
   );
 }

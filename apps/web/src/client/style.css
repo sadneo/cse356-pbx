@@ -69,10 +69,14 @@
   max-width: 40rem;
   margin-inline: auto;
 }
-.billing .price {
+.billing .price,
+.pricing .price {
   font-size: 2.25rem;
   font-weight: 600;
   line-height: 1;
+}
+.pricing {
+  max-width: 64rem;
 }
 /* Keeps the live region mounted without adding a flex gap while it is empty. */
 .status-line:empty {

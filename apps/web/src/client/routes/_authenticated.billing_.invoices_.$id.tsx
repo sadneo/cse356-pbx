@@ -1,0 +1,195 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Alert, Button, Descriptions, Table, Tag, Typography } from "antd";
+import type { PublicApiOutputs } from "@pbx/contracts/api";
+import { api, orpc } from "../api.ts";
+import { BillingTabs } from "../billing-tabs.tsx";
+import { ErrorNotice, Page } from "../components.tsx";
+import { useSubmission } from "../forms.tsx";
+import { InvoiceStatus } from "../invoice-status.tsx";
+import { date, dateTime, usd } from "../money.ts";
+
+export const Route = createFileRoute("/_authenticated/billing_/invoices_/$id")({
+  component: InvoiceDetail,
+});
+
+type Detail = PublicApiOutputs["invoices"]["get"];
+type Item = Detail["items"][number];
+type Attempt = Detail["attempts"][number];
+
+const attemptTags: Record<Attempt["status"], { color: string; label: string }> = {
+  pending: { color: "orange", label: "Processing" },
+  requires_action: { color: "orange", label: "Authentication required" },
+  succeeded: { color: "green", label: "Succeeded" },
+  failed: { color: "red", label: "Failed" },
+};
+
+function InvoiceDetail() {
+  const { actor } = Route.useRouteContext();
+  const admin = actor.role === "admin";
+  const { id } = Route.useParams();
+  const queryClient = useQueryClient();
+  const detail = useQuery({ ...orpc.invoices.get.queryOptions({ input: { id } }), enabled: admin });
+  const { error, submit } = useSubmission();
+  const pay = () =>
+    submit(async () => {
+      queryClient.setQueryData(
+        orpc.invoices.get.queryKey({ input: { id } }),
+        await api.invoices.pay({ id }),
+      );
+      await queryClient.invalidateQueries({ queryKey: orpc.invoices.list.key() });
+      await queryClient.invalidateQueries({ queryKey: orpc.account.key() });
+    });
+  const invoice = detail.data?.invoice;
+  const latest = detail.data?.attempts[0];
+  return (
+    <Page>
+      <BillingTabs admin={admin} pending={false} />
+      <Link to="/billing/invoices">Back to invoices</Link>
+      {!admin ? (
+        <Typography.Text>Only a business administrator can view invoices.</Typography.Text>
+      ) : (
+        <>
+          <ErrorNotice error={detail.error ?? error} />
+          {invoice && (
+            <>
+              <Descriptions
+                title="Invoice"
+                column={1}
+                size="small"
+                bordered
+                items={[
+                  {
+                    key: "status",
+                    label: "Status",
+                    children: <InvoiceStatus status={invoice.status} />,
+                  },
+                  { key: "amount", label: "Amount", children: usd(invoice.amountCents) },
+                  {
+                    key: "period",
+                    label: "Billing period",
+                    children: `${date(invoice.periodStart)} - ${date(invoice.periodEnd)}`,
+                  },
+                  { key: "issued", label: "Issued", children: dateTime(invoice.issuedAt) },
+                  ...(invoice.paidAt
+                    ? [{ key: "paid", label: "Paid", children: dateTime(invoice.paidAt) }]
+                    : []),
+                  ...(invoice.creditedAmountCents !== "0"
+                    ? [
+                        {
+                          key: "credited",
+                          label: "Credited",
+                          children: usd(invoice.creditedAmountCents),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+              {invoice.status === "deferred" && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="This amount is below the $0.50 card minimum and will be added to your next renewal invoice."
+                />
+              )}
+              {invoice.carriedToInvoiceId && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="This balance was moved to a later invoice."
+                  description={
+                    <Link to="/billing/invoices/$id" params={{ id: invoice.carriedToInvoiceId }}>
+                      View that invoice
+                    </Link>
+                  }
+                />
+              )}
+              {invoice.collectionBlocked && (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="Payment is paused while a failed phone number purchase is refunded."
+                />
+              )}
+              {invoice.status === "open" && !invoice.collectionBlocked && (
+                <>
+                  {latest?.status === "requires_action" && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title="Your card requires additional authentication. Update your payment card on the Overview tab, then pay again."
+                    />
+                  )}
+                  {latest?.status === "failed" && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title="The last payment failed. Update your payment card on the Overview tab, then pay again."
+                    />
+                  )}
+                  <div>
+                    <Button type="primary" disabled={detail.isFetching} onClick={() => void pay()}>
+                      Pay {usd(invoice.amountCents)} with saved card
+                    </Button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+          <Typography.Title level={3}>Charges</Typography.Title>
+          <Table
+            rowKey="position"
+            size="small"
+            pagination={{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }}
+            loading={detail.isPending}
+            dataSource={(detail.data?.items ?? []).map((item, position) => ({ ...item, position }))}
+            locale={{ emptyText: "No charges." }}
+            columns={[
+              {
+                title: "Description",
+                key: "description",
+                render: (_, item: Item) =>
+                  item.sourceInvoiceId ? (
+                    <Link to="/billing/invoices/$id" params={{ id: item.sourceInvoiceId }}>
+                      {item.description}
+                    </Link>
+                  ) : (
+                    item.description
+                  ),
+              },
+              { title: "Amount", dataIndex: "amountCents", render: (cents: string) => usd(cents) },
+            ]}
+          />
+          <Typography.Text type="secondary">
+            Call charges keep fractions of a cent; the invoice total is rounded down once.
+          </Typography.Text>
+          <Typography.Title level={3}>Payment attempts</Typography.Title>
+          <Table
+            rowKey="id"
+            size="small"
+            pagination={false}
+            loading={detail.isPending}
+            dataSource={detail.data?.attempts ?? []}
+            locale={{ emptyText: "No payment attempts." }}
+            columns={[
+              { title: "Started", dataIndex: "createdAt", render: dateTime },
+              { title: "Amount", dataIndex: "amountCents", render: (cents: string) => usd(cents) },
+              {
+                title: "Result",
+                dataIndex: "status",
+                render: (status: Attempt["status"]) => (
+                  <Tag color={attemptTags[status].color}>{attemptTags[status].label}</Tag>
+                ),
+              },
+              {
+                title: "Finished",
+                dataIndex: "finishedAt",
+                render: (at: string | null) => (at ? dateTime(at) : "-"),
+              },
+            ]}
+          />
+        </>
+      )}
+    </Page>
+  );
+}

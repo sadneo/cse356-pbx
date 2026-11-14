@@ -100,6 +100,9 @@ Why big.js over decimal.js (same author):
 
 Recurring items are paid in advance. Call usage is postpaid and billed after each period.
 
+The public `/pricing` page and the authenticated Billing page share the price list from the catalog
+API. Login and signup link to `/pricing`, so customers can compare rates before creating an account.
+
 | Item                            | Price                              | Course ceiling                     |
 | ------------------------------- | ---------------------------------- | ---------------------------------- |
 | Plan (5 extensions, 250 US min) | $8.99                              | $11.50 per included extension      |
