@@ -123,6 +123,9 @@ function firstStep(call: CallContext): string[] {
   const iso = call.now.toISOString();
   return [
     action("export", `pbx_business_id=${call.businessId}`),
+    // A phone's REFER transfers its bridged partner to the Refer-To number in the business's
+    // context, wherever the call is in the dialplan.
+    action("export", `force_transfer_context=business_${call.businessId}`),
     action("export", "pbx_session_id=${uuid}"),
     action("export", `pbx_direction=${call.did ? "incoming" : "internal"}`),
     ...(call.did ? [action("export", `pbx_did=${call.did}`)] : []),

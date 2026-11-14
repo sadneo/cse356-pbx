@@ -109,6 +109,7 @@ test("first steps export accounting variables and record only for recording busi
   const plain = actions(dialplanXml({ ...first, recording: false }, { extension }));
   expect(plain).toContain("export pbx_session_id=${uuid}");
   expect(plain).toContain(`export pbx_business_id=${businessId}`);
+  expect(plain).toContain(`export force_transfer_context=business_${businessId}`);
   const starts = (list: string[]) => list.find((a) => a.includes("record_session"));
   expect(starts(plain)).toBeUndefined();
   const recorded = actions(dialplanXml({ ...first, recording: true }, { extension }));

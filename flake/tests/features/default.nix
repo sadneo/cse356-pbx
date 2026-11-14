@@ -291,6 +291,13 @@ pkgs.testers.runNixOSTest (
               with subtest(name):
                   client.succeed(arguments)
                   idle()
+          with subtest("a desk phone transfers a call FreeSWITCH carries"):
+              # 105 forwards to a ring group of 101, which transfers the caller to 103.
+              client.succeed(
+                  "python3 ${../kamailio/calls/transfer.py} ${serverIP} ${../kamailio/calls} "
+                  "${../sip/register.py} ${../sip/register.xml} freeswitch --dial 105 --target 103"
+              )
+              idle()
           with subtest("an offline extension without a forward takes a voicemail"):
               client.succeed(call.format(caller="${./deposit-caller.xml}") + "102 --no-callee")
               idle()
