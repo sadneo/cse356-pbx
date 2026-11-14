@@ -375,7 +375,7 @@ admin_token = "${garageToken}"
     const path = request.url ?? "/";
     const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
-      : /^\/api\/v1\/(extensions|call-features|me\/softphone)(?:\/|\?|$)/.test(path)
+      : /^\/api\/v1\/(extensions|call-features|number-routes|me\/softphone)(?:\/|\?|$)/.test(path)
         ? "pbx"
         : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
               path,
@@ -435,7 +435,7 @@ afterAll(async () => {
 });
 
 describe("deployed workspace slice", () => {
-  test("routes forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
+  test("routes phone numbers, forwarding, ring groups, and IVR menus through dialplan callbacks", async () => {
     const owner = await signup("call-features@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
@@ -620,6 +620,43 @@ describe("deployed workspace slice", () => {
     });
     expect(submenu).toContain('data="pbx_ivr_tries=0"');
     expect(submenu).toContain(`ivr_${submenuId}_result XML ${business}`);
+
+    // The DID provider's calls carry no business; the number's current owner picks its route.
+    // Telephony's number projection is seeded directly; the number lifecycle test covers events.
+    const numberId = randomUUID();
+    const did = "+16315550931";
+    await sql`INSERT INTO provisioning.numbers (id, business_id, e164, kind, didww_did_id, next_attempt_at)
+      VALUES (${numberId}, ${businessId}, ${did}, 'local', ${randomUUID()}, now() + interval '1 day')`;
+    await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+      VALUES (${numberId}, ${businessId}, ${did}, 'active', 1)`;
+    const incoming = { "Caller-Context": "public", "Caller-Destination-Number": did };
+    expect(await dialplan(incoming)).toContain("not found");
+    const setRoute = (id: string, destination: string | null) =>
+      post(`/api/v1/number-routes/${id}`, { destination }, "PATCH");
+    expect((await setRoute(randomUUID(), menuId)).status).toBe(404);
+    expect((await setRoute(numberId, randomUUID())).status).toBe(400);
+    expect((await setRoute(numberId, menuId)).status).toBe(200);
+    expect(
+      await (await request("pbx", "/api/v1/number-routes", { token: owner.token })).json(),
+    ).toMatchObject([{ id: numberId, destination: menuId }]);
+    const answered = await eventually(async () => {
+      const xml = await dialplan(incoming);
+      expect(xml).toContain(`data="feature_${menuId} XML ${business}"`);
+      return xml;
+    });
+    expect(answered).toContain('data="pbx_direction=incoming"');
+    expect(answered).toContain(`data="pbx_did=${did}"`);
+    expect(await dialplan({ ...incoming, "Caller-Destination-Number": "+16315550932" })).toContain(
+      "not found",
+    );
+    // A route left behind by the number's previous owner does not apply after resale.
+    await sql`UPDATE telephony.numbers SET business_id = ${randomUUID()} WHERE id = ${numberId}`;
+    expect(await dialplan(incoming)).toContain("not found");
+    await sql`UPDATE telephony.numbers SET business_id = ${businessId}, release_at = now() - interval '1 second' WHERE id = ${numberId}`;
+    expect(await dialplan(incoming)).toContain("not found");
+    await sql`UPDATE telephony.numbers SET release_at = NULL WHERE id = ${numberId}`;
+    expect((await setRoute(numberId, null)).status).toBe(200);
+    await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
 
     expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
     await eventually(async () =>
@@ -4477,6 +4514,19 @@ describe("billing and number lifecycle regression", () => {
     const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
     if (!purchased.phoneNumber) throw new Error("Expected owned number");
     const numberId = purchased.phoneNumber.id;
+    // Telephony keeps its own copy of the number, so incoming calls never wait on Provisioning.
+    const projected = (expected: Record<string, unknown>) =>
+      eventually(async () => {
+        const [row] =
+          await sql`SELECT business_id, e164, status, release_at FROM telephony.numbers WHERE id = ${numberId}`;
+        expect(row).toMatchObject(expected);
+      });
+    await projected({
+      business_id: admin.actor.businessId,
+      e164: "+16315550301",
+      status: "active",
+      release_at: null,
+    });
     const provider = [...didww.dids.values()].find((did) => did.number === "16315550301");
     if (!provider) throw new Error("Expected provider DID");
     const posts = didww.orderPosts;
@@ -4498,6 +4548,7 @@ describe("billing and number lifecycle regression", () => {
       releaseAt: purchased.coverageEnd,
     });
     expect(provider).toMatchObject({ terminated: false, trunkId: "trunk-test" });
+    await projected({ status: "release_scheduled", release_at: new Date(purchased.coverageEnd!) });
     expect((await release()).status).toBe(200);
     const [billing] =
       await sql`SELECT renew FROM billing.subscription_items WHERE id = ${purchaseId}`;
@@ -4555,6 +4606,7 @@ describe("billing and number lifecycle regression", () => {
       },
       { timeout: 30_000, interval: 100 },
     );
+    await projected({ status: "released" });
     const owned = (await (
       await request("provisioning", "/api/v1/numbers", { token: admin.token })
     ).json()) as PublicApiOutputs["numbers"]["list"];

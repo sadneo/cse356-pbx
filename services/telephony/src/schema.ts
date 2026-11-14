@@ -10,7 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { CallFeatureSnapshot } from "@pbx/contracts";
+import type { CallFeatureSnapshot, NumberSnapshot } from "@pbx/contracts";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const telephony = pgSchema("telephony");
@@ -88,4 +88,26 @@ export const callFeatures = telephony.table("call_features", {
   revision: integer("revision").notNull(),
   // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
   deleted: boolean("deleted").notNull().default(false),
+});
+
+// Consumer-owned projection of Provisioning's phone numbers; incoming calls resolve their DID here.
+export const numbers = telephony.table(
+  "numbers",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    e164: text("e164").notNull(),
+    status: text("status").$type<NumberSnapshot["status"]>().notNull(),
+    releaseAt: timestamp("release_at", { withTimezone: true }),
+    revision: integer("revision").notNull(),
+  },
+  (table) => [index("numbers_e164_idx").on(table.e164)],
+);
+
+// Consumer-owned projection of PBX number routes, keyed by Provisioning's number id.
+export const numberRoutes = telephony.table("number_routes", {
+  id: uuid("id").primaryKey(),
+  businessId: uuid("business_id").notNull(),
+  destination: text("destination"),
+  revision: integer("revision").notNull(),
 });

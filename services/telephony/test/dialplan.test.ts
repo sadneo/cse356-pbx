@@ -6,6 +6,7 @@ const menuId = "22222222-2222-4222-8222-222222222222";
 const base: CallContext = {
   businessId,
   context: `business_${businessId}`,
+  did: null,
   destination: "101",
   reason: null,
   forwarded: false,
@@ -217,4 +218,16 @@ test("counts play as callie's number prompts", () => {
   expect(names(34)).toEqual(["30", "4"]);
   expect(names(40)).toEqual(["40"]);
   expect(names(100)).toEqual(["1", "hundred"]);
+});
+
+test("incoming DID calls are accounted as incoming and transfer to the number's route", () => {
+  const did = "+16315550100";
+  const xml = dialplanXml(
+    { ...base, context: "public", did, destination: did },
+    { routed: menuId },
+  );
+  expect(xml).toContain('expression="^\\+16315550100$"');
+  expect(xml).toContain('data="pbx_direction=incoming"');
+  expect(xml).toContain(`data="pbx_did=${did}"`);
+  expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
 });

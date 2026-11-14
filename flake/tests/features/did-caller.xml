@@ -1,48 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<scenario name="Call an IVR menu, press a digit, and talk to the routed extension">
+<!-- The DID provider calls a business number without authentication; the number routes to the menu. -->
+<scenario name="Call a DID routed to an IVR menu, press a digit, and talk to the routed extension">
   <send retrans="500"><![CDATA[
-    INVITE sip:[service]@pbx.test SIP/2.0
+    INVITE sip:[service]@[remote_ip] SIP/2.0
     Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-    From: <sip:[from_user]@pbx.test>;tag=[call_number]
-    To: <sip:[service]@pbx.test>
-    Call-ID: [call_id]
-    CSeq: 1 INVITE
-    Contact: <sip:[from_user]@[local_ip]:[local_port]>
-    Max-Forwards: 10
-    Content-Type: application/sdp
-    Content-Length: [len]
-
-    v=0
-    o=caller 1 1 IN IP4 [local_ip]
-    s=IVR call
-    c=IN IP4 [local_ip]
-    t=0 0
-    m=audio [media_port] RTP/AVP 0
-    a=rtpmap:0 PCMU/8000
-    a=sendrecv
-  ]]></send>
-  <recv response="100" optional="true"/>
-  <recv response="407" auth="true" timeout="5000"/>
-  <send><![CDATA[
-    ACK sip:[service]@pbx.test SIP/2.0
-    [last_Via:]
-    [last_From:]
-    [last_To:]
-    [last_Call-ID:]
-    CSeq: 1 ACK
-    Max-Forwards: 10
-    Content-Length: 0
-
-  ]]></send>
-  <send retrans="500"><![CDATA[
-    INVITE sip:[service]@pbx.test SIP/2.0
-    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
-    From: <sip:[from_user]@pbx.test>;tag=[call_number]
-    To: <sip:[service]@pbx.test>
+    From: <sip:+15555550123@[local_ip]>;tag=[call_number]
+    To: <sip:[service]@[remote_ip]>
     Call-ID: [call_id]
     CSeq: 2 INVITE
-    Contact: <sip:[from_user]@[local_ip]:[local_port]>
-    [authentication]
+    Contact: <sip:+15555550123@[local_ip]:[local_port]>
     Max-Forwards: 10
     Content-Type: application/sdp
     Content-Length: [len]

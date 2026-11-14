@@ -59,9 +59,12 @@ export interface CallContext {
   businessId: string;
   /** `public` for calls Kamailio hands over, `business_<id>` after our own transfers. */
   context: string;
+  /** The business's phone number an incoming call dialed, in E.164; null for internal calls. */
+  did: string | null;
   /**
-   * Extension number, `*98` (voicemail check), `vm_<number>` (leave a message), `feature_<id>`
-   * (a ring group or menu), `ivr_<id>` (menu replay), or `ivr_<id>_result` (digit handling).
+   * Dialed phone number (E.164, incoming calls only), extension number, `*98` (voicemail check),
+   * `vm_<number>` (leave a message), `feature_<id>` (a ring group or menu), `ivr_<id>` (menu
+   * replay), or `ivr_<id>_result` (digit handling).
    */
   destination: string;
   /**
@@ -95,7 +98,9 @@ export type DialTarget =
     }
   | { feature: { id: string; config: CallFeatureSnapshot["config"] } }
   | { mailbox: { id: string; number: string; greeting: boolean } }
-  | { voicemail: { mailboxId: string; httapiUrl: string } };
+  | { voicemail: { mailboxId: string; httapiUrl: string } }
+  /** A number route's destination. */
+  | { routed: string };
 
 const action = (application: string, data?: string) =>
   `<action application="${application}"${data === undefined ? "" : ` data="${escapeXml(data)}"`}/>`;
@@ -108,7 +113,7 @@ export function dialplanXml(call: CallContext, target: DialTarget | undefined): 
   const actions = target && route(call, target);
   if (!actions) return notFound;
   return `<?xml version="1.0"?>
-<document type="freeswitch/xml"><section name="dialplan"><context name="${escapeXml(call.context)}"><extension name="pbx"><condition field="destination_number" expression="^${escapeXml(call.destination.replace("*", "\\*"))}$">
+<document type="freeswitch/xml"><section name="dialplan"><context name="${escapeXml(call.context)}"><extension name="pbx"><condition field="destination_number" expression="^${escapeXml(call.destination.replace(/[*+]/g, "\\$&"))}$">
 ${[...(call.context === "public" ? firstStep(call) : []), action("set", `pbx_hops=${call.hops + 1}`), ...actions].join("\n")}
 </condition></extension></context></section></document>`;
 }
@@ -119,7 +124,8 @@ function firstStep(call: CallContext): string[] {
   return [
     action("export", `pbx_business_id=${call.businessId}`),
     action("export", "pbx_session_id=${uuid}"),
-    action("export", "pbx_direction=internal"),
+    action("export", `pbx_direction=${call.did ? "incoming" : "internal"}`),
+    ...(call.did ? [action("export", `pbx_did=${call.did}`)] : []),
     action("export", "pbx_caller=${caller_id_number}"),
     action("set", `pbx_callee=${call.destination}`),
     action("set", "record_sample_rate=8000"),
@@ -170,6 +176,8 @@ function route(call: CallContext, target: DialTarget): string[] {
           `${seconds ? `[leg_timeout=${seconds}]` : ""}sofia/internal/${number}@${kamailio}`,
       )
       .join(separator);
+
+  if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
 
   if ("voicemail" in target) {
     return [

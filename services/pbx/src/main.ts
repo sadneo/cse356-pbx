@@ -5,7 +5,7 @@ import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
 import { database } from "@pbx/runtime/database";
-import { identityClient, paidActor, sipHa1 } from "@pbx/runtime/auth";
+import { identityClient, paidActor, provisioningClient, sipHa1 } from "@pbx/runtime/auth";
 import {
   createApp,
   databaseErrors,
@@ -15,7 +15,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
-import { callFeatures, extensions, outbox } from "./schema.ts";
+import { callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
@@ -98,6 +98,37 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  numberRoutes: {
+    list: base.numberRoutes.list
+      .use(authenticated)
+      .handler(async ({ context }) =>
+        db.select().from(numberRoutes).where(eq(numberRoutes.businessId, context.actor.businessId)),
+      ),
+    set: base.numberRoutes.set.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
+      await provisioningClient().ownedNumber({ businessId, numberId: input.id });
+      return db.transaction(async (tx) => {
+        await lockBusiness(tx, businessId);
+        await requireDestinations(tx, businessId, { id: input.id }, [input.destination]);
+        // A resold number may still carry its previous owner's route; ownership was just checked.
+        const [row] = await tx
+          .insert(numberRoutes)
+          .values({ id: input.id, businessId, destination: input.destination })
+          .onConflictDoUpdate({
+            target: numberRoutes.id,
+            set: {
+              businessId,
+              destination: input.destination,
+              revision: expression`${numberRoutes.revision} + 1`,
+            },
+          })
+          .returning();
+        if (!row) throw new Error("Number route upsert returned no row");
+        await tx.insert(outbox).values(event("number_route.upserted", row.id, row.revision, row));
+        return row;
+      });
+    }),
+  },
   callFeatures: {
     list: base.callFeatures.list
       .use(authenticated)

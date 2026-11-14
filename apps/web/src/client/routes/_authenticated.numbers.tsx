@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Alert, Button, Popconfirm, Table, Tag, Typography } from "antd";
+import { Alert, Button, Popconfirm, Select, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
-import { ErrorNotice, Page } from "../components.tsx";
+import { ErrorNotice, Page, useDialTargets } from "../components.tsx";
 import { useSubmission } from "../forms.tsx";
 import { date } from "../money.ts";
 
@@ -19,6 +19,10 @@ function Numbers() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const numbers = useQuery(orpc.numbers.list.queryOptions({ input: {} }));
+  const routes = useQuery(orpc.numberRoutes.list.queryOptions({ input: {} }));
+  const targets = useDialTargets();
+  const routeOf = (number: PhoneNumber) =>
+    routes.data?.find((route) => route.id === number.id)?.destination ?? null;
   const { error, submit } = useSubmission();
   const [releasing, setReleasing] = useState<string>();
   const [released, setReleased] = useState<Release>();
@@ -33,6 +37,12 @@ function Numbers() {
     setReleasing(undefined);
   }
 
+  const setRoute = (number: PhoneNumber, destination: string) =>
+    submit(async () => {
+      await api.numberRoutes.set({ id: number.id, destination: destination || null });
+      await queryClient.invalidateQueries({ queryKey: orpc.numberRoutes.key() });
+    });
+
   return (
     <Page>
       <Typography.Title level={2}>Phone numbers</Typography.Title>
@@ -43,7 +53,7 @@ function Numbers() {
           </Button>
         </div>
       )}
-      <ErrorNotice error={numbers.error ?? error} />
+      <ErrorNotice error={numbers.error ?? routes.error ?? targets.error ?? error} />
       {released && (
         <Alert
           type="success"
@@ -74,6 +84,24 @@ function Numbers() {
                 <Tag color="gold">Release scheduled</Tag>
               ),
           },
+          {
+            title: "Incoming calls go to",
+            key: "route",
+            render: (_: unknown, number: PhoneNumber) =>
+              admin ? (
+                <Select
+                  aria-label={`Route for ${number.number}`}
+                  style={{ minWidth: 240 }}
+                  value={routeOf(number) ?? ""}
+                  options={[{ value: "", label: "Reject calls" }, ...targets.options]}
+                  onChange={(destination: string) => void setRoute(number, destination)}
+                />
+              ) : routeOf(number) === null ? (
+                "Reject calls"
+              ) : (
+                targets.label(routeOf(number))
+              ),
+          },
           { title: "Bought", dataIndex: "createdAt", render: date },
           ...(admin
             ? [
@@ -99,9 +127,6 @@ function Numbers() {
             : []),
         ]}
       />
-      <Typography.Text type="secondary">
-        Calls to a number are routed by your call routing settings.
-      </Typography.Text>
     </Page>
   );
 }

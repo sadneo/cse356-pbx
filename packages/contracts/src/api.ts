@@ -436,13 +436,40 @@ export const callFeatureSchema = z
     ...callFeatureFields,
     revision: z.int().positive().describe("Configuration revision."),
   })
-  .describe("Ring group or IVR menu, reached from other destinations by its id.");
+  .describe("Ring group or IVR menu, reached from phone numbers and other destinations by its id.");
 
 export const callFeatureSnapshotSchema = callFeatureSchema.extend({
   deleted: z.boolean().describe("Whether this snapshot removes the feature."),
 });
 
+export const numberRouteSchema = z
+  .object({
+    id: id.describe("Phone number identifier from Provisioning."),
+    businessId: id.describe("Owning business identifier."),
+    destination: destination
+      .nullable()
+      .describe("Where incoming calls to the number go, or null to reject them."),
+    revision: z.int().positive().describe("Routing revision."),
+  })
+  .describe("Incoming call routing for one of the business's phone numbers.");
+
 export const pbxApi = {
+  numberRoutes: {
+    list: operation(
+      "GET",
+      "/number-routes",
+      "List incoming call routing for the business's phone numbers. Numbers without an entry reject calls.",
+    )
+      .input(empty)
+      .output(z.array(numberRouteSchema).describe("Business number routes.")),
+    set: operation(
+      "PATCH",
+      "/number-routes/{id}",
+      "Route incoming calls to one of the business's phone numbers. The destination must exist. Administrator only; changes reach telephony asynchronously.",
+    )
+      .input(numberRouteSchema.pick({ id: true, destination: true }).strict())
+      .output(numberRouteSchema),
+  },
   callFeatures: {
     list: operation("GET", "/call-features", "List the business's ring groups and IVR menus.")
       .input(empty)
