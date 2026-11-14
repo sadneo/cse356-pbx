@@ -14,6 +14,7 @@ const routes = {
   "/api/v1/me/softphone": "pbx",
   "/api/v1/call-features": "pbx",
   "/api/v1/number-routes": "pbx",
+  "/api/v1/caller-blocklist": "pbx",
   "/api/v1/runtime": "telephony",
   "/api/v1/calls": "calls-media",
   "/api/v1/audio-assets": "calls-media",

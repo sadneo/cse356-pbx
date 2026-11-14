@@ -397,7 +397,9 @@ admin_token = "${garageToken}"
     const path = request.url ?? "/";
     const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
       ? "identity"
-      : /^\/api\/v1\/(extensions|call-features|number-routes|me\/softphone)(?:\/|\?|$)/.test(path)
+      : /^\/api\/v1\/(extensions|call-features|number-routes|caller-blocklist|me\/softphone)(?:\/|\?|$)/.test(
+            path,
+          )
         ? "pbx"
         : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
               path,
@@ -677,6 +679,30 @@ describe("deployed workspace slice", () => {
     await sql`UPDATE telephony.numbers SET business_id = ${businessId}, release_at = now() - interval '1 second' WHERE id = ${numberId}`;
     expect(await dialplan(incoming)).toContain("not found");
     await sql`UPDATE telephony.numbers SET release_at = NULL WHERE id = ${numberId}`;
+
+    // Listed callers are rejected and recorded as blocked; others still reach the route.
+    expect(
+      (await post("/api/v1/caller-blocklist", { numbers: ["5555550123"] }, "PATCH")).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(
+          "/api/v1/caller-blocklist",
+          { numbers: ["+15555550123", "+15555550123"] },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      await (await request("pbx", "/api/v1/caller-blocklist", { token: owner.token })).json(),
+    ).toMatchObject({ businessId, numbers: ["+15555550123"], revision: 1 });
+    const fromBlocked = { ...incoming, "Caller-Caller-ID-Number": "15555550123" };
+    await eventually(async () =>
+      expect(await dialplan(fromBlocked)).toContain('data="pbx_outcome=blocked"'),
+    );
+    expect(await dialplan({ ...incoming, "Caller-Caller-ID-Number": "15555550124" })).toContain(
+      `data="feature_${menuId} XML ${business}"`,
+    );
 
     // Business hours pick a destination by the time of the call in the business's time zone.
     await eventually(async () =>
@@ -2284,7 +2310,7 @@ describe("deployed workspace slice", () => {
     }
   });
 
-  test("browser business hours save picked times", async () => {
+  test("browser business hours and blocked callers save picked values", async () => {
     const owner = await signupWithPlan("browser-hours@example.test");
     expect(
       (
@@ -2340,6 +2366,23 @@ describe("deployed workspace slice", () => {
           closedDestination: null,
         },
       ]);
+
+      await page.goto(`${origin}/numbers`);
+      const blocked = page.getByLabel("Blocked numbers", { exact: true });
+      await blocked.click();
+      await blocked.pressSequentially("+15555550123");
+      await blocked.press("Enter");
+      await page.getByRole("button", { name: "Save blocked callers", exact: true }).click();
+      await expect
+        .poll(
+          async () =>
+            (
+              (await (
+                await request("pbx", "/api/v1/caller-blocklist", { token: owner.token })
+              ).json()) as PublicApiOutputs["callerBlocklist"]["get"]
+            ).numbers,
+        )
+        .toEqual(["+15555550123"]);
     } finally {
       await browser.close();
     }

@@ -16,6 +16,7 @@ import {
 import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
 import {
   billingAccounts,
+  callerBlocklists,
   callFeatures,
   cdrReceipts,
   kamailioCdrs,
@@ -38,7 +39,7 @@ import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia }
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
-import { authorizeExternalLeg } from "./policy.ts";
+import { authorizeExternalLeg, callerE164 } from "./policy.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -107,6 +108,12 @@ await consume(sql, "telephony", connection, "telephony.numbers", async (tx, n) =
     ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, e164 = EXCLUDED.e164,
       status = EXCLUDED.status, release_at = EXCLUDED.release_at, revision = EXCLUDED.revision
     WHERE telephony.numbers.revision < EXCLUDED.revision`;
+});
+await consume(sql, "telephony", connection, "telephony.caller_blocklists", async (tx, l) => {
+  await tx`INSERT INTO telephony.caller_blocklists (business_id, numbers, revision)
+    VALUES (${l.businessId}, ${l.numbers}, ${l.revision})
+    ON CONFLICT (business_id) DO UPDATE SET numbers = EXCLUDED.numbers, revision = EXCLUDED.revision
+    WHERE telephony.caller_blocklists.revision < EXCLUDED.revision`;
 });
 await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, r) => {
   // A resold number's route changes business; PBX checked ownership before publishing.
@@ -231,6 +238,11 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     .select()
     .from(billingAccounts)
     .where(eq(billingAccounts.businessId, businessId));
+  const caller = callerE164(request["Caller-Caller-ID-Number"]);
+  const [blocklist] =
+    incoming && caller
+      ? await db.select().from(callerBlocklists).where(eq(callerBlocklists.businessId, businessId))
+      : [];
   const call: CallContext = {
     businessId,
     context,
@@ -259,7 +271,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         )
     )[0];
   let target: DialTarget | undefined;
-  if (route) {
+  if (caller && blocklist?.numbers.includes(caller)) {
+    target = { blocked: true };
+  } else if (route) {
     target = { routed: route.destination };
   } else if (voicemailCheck) {
     const owner = await extensionBy(

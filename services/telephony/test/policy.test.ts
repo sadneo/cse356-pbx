@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { authorizeExternalLeg } from "../src/policy.ts";
+import { authorizeExternalLeg, callerE164 } from "../src/policy.ts";
 
 const external = { external: true };
 
@@ -43,4 +43,14 @@ test("international legs need the paid add-on", () => {
   });
   expect(authorizeExternalLeg(leg, { ...policy, international: true }).allowed).toBe(true);
   expect(authorizeExternalLeg(external, policy).allowed).toBe(true);
+});
+
+test("caller IDs normalize to E.164", () => {
+  expect(callerE164("+442071234567")).toBe("+442071234567");
+  expect(callerE164("16315550100")).toBe("+16315550100");
+  expect(callerE164("(631) 555-0100")).toBe("+16315550100");
+  expect(callerE164("011442071234567")).toBe("+442071234567");
+  expect(callerE164("442071234567")).toBe("+442071234567");
+  expect(callerE164("anonymous")).toBeNull();
+  expect(callerE164("")).toBeNull();
 });

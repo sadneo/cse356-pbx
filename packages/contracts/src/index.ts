@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type actorSchema,
   callFeatureSnapshotSchema,
+  callerBlocklistSchema,
   numberRouteSchema,
   numberSnapshotSchema,
   callLegSchema,
@@ -72,6 +73,11 @@ export const eventSchema = z
       payload: numberRouteSchema,
     }),
     z.object({ ...envelope, type: z.literal("number.upserted"), payload: numberSnapshotSchema }),
+    z.object({
+      ...envelope,
+      type: z.literal("caller_blocklist.upserted"),
+      payload: callerBlocklistSchema,
+    }),
     z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
     z.object({
       ...envelope,
@@ -81,13 +87,13 @@ export const eventSchema = z
   ])
   .superRefine((event, context) => {
     if (
-      event.type === "billing.account.updated" &&
+      (event.type === "billing.account.updated" || event.type === "caller_blocklist.upserted") &&
       (event.aggregateId !== event.payload.businessId ||
         event.aggregateVersion !== event.payload.revision)
     )
       context.addIssue({
         code: "custom",
-        message: "Billing account does not match its envelope",
+        message: "Business snapshot does not match its envelope",
       });
     if (
       (event.type === "extension.upserted" ||
@@ -123,6 +129,7 @@ export const subscriptions = {
   "telephony.call_features": "call_feature.upserted",
   "telephony.number_routes": "number_route.upserted",
   "telephony.numbers": "number.upserted",
+  "telephony.caller_blocklists": "caller_blocklist.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
   "calls_media.extensions": "extension.upserted",

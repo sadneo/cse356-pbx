@@ -176,7 +176,9 @@ export type DialTarget =
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
-  | { routed: string };
+  | { routed: string }
+  /** An incoming caller on the business's blocklist. */
+  | { blocked: true };
 
 const query = (fields: Record<string, string>) =>
   Object.entries(fields)
@@ -261,6 +263,7 @@ function route(call: CallContext, target: DialTarget): Action[] {
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
+  if ("blocked" in target) return blocked;
 
   if ("voicemail" in target) {
     return [

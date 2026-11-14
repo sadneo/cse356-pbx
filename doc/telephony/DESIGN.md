@@ -65,7 +65,9 @@ business hours, voicemail, and call recording run in a FreeSWITCH container in t
   dialed number to FreeSWITCH as `+<E.164>` with no business. Telephony resolves the number from
   its projection of Provisioning's numbers (so calls do not depend on Provisioning being up), skips
   released numbers and routes left by a previous owner, and transfers to the number's route. A
-  number without a route, or one no business owns, is rejected.
+  number without a route, or one no business owns, is rejected. A caller on the business's
+  blocklist (PBX's list, projected to Telephony) is rejected and recorded as `blocked`; caller IDs
+  are normalized to E.164 with libphonenumber-js.
 - Kamailio adds trusted `X-PBX-Business`, `X-PBX-Reason`, and (for `*98`) `X-PBX-Caller` headers.
   It trusts requests from FreeSWITCH only on its loopback listener; FreeSWITCH skips digest auth
   only for loopback.

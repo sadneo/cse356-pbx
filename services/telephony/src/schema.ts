@@ -26,6 +26,13 @@ export const billingAccounts = telephony.table("billing_accounts", {
   revision: integer("revision").notNull(),
 });
 
+// Consumer-owned projection of PBX's caller blocklists.
+export const callerBlocklists = telephony.table("caller_blocklists", {
+  businessId: uuid("business_id").primaryKey(),
+  numbers: text("numbers").array().notNull(),
+  revision: integer("revision").notNull(),
+});
+
 // Kamailio inserts one row per finished dialog; Telephony imports and deletes them. The id derives
 // from the dialog, so a record that arrives twice (database and spool) imports as one call leg.
 export const kamailioCdrs = telephony.table("kamailio_cdrs", {

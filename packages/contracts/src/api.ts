@@ -485,7 +485,27 @@ export const numberRouteSchema = z
   })
   .describe("Incoming call routing for one of the business's phone numbers.");
 
+export const callerBlocklistSchema = z
+  .object({
+    businessId: id.describe("Owning business identifier."),
+    numbers: z.array(e164).max(1000).describe("Callers whose incoming calls are rejected."),
+    revision: z.int().nonnegative().describe("List revision; 0 before the first change."),
+  })
+  .describe("The business's blocked callers.");
+
 export const pbxApi = {
+  callerBlocklist: {
+    get: operation("GET", "/caller-blocklist", "Get the business's blocked callers.")
+      .input(empty)
+      .output(callerBlocklistSchema),
+    update: operation(
+      "PATCH",
+      "/caller-blocklist",
+      "Replace the business's blocked callers. Incoming calls from these numbers are rejected and recorded as blocked. Administrator only; changes reach telephony asynchronously.",
+    )
+      .input(callerBlocklistSchema.pick({ numbers: true }).strict())
+      .output(callerBlocklistSchema),
+  },
   numberRoutes: {
     list: operation(
       "GET",

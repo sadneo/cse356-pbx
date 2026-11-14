@@ -263,3 +263,11 @@ test("business hours route by the business's local clock", () => {
     `data="vm_101 XML business_${businessId}"`,
   );
 });
+
+test("blocked incoming callers are rejected and recorded as blocked", () => {
+  const did = "+16315550100";
+  const xml = dialplanXml({ ...base, context: "public", did, destination: did }, { blocked: true });
+  expect(xml).toContain('data="pbx_direction=incoming"');
+  expect(xml).toContain('data="pbx_outcome=blocked"');
+  expect(xml).toContain('data="CALL_REJECTED"');
+});

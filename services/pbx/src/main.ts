@@ -21,7 +21,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
-import { callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
+import { callerBlocklists, callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
@@ -146,6 +146,35 @@ const adminOnly = implementer.middleware(async ({ context, next }) =>
 );
 
 const router = implementer.router({
+  callerBlocklist: {
+    get: base.callerBlocklist.get.use(authenticated).handler(async ({ context }) => {
+      const businessId = context.actor.businessId;
+      const [row] = await db
+        .select()
+        .from(callerBlocklists)
+        .where(eq(callerBlocklists.businessId, businessId));
+      return row ?? { businessId, numbers: [], revision: 0 };
+    }),
+    update: base.callerBlocklist.update.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
+      const numbers = [...new Set(input.numbers)].sort();
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(callerBlocklists)
+          .values({ businessId, numbers, revision: 1 })
+          .onConflictDoUpdate({
+            target: callerBlocklists.businessId,
+            set: { numbers, revision: expression`${callerBlocklists.revision} + 1` },
+          })
+          .returning();
+        if (!row) throw new Error("Caller blocklist upsert returned no row");
+        await tx
+          .insert(outbox)
+          .values(event("caller_blocklist.upserted", businessId, row.revision, row));
+        return row;
+      });
+    }),
+  },
   numberRoutes: {
     list: base.numberRoutes.list
       .use(authenticated)

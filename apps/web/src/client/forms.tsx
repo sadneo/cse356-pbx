@@ -118,6 +118,29 @@ function Select({ label, ...props }: SelectProps) {
   );
 }
 
+/** Free-form values such as phone numbers, entered as tags. */
+function Tags({ label, placeholder }: { label: string; placeholder?: string }) {
+  const field = useFieldContext<string[]>();
+  const value = useSelector(field.store, (state) => state.value);
+  return (
+    <Item label={label}>
+      {(id) => (
+        <AntSelect
+          id={id}
+          mode="tags"
+          open={false}
+          suffixIcon={null}
+          tokenSeparators={[",", " "]}
+          placeholder={placeholder}
+          value={value}
+          onBlur={field.handleBlur}
+          onChange={(next: string[]) => field.handleChange(next)}
+        />
+      )}
+    </Item>
+  );
+}
+
 export type TimeRange = { open: string; close: string };
 // Times are HH:mm strings. The API ends a day at 24:00, which a picker shows as 23:59.
 const pickerTime = (time: string) => dayjs(time === "24:00" ? "23:59" : time, "HH:mm");
@@ -198,7 +221,7 @@ function Form({ children, submit, pending = submit, submitTestId }: FormProps) {
 export const { useAppForm } = createFormHook({
   fieldContext,
   formContext,
-  fieldComponents: { Input, Select, TextArea, TimeRanges },
+  fieldComponents: { Input, Select, Tags, TextArea, TimeRanges },
   formComponents: { Form },
 });
 
