@@ -52,24 +52,31 @@ echo call.
 
 ## Feature calls
 
-Extension forwarding (always, busy, no answer), ring groups, IVR menus, voicemail, and call
-recording run in a FreeSWITCH container in the sip-edge pod, listening on `127.0.0.1:5080`.
+Incoming DID calls, extension forwarding (always, busy, no answer), ring groups, IVR menus,
+voicemail, and call recording run in a FreeSWITCH container in the sip-edge pod, listening on
+`127.0.0.1:5080`.
 
-- Kamailio's `telephony.kamailio_dial` view resolves a dialed number to an extension or a feature.
-  Kamailio sends a call to FreeSWITCH only for a feature number, `*98`, forward-always, a business
-  with the recording add-on, or a busy, offline, or unanswered (20 s) extension. Other extension
-  calls stay direct. If FreeSWITCH does not answer within 2 s, a diverted call gets its original
-  busy or offline reply.
+- Kamailio's `telephony.kamailio_dial` view resolves a dialed internal number to an extension; only
+  extensions have internal numbers. Kamailio sends a call to FreeSWITCH only for an incoming DID
+  call, `*98`, forward-always, a business with the recording add-on, or a busy, offline, or
+  unanswered (20 s) extension. Other extension calls stay direct. If FreeSWITCH does not answer
+  within 2 s, a diverted call gets its original busy or offline reply.
+- The DID provider sends INVITEs from `KAM_DID_IP` without authentication. Kamailio passes the
+  dialed number to FreeSWITCH as `+<E.164>` with no business. Telephony resolves the number from
+  its projection of Provisioning's numbers (so calls do not depend on Provisioning being up), skips
+  released numbers and routes left by a previous owner, and transfers to the number's route. A
+  number without a route, or one no business owns, is rejected.
 - Kamailio adds trusted `X-PBX-Business`, `X-PBX-Reason`, and (for `*98`) `X-PBX-Caller` headers.
   It trusts requests from FreeSWITCH only on its loopback listener; FreeSWITCH skips digest auth
   only for loopback.
 - FreeSWITCH fetches each step's dialplan from Telephony
   ([xml.ts](../../services/telephony/src/xml.ts)). Call state lives in channel variables, so any
   Telephony replica can answer. Extension legs return through Kamailio.
-- Destinations are internal numbers, extension voicemail boxes (`vm:<number>`), or feature ids.
-  Features may have no number (such as nested submenus). Forwarded and ring group legs never
-  forward again; a diverted call without a forward target, or at the end of a forwarding chain,
-  reaches the extension's voicemail. Transfer chains stop after 20 hops.
+- Destinations are extension numbers, extension voicemail boxes (`vm:<number>`), or feature ids.
+  PBX refuses to delete a feature while a forward, another feature, or a number route points at
+  it. Forwarded and ring group legs never forward again; a diverted call without a forward target,
+  or at the end of a forwarding chain, reaches the extension's voicemail. Transfer chains stop
+  after 20 hops.
 - FreeSWITCH plays stored audio (IVR greetings, mailbox greetings, messages) from signed Telephony
   URLs that proxy Calls/media ([media.ts](../../services/telephony/src/media.ts)). Its `http://`
   file reader can only send credentials in the URL, which FreeSWITCH logs, so each signature grants
@@ -87,9 +94,9 @@ recording run in a FreeSWITCH container in the sip-edge pod, listening on `127.0
 - External destinations are not implemented.
 
 The [feature-call VM suite](../../flake/tests/features/default.nix) places real SIPp calls through
-Kamailio, FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage: a ring group, an IVR digit,
-busy and offline diversion, a voicemail deposit, `*98` deleting a message, CDR delivery, and a
-recorded call.
+Kamailio, FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage: a forward to a ring group, a
+DID call routed to an IVR menu, busy and offline diversion, a voicemail deposit, `*98` deleting a
+message, CDR delivery, and a recorded call.
 
 ## Configuration and deployment
 
@@ -104,10 +111,10 @@ Use the Colmena-managed platform for deployment. Shared platform configuration l
 [flake/nixos/default.nix](../../flake/nixos/default.nix). Replace containers to activate baked-config
 changes, with call-aware draining for processes that own live sessions.
 
-Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP`, `KAM_PUBLIC_IP`, and a password-free
-`KAM_DATABASE_URL`. Its separate `PGPASSWORD` comes from `pbx-kamailio-database`. TLS files are
-mounted at `/secrets/tls/tls.crt` and `/secrets/tls/tls.key`; `/run/kamailio` is writable ephemeral
-state. The image entrypoint validates configuration and uses native Kamailio environment definitions.
+Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP`, `KAM_PUBLIC_IP`, `KAM_DID_IP` (the
+DID provider's signaling address), and a password-free `KAM_DATABASE_URL`. Its separate
+`PGPASSWORD` comes from `pbx-kamailio-database`. TLS files are mounted at `/secrets/tls/tls.crt`
+and `/secrets/tls/tls.key`; `/run/kamailio` is writable ephemeral state. The image entrypoint validates configuration and uses native Kamailio environment definitions.
 Keep debug/config dumps disabled because the directory contains password-equivalent HA1 values.
 
 RTPEngine shares Kamailio's host network namespace. Its control and diagnostic listeners bind to
