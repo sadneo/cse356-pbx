@@ -1,6 +1,13 @@
 import { createServer, type Socket } from "node:net";
-import { expect, test, vi } from "vitest";
-import { broker } from "./messaging.ts";
+import { expect, expectTypeOf, test, vi } from "vitest";
+import type { EventPayloads } from "@pbx/contracts";
+import { broker, type consume } from "./messaging.ts";
+
+test("the queue determines the consumer payload type", () => {
+  expectTypeOf<Parameters<Parameters<typeof consume<"billing.legs">>[4]>[1]>().toEqualTypeOf<
+    EventPayloads["call.leg.ended"]
+  >();
+});
 
 test("broker startup rejects a TCP peer that never completes the AMQP handshake", async () => {
   const sockets = new Set<Socket>();

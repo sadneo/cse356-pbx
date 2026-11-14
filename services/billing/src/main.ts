@@ -60,9 +60,7 @@ schedule("onboarding", 15_000, () => billing.resume());
 const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
-await consume(sql, "billing", connection, "billing.legs", async (tx, message) => {
-  if (message.type !== "call.leg.ended") return;
-  const c = message.payload;
+await consume(sql, "billing", connection, "billing.legs", async (tx, c) => {
   await tx`INSERT INTO billing.usage_legs
     (business_id, session_id, source, source_leg_id, direction, caller, callee, did, external, vendor,
      started_at, answered_at, ended_at, answered_seconds, outcome, payload)
