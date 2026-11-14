@@ -764,7 +764,7 @@ export const callsApi = {
     content: operation(
       "GET",
       "/voicemail-messages/{id}/content",
-      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted messages return 404.",
+      "Play an accessible voicemail as 16-bit PCM mono, 8 kHz WAV; deleted messages return 404. Playing does not change `heard`; mark a message heard with `PATCH /voicemail-messages/{id}`.",
     )
       .input(z.object({ id }))
       .output(wavFile),
