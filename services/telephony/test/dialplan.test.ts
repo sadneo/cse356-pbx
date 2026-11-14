@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { externalLeg } from "../src/external.ts";
 import { type CallContext, counted, dialplanXml } from "../src/xml.ts";
 
 const businessId = "11111111-1111-4111-8111-111111111111";
@@ -230,4 +231,36 @@ test("incoming DID calls are accounted as incoming and transfer to the number's 
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
   expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
+});
+
+test("outbound calls account an outgoing call and bridge one vendor leg", () => {
+  const leg = externalLeg("2125550100", {
+    policy: { status: "active", pastDueAt: null },
+    callerId: "+16315550100",
+  });
+  const outbound = { extensionId: menuId, number: "102" };
+  const first = { ...base, context: "public", destination: "2125550100", outbound };
+  const steps = actions(dialplanXml({ ...first, did: "+16315550100" }, { external: leg }));
+  expect(steps).toEqual(
+    expect.arrayContaining([
+      "export pbx_direction=outgoing",
+      "export pbx_did=+16315550100",
+      "export pbx_caller=102",
+      `export pbx_extension_id=${menuId}`,
+      "set pbx_callee=+12125550100",
+    ]),
+  );
+  expect(steps).not.toContain("export pbx_caller=${caller_id_number}");
+  // Only the vendor leg is external, so the caller's own leg is never billed.
+  expect(steps.filter((a) => a.includes("pbx_external"))).toEqual([`bridge ${leg.dial}`]);
+
+  const blocked = externalLeg("2125550100", { policy: undefined, callerId: "+16315550100" });
+  expect(actions(dialplanXml(first, { external: blocked })).slice(-2)).toEqual([
+    "set pbx_outcome=blocked",
+    "hangup OUTGOING_CALL_BARRED",
+  ]);
+  const invalid = externalLeg("555", { policy: undefined, callerId: null });
+  const rejected = actions(dialplanXml(first, { external: invalid }));
+  expect(rejected.at(-1)).toBe("hangup INVALID_NUMBER_FORMAT");
+  expect(rejected).not.toContain("set pbx_outcome=blocked");
 });

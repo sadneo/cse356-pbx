@@ -100,6 +100,8 @@ export const numbers = telephony.table(
     status: text("status").$type<NumberSnapshot["status"]>().notNull(),
     releaseAt: timestamp("release_at", { withTimezone: true }),
     revision: integer("revision").notNull(),
+    // When the number first reached this projection, which orders numbers by purchase.
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index("numbers_e164_idx").on(table.e164)],
 );

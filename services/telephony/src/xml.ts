@@ -1,4 +1,5 @@
 import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
+import type { ExternalLeg } from "./external.ts";
 
 export const escapeXml = (value: string): string =>
   value.replace(
@@ -59,7 +60,10 @@ export interface CallContext {
   businessId: string;
   /** `public` for calls Kamailio hands over, `business_<id>` after our own transfers. */
   context: string;
-  /** The business's phone number an incoming call dialed, in E.164; null for internal calls. */
+  /**
+   * The business's phone number in E.164: the one an incoming call dialed, or an outbound call's
+   * caller ID. Null for internal calls.
+   */
   did: string | null;
   /**
    * Dialed phone number (E.164, incoming calls only), extension number, `*98` (voicemail check),
@@ -87,6 +91,8 @@ export interface CallContext {
   now: Date;
   /** URL that FreeSWITCH can play for stored audio. */
   media: (kind: MediaKind, id: string) => string;
+  /** The extension placing a call to an outside number. */
+  outbound?: { extensionId: string; number: string };
 }
 
 export type DialTarget =
@@ -100,7 +106,8 @@ export type DialTarget =
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
-  | { routed: string };
+  | { routed: string }
+  | { external: ExternalLeg };
 
 const action = (application: string, data?: string) =>
   `<action application="${application}"${data === undefined ? "" : ` data="${escapeXml(data)}"`}/>`;
@@ -124,9 +131,17 @@ function firstStep(call: CallContext): string[] {
   return [
     action("export", `pbx_business_id=${call.businessId}`),
     action("export", "pbx_session_id=${uuid}"),
-    action("export", `pbx_direction=${call.did ? "incoming" : "internal"}`),
+    action(
+      "export",
+      `pbx_direction=${call.outbound ? "outgoing" : call.did ? "incoming" : "internal"}`,
+    ),
     ...(call.did ? [action("export", `pbx_did=${call.did}`)] : []),
-    action("export", "pbx_caller=${caller_id_number}"),
+    ...(call.outbound
+      ? [
+          action("export", `pbx_caller=${call.outbound.number}`),
+          action("export", `pbx_extension_id=${call.outbound.extensionId}`),
+        ]
+      : [action("export", "pbx_caller=${caller_id_number}")]),
     action("set", `pbx_callee=${call.destination}`),
     action("set", "record_sample_rate=8000"),
     ...(call.recording
@@ -178,6 +193,18 @@ function route(call: CallContext, target: DialTarget): string[] {
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
+
+  if ("external" in target) {
+    const leg = target.external;
+    const callee = leg.number ? [action("set", `pbx_callee=${leg.number}`)] : [];
+    if (leg.dial === null)
+      return [
+        ...callee,
+        ...(leg.blocked ? [action("set", "pbx_outcome=blocked")] : []),
+        action("hangup", leg.cause),
+      ];
+    return [...callee, action("set", "hangup_after_bridge=true"), action("bridge", leg.dial)];
+  }
 
   if ("voicemail" in target) {
     return [

@@ -2,6 +2,27 @@
   <aliases>
     <alias name="$${domain}" />
   </aliases>
+  <!-- PSTN vendors, named after the CDR vendor values. Kamailio relays the calls and anchors the
+       media in RTPEngine, so FreeSWITCH stays private; the vendor's digest challenge passes
+       through to FreeSWITCH, which answers it with these credentials. -->
+  <gateways>
+    <gateway name="us">
+      <param name="proxy" value="$${us_vendor}" />
+      <param name="outbound-proxy" value="127.0.0.1:5060" />
+      <param name="register" value="false" />
+      <param name="username" value="$${us_vendor_username}" />
+      <param name="password" value="$${us_vendor_password}" />
+      <param name="caller-id-in-from" value="true" />
+    </gateway>
+    <gateway name="intl">
+      <param name="proxy" value="$${intl_vendor}" />
+      <param name="outbound-proxy" value="127.0.0.1:5060" />
+      <param name="register" value="false" />
+      <param name="username" value="$${intl_vendor_username}" />
+      <param name="password" value="$${intl_vendor_password}" />
+      <param name="caller-id-in-from" value="true" />
+    </gateway>
+  </gateways>
   <settings>
     <param name="auth-calls" value="true" />
     <!-- Kamailio shares the host and hands calls over on loopback; everyone else authenticates. -->

@@ -4818,13 +4818,26 @@ describe("billing policy recovery regression", () => {
         ).text(),
       ).toContain(extension.sipUsername);
     });
-    const dialplan = () =>
-      xml("dialplan", {
-        "Caller-Context": `business_${businessId}`,
-        variable_sip_auth_username: extension.sipUsername,
-        variable_pbx_business_id: randomUUID(),
-      });
-    expect(await (await dialplan()).text()).toContain("CALL_REJECTED");
+    await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
+      VALUES (${randomUUID()}, ${businessId}, '+16315550941', 'active', 1)`;
+    const dialplan = async () =>
+      (
+        await xml("dialplan", {
+          "Caller-Context": "public",
+          "Caller-Destination-Number": "2125550100",
+          "variable_sip_h_X-PBX-Business": businessId,
+          "variable_sip_h_X-PBX-Reason": "outbound",
+          "variable_sip_h_X-PBX-Caller": extension.sipUsername,
+        })
+      ).text();
+    expect(await dialplan()).toContain('data="pbx_outcome=blocked"');
+    // Internal calls stay up while the account is past due.
+    const internal = await xml("dialplan", {
+      "Caller-Context": `business_${businessId}`,
+      "Caller-Destination-Number": "101",
+      variable_sip_auth_username: extension.sipUsername,
+    });
+    expect(await internal.text()).toContain("sofia/internal/101@");
     expect(await (await xml("dialplan", { "Caller-Context": "public" })).text()).toContain(
       "not found",
     );
@@ -4883,7 +4896,9 @@ describe("billing policy recovery regression", () => {
         await (await request("billing", "/api/v1/billing/account", { token: admin.token })).json(),
       ).toMatchObject({ status: "active" });
     });
-    expect(await (await dialplan()).text()).toContain("not found");
+    const placed = await dialplan();
+    expect(placed).toContain("sofia/gateway/us/+12125550100");
+    expect(placed).toContain('data="pbx_did=+16315550941"');
     const staleBlocked = randomUUID();
     await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload) SELECT ${staleBlocked}, type, aggregate_id, aggregate_version, payload FROM billing.outbox WHERE id = ${pastDueSnapshot!.id}`;
     await eventually(async () => {

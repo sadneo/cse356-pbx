@@ -289,6 +289,10 @@ in
                           FS_SIP_PORT = "5080";
                           FS_RTP_IP = cfg.privateAddress;
                           FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
+                          FS_US_VENDOR_USERNAME_FILE = "/secrets/pstn/usUsername";
+                          FS_US_VENDOR_PASSWORD_FILE = "/secrets/pstn/usPassword";
+                          FS_INTL_VENDOR_USERNAME_FILE = "/secrets/pstn/intlUsername";
+                          FS_INTL_VENDOR_PASSWORD_FILE = "/secrets/pstn/intlPassword";
                         }
                         ++ [
                           {
@@ -322,6 +326,11 @@ in
                       ];
                       volumeMounts = [
                         spoolMount
+                        {
+                          name = "pstn";
+                          mountPath = "/secrets/pstn";
+                          readOnly = true;
+                        }
                       ]
                       ++ lib.mapAttrsToList (name: mountPath: {
                         name = "freeswitch-${name}";
@@ -364,6 +373,15 @@ in
                     {
                       name = "run";
                       emptyDir.medium = "Memory";
+                    }
+                    # Course PSTN vendor credentials. Without them only outbound calls fail.
+                    {
+                      name = "pstn";
+                      secret = {
+                        secretName = "pbx-pstn";
+                        optional = true;
+                        defaultMode = 288;
+                      };
                     }
                     {
                       name = "spool";

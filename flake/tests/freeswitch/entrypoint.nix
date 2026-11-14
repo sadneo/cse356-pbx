@@ -19,6 +19,14 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
   grep -qx 'FS_XML_CURL_URL=http://backend/xml?one=1&amp;two=2' values
   grep -qx 'FS_EVENT_SOCKET_PASSWORD=test&lt;&amp;&quot;password' values
   grep -qx 'FS_XML_CURL_PASSWORD=xml&lt;&amp;&quot;password' values
+  grep -qx 'FS_US_VENDOR=us-vendor.cse356.compas.cs.stonybrook.edu:5060' values
+  grep -qx 'FS_US_VENDOR_PASSWORD=' values
+
+  printf 'vendor<&password\n' > vendor-password
+  FS_INTL_VENDOR_USERNAME=intl-user FS_INTL_VENDOR_PASSWORD_FILE="$PWD/vendor-password" \
+    ${entrypoint} env > values
+  grep -qx 'FS_INTL_VENDOR_USERNAME=intl-user' values
+  grep -qx 'FS_INTL_VENDOR_PASSWORD=vendor&lt;&amp;password' values
 
   FS_RTP_IP=192.0.2.2 FS_EXTERNAL_SIP_IP=198.51.100.1 ${entrypoint} env > values
   grep -qx 'FS_EXTERNAL_SIP_IP=198.51.100.1' values

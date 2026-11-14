@@ -12,4 +12,10 @@
   <X-PRE-PROCESS cmd="env-set" data="fs_event_socket_password=$FS_EVENT_SOCKET_PASSWORD"/>
   <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA,G729,OPUS"/>
   <X-PRE-PROCESS cmd="env-set" data="internal_sip_port=$FS_SIP_PORT"/>
+  <X-PRE-PROCESS cmd="env-set" data="us_vendor=$FS_US_VENDOR"/>
+  <X-PRE-PROCESS cmd="env-set" data="us_vendor_username=$FS_US_VENDOR_USERNAME"/>
+  <X-PRE-PROCESS cmd="env-set" data="us_vendor_password=$FS_US_VENDOR_PASSWORD"/>
+  <X-PRE-PROCESS cmd="env-set" data="intl_vendor=$FS_INTL_VENDOR"/>
+  <X-PRE-PROCESS cmd="env-set" data="intl_vendor_username=$FS_INTL_VENDOR_USERNAME"/>
+  <X-PRE-PROCESS cmd="env-set" data="intl_vendor_password=$FS_INTL_VENDOR_PASSWORD"/>
 </include>

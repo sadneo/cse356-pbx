@@ -39,6 +39,7 @@ import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
 import { authorizeExternalLeg } from "./policy.ts";
+import { externalLeg } from "./external.ts";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -181,6 +182,13 @@ const dialplanRequest = z.object({
   variable_pbx_hops: count,
 });
 
+// Released numbers keep working until their paid period ends.
+const working = () =>
+  and(
+    ne(numbers.status, "released"),
+    or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
+  );
+
 // The business's current owner of an incoming call's number and that number's route. A route
 // left behind by a previous owner of a resold number does not match the business.
 async function numberRoute(number: string) {
@@ -191,14 +199,19 @@ async function numberRoute(number: string) {
       numberRoutes,
       and(eq(numberRoutes.id, numbers.id), eq(numberRoutes.businessId, numbers.businessId)),
     )
-    .where(
-      and(
-        eq(numbers.e164, number),
-        ne(numbers.status, "released"),
-        or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
-      ),
-    );
+    .where(and(eq(numbers.e164, number), working()));
   return row?.destination ? { businessId: row.businessId, destination: row.destination } : null;
+}
+
+// Calls to outside numbers present the business's oldest working number as caller ID.
+async function callerId(businessId: string) {
+  const [row] = await db
+    .select({ e164: numbers.e164 })
+    .from(numbers)
+    .where(and(eq(numbers.businessId, businessId), working()))
+    .orderBy(numbers.createdAt, numbers.e164)
+    .limit(1);
+  return row?.e164 ?? null;
 }
 
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
@@ -223,13 +236,16 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   const reason = isPublic
     ? request["variable_sip_h_X-PBX-Reason"]
     : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
-  if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
+  // Kamailio marks an authenticated caller's calls to outside numbers.
+  const outbound = isPublic && reason === "outbound";
+  if (reason && !outbound && !(divertReasons as readonly string[]).includes(reason))
+    return notFound;
   const match =
     /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?)$/.exec(
       destination,
     );
   if (
-    (!match && !incoming) ||
+    (!match && !incoming && !outbound) ||
     (match && isPublic && !match[1] && !match[2]) ||
     (!isPublic && match?.[2]) ||
     (match?.[5] && !uuidPattern.test(match[5])) ||
@@ -239,22 +255,6 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   const [policy] = isPublic
     ? await db.select().from(billingAccounts).where(eq(billingAccounts.businessId, businessId))
     : [];
-  const call: CallContext = {
-    businessId,
-    context,
-    did: incoming ? destination : null,
-    destination,
-    reason: (reason || null) as CallContext["reason"],
-    forwarded: request.variable_pbx_forwarded === "true",
-    digit: request.variable_pbx_digit,
-    tries: request.variable_pbx_ivr_tries,
-    hops: request.variable_pbx_hops,
-    recording: policy?.recording ?? false,
-    caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
-    now: new Date(),
-    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
-  };
-  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match?.slice(1) ?? [];
   const extensionBy = async (condition: SQL | undefined) =>
     (
       await db
@@ -264,8 +264,32 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
         )
     )[0];
+  const caller = outbound
+    ? await extensionBy(eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]))
+    : undefined;
+  if (outbound && !caller) return notFound;
+  const presented = caller ? await callerId(businessId) : null;
+  const call: CallContext = {
+    businessId,
+    context,
+    did: incoming ? destination : presented,
+    destination,
+    reason: ((!outbound && reason) || null) as CallContext["reason"],
+    forwarded: request.variable_pbx_forwarded === "true",
+    digit: request.variable_pbx_digit,
+    tries: request.variable_pbx_ivr_tries,
+    hops: request.variable_pbx_hops,
+    recording: policy?.recording ?? false,
+    caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
+    now: new Date(),
+    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
+    ...(caller && { outbound: { extensionId: caller.id, number: caller.number } }),
+  };
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId] = match?.slice(1) ?? [];
   let target: DialTarget | undefined;
-  if (route) {
+  if (caller) {
+    target = { external: externalLeg(destination, { policy, callerId: presented }) };
+  } else if (route) {
     target = { routed: route.destination };
   } else if (voicemailCheck) {
     const owner = await extensionBy(
@@ -305,7 +329,8 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
 }
 
 // An unauthenticated call reaches a business context only by a transfer from an earlier Telephony
-// step, which set pbx_business_id. Otherwise the authenticated SIP identity must match.
+// step, which set pbx_business_id. Otherwise the authenticated SIP identity must match. Financial
+// checks apply to each external leg (see external.ts), not to the call.
 async function deniedBusinessCall(input: Record<string, unknown>): Promise<string | undefined> {
   const context = typeof input["Caller-Context"] === "string" ? input["Caller-Context"] : "public";
   if (!context.startsWith("business_")) return undefined;
@@ -322,13 +347,7 @@ async function deniedBusinessCall(input: Record<string, unknown>): Promise<strin
           .from(sipDirectory)
           .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
       : [];
-  if (!extension || context !== `business_${extension.businessId}`)
-    return deniedDialplanXml(context);
-  const [policy] = await db
-    .select()
-    .from(billingAccounts)
-    .where(eq(billingAccounts.businessId, extension.businessId));
-  return authorizeExternalLeg({ external: true }, policy).allowed
+  return extension && context === `business_${extension.businessId}`
     ? undefined
     : deniedDialplanXml(context);
 }

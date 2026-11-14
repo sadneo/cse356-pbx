@@ -1,7 +1,7 @@
 """Places one call through Kamailio to a feature and checks the routed extension answers with audio.
 
 With --no-callee, FreeSWITCH itself answers (voicemail), so no extension registers and the caller
-scenario does not check echoed audio."""
+scenario does not check echoed audio. With --vendor, a PSTN vendor answers instead of an extension."""
 
 import argparse
 import pathlib
@@ -20,6 +20,7 @@ parser.add_argument("target")
 parser.add_argument("--busy", help="Register this user and answer its call with 486")
 parser.add_argument("--no-callee", action="store_true", help="No extension answers")
 parser.add_argument("--source", help="Local address the caller sends from")
+parser.add_argument("--vendor", help="Run this PSTN vendor scenario on port 5070")
 args = parser.parse_args()
 
 
@@ -41,6 +42,15 @@ def answer(scenario, user, port, media_port, directory):
     )
 
 
+def show_logs(directory):
+    for log in pathlib.Path(directory).glob("*errors.log"):
+        print(log.read_text()[-3000:])
+    for log in pathlib.Path(directory).glob("*messages.log"):
+        print(log.read_text()[-6000:])
+    for log in pathlib.Path(directory).glob("debugafile"):
+        print("\n".join(log.read_text().splitlines()[-8:]))
+
+
 receivers = []
 with tempfile.TemporaryDirectory() as directory:
     # Three seconds of a loud 8 kHz PCMU square wave for scenarios that stream a file. SIPp looks
@@ -48,7 +58,14 @@ with tempfile.TemporaryDirectory() as directory:
     pathlib.Path(directory, "tone.ulaw").write_bytes(bytes([0x00] * 8 + [0x80] * 8) * 1500)
     caller = shutil.copy(args.caller_scenario, directory)
     try:
-        if not args.no_callee:
+        if args.vendor:
+            receivers.append(subprocess.Popen(
+                ["sipp", f"{args.address}:5060", "-sf", args.vendor, "-p", "5070", "-mp", "8300",
+                 "-rtp_echo", "-m", "1", "-l", "1", "-timeout", "25s", "-nostdin",
+                 "-trace_err", "-trace_msg"],
+                cwd=directory,
+            ))
+        elif not args.no_callee:
             register("phone_a", 6000)
             receivers.append(answer(args.callee_scenario, "phone_a", 6000, 8100, directory))
         if args.busy:
@@ -64,15 +81,12 @@ with tempfile.TemporaryDirectory() as directory:
             timeout=35, cwd=directory,
         )
         if result.returncode != 0:
-            for log in pathlib.Path(directory).glob("*errors.log"):
-                print(log.read_text()[-3000:])
-            for log in pathlib.Path(directory).glob("*messages.log"):
-                print(log.read_text()[-6000:])
-            for log in pathlib.Path(directory).glob("debugafile"):
-                print("\n".join(log.read_text().splitlines()[-8:]))
+            show_logs(directory)
         assert result.returncode == 0, f"Caller scenario failed: {result.returncode}"
         for receiver in receivers:
-            assert receiver.wait(timeout=15) == 0, "Callee scenario failed"
+            if receiver.wait(timeout=15) != 0:
+                show_logs(directory)
+                raise AssertionError("Callee scenario failed")
     finally:
         for receiver in receivers:
             if receiver.poll() is None:

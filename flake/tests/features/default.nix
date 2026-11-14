@@ -54,6 +54,19 @@ pkgs.testers.runNixOSTest (
     serverIP = config.nodes.server.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
+    # The client also plays both PSTN vendors. Without qop the vendor's expected digest response
+    # is fixed, which lets the SIPp scenario check FreeSWITCH's Proxy-Authorization.
+    vendor = "${config.nodes.client.networking.primaryIPAddress}:5070";
+    md5 = builtins.hashString "md5";
+    digest = md5 "${md5 "vm-us-user:vendor.test:vm-us-password"}:vm-vendor-nonce:${md5 "INVITE:sip:+12125550100@${vendor}"}";
+    vendorScenario = pkgs.writeText "vendor.xml" (
+      builtins.replaceStrings [ "@response@" ] [ digest ] (builtins.readFile ./vendor.xml)
+    );
+    refused =
+      status:
+      pkgs.writeText "refused-${status}.xml" (
+        builtins.replaceStrings [ "@status@" ] [ status ] (builtins.readFile ./refused-caller.xml)
+      );
   in
   {
     name = "feature-calls";
@@ -172,15 +185,18 @@ pkgs.testers.runNixOSTest (
       environment.etc."freeswitch-test-password".text = ''
         vm-test<&"password
       '';
+      environment.etc."vendor-test-password".text = "vm-us-password";
     };
     nodes.client.environment.systemPackages = [
       pkgs.sipp
       pkgs.python3
     ];
-    # Answering phones' RTP echo ports.
+    # Answering phones' and the vendor's SIP and RTP echo ports.
     nodes.client.networking.firewall.allowedUDPPorts = [
+      5070
       8100
       8200
+      8300
     ];
 
     testScript = ''
@@ -250,7 +266,10 @@ pkgs.testers.runNixOSTest (
           "-v /var/lib/freeswitch-test/log:/var/log/freeswitch "
           "-v /var/spool/pbx:/var/spool/pbx "
           "-v /etc/freeswitch-test-password:/secrets/esl-password:ro "
+          "-v /etc/vendor-test-password:/secrets/us-password:ro "
           "-e FS_EVENT_SOCKET_PASSWORD_FILE=/secrets/esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
+          "-e FS_US_VENDOR=${vendor} -e FS_INTL_VENDOR=${vendor} "
+          "-e FS_US_VENDOR_USERNAME=vm-us-user -e FS_US_VENDOR_PASSWORD_FILE=/secrets/us-password "
           "-e SIP_REALM=pbx.test -e FS_SIP_IP=127.0.0.1 -e FS_SIP_PORT=5080 -e FS_RTP_IP=${serverIP} "
           "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml ${freeswitch.imageRef}"
       )
@@ -321,6 +340,32 @@ pkgs.testers.runNixOSTest (
               client.succeed(direct + "101")
               idle()
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM calls_media.call_recordings')}) -eq 1 ]", timeout=120)
+          legs = "SELECT count(*) FROM telephony.cdr_receipts WHERE payload->>'direction' = 'outgoing'"
+          vendor_legs = legs + " AND payload->>'external' = 'true'"
+
+          def count_reaches(query, expected):
+              server.wait_until_succeeds(f"[ $({psql(query)}) -eq {expected} ]", timeout=60)
+
+          with subtest("an outbound call reaches the US vendor with the business number as caller ID"):
+              client.succeed(direct + "2125550100 --vendor ${vendorScenario}")
+              idle()
+              count_reaches(
+                  vendor_legs + " AND payload->>'vendor' = 'us' AND payload->>'did' = '+16315550100' "
+                  "AND payload->>'callee' = '+12125550100' AND payload->>'outcome' = 'answered'",
+                  1,
+              )
+              # The caller's own leg is outgoing too, but only the vendor leg is billable.
+              count_reaches(legs + " AND payload->>'external' = 'false' AND payload->>'outcome' = 'answered'", 1)
+          with subtest("a vendor without balance refuses with 402, which reaches the caller"):
+              client.succeed(call.format(caller="${refused "402"}") + "2125550100 --no-callee --vendor ${./unpaid-vendor.xml}")
+              idle()
+              count_reaches(vendor_legs + " AND payload->>'outcome' = 'failed'", 1)
+          with subtest("a past-due business is blocked before any vendor leg"):
+              sql("UPDATE telephony.billing_accounts SET status = 'past_due'")
+              client.succeed(call.format(caller="${refused "403"}") + "2125550100 --no-callee")
+              idle()
+              count_reaches(legs + " AND payload->>'outcome' = 'blocked'", 1)
+              assert sql(vendor_legs) == "2", sql(vendor_legs)
           with subtest("containers stop cleanly"):
               for name in ["freeswitch", "kamailio"]:
                   server.succeed(f"podman stop --time 30 {name}")

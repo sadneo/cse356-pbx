@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<scenario name="Vendor with no balance refusing a call">
+  <recv request="INVITE" timeout="10000"/>
+  <send><![CDATA[
+    SIP/2.0 402 Payment Required
+    [last_Via:]
+    [last_From:]
+    [last_To:];tag=unpaid-[call_number]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Content-Length: 0
+
+  ]]></send>
+  <recv request="ACK"/>
+</scenario>
