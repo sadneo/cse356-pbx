@@ -658,6 +658,24 @@ describe("deployed workspace slice", () => {
     expect((await setRoute(numberId, null)).status).toBe(200);
     await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
 
+    // A feature that something still routes to cannot be deleted.
+    const blocked = await post(`/api/v1/call-features/${groupId}`, {}, "DELETE");
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { message: string }).message).toBe(
+      "Still used by extension 101, Main menu",
+    );
+    expect(
+      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: null }, "PATCH")).status,
+    ).toBe(200);
+    expect(
+      (
+        await post(
+          `/api/v1/call-features/${menuId}`,
+          { ...menu, config: { ...menu.config, entries: { "2": submenuId } } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(200);
     expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
     await eventually(async () =>
       expect(

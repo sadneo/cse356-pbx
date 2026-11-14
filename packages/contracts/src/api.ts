@@ -492,7 +492,7 @@ export const pbxApi = {
     delete: operation(
       "DELETE",
       "/call-features/{id}",
-      "Delete a ring group or IVR menu. Destinations that point at it stop connecting. Administrator only.",
+      "Delete a ring group or IVR menu. Fails with 409 while an extension's forwarding, another feature, or a phone number routes to it. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { and, eq, inArray, sql as expression } from "drizzle-orm";
+import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
@@ -85,6 +85,38 @@ const featureDestinations = (config: CallFeatureSnapshot["config"]) =>
     ? [config.noAnswerDestination, ...config.members.map((member) => member.number)]
     : [...Object.values(config.entries), config.timeoutDestination, config.invalidDestination];
 
+// What still routes calls to a feature, by display name. Call after lockBusiness.
+async function featureReferences(tx: Transaction, businessId: string, id: string) {
+  const forwarding = await tx
+    .select({ number: extensions.number })
+    .from(extensions)
+    .where(
+      and(
+        eq(extensions.businessId, businessId),
+        or(
+          eq(extensions.forwardAlways, id),
+          eq(extensions.forwardBusy, id),
+          eq(extensions.forwardNoAnswer, id),
+        ),
+      ),
+    );
+  const features = await tx
+    .select({ name: callFeatures.name, config: callFeatures.config })
+    .from(callFeatures)
+    .where(eq(callFeatures.businessId, businessId));
+  const routes = await tx
+    .select({ id: numberRoutes.id })
+    .from(numberRoutes)
+    .where(and(eq(numberRoutes.businessId, businessId), eq(numberRoutes.destination, id)));
+  return [
+    ...forwarding.map((extension) => `extension ${extension.number}`),
+    ...features
+      .filter((feature) => featureDestinations(feature.config).includes(id))
+      .map((feature) => feature.name),
+    ...(routes.length ? [`${routes.length} phone number(s)`] : []),
+  ];
+}
+
 const featureEvent = (row: typeof callFeatures.$inferSelect, deleted = false) =>
   event("call_feature.upserted", row.id, row.revision, { ...row, deleted });
 
@@ -167,15 +199,15 @@ const router = implementer.router({
       });
     }),
     delete: base.callFeatures.delete.use(adminOnly).handler(async ({ input, context }) => {
+      const businessId = context.actor.businessId;
       await db.transaction(async (tx) => {
+        await lockBusiness(tx, businessId);
+        const references = await featureReferences(tx, businessId, input.id);
+        if (references.length)
+          throw new ORPCError("CONFLICT", { message: `Still used by ${references.join(", ")}` });
         const [row] = await tx
           .delete(callFeatures)
-          .where(
-            and(
-              eq(callFeatures.id, input.id),
-              eq(callFeatures.businessId, context.actor.businessId),
-            ),
-          )
+          .where(and(eq(callFeatures.id, input.id), eq(callFeatures.businessId, businessId)))
           .returning();
         if (!row) throw new ORPCError("NOT_FOUND", { message: "Call feature not found" });
         await tx.insert(outbox).values(featureEvent({ ...row, revision: row.revision + 1 }, true));
