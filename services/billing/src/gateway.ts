@@ -5,27 +5,10 @@ import { requiredEnv } from "@pbx/runtime/http";
 import { Decimal } from "./decimal.ts";
 import { z } from "zod";
 
-export type Customer = { id: string; metadata: Record<string, string> };
-export type Setup = {
-  id: string;
-  customer: string;
-  status: string;
-  usage: string;
-  payment_method: string | null;
-  client_secret: string | null;
-};
-export type Method = { id: string; customer: string | null };
-export type Payment = {
-  id: string;
-  customer: string;
-  amount: number;
-  currency: string;
-  payment_method: string | null;
-  metadata: Record<string, string>;
-  status: string;
-  client_secret: string | null;
-  last_payment_error?: { code?: string; payment_method?: string } | null;
-};
+export type Customer = z.output<typeof customerResult>;
+export type Setup = z.output<typeof setupResult>;
+export type Method = z.output<typeof methodResult>;
+export type Payment = z.output<typeof signupPayment>;
 export type PaymentInput = {
   id: string;
   gateway_customer_id: string;
@@ -47,91 +30,68 @@ export interface Gateway {
 }
 
 export class GatewayError extends Error {
-  readonly retryable: boolean;
-
-  constructor(message: string, retryable: boolean) {
+  constructor(message: string) {
     super(message);
     this.name = "GatewayError";
-    this.retryable = retryable;
   }
 }
 
 function invalid(): never {
-  throw new GatewayError("Invalid gateway response; reconciliation required", true);
+  throw new GatewayError("Invalid gateway response; reconciliation required");
 }
 
-function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
-  return value as Record<string, unknown>;
+const text = z.string().min(1);
+const reference = z
+  .union([text, z.object({ id: text })])
+  .transform((value) => (typeof value === "string" ? value : value.id));
+const gatewayCents = z.int().nonnegative();
+const metadata = z.record(z.string(), z.string());
+const pageResult = z.object({ data: z.array(z.unknown()), has_more: z.boolean() });
+const paymentFields = {
+  id: text,
+  customer: reference,
+  amount: gatewayCents,
+  currency: z.literal("usd"),
+  status: text,
+};
+const customerResult = z.object({ id: text, metadata });
+const setupResult = z.object({
+  id: text,
+  customer: text,
+  status: text,
+  usage: text,
+  payment_method: text.nullable(),
+  client_secret: text.nullable(),
+});
+const methodResult = z.object({ id: text, customer: text.nullable() });
+const signupPayment = z.object({
+  ...paymentFields,
+  customer: text,
+  currency: text,
+  payment_method: text.nullable(),
+  metadata,
+  client_secret: text.nullable(),
+  last_payment_error: z
+    .object({
+      code: text.optional(),
+      payment_method: reference.optional(),
+    })
+    .nullish(),
+});
+
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+  const result = schema.safeParse(value);
+  if (!result.success) invalid();
+  return result.data;
 }
 
-function text(value: unknown): string {
-  if (typeof value !== "string" || !value) invalid();
-  return value;
-}
-
-function nullableText(value: unknown): string | null {
-  return value === null ? null : text(value);
-}
-
-function metadata(value: unknown): Record<string, string> {
-  const data = object(value);
-  if (!Object.values(data).every((entry) => typeof entry === "string")) invalid();
-  return { ...data } as Record<string, string>;
-}
-
-function customer(value: unknown): Customer {
-  const data = object(value);
-  return { id: text(data.id), metadata: metadata(data.metadata) };
-}
-
-function setup(value: unknown): Setup {
-  const data = object(value);
-  return {
-    id: text(data.id),
-    customer: text(data.customer),
-    status: text(data.status),
-    usage: text(data.usage),
-    payment_method: nullableText(data.payment_method),
-    client_secret: nullableText(data.client_secret),
-  };
-}
-
-function method(value: unknown): Method {
-  const data = object(value);
-  return { id: text(data.id), customer: nullableText(data.customer) };
-}
+const customer = (value: unknown): Customer => parse(customerResult, value);
+const setup = (value: unknown): Setup => parse(setupResult, value);
+const method = (value: unknown): Method => parse(methodResult, value);
+const payment = (value: unknown): Payment => parse(signupPayment, value);
 
 function cents(value: unknown): number {
-  // oxlint-disable-next-line no-restricted-globals -- The SDK uses native integers, never decimal conversions.
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) invalid();
-  return value;
-}
-
-function payment(value: unknown): Payment {
-  const data = object(value);
-  const result: Payment = {
-    id: text(data.id),
-    customer: text(data.customer),
-    amount: cents(data.amount),
-    currency: text(data.currency),
-    payment_method: nullableText(data.payment_method),
-    metadata: metadata(data.metadata),
-    status: text(data.status),
-    client_secret: nullableText(data.client_secret),
-  };
-  if (data.last_payment_error === null) result.last_payment_error = null;
-  else if (data.last_payment_error !== undefined) {
-    const error = object(data.last_payment_error);
-    result.last_payment_error = error.code === undefined ? {} : { code: text(error.code) };
-    if (error.payment_method !== undefined) {
-      result.last_payment_error.payment_method =
-        typeof error.payment_method === "string"
-          ? text(error.payment_method)
-          : text(object(error.payment_method).id);
-    }
-  }
-  return result;
+  return parse(gatewayCents, value);
 }
 
 function identified<T extends { id: string }>(value: T, id: string): T {
@@ -141,23 +101,21 @@ function identified<T extends { id: string }>(value: T, id: string): T {
 
 async function find<T extends { id: string }>(
   list: (cursor?: string) => Promise<unknown>,
-  parse: (value: unknown) => T,
+  parseItem: (value: unknown) => T,
   matches: (value: T) => boolean,
 ): Promise<T | null> {
   let cursor: string | undefined;
   let found: T | null = null;
   const seen = new Set<string>();
   for (;;) {
-    const page = object(await list(cursor));
-    if (!Array.isArray(page.data) || typeof page.has_more !== "boolean") invalid();
+    const page = parse(pageResult, await list(cursor));
     for (const entry of page.data) {
-      const value = parse(entry);
+      const value = parseItem(entry);
       if (seen.has(value.id)) invalid();
       seen.add(value.id);
       cursor = value.id;
       if (matches(value)) {
-        if (found)
-          throw new GatewayError("Multiple gateway matches; operations review required", false);
+        if (found) throw new GatewayError("Multiple gateway matches; operations review required");
         found = value;
       }
     }
@@ -180,10 +138,7 @@ function stripeClient(apiUrl: string, secretKey: string, fetch = globalThis.fetc
     )
       throw new Error();
   } catch {
-    throw new GatewayError(
-      "Gateway URL must be an HTTPS origin (HTTP allowed only on loopback)",
-      false,
-    );
+    throw new GatewayError("Gateway URL must be an HTTPS origin (HTTP allowed only on loopback)");
   }
   let stripe: Stripe;
   try {
@@ -198,15 +153,22 @@ function stripeClient(apiUrl: string, secretKey: string, fetch = globalThis.fetc
       httpClient: Stripe.createFetchHttpClient(fetch),
     });
   } catch {
-    throw new GatewayError("Invalid gateway configuration", false);
+    throw new GatewayError("Invalid gateway configuration");
   }
 
   return stripe;
 }
 
 export function createGateway(apiUrl: string, secretKey: string): Gateway {
-  const stripe = stripeClient(apiUrl, secretKey);
+  return signupGateway(stripeClient(apiUrl, secretKey));
+}
 
+export function billingGateways(apiUrl: string, secretKey: string) {
+  const stripe = stripeClient(apiUrl, secretKey);
+  return { signup: signupGateway(stripe), payments: collectionGateway(stripe) };
+}
+
+function signupGateway(stripe: Stripe): Gateway {
   let active = 0;
   const waiting: (() => void)[] = [];
   async function run<T>(operation: () => Promise<T>, post = false): Promise<T> {
@@ -228,11 +190,7 @@ export function createGateway(apiUrl: string, secretKey: string): Gateway {
             await new Promise((resolve) => setTimeout(resolve, 500));
             continue;
           }
-          const status = sdkError?.statusCode;
-          throw new GatewayError(
-            "Gateway request failed; reconcile remote state before retrying",
-            !status || status === 409 || status === 429 || status >= 500,
-          );
+          throw new GatewayError("Gateway request failed; reconcile remote state before retrying");
         }
       }
     } finally {
@@ -344,37 +302,41 @@ export function createGateway(apiUrl: string, secretKey: string): Gateway {
   };
 }
 
-const reference = z
-  .union([z.string().min(1), z.object({ id: z.string().min(1) })])
-  .transform((value) => (typeof value === "string" ? value : value.id));
-const gatewayCents = z.int().nonnegative();
 const collectedPayment = z.object({
-  id: z.string().min(1),
-  customer: reference,
-  amount: gatewayCents,
+  ...paymentFields,
   amount_received: gatewayCents,
-  currency: z.literal("usd"),
-  status: z.string().min(1),
 });
 const refundResult = z.object({
-  id: z.string().min(1),
+  id: text,
   payment_intent: reference,
   amount: gatewayCents,
   currency: z.literal("usd"),
-  status: z.string().min(1),
-  metadata: z.record(z.string(), z.string()),
+  status: text,
+  metadata,
 });
 
-/** Rejects a PaymentIntent that is not the one this payment attempt created. */
+export function matchesPayment(
+  intent: { id: string; customer: string; amount: number },
+  expected: { id: string | null; customer: string; amount: string },
+) {
+  return (
+    intent.id === expected.id &&
+    intent.customer === expected.customer &&
+    new Decimal(String(intent.amount)).eq(expected.amount)
+  );
+}
+
 export function checkIntent(
   intent: { id: string; customer: string; amount: number },
   intentId: string | null,
   attempt: { customerId: string; amountCents: string },
 ) {
   if (
-    intent.id !== intentId ||
-    intent.customer !== attempt.customerId ||
-    !new Decimal(String(intent.amount)).eq(attempt.amountCents)
+    !matchesPayment(intent, {
+      id: intentId,
+      customer: attempt.customerId,
+      amount: attempt.amountCents,
+    })
   )
     throw new ORPCError("BAD_GATEWAY", { message: "Payment result does not match invoice" });
 }
@@ -384,7 +346,12 @@ export function paymentGateway({
   secretKey = requiredEnv("STRIPE_SECRET_KEY"),
   fetch = globalThis.fetch,
 }: { baseUrl?: string; secretKey?: string; fetch?: typeof globalThis.fetch } = {}) {
-  const stripe = stripeClient(baseUrl, secretKey, fetch);
+  return collectionGateway(stripeClient(baseUrl, secretKey, fetch));
+}
+
+export type PaymentGateway = ReturnType<typeof paymentGateway>;
+
+function collectionGateway(stripe: Stripe) {
   async function request<T>(work: () => Promise<T>) {
     try {
       return await work();

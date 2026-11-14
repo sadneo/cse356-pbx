@@ -378,43 +378,37 @@ test("exhausted explicit idempotency conflicts stop after three retries", async 
     );
   await expect(gateway.createPayment(invoice)).rejects.toMatchObject({
     name: "GatewayError",
-    retryable: true,
   });
   expect(requests).toHaveLength(4);
 });
 
 test.each([
-  [500, "api_error", undefined, true],
-  [429, "rate_limit_error", undefined, true],
-  [409, "invalid_request_error", "other_conflict", true],
-  [400, "invalid_request_error", "idempotency_key_in_use", false],
-  [402, "card_error", "card_declined", false],
-] as const)(
-  "HTTP %s/%s/%s is sanitized and never blindly replayed",
-  async (status, type, code, retryable) => {
-    respond = (_request, response) =>
-      json(
-        response,
-        {
-          error: { type, code, message: "sk_fixture_private pi_private", payment_intent: payment },
-        },
-        status,
-      );
-    const error = await gateway.confirmPayment("pi_1", invoice.id).catch((error: unknown) => error);
-    expect(error).toBeInstanceOf(GatewayError);
-    expect(error).toMatchObject({ retryable });
-    expect(String(error)).not.toMatch(/sk_fixture_private|pi_private/);
-    expect(JSON.stringify(error)).not.toMatch(/sk_fixture_private|pi_private/);
-    expect(error).not.toHaveProperty("cause");
-    expect(requests).toHaveLength(1);
-  },
-);
+  [500, "api_error", undefined],
+  [429, "rate_limit_error", undefined],
+  [409, "invalid_request_error", "other_conflict"],
+  [400, "invalid_request_error", "idempotency_key_in_use"],
+  [402, "card_error", "card_declined"],
+] as const)("HTTP %s/%s/%s is sanitized and never blindly replayed", async (status, type, code) => {
+  respond = (_request, response) =>
+    json(
+      response,
+      {
+        error: { type, code, message: "sk_fixture_private pi_private", payment_intent: payment },
+      },
+      status,
+    );
+  const error = await gateway.confirmPayment("pi_1", invoice.id).catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(GatewayError);
+  expect(String(error)).not.toMatch(/sk_fixture_private|pi_private/);
+  expect(JSON.stringify(error)).not.toMatch(/sk_fixture_private|pi_private/);
+  expect(error).not.toHaveProperty("cause");
+  expect(requests).toHaveLength(1);
+});
 
 test("socket loss does not replay a POST even with the SDK's connection-reset retry exception", async () => {
   respond = (_request, response) => response.destroy();
   await expect(gateway.createPayment(invoice)).rejects.toMatchObject({
     name: "GatewayError",
-    retryable: true,
   });
   expect(requests).toHaveLength(1);
 });
@@ -424,7 +418,6 @@ test("a stalled response times out at four seconds without replaying the POST", 
   const started = Date.now();
   await expect(gateway.createPayment(invoice)).rejects.toMatchObject({
     name: "GatewayError",
-    retryable: true,
   });
   expect(Date.now() - started).toBeGreaterThanOrEqual(3900);
   expect(Date.now() - started).toBeLessThan(6000);
