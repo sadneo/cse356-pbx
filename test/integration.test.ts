@@ -449,12 +449,11 @@ describe("deployed workspace slice", () => {
     ).json()) as PublicApiOutputs["extensions"]["list"];
     const ext101 = extensions.find((extension) => extension.number === "101")!;
 
-    // Destinations must exist; numbers are shared across extensions and features.
+    // Destinations must exist.
     expect(
       (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
     ).toBe(400);
     const group = {
-      number: "200",
       name: "Sales",
       config: {
         kind: "ring_group",
@@ -466,13 +465,11 @@ describe("deployed workspace slice", () => {
         noAnswerDestination: null,
       },
     };
-    expect((await post("/api/v1/call-features", { ...group, number: "101" })).status).toBe(409);
     const createdGroup = await post("/api/v1/call-features", group);
     expect(createdGroup.status).toBe(201);
     const groupId = ((await createdGroup.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
     // Nested menus: a digit routes to a numberless submenu by id.
     const createdSubmenu = await post("/api/v1/call-features", {
-      number: null,
       name: "Support menu",
       config: {
         kind: "ivr_menu",
@@ -487,37 +484,37 @@ describe("deployed workspace slice", () => {
     const submenuId = ((await createdSubmenu.json()) as PublicApiOutputs["callFeatures"]["create"])
       .id;
     const menu = {
-      number: "300",
       name: "Main menu",
       config: {
         kind: "ivr_menu",
-        entries: { "1": "200", "2": submenuId },
+        entries: { "1": groupId, "2": submenuId },
         timeoutSeconds: 5,
         repeats: 0,
         timeoutDestination: "101",
         invalidDestination: null,
       },
     };
-    expect(
-      (
-        await post("/api/v1/call-features", {
-          ...menu,
-          config: { ...menu.config, timeoutDestination: "300" },
-        })
-      ).status,
-    ).toBe(400);
     const createdMenu = await post("/api/v1/call-features", menu);
     expect(createdMenu.status).toBe(201);
     const menuId = ((await createdMenu.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
-    expect((await post("/api/v1/extensions", { number: "300", displayName: "Taken" })).status).toBe(
+    expect(
+      (
+        await post(
+          `/api/v1/call-features/${menuId}`,
+          { ...menu, config: { ...menu.config, timeoutDestination: menuId } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(400);
+    expect((await post("/api/v1/extensions", { number: "101", displayName: "Taken" })).status).toBe(
       409,
     );
-    // Forward targets may be internal numbers or feature ids.
+    // Forward targets may be extension numbers or feature ids.
     expect(
       (
         await post(
           `/api/v1/extensions/${ext101.id}`,
-          { forwardNoAnswer: "200", forwardBusy: menuId },
+          { forwardNoAnswer: groupId, forwardBusy: menuId },
           "PATCH",
         )
       ).status,
@@ -536,8 +533,6 @@ describe("deployed workspace slice", () => {
         ).toEqual([
           ["101", false, 0, 0],
           ["102", false, 0, 0],
-          ["200", true, 0, 0],
-          ["300", true, 0, 0],
         ]);
       });
     } finally {
@@ -546,7 +541,7 @@ describe("deployed workspace slice", () => {
     await eventually(async () =>
       expect(
         await sql`SELECT forward_no_answer, forward_busy FROM telephony.sip_directory WHERE id = ${ext101.id}`,
-      ).toEqual([{ forward_no_answer: "200", forward_busy: menuId }]),
+      ).toEqual([{ forward_no_answer: groupId, forward_busy: menuId }]),
     );
 
     // FreeSWITCH carries pbx_business_id from the first Telephony step into later transfers.
@@ -574,7 +569,7 @@ describe("deployed workspace slice", () => {
       "variable_sip_h_X-PBX-Business": businessId,
       "variable_sip_h_X-PBX-Reason": "noanswer",
     };
-    expect(await dialplan(diverted)).toContain(`data="200 XML ${business}"`);
+    expect(await dialplan(diverted)).toContain(`data="feature_${groupId} XML ${business}"`);
     expect(await dialplan({ ...diverted, "variable_sip_h_X-PBX-Reason": "busy" })).toContain(
       `data="feature_${menuId} XML ${business}"`,
     );
@@ -586,14 +581,14 @@ describe("deployed workspace slice", () => {
     );
     const ringing = await dialplan({
       "Caller-Context": business,
-      "Caller-Destination-Number": "200",
+      "Caller-Destination-Number": `feature_${groupId}`,
     });
     expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
     expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
     expect(
       await dialplan({
         "Caller-Context": business,
-        "Caller-Destination-Number": "200",
+        "Caller-Destination-Number": `feature_${groupId}`,
         variable_pbx_business_id: randomUUID(),
       }),
     ).toContain("CALL_REJECTED");
@@ -603,7 +598,7 @@ describe("deployed workspace slice", () => {
         "Caller-Destination-Number": `ivr_${menuId}_result`,
         variable_pbx_digit: "1",
       }),
-    ).toContain(`data="200 XML ${business}"`);
+    ).toContain(`data="feature_${groupId} XML ${business}"`);
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -629,7 +624,10 @@ describe("deployed workspace slice", () => {
     expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
     await eventually(async () =>
       expect(
-        await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
+        await dialplan({
+          "Caller-Context": business,
+          "Caller-Destination-Number": `feature_${groupId}`,
+        }),
       ).toContain("not found"),
     );
     // An older snapshot delivered after the deletion must not recreate the feature.
@@ -640,9 +638,6 @@ describe("deployed workspace slice", () => {
     await eventually(async () =>
       expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
     );
-    expect(
-      await dialplan({ "Caller-Context": business, "Caller-Destination-Number": "200" }),
-    ).toContain("not found");
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -686,7 +681,6 @@ describe("deployed workspace slice", () => {
     const menu = await request("pbx", "/api/v1/call-features", {
       token: owner.token,
       data: {
-        number: "300",
         name: "Main menu",
         config: {
           kind: "ivr_menu",
@@ -705,9 +699,8 @@ describe("deployed workspace slice", () => {
     // The menu greeting is a signed Telephony URL that streams the uploaded WAV.
     const entry = await eventually(async () => {
       const xml = await dialplan({
-        "Caller-Context": "public",
-        "Caller-Destination-Number": "300",
-        "variable_sip_h_X-PBX-Business": businessId,
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": `feature_${menuId}`,
       });
       expect(xml).toContain("play_and_get_digits");
       return xml;

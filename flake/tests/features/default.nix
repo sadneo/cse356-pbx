@@ -280,8 +280,8 @@ pkgs.testers.runNixOSTest (
 
       try:
           for name, arguments in [
-              ("a ring group number rings its member", direct + "200"),
-              ("a menu digit routes to an extension", call.format(caller="${./ivr-caller.xml}") + "300"),
+              ("an extension forwarding to a ring group rings its member", direct + "105"),
+              ("a menu digit routes to an extension", call.format(caller="${./ivr-caller.xml}") + "106"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),
           ]:

@@ -292,7 +292,7 @@ export const operatorApi = {
 const dialNumber = z
   .string()
   .regex(/^\d{2,8}$/)
-  .describe("Internal number of an extension, ring group, or IVR menu in the same business.");
+  .describe("Internal number of an extension in the same business.");
 const voicemailBox = z
   .string()
   .regex(/^vm:\d{2,8}$/)
@@ -300,7 +300,7 @@ const voicemailBox = z
 const destination = z
   .union([dialNumber, voicemailBox, id])
   .describe(
-    "Where the call goes: an internal number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business (which may have no number).",
+    "Where the call goes: an extension number, an extension's voicemail box (vm:<number>), or the id of a ring group or IVR menu in the same business.",
   );
 
 export const extensionSchema = z
@@ -425,11 +425,6 @@ export const callFeatureConfigSchema = z.discriminatedUnion("kind", [
 ]);
 
 const callFeatureFields = {
-  number: dialNumber
-    .nullable()
-    .describe(
-      "Internal number that dials this feature, unique in the business, or null for a feature reached only from other destinations (such as a nested menu).",
-    ),
   name: text.describe("Feature display name."),
   config: callFeatureConfigSchema,
 };
@@ -441,7 +436,7 @@ export const callFeatureSchema = z
     ...callFeatureFields,
     revision: z.int().positive().describe("Configuration revision."),
   })
-  .describe("Ring group or IVR menu, reached by internal number or from other destinations.");
+  .describe("Ring group or IVR menu, reached from other destinations by its id.");
 
 export const callFeatureSnapshotSchema = callFeatureSchema.extend({
   deleted: z.boolean().describe("Whether this snapshot removes the feature."),
@@ -455,7 +450,7 @@ export const pbxApi = {
     create: operation(
       "POST",
       "/call-features",
-      "Create a ring group or IVR menu. Its number, if any, must be free among the business's extensions and features, and every destination must exist. Administrator only; changes reach telephony asynchronously.",
+      "Create a ring group or IVR menu. Every destination must exist. Administrator only; changes reach telephony asynchronously.",
       201,
     )
       .input(z.object(callFeatureFields).strict())
@@ -463,14 +458,14 @@ export const pbxApi = {
     update: operation(
       "PATCH",
       "/call-features/{id}",
-      "Replace a ring group or IVR menu's number, name, and settings. Administrator only.",
+      "Replace a ring group or IVR menu's name and settings. Administrator only.",
     )
       .input(z.object({ id, ...callFeatureFields }).strict())
       .output(callFeatureSchema),
     delete: operation(
       "DELETE",
       "/call-features/{id}",
-      "Delete a ring group or IVR menu. Destinations that dialed its number stop connecting. Administrator only.",
+      "Delete a ring group or IVR menu. Destinations that point at it stop connecting. Administrator only.",
     )
       .input(z.object({ id }).strict())
       .output(ok),

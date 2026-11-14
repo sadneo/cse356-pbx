@@ -80,17 +80,12 @@ export const cdrReceipts = telephony.table(
 );
 
 // Consumer-owned projection of PBX ring groups and IVR menus.
-export const callFeatures = telephony.table(
-  "call_features",
-  {
-    id: uuid("id").primaryKey(),
-    businessId: uuid("business_id").notNull(),
-    number: text("number"), // Null for features reached only from other destinations.
-    name: text("name").notNull(),
-    config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
-    revision: integer("revision").notNull(),
-    // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
-    deleted: boolean("deleted").notNull().default(false),
-  },
-  (table) => [unique("call_feature_business_number_unique").on(table.businessId, table.number)],
-);
+export const callFeatures = telephony.table("call_features", {
+  id: uuid("id").primaryKey(),
+  businessId: uuid("business_id").notNull(),
+  name: text("name").notNull(),
+  config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
+  revision: integer("revision").notNull(),
+  // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
+  deleted: boolean("deleted").notNull().default(false),
+});

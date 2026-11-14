@@ -60,9 +60,8 @@ export interface CallContext {
   /** `public` for calls Kamailio hands over, `business_<id>` after our own transfers. */
   context: string;
   /**
-   * Internal number, `*98` (voicemail check), `vm_<number>` (leave a message), `feature_<id>`
-   * (a feature reached by id, possibly numberless), `ivr_<id>` (menu replay), or
-   * `ivr_<id>_result` (digit handling).
+   * Extension number, `*98` (voicemail check), `vm_<number>` (leave a message), `feature_<id>`
+   * (a ring group or menu), `ivr_<id>` (menu replay), or `ivr_<id>_result` (digit handling).
    */
   destination: string;
   /**
@@ -145,7 +144,7 @@ function firstStep(call: CallContext): string[] {
 function route(call: CallContext, target: DialTarget): string[] {
   if (call.hops >= maxHops) return [action("hangup", "EXCHANGE_ROUTING_ERROR")];
   const business = `XML business_${call.businessId}`;
-  // Destinations are internal numbers, voicemail boxes (vm:<number>), or feature ids.
+  // Destinations are extension numbers, voicemail boxes (vm:<number>), or feature ids.
   const transfer = (destination: string | null, cause: string) =>
     destination
       ? action(

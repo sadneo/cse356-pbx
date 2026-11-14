@@ -97,11 +97,9 @@ await consume(sql, "telephony", connection, "telephony.extensions", async (tx, m
 await consume(sql, "telephony", connection, "telephony.call_features", async (tx, message) => {
   if (message.type !== "call_feature.upserted") return;
   const f = message.payload;
-  // A tombstone releases its number for reuse.
-  const number = f.deleted ? null : f.number;
-  await tx`INSERT INTO telephony.call_features (id, business_id, number, name, config, revision, deleted)
-    VALUES (${f.id}, ${f.businessId}, ${number}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
-    ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, name = EXCLUDED.name, config = EXCLUDED.config,
+  await tx`INSERT INTO telephony.call_features (id, business_id, name, config, revision, deleted)
+    VALUES (${f.id}, ${f.businessId}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config,
       revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
     WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
 });
@@ -220,8 +218,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   } else if (number) {
     const extension = await extensionBy(eq(sipDirectory.number, number));
     if (extension) target = { extension };
-  }
-  if (!target && !call.reason && !voicemailCheck && !mailboxNumber) {
+  } else if (featureId) {
     const [feature] = await db
       .select()
       .from(callFeatures)
@@ -229,7 +226,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         and(
           eq(callFeatures.businessId, businessId),
           eq(callFeatures.deleted, false),
-          number ? eq(callFeatures.number, number) : eq(callFeatures.id, featureId!),
+          eq(callFeatures.id, featureId),
         ),
       );
     if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")) target = { feature };

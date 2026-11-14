@@ -49,7 +49,7 @@ export function useDialTargets() {
     ]),
     ...(features.data ?? []).map((f) => ({
       value: f.id,
-      label: `${f.number ?? "No number"} - ${f.name} (${f.config.kind === "ring_group" ? "ring group" : "IVR menu"})`,
+      label: `${f.name} (${f.config.kind === "ring_group" ? "ring group" : "IVR menu"})`,
     })),
   ].sort((a, b) => a.label.localeCompare(b.label));
   const label = (value: string | null) =>
