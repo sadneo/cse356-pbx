@@ -9,6 +9,7 @@ import { BillingTabs } from "../billing-tabs.tsx";
 import { ErrorNotice, Page } from "../components.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 import { date, usd } from "../money.ts";
+import { payInvoice } from "../billing.ts";
 
 export const Route = createFileRoute("/_authenticated/billing_/subscriptions")({
   component: Subscriptions,
@@ -196,13 +197,16 @@ function PurchaseForm({ items }: { items: Subscription[] }) {
     onSubmit: ({ value }) =>
       submit(async () => {
         const product = z.enum(products).parse(value.product);
-        setResult(
-          await api.subscriptions.purchase({
-            requestId,
-            product,
-            quantity: product === "extension" ? Number(value.quantity) : 1,
-          }),
-        );
+        const purchase = await api.subscriptions.purchase({
+          requestId,
+          product,
+          quantity: product === "extension" ? Number(value.quantity) : 1,
+        });
+        setResult(purchase);
+        setResult({
+          ...purchase,
+          billing: await payInvoice(purchase.billing.invoice.id, purchase.billing),
+        });
         setRequestId(crypto.randomUUID());
         await queryClient.invalidateQueries({ queryKey: orpc.subscriptions.key() });
         await queryClient.invalidateQueries({ queryKey: orpc.invoices.key() });
@@ -287,7 +291,7 @@ function PurchaseOutcome({ result }: { result: Purchase }) {
       description={
         <>
           {latest?.status === "requires_action"
-            ? "Your card requires additional authentication. Update your payment card on the Overview tab, then pay the invoice."
+            ? "Complete card authentication by paying the invoice."
             : latest?.status === "failed"
               ? "The card payment failed. Update your payment card on the Overview tab, then pay the invoice."
               : "The payment is still processing. Check the invoice for the result."}{" "}

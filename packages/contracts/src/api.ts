@@ -486,7 +486,7 @@ export const pbxApi = {
     create: operation(
       "POST",
       "/extensions",
-      "Create an extension, optionally assigning a business user. Returns the SIP password exactly once. Runtime provisioning is asynchronous. Administrator only.",
+      "Create an extension within the business's purchased capacity, optionally assigning a business user. Disabled extensions count toward capacity. Returns 409 when the limit is reached. Returns the SIP password exactly once. Runtime provisioning is asynchronous. Administrator only.",
       201,
     )
       .input(
@@ -1035,6 +1035,20 @@ const invoiceItemSchema = z
     sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance."),
   })
   .describe("A fixed invoice line item.");
+const paymentAuthentication = z.object({
+  type: z.literal("authenticate"),
+  clientSecret: z
+    .string()
+    .describe(
+      "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
+    ),
+  paymentMethodId: z
+    .string()
+    .describe(
+      "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
+    ),
+});
+
 export const invoiceDetailSchema = z
   .object({
     invoice: invoiceSchema,
@@ -1059,6 +1073,13 @@ export const invoiceDetailSchema = z
       .describe("Payment attempts, newest first."),
   })
   .describe("Invoice details and payment progress.");
+const invoiceCollectionSchema = invoiceDetailSchema.extend({
+  nextAction: paymentAuthentication
+    .extend({
+      publishableKey: z.string().describe("Public gateway key for constructing Stripe.js."),
+    })
+    .optional(),
+});
 export const createInvoiceSchema = z.object({
   kind: z.enum(["purchase", "renewal"]).optional(),
   periodStart: z.iso.datetime().optional(),
@@ -1310,10 +1331,10 @@ export const billingApi = {
     purchase: operation(
       "POST",
       "/billing/subscriptions",
-      "Buy the base plan, additional extension capacity, or an add-on at catalog prices. Requires a registered card. Prorate immediately to the current account-local period end. An accepted base plan is required for other products. Retry with the original requestId. Number purchases use provisioning. Administrator only.",
+      "Buy the base plan, additional extension capacity, or an add-on at catalog prices. Requires a registered card. Prorate immediately to the current account-local period end. An accepted base plan is required for other products. If billing.nextAction is authenticate, confirm its clientSecret with Stripe.js and pay that invoice again. Retry with the original requestId. Number purchases use provisioning. Administrator only.",
     )
       .input(publicPurchaseSubscriptionSchema)
-      .output(subscriptionPurchaseResult),
+      .output(subscriptionPurchaseResult.extend({ billing: invoiceCollectionSchema })),
     update: operation(
       "PATCH",
       "/billing/subscriptions/{id}",
@@ -1367,10 +1388,10 @@ export const billingApi = {
     pay: operation(
       "POST",
       "/billing/invoices/{id}/pay",
-      "Collect an open invoice using the saved card. Reconcile pending attempts before retrying. Paid invoices are never charged again; deferred small balances wait for a later invoice. Additional authentication may be required by the card provider. Administrator only.",
+      "Collect an open invoice using the saved card. Reconcile pending attempts before retrying. Paid invoices are never charged again; deferred small balances wait for a later invoice. When nextAction is authenticate, use its clientSecret with Stripe.js confirmCardPayment, then repeat this request. Administrator only.",
     )
       .input(z.object({ id }))
-      .output(invoiceDetailSchema),
+      .output(invoiceCollectionSchema),
   },
 
   catalog: operation(
@@ -1441,19 +1462,7 @@ export const billingApi = {
           status: billingAccountSchema.shape.status,
           nextAction: z
             .discriminatedUnion("type", [
-              z.object({
-                type: z.literal("authenticate"),
-                clientSecret: z
-                  .string()
-                  .describe(
-                    "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
-                  ),
-                paymentMethodId: z
-                  .string()
-                  .describe(
-                    "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
-                  ),
-              }),
+              paymentAuthentication,
               z.object({
                 type: z
                   .literal("new_card")

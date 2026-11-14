@@ -620,6 +620,7 @@ test("policy publishes the recording entitlement while a paid add-on period is c
   expect(await published()).toBe(true);
 
   await sql`UPDATE billing.subscription_periods SET period_end = now() WHERE subscription_id = ${item}`;
+  await sql`UPDATE billing.subscription_items SET period_end = now(), renew = false WHERE id = ${item}`;
   await policy.recover();
   expect(await published()).toBe(false);
 });

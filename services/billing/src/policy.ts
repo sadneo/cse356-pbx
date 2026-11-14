@@ -1,6 +1,7 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { event } from "@pbx/runtime/messaging";
 import { pastDueGrace } from "./period.ts";
+import { subscriptionEntitlements } from "./subscriptions.ts";
 import { coverageInvoiceStatuses } from "./account.ts";
 import {
   accounts,
@@ -50,23 +51,8 @@ export function billingPolicyService(db: Database) {
           ),
         );
       const now = new Date();
-      const addOns = await tx
-        .selectDistinct({ product: subscriptionItems.product })
-        .from(subscriptionPeriods)
-        .innerJoin(subscriptionItems, eq(subscriptionItems.id, subscriptionPeriods.subscriptionId))
-        .innerJoin(invoices, eq(invoices.id, subscriptionPeriods.invoiceId))
-        .where(
-          and(
-            eq(subscriptionItems.businessId, businessId),
-            inArray(subscriptionItems.product, timedAddOns),
-            isNull(subscriptionItems.retiredAt),
-            eq(invoices.status, "paid"),
-            lte(subscriptionPeriods.periodStart, now),
-            gt(subscriptionPeriods.periodEnd, now),
-          ),
-        );
-      const recording = addOns.some((row) => row.product === "call_recording");
-      const international = addOns.some((row) => row.product === "international_calling");
+      const { callRecording: recording, internationalCalling: international } =
+        await subscriptionEntitlements(tx, businessId, now);
       const paidThrough =
         coverage?.end && (!account.paidThrough || new Date(coverage.end) > account.paidThrough)
           ? new Date(coverage.end)

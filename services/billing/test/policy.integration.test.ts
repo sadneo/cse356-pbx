@@ -941,3 +941,46 @@ test("a usage leg due by the database clock is rated within the same millisecond
     { rating_status: "rated" },
   ]);
 });
+
+test("deferred and carried-forward add-ons match published recording and international rights", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const [account] =
+    await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id=${businessId}`;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(new Date(account!.next_billing_at).getTime() - 24 * 3600000));
+  try {
+    const ids = [];
+    for (const product of ["call_recording", "international_calling"] as const) {
+      const result = await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product,
+        quantity: 1,
+        resourceRef: null,
+      });
+      expect(result.billing.invoice.status).toBe("deferred");
+      ids.push(result.billing.invoice.id);
+    }
+    for (const status of ["deferred", "carried_forward"]) {
+      if (status === "carried_forward")
+        await collection.create({
+          businessId,
+          requestId: randomUUID(),
+          kind: "renewal",
+          items: [{ description: "Carry balances", amountCents: "100", sourceRef: null }],
+        });
+      for (const id of ids)
+        expect((await collection.get(businessId, id)).invoice.status).toBe(status);
+      const rights = await subscriptions.entitlements(businessId);
+      expect(rights).toMatchObject({ callRecording: true, internationalCalling: true });
+      await billingPolicyService(db).refresh(businessId);
+      expect(
+        await sql`SELECT recording,international FROM billing.accounts WHERE business_id=${businessId}`,
+      ).toEqual([{ recording: true, international: true }]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

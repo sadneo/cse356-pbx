@@ -51,7 +51,11 @@ subprocess.run([
     "k3s", "kubectl", "exec", "-n", "pbx", "postgres-1", "--",
     "psql", "-U", "postgres", "-d", "pbx", "-v", "ON_ERROR_STOP=1", "-c",
     "INSERT INTO billing.accounts (business_id, status, timezone, paid_through) "
-    f"VALUES ('{admin['actor']['businessId']}', 'active', 'America/New_York', now() + interval '7 days')",
+    f"VALUES ('{admin['actor']['businessId']}', 'active', 'America/New_York', now() + interval '7 days'); "
+    "INSERT INTO billing.invoices (id, business_id, kind, period_start, period_end, created_at, exact_amount_cents, total_cents, status, gateway_customer_id, setup_intent_id, payment_method_id) "
+    f"VALUES ('{admin['actor']['businessId']}', '{admin['actor']['businessId']}', 'purchase', now(), now() + interval '7 days', now(), 0, 0, 'paid', 'cus_vm', 'seti_vm', 'pm_vm'); "
+    "INSERT INTO billing.subscription_items (id, business_id, product, resource_ref, quantity, unit_price, initial_invoice_id, effective_at, period_start, period_end, included_extensions, included_us_minutes) "
+    f"VALUES ('{admin['actor']['businessId']}', '{admin['actor']['businessId']}', 'plan', 'plan', 1, '8.99', '{admin['actor']['businessId']}', now(), now(), now() + interval '7 days', 5, 250)",
 ], check=True)
 member = request("/api/v1/users", {
     "name": "VM Member",
