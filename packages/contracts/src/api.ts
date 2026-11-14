@@ -433,7 +433,11 @@ const scheduleConfig = z
     hours: z
       .array(
         z
-          .object({ day: z.enum(weekdays), open: clock, close: clock })
+          .object({
+            day: z.enum(weekdays).describe("Weekday of this interval in the business time zone."),
+            open: clock,
+            close: clock,
+          })
           .refine((interval) => interval.open < interval.close, "Opening must precede closing")
           .describe("One open interval on a weekday."),
       )
@@ -1115,19 +1119,23 @@ const invoiceItemSchema = z
     sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance."),
   })
   .describe("A fixed invoice line item.");
-const paymentAuthentication = z.object({
-  type: z.literal("authenticate"),
-  clientSecret: z
-    .string()
-    .describe(
-      "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
-    ),
-  paymentMethodId: z
-    .string()
-    .describe(
-      "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
-    ),
-});
+const paymentAuthentication = z
+  .object({
+    type: z
+      .literal("authenticate")
+      .describe("The card needs customer authentication (3-D Secure) before the payment finishes."),
+    clientSecret: z
+      .string()
+      .describe(
+        "PaymentIntent client_secret for confirmCardPayment. Sensitive: never log or persist.",
+      ),
+    paymentMethodId: z
+      .string()
+      .describe(
+        "Frozen payment_method to pass to confirmCardPayment; call complete again after authentication.",
+      ),
+  })
+  .describe("Card authentication the customer must complete with Stripe.js.");
 
 export const invoiceDetailSchema = z
   .object({
@@ -1153,13 +1161,18 @@ export const invoiceDetailSchema = z
       .describe("Payment attempts, newest first."),
   })
   .describe("Invoice details and payment progress.");
-const invoiceCollectionSchema = invoiceDetailSchema.extend({
-  nextAction: paymentAuthentication
-    .extend({
-      publishableKey: z.string().describe("Public gateway key for constructing Stripe.js."),
-    })
-    .optional(),
-});
+const invoiceCollectionSchema = invoiceDetailSchema
+  .extend({
+    nextAction: paymentAuthentication
+      .extend({
+        publishableKey: z.string().describe("Public gateway key for constructing Stripe.js."),
+      })
+      .optional()
+      .describe(
+        "Present when the card needs authentication: confirm clientSecret with Stripe.js confirmCardPayment, then repeat the request. Absent otherwise.",
+      ),
+  })
+  .describe("Invoice details, payment progress, and any card authentication still needed.");
 export const createInvoiceSchema = z.object({
   kind: z.enum(["purchase", "renewal"]).optional(),
   periodStart: z.iso.datetime().optional(),
@@ -1355,40 +1368,42 @@ export const billingApi = {
       .output(
         z
           .object({
-            items: z.array(
-              z
-                .object({
-                  id: id.describe("Rated usage identifier."),
-                  sessionId: id.describe("Call session identifier."),
-                  sourceLegId: text.describe("Accounting producer's leg identifier."),
-                  callee: text.describe("Called number or SIP user."),
-                  endedAt: z.iso
-                    .datetime()
-                    .describe("Call completion time assigning its billing period."),
-                  kind: z
-                    .enum(["free", "us", "intl", "toll_free_in"])
-                    .describe("Usage rating category."),
-                  billableSeconds: z
-                    .int()
-                    .nonnegative()
-                    .describe("Answered time in 30/6 billing increments."),
-                  includedSeconds: z
-                    .int()
-                    .nonnegative()
-                    .describe("Shared US seconds applied to this leg."),
-                  chargedSeconds: z
-                    .int()
-                    .nonnegative()
-                    .describe("Seconds charged at the per-minute price."),
-                  chargeCents: centsAmount.describe("Exact charge before invoice rounding."),
-                  periodStart: z.iso.datetime().describe("Inclusive billing period start."),
-                  periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
-                  invoiceId: id
-                    .nullable()
-                    .describe("Invoice containing this usage, or null before invoicing."),
-                })
-                .describe("An immutable rated call leg."),
-            ),
+            items: z
+              .array(
+                z
+                  .object({
+                    id: id.describe("Rated usage identifier."),
+                    sessionId: id.describe("Call session identifier."),
+                    sourceLegId: text.describe("Accounting producer's leg identifier."),
+                    callee: text.describe("Called number or SIP user."),
+                    endedAt: z.iso
+                      .datetime()
+                      .describe("Call completion time assigning its billing period."),
+                    kind: z
+                      .enum(["free", "us", "intl", "toll_free_in"])
+                      .describe("Usage rating category."),
+                    billableSeconds: z
+                      .int()
+                      .nonnegative()
+                      .describe("Answered time in 30/6 billing increments."),
+                    includedSeconds: z
+                      .int()
+                      .nonnegative()
+                      .describe("Shared US seconds applied to this leg."),
+                    chargedSeconds: z
+                      .int()
+                      .nonnegative()
+                      .describe("Seconds charged at the per-minute price."),
+                    chargeCents: centsAmount.describe("Exact charge before invoice rounding."),
+                    periodStart: z.iso.datetime().describe("Inclusive billing period start."),
+                    periodEnd: z.iso.datetime().describe("Exclusive billing period end."),
+                    invoiceId: id
+                      .nullable()
+                      .describe("Invoice containing this usage, or null before invoicing."),
+                  })
+                  .describe("An immutable rated call leg."),
+              )
+              .describe("Rated call legs, newest first."),
             nextOffset: z.int().nonnegative().nullable().describe("Offset for the next page."),
           })
           .describe("Rated usage page."),
@@ -1492,11 +1507,8 @@ export const billingApi = {
     create: operation(
       "POST",
       "/billing/setup-intents",
-      "Start or resume card onboarding. Administrator only. Confirm the returned clientSecret with Stripe.js confirmCardSetup, then call complete. Card details go directly to the gateway iframe. Replacement preserves the saved card until verified.",
+      "Start or resume card onboarding. Administrator only. Confirm the returned clientSecret with Stripe.js confirmCardSetup, then call complete. Card details go directly to the gateway iframe. Replacement preserves the saved card until verified. Returns HTTP 503 when gateway state is uncertain; retry later.",
     )
-      .errors({
-        SERVICE_UNAVAILABLE: { message: "Gateway state is uncertain; retry reconciliation later." },
-      })
       .input(
         z
           .object({
@@ -1523,11 +1535,6 @@ export const billingApi = {
       "/billing/setup-intents/{id}/complete",
       "Reconcile verified card setup and the prorated first payment. Administrator only. Stale or foreign setup IDs return current status only. Declines return new_card. Retry HTTP 503 later without assuming the charge failed; only server-verified settlement activates Billing.",
     )
-      .errors({
-        SERVICE_UNAVAILABLE: {
-          message: "Payment state could not be established; retry reconciliation later.",
-        },
-      })
       .input(
         z.object({
           id: z
@@ -1549,7 +1556,10 @@ export const billingApi = {
                   .describe("Prior payment was confirmed canceled; request a replacement setup."),
               }),
             ])
-            .optional(),
+            .optional()
+            .describe(
+              "What the customer must do next to finish signup payment, or absent when nothing is needed.",
+            ),
         }),
       ),
   },
