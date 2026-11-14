@@ -4,7 +4,7 @@ import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
 import { pbxApi } from "@pbx/contracts/api";
-import { database } from "@pbx/runtime/database";
+import { database, type Transaction } from "@pbx/runtime/database";
 import {
   billingClient,
   identityClient,
@@ -36,8 +36,6 @@ async function assignment(id: string | null | undefined, who: Actor): Promise<st
     throw new ORPCError("BAD_REQUEST", { message: "User belongs to another business" });
   return id;
 }
-
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Serializes configuration changes per business, so destination checks see a stable set of
 // extensions and features.

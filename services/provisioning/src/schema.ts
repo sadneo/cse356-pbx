@@ -9,11 +9,11 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { database } from "@pbx/runtime/database";
+import type { Database } from "@pbx/runtime/database";
 import { event, messagingTables } from "@pbx/runtime/messaging";
 import { numberKinds, numberStatuses, numberOrderStatuses } from "@pbx/contracts/api";
 
-export type Database = Awaited<ReturnType<typeof database>>["db"];
+export type { Database };
 
 const provisioning = pgSchema("provisioning");
 export const { outbox, inbox } = messagingTables(provisioning);

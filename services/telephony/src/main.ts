@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, eq, gt, isNull, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
@@ -19,6 +19,7 @@ import {
   callerBlocklists,
   callFeatures,
   cdrReceipts,
+  inbox,
   kamailioCdrs,
   numberRoutes,
   numbers,
@@ -76,54 +77,89 @@ if (process.argv.includes("--configure-kamailio")) {
   process.exit(0);
 }
 const { channel, connection } = await broker();
-await consume(sql, "telephony", connection, "telephony.billing", async (tx, b) => {
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, timezone, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.timezone}, ${b.revision})
-    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      recording = EXCLUDED.recording, international = EXCLUDED.international, timezone = EXCLUDED.timezone,
-      revision = EXCLUDED.revision
-    WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
+// Projections take full snapshots, not deltas: a newer revision can safely supersede an older one.
+await consume(db, inbox, connection, "telephony.billing", async (tx, { businessId, ...b }) => {
+  const fields = { ...b, pastDueAt: b.pastDueAt === null ? null : new Date(b.pastDueAt) };
+  await tx
+    .insert(billingAccounts)
+    .values({ businessId, ...fields })
+    .onConflictDoUpdate({
+      target: billingAccounts.businessId,
+      set: fields,
+      setWhere: lt(billingAccounts.revision, b.revision),
+    });
 });
-await consume(sql, "telephony", connection, "telephony.extensions", async (tx, e) => {
-  // Full snapshots, not deltas: a newer revision can safely supersede an older one.
-  await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
-      forward_always, forward_busy, forward_no_answer, simultaneous_numbers, deleted, revision)
-    VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled},
-      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.simultaneousNumbers}, ${e.deleted}, ${e.revision})
-    ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
-      display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
-      enabled = EXCLUDED.enabled, forward_always = EXCLUDED.forward_always, forward_busy = EXCLUDED.forward_busy,
-      forward_no_answer = EXCLUDED.forward_no_answer, simultaneous_numbers = EXCLUDED.simultaneous_numbers,
-      deleted = EXCLUDED.deleted, revision = EXCLUDED.revision
-    WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
+await consume(db, inbox, connection, "telephony.extensions", async (tx, { id, ...e }) => {
+  const { businessId, ...fields } = e;
+  await tx
+    .insert(sipDirectory)
+    .values({ id, ...e })
+    .onConflictDoUpdate({
+      target: sipDirectory.id,
+      set: fields,
+      setWhere: and(
+        lt(sipDirectory.revision, e.revision),
+        eq(sipDirectory.businessId, businessId),
+      )!,
+    });
 });
-await consume(sql, "telephony", connection, "telephony.call_features", async (tx, f) => {
-  await tx`INSERT INTO telephony.call_features (id, business_id, name, config, revision, deleted)
-    VALUES (${f.id}, ${f.businessId}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
-    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config,
-      revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
-    WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
+await consume(db, inbox, connection, "telephony.call_features", async (tx, { id, ...f }) => {
+  const { businessId, ...fields } = f;
+  await tx
+    .insert(callFeatures)
+    .values({ id, ...f })
+    .onConflictDoUpdate({
+      target: callFeatures.id,
+      set: fields,
+      setWhere: and(
+        lt(callFeatures.revision, f.revision),
+        eq(callFeatures.businessId, businessId),
+      )!,
+    });
 });
-await consume(sql, "telephony", connection, "telephony.numbers", async (tx, n) => {
-  await tx`INSERT INTO telephony.numbers (id, business_id, e164, status, release_at, revision)
-    VALUES (${n.id}, ${n.businessId}, ${n.number}, ${n.status}, ${n.releaseAt}, ${n.revision})
-    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, e164 = EXCLUDED.e164,
-      status = EXCLUDED.status, release_at = EXCLUDED.release_at, revision = EXCLUDED.revision
-    WHERE telephony.numbers.revision < EXCLUDED.revision`;
+await consume(db, inbox, connection, "telephony.numbers", async (tx, n) => {
+  const fields = {
+    businessId: n.businessId,
+    e164: n.number,
+    status: n.status,
+    releaseAt: n.releaseAt === null ? null : new Date(n.releaseAt),
+    revision: n.revision,
+  };
+  await tx
+    .insert(numbers)
+    .values({ id: n.id, ...fields })
+    .onConflictDoUpdate({
+      target: numbers.id,
+      set: fields,
+      setWhere: lt(numbers.revision, n.revision),
+    });
 });
-await consume(sql, "telephony", connection, "telephony.caller_blocklists", async (tx, l) => {
-  await tx`INSERT INTO telephony.caller_blocklists (business_id, numbers, revision)
-    VALUES (${l.businessId}, ${l.numbers}, ${l.revision})
-    ON CONFLICT (business_id) DO UPDATE SET numbers = EXCLUDED.numbers, revision = EXCLUDED.revision
-    WHERE telephony.caller_blocklists.revision < EXCLUDED.revision`;
-});
-await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, r) => {
-  // A resold number's route changes business; PBX checked ownership before publishing.
-  await tx`INSERT INTO telephony.number_routes (id, business_id, destination, revision)
-    VALUES (${r.id}, ${r.businessId}, ${r.destination}, ${r.revision})
-    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, destination = EXCLUDED.destination,
-      revision = EXCLUDED.revision
-    WHERE telephony.number_routes.revision < EXCLUDED.revision`;
+await consume(
+  db,
+  inbox,
+  connection,
+  "telephony.caller_blocklists",
+  async (tx, { businessId, ...l }) => {
+    await tx
+      .insert(callerBlocklists)
+      .values({ businessId, ...l })
+      .onConflictDoUpdate({
+        target: callerBlocklists.businessId,
+        set: l,
+        setWhere: lt(callerBlocklists.revision, l.revision),
+      });
+  },
+);
+// A resold number's route changes business; PBX checked ownership before publishing.
+await consume(db, inbox, connection, "telephony.number_routes", async (tx, { id, ...r }) => {
+  await tx
+    .insert(numberRoutes)
+    .values({ id, ...r })
+    .onConflictDoUpdate({
+      target: numberRoutes.id,
+      set: r,
+      setWhere: lt(numberRoutes.revision, r.revision),
+    });
 });
 startOutbox(sql, "telephony", channel);
 

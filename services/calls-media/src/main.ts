@@ -2,8 +2,7 @@ import { fileURLToPath } from "node:url";
 import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
-import { drizzle } from "drizzle-orm/postgres-js";
-import { database, type Sql, type Transaction } from "@pbx/runtime/database";
+import { database, type Transaction } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
@@ -14,7 +13,7 @@ import {
 } from "@pbx/runtime/http";
 import { broker, consume } from "@pbx/runtime/messaging";
 import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
-import { callLegs, callSessions } from "./schema.ts";
+import { callLegs, callSessions, inbox } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
@@ -37,10 +36,7 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { connection } = await broker();
-// drizzle() configures parsers on client.options, which postgres.js transactions lack; share the pool's.
-const inTransaction = (tx: Transaction) =>
-  drizzle(Object.assign(tx, { options: sql.options }) as unknown as Sql);
-async function storeLeg(txDb: ReturnType<typeof inTransaction>, c: CallLegEnded) {
+async function storeLeg(txDb: Transaction, c: CallLegEnded) {
   const startedAt = new Date(c.startedAt),
     endedAt = new Date(c.endedAt);
   await txDb
@@ -63,13 +59,10 @@ async function storeLeg(txDb: ReturnType<typeof inTransaction>, c: CallLegEnded)
     })
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
 }
-await consume(sql, "calls_media", connection, "calls_media.legs", async (tx, c) => {
-  await storeLeg(inTransaction(tx), c);
-});
-await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, c) => {
-  const txDb = inTransaction(tx);
-  await storeLeg(txDb, c.leg);
-  await txDb
+await consume(db, inbox, connection, "calls_media.legs", (tx, c) => storeLeg(tx, c));
+await consume(db, inbox, connection, "calls_media.ratings", async (tx, c) => {
+  await storeLeg(tx, c.leg);
+  await tx
     .update(callLegs)
     .set({ costCents: c.costCents, chargeCents: c.chargeCents })
     .where(
@@ -85,8 +78,8 @@ await consume(sql, "calls_media", connection, "calls_media.ratings", async (tx, 
 
 const base = implement(callsApi).$context<RequestContext>();
 const deps = { sql, db, store: objectStore() };
-await consume(sql, "calls_media", connection, "calls_media.extensions", async (tx, e) => {
-  await mailboxUpsert(inTransaction(tx), e);
+await consume(db, inbox, connection, "calls_media.extensions", async (tx, e) => {
+  await mailboxUpsert(tx, e);
 });
 const router = base.router({
   ...voicemailHandlers(deps),
