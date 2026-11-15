@@ -21,9 +21,10 @@ type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
 type Account = typeof accounts.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const retryError = () =>
+const retryError = (cause?: unknown) =>
   new ORPCError("SERVICE_UNAVAILABLE", {
     message: "Payment state could not be established; retry reconciliation later.",
+    cause,
   });
 const setupIs = (id: string | null) =>
   id === null ? isNull(accounts.setupIntentId) : eq(accounts.setupIntentId, id);
@@ -120,8 +121,8 @@ export class Billing {
       const winner = await this.gateway.getSetup(row.setupIntentId);
       this.checkSetup(winner, row);
       return this.setupResult(winner);
-    } catch {
-      throw retryError();
+    } catch (error) {
+      throw retryError(error);
     }
   }
   private setupResult(setup: Setup) {
@@ -368,9 +369,9 @@ export class Billing {
     await this.schedule(row, new Date(this.now().getTime() + 15_000));
     try {
       return await this.advance(row);
-    } catch {
+    } catch (error) {
       await this.schedule(row, new Date(this.now().getTime() + 60_000));
-      throw retryError();
+      throw retryError(error);
     }
   }
   private async advance(row: Account): Promise<Completion> {

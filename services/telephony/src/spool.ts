@@ -18,7 +18,12 @@ export type Upload = (route: string, query: string, body: Buffer) => Promise<num
 
 export async function drainSpool(dir: string, upload: Upload, now = Date.now()) {
   for (const route of spoolRoutes) {
-    const files = (await readdir(join(dir, route)).catch(() => []))
+    const files = (
+      await readdir(join(dir, route)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") logger.error({ err: error, route }, "Spool read failed");
+        return [];
+      })
+    )
       .filter((file) => /\.(wav|json|jsonl)$/.test(file))
       .sort();
     // Kamailio still has its newest file open; equal-width epochs keep name order by age.
@@ -28,7 +33,10 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
       const { mtimeMs } = await stat(path);
       if (now - mtimeMs < settleMs) continue;
       const query = name.replace(/\.wav$/, "");
-      const status = await upload(route, query, await readFile(path)).catch(() => 0);
+      const status = await upload(route, query, await readFile(path)).catch((error: unknown) => {
+        logger.warn({ err: error, route }, "Spooled upload failed; retry scheduled");
+        return 0;
+      });
       if (status >= 200 && status < 300) await unlink(path);
       else if (!(status === 0 || status === 404 || status >= 500) || now - mtimeMs > retryMs) {
         logger.error({ route, status }, "Spooled upload rejected");

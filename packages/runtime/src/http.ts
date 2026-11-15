@@ -150,9 +150,11 @@ export function createApp(
     return c.json({ ok: true });
   });
   app.onError((error, c) => {
-    if (error instanceof ORPCError)
+    if (error instanceof ORPCError && error.status < 500)
       return Response.json({ message: error.message }, { status: error.status });
     logger.error({ err: error }, "request_failed");
+    if (error instanceof ORPCError)
+      return Response.json({ message: error.message }, { status: error.status });
     return c.json({ message: "Internal server error" }, 500);
   });
   return app;

@@ -38,8 +38,8 @@ export function objectStore(): ObjectStore {
     try {
       const url = new URL(endpoint);
       if (!["http:", "https:"].includes(url.protocol)) throw new Error();
-    } catch {
-      throw unavailable();
+    } catch (error) {
+      throw unavailable(error);
     }
     bucket = name;
     client = new S3Client({
@@ -57,8 +57,8 @@ export function objectStore(): ObjectStore {
     });
     return client;
   }
-  function unavailable() {
-    return new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio storage unavailable" });
+  function unavailable(cause?: unknown) {
+    return new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio storage unavailable", cause });
   }
   return {
     async put(key, bytes) {
@@ -67,8 +67,8 @@ export function objectStore(): ObjectStore {
           new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "audio/wav" }),
           { abortSignal: AbortSignal.timeout(30000) },
         );
-      } catch {
-        throw unavailable();
+      } catch (error) {
+        throw unavailable(error);
       }
     },
     async get(key, signal) {
@@ -85,7 +85,7 @@ export function objectStore(): ObjectStore {
       } catch (error) {
         if (signal?.aborted) throw error;
         if ((error as { name?: string }).name === "NoSuchKey") return null;
-        throw unavailable();
+        throw unavailable(error);
       }
     },
     async remove(key) {
@@ -93,8 +93,8 @@ export function objectStore(): ObjectStore {
         await configured().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), {
           abortSignal: AbortSignal.timeout(30000),
         });
-      } catch {
-        throw unavailable();
+      } catch (error) {
+        throw unavailable(error);
       }
     },
   };
