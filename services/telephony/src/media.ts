@@ -4,6 +4,7 @@
 import { createHmac } from "node:crypto";
 import { ORPCError } from "@orpc/server";
 import { equalSecrets, requiredEnv } from "@pbx/runtime/http";
+import { logger } from "@pbx/runtime/log";
 import type { MediaKind } from "./xml.ts";
 import type { Folder, Mailbox } from "./voicemail.ts";
 
@@ -55,7 +56,8 @@ export async function hasGreeting(businessId: string, mailboxId: string) {
       signal: AbortSignal.timeout(1_000),
     });
     return response.ok;
-  } catch {
+  } catch (error) {
+    logger.warn({ err: error, mailboxId }, "Greeting check failed; using the stock prompt");
     return false;
   }
 }

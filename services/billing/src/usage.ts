@@ -23,6 +23,7 @@ import {
   type Database,
   type Transaction,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 async function plans(tx: Database | Transaction, businessId: string, at: Date) {
   return tx
@@ -256,8 +257,8 @@ export function usageService(db: Database) {
     for (const row of due) {
       try {
         await rate(row.id);
-      } catch {
-        console.error("Usage rating failed", row.id);
+      } catch (error) {
+        logger.error({ err: error, usageLegId: row.id }, "Usage rating failed");
         await db
           .update(usageLegs)
           .set({ nextRatingAt: new Date(Date.now() + 5_000) })

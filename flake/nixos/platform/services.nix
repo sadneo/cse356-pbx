@@ -86,6 +86,14 @@ let
         metadata.labels.app = name;
         spec = {
           automountServiceAccountToken = false;
+          # Resolve service FQDNs directly over TCP to avoid UDP DNS stalls.
+          dnsConfig.options = [
+            {
+              name = "ndots";
+              value = "1";
+            }
+            { name = "use-vc"; }
+          ];
           securityContext = {
             runAsNonRoot = true;
             runAsUser = 1000;

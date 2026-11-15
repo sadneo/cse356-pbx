@@ -40,6 +40,7 @@ import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
 import { authorizeExternalLeg, callerE164, routeOutbound } from "./policy.ts";
+import { logger } from "@pbx/runtime/log";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -50,7 +51,7 @@ if (process.argv.includes("--upload-spool")) {
   );
   for (;;) {
     await drainSpool(spoolDir, upload).catch((error: unknown) =>
-      console.error("Spool upload pass failed", error),
+      logger.error({ err: error }, "Spool upload pass failed"),
     );
     await new Promise((resolve) => setTimeout(resolve, 10_000));
   }
@@ -151,7 +152,7 @@ setInterval(() => {
   if (importing) return;
   importing = true;
   importKamailioCdrs()
-    .catch((error: unknown) => console.error("Kamailio call record import failed", error))
+    .catch((error: unknown) => logger.error({ err: error }, "Kamailio call record import failed"))
     .finally(() => {
       importing = false;
     });

@@ -4,6 +4,7 @@ import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
 import { isDue, numberEvent, numberOrders, numbers, outbox, type Database } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 type NumberRow = typeof numbers.$inferSelect;
 
@@ -237,15 +238,7 @@ export function numberLifecycleService(db: Database, didww: ReturnType<typeof di
             .update(numbers)
             .set({ lastError: "Number lifecycle reconciliation failed; retry scheduled" })
             .where(and(eq(numbers.id, row.id), eq(numbers.leaseOwner, owner)));
-          console.error(
-            "Number lifecycle reconciliation failed",
-            row.id,
-            error instanceof ORPCError
-              ? error.message
-              : error instanceof Error
-                ? error.name
-                : "Unknown error",
-          );
+          logger.error({ err: error, numberId: row.id }, "Number lifecycle reconciliation failed");
         } finally {
           await db
             .update(numbers)

@@ -50,8 +50,8 @@ export async function configureStorage(): Promise<void> {
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(5000),
         });
-      } catch {
-        if (attempt === 3) throw new Error("Garage admin unavailable");
+      } catch (cause) {
+        if (attempt === 3) throw new Error("Garage admin unavailable", { cause });
         await sleep(2000);
         continue;
       }
@@ -59,8 +59,8 @@ export async function configureStorage(): Promise<void> {
       if (response.ok) {
         try {
           return (await response.json()) as T;
-        } catch {
-          throw new Error("Invalid Garage admin response");
+        } catch (cause) {
+          throw new Error("Invalid Garage admin response", { cause });
         }
       }
       if (response.status < 500 || attempt === 3)

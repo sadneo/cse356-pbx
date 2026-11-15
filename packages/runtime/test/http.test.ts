@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ORPCError, os } from "@orpc/server";
+import { DrizzleQueryError } from "drizzle-orm";
+import pino from "pino";
 import { z } from "zod";
 import { createApp, mountApi, requireInternal } from "../src/http.ts";
+import { logger } from "../src/log.ts";
 
 beforeEach(() => vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example.test"));
 afterEach(() => vi.unstubAllEnvs());
@@ -272,4 +275,47 @@ test("internal routes accept the token as Bearer or as FreeSWITCH Basic credenti
   expect(auth(basic("other", "secret"))).toThrow();
   expect(auth(basic("freeswitch", "wrong"))).toThrow();
   expect(auth("Bearer wrong")).toThrow();
+});
+test("unexpected procedure errors are logged and expected client errors are not", async () => {
+  const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+  const app = createApp();
+  mountApi(
+    app,
+    os.router({
+      broken: os.route({ path: "/broken" }).handler(() => {
+        throw new Error("boom");
+      }),
+      missing: os.route({ path: "/missing" }).handler(() => {
+        throw new ORPCError("NOT_FOUND");
+      }),
+    }),
+  );
+  expect((await app.request("/api/v1/missing", { method: "POST" })).status).toBe(404);
+  expect(log).not.toHaveBeenCalled();
+  expect((await app.request("/api/v1/broken", { method: "POST" })).status).toBe(500);
+  expect(log).toHaveBeenCalledWith(
+    { err: expect.objectContaining({ message: "boom" }), path: "broken" },
+    "procedure_failed",
+  );
+  log.mockRestore();
+});
+test("database errors are logged without bound query parameters or row values", () => {
+  const lines: string[] = [];
+  const stream = (logger as unknown as Record<symbol, { write(line: string): boolean }>)[
+    pino.symbols.streamSym
+  ]!;
+  const write = vi.spyOn(stream, "write").mockImplementation((line) => (lines.push(line), true));
+  const cause = Object.assign(new Error("duplicate key"), {
+    code: "23505",
+    detail: "Key (email)=(a@b.c)",
+  });
+  logger.error(
+    { err: new DrizzleQueryError("insert into t values ($1)", ["hunter2"], cause) },
+    "query_failed",
+  );
+  write.mockRestore();
+  const logged = lines.join("");
+  expect(logged).toContain("Failed query: insert into t values ($1)");
+  expect(logged).not.toContain("hunter2");
+  expect(logged).not.toContain("a@b.c");
 });

@@ -1,10 +1,12 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { ORPCError, os, type AnyRouter } from "@orpc/server";
+import { onError, ORPCError, os, type AnyRouter } from "@orpc/server";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { RPCHandler } from "@orpc/server/fetch";
+import type { StandardHandlerOptions } from "@orpc/server/standard";
 import { timingSafeEqual } from "node:crypto";
+import { logger } from "./log.ts";
 import type { Sql } from "./database.ts";
 
 export function requiredEnv(name: string): string {
@@ -148,16 +150,28 @@ export function createApp(
     return c.json({ ok: true });
   });
   app.onError((error, c) => {
+    if (error instanceof ORPCError && error.status < 500)
+      return Response.json({ message: error.message }, { status: error.status });
+    logger.error({ err: error }, "request_failed");
     if (error instanceof ORPCError)
       return Response.json({ message: error.message }, { status: error.status });
-    console.error("request_failed", { name: error.name });
     return c.json({ message: "Internal server error" }, 500);
   });
   return app;
 }
 
 export function mountApi(app: Hono, router: AnyRouter, mode: "rest" | "rpc" = "rest") {
-  const handler = mode === "rest" ? new OpenAPIHandler(router) : new RPCHandler(router);
+  // Expected client errors (4xx ORPCError) stay quiet; oRPC answers everything else with a bare 500.
+  const options: StandardHandlerOptions<RequestContext> = {
+    clientInterceptors: [
+      onError((error, { path }) => {
+        if (!(error instanceof ORPCError) || error.status >= 500)
+          logger.error({ err: error, path: path.join(".") }, "procedure_failed");
+      }),
+    ],
+  };
+  const handler =
+    mode === "rest" ? new OpenAPIHandler(router, options) : new RPCHandler(router, options);
   const prefix = mode === "rest" ? "/api/v1" : "/internal/rpc";
   app.use(`${prefix}/*`, async (c, next) => {
     const responseHeaders = new Headers();

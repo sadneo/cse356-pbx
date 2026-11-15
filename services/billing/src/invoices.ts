@@ -21,6 +21,7 @@ import {
   type Transaction,
 } from "./schema.ts";
 import { settledAccount } from "./account.ts";
+import { logger } from "@pbx/runtime/log";
 
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
@@ -425,8 +426,11 @@ export function invoiceService(
       for (const row of pending) {
         try {
           await collect(row.businessId, row.invoiceId, { retryFailed: false });
-        } catch {
-          console.error("Purchase payment recovery failed", row.invoiceId);
+        } catch (error) {
+          logger.error(
+            { err: error, invoiceId: row.invoiceId },
+            "Purchase payment recovery failed",
+          );
         }
       }
     },

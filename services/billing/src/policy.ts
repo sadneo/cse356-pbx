@@ -12,6 +12,7 @@ import {
   subscriptionPeriods,
   type Database,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 // Add-ons whose entitlement Telephony enforces during their paid periods.
 const timedAddOns = ["call_recording", "international_calling"] as const;
@@ -127,8 +128,11 @@ export function billingPolicyService(db: Database) {
       for (const row of rows) {
         try {
           await refresh(row.businessId);
-        } catch {
-          console.error("Billing policy reconciliation failed", row.businessId);
+        } catch (error) {
+          logger.error(
+            { err: error, businessId: row.businessId },
+            "Billing policy reconciliation failed",
+          );
         }
       }
     },

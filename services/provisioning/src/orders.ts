@@ -4,6 +4,7 @@ import { ORPCError } from "@orpc/server";
 import { billingClient } from "@pbx/runtime/auth";
 import { DidwwRequestError, type didwwClient } from "./didww.ts";
 import { isDue, numberEvent, numberOrders, numbers, outbox, type Database } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 type Order = typeof numberOrders.$inferSelect;
 
@@ -248,7 +249,9 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         .update(numberOrders)
         .set({ leaseUntil: new Date(Date.now() + 300_000) })
         .where(and(eq(numberOrders.id, requestId), eq(numberOrders.leaseOwner, owner)))
-        .catch(() => console.error("Number order lease renewal failed"));
+        .catch((error: unknown) =>
+          logger.error({ err: error }, "Number order lease renewal failed"),
+        );
     }, 30_000);
     heartbeat.unref();
     try {
@@ -387,8 +390,8 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       for (const row of due) {
         try {
           await purchase(row.businessId, row.id, row.availableDidId, true);
-        } catch {
-          console.error("Number order recovery failed", row.id);
+        } catch (error) {
+          logger.error({ err: error, orderId: row.id }, "Number order recovery failed");
         }
       }
     } finally {

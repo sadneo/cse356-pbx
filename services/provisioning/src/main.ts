@@ -19,6 +19,7 @@ import { numbers } from "./schema.ts";
 import { numberOrderService } from "./orders.ts";
 import { numberLifecycleService } from "./lifecycle.ts";
 import { numberDirectoryService } from "./directory.ts";
+import { logger } from "@pbx/runtime/log";
 
 const { sql, db } = await database(
   "provisioning",
@@ -34,8 +35,12 @@ const orders = numberOrderService(db, didww);
 const lifecycle = numberLifecycleService(db, didww);
 const directory = numberDirectoryService(db);
 setInterval(() => {
-  void orders.recover().catch(() => console.error("Number recovery scan failed"));
-  void lifecycle.recover().catch(() => console.error("Number lifecycle scan failed"));
+  void orders
+    .recover()
+    .catch((error: unknown) => logger.error({ err: error }, "Number recovery scan failed"));
+  void lifecycle
+    .recover()
+    .catch((error: unknown) => logger.error({ err: error }, "Number lifecycle scan failed"));
 }, 5_000).unref();
 
 const implementer = implement(provisioningApi).$context<RequestContext>();

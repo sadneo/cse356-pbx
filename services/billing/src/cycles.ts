@@ -18,6 +18,7 @@ import {
   isDue,
   type Database,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 const hour = 3_600_000;
 const retryHours = [1, 3, 12, 24, 72, 168];
@@ -190,8 +191,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       if (!claim) continue;
       try {
         await billing.collect(row.businessId, row.invoiceId);
-      } catch {
-        console.error("Scheduled collection failed", row.invoiceId);
+      } catch (error) {
+        logger.error({ err: error, invoiceId: row.invoiceId }, "Scheduled collection failed");
       }
       const [latest] = await db
         .select({
@@ -235,8 +236,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       for (const row of due) {
         try {
           await close(row.businessId);
-        } catch {
-          console.error("Billing period close failed", row.businessId);
+        } catch (error) {
+          logger.error({ err: error, businessId: row.businessId }, "Billing period close failed");
         }
       }
       await collectDue();

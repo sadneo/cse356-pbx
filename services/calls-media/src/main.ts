@@ -20,12 +20,13 @@ import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
 import { recordingHandlers, registerRecordingRoutes, sessionRecordings } from "./recordings.ts";
 import { mailboxUpsert, registerVoicemailRoutes, voicemailHandlers } from "./voicemail.ts";
+import { logger } from "@pbx/runtime/log";
 
 if (process.argv.includes("--configure-storage")) {
   try {
     await configureStorage();
-  } catch {
-    console.error("garage_configuration_failed");
+  } catch (error) {
+    logger.error({ err: error }, "garage_configuration_failed");
     process.exit(1);
   }
   process.exit(0);
