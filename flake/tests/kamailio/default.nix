@@ -146,8 +146,9 @@ pkgs.testers.runNixOSTest (
               client.succeed(register + "unknown vm-phone-password --expected 401")
               client.succeed(register + "phone_a vm-phone-password --aor phone_b --expected 403")
               client.succeed(register + "phone_a vm-phone-password --from-user phone_b --expected 403")
-              contacts = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip()
-              assert contacts == "3", contacts
+              # Contacts reach the database on usrloc's timer.
+              server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\")\" = 3", timeout=30)
+              contacts = "3"
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
 
@@ -161,18 +162,19 @@ pkgs.testers.runNixOSTest (
               assert server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip() == contacts
               client.succeed(register + "phone_b vm-phone-password")
 
-          with subtest("delayed writes absorb UDP retransmissions and timed-out writes are attempted once"):
-              for delay, expected in [(1.2, 200), (4, 500)]:
-                  server.succeed(f"sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -v delay={delay} -f ${./delayed-registration.sql}")
-                  client.succeed(register + f"phone_b vm-phone-password --expected {expected}")
-                  # DROP waits for any in-flight trigger before counting attempts.
-                  server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'DROP TRIGGER delay_registration ON kamailio.location'")
-                  attempts = server.succeed("sudo -u postgres psql -d pbx -Atc 'SELECT last_value, is_called FROM public.registration_attempts'").strip()
-                  assert attempts == "1|t", attempts
+          with subtest("slow database writes do not delay registrations"):
+              # Longer than db_postgres's timeout, so a synchronous write would fail the REGISTER.
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -v delay=4 -f ${./delayed-registration.sql}")
+              client.succeed(register + "phone_b vm-phone-password --local-port 5099")
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'DROP TRIGGER delay_registration ON kamailio.location'")
               client.succeed(register + "phone_b vm-phone-password")
 
           with subtest("tenant-local calls answer, reject, cancel, transcode, and release media"):
+              # Stopping writes Kamailio's in-memory contacts out, so the delete leaves none to reload.
+              server.succeed("podman stop kamailio")
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.sip_directory SET enabled=true; DELETE FROM kamailio.location'")
+              server.succeed("podman start kamailio")
+              server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
               calls = "python3 ${./calls/run.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
               for arguments in [
                   "caller_a phone_a 6000 200",
