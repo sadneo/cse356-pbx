@@ -70,15 +70,11 @@ export const ceilings = {
   intlMinimumPerMinute: "0.06",
 };
 
-/** Card payments deposit the amount minus 2.9% + $0.30 (PROJECT.md section 1). */
-const net = (price: string) => new Decimal(price).times("0.971").minus("0.30");
-
 /**
- * Why a price list cannot go live: above a course ceiling, or below what the route or number
- * costs us. Multiplier and minimum within their ceilings keep every per-prefix price within
- * max(6x vendor rate, $0.06).
+ * Why a price list cannot go live: above a course ceiling. Multiplier and minimum within their
+ * ceilings keep every per-prefix price within max(6x vendor rate, $0.06).
  */
-export function priceListProblems(prices: PriceList, decks: RateDecks = rateDecks): string[] {
+export function priceListProblems(prices: PriceList): string[] {
   const problems: string[] = [];
   const atMost = (name: string, price: string, ceiling: Decimal | string) => {
     if (new Decimal(price).gt(ceiling))
@@ -107,35 +103,34 @@ export function priceListProblems(prices: PriceList, decks: RateDecks = rateDeck
     ceilings.intlMinimumPerMinute,
   );
 
+  return problems;
+}
+
+/**
+ * The lowest price per item that does not lose money: provider cost plus card fees for numbers
+ * and incoming toll-free time, the highest vendor rate for US minutes. The base plan's cost is
+ * usPerMinute x its included US minutes. Card payments deposit the amount minus 2.9% + $0.30
+ * (PROJECT.md section 1).
+ */
+export function ourCosts(decks: RateDecks = rateDecks) {
   const highestUs = decks.us
     .map((row) => new Decimal(row.ratePerMinute))
     .reduce((highest, rate) => (rate.gt(highest) ? rate : highest));
-  if (!new Decimal(prices.usage.usPerMinute).gt(highestUs))
-    problems.push(`US per minute must be above the highest US vendor rate ${highestUs.toString()}`);
-  if (!new Decimal(prices.plan.price).gt(highestUs.times(String(prices.plan.includedUsMinutes))))
-    problems.push("Plan price must cover its included US minutes at the highest US vendor rate");
-  for (const number of ["+18005550999", "+448001234567"]) {
-    const cost = tollFreeInCostPerMinute(number);
-    if (new Decimal(prices.usage.tollFreeInPerMinute).times("0.971").lt(cost))
-      problems.push(
-        `Incoming toll-free per minute must cover the ${cost} provider cost after fees`,
-      );
-  }
-  const losing = decks.intl.filter(
-    (row) =>
-      !new Decimal(intlPricePerMinute(row.ratePerMinute, prices.usage)).gt(row.ratePerMinute),
-  );
-  if (losing.length)
-    problems.push(
-      `International prices must be above the vendor rate (fails for ${losing[0]!.destination})`,
-    );
-  for (const [key, name] of [
-    ["localNumber", "Local number"],
-    ["tollFreeNumber", "Toll-free number"],
-  ] as const)
-    if (net(prices[key]).lt(numberCosts[key]))
-      problems.push(`${name} must cover the ${numberCosts[key]} provider cost after card fees`);
-  return problems;
+  const afterFees = (cost: string, fixed = "0") =>
+    new Decimal(cost).plus(fixed).div("0.971").round(4, Decimal.roundUp).toFixed();
+  const tollFreeIn = ["+18005550999", "+448001234567"]
+    .map((number) => new Decimal(tollFreeInCostPerMinute(number)))
+    .reduce((highest, cost) => (cost.gt(highest) ? cost : highest));
+  return {
+    extension: "0",
+    localNumber: afterFees(numberCosts.localNumber, "0.30"),
+    tollFreeNumber: afterFees(numberCosts.tollFreeNumber, "0.30"),
+    internationalCalling: "0",
+    callRecording: "0",
+    usPerMinute: highestUs.toFixed(),
+    tollFreeInPerMinute: afterFees(tollFreeIn.toFixed()),
+    intlMultiplier: "1",
+  };
 }
 
 /** The public price list: customer prices by destination prefix, never the vendor's cost. */

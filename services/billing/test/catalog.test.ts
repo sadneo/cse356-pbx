@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { usdAmount, type PriceList } from "@pbx/contracts/api";
-import { catalogView, initialPrices, priceListProblems, rateDecks } from "../src/catalog.ts";
+import {
+  catalogView,
+  initialPrices,
+  ourCosts,
+  priceListProblems,
+  rateDecks,
+} from "../src/catalog.ts";
 import { Decimal } from "../src/decimal.ts";
 
 test("the price list shows customer prices by prefix from the course rate decks", () => {
@@ -24,8 +30,37 @@ test("rate deck rows are well-formed", () => {
   }
 });
 
-test("the initial prices pass every ceiling and cost check", () => {
+test("the initial prices pass every ceiling and sit at or above our costs", () => {
   expect(priceListProblems(initialPrices)).toEqual([]);
+  const costs = ourCosts();
+  for (const key of ["extension", "localNumber", "tollFreeNumber", "callRecording"] as const)
+    expect(new Decimal(initialPrices[key]).gte(costs[key]), key).toBe(true);
+  expect(new Decimal(initialPrices.usage.usPerMinute).gt(costs.usPerMinute)).toBe(true);
+});
+
+test("our costs are break-even prices after provider cost and card fees", () => {
+  const highestUs = rateDecks.us
+    .map((row) => new Decimal(row.ratePerMinute))
+    .reduce((highest, rate) => (rate.gt(highest) ? rate : highest));
+  expect(ourCosts()).toEqual({
+    extension: "0",
+    // (2 + 0.30) / 0.971 and (3 + 0.30) / 0.971, rounded up.
+    localNumber: "2.3687",
+    tollFreeNumber: "3.3986",
+    internationalCalling: "0",
+    callRecording: "0",
+    usPerMinute: highestUs.toFixed(),
+    // The UK's 0.05 provider cost / 0.971.
+    tollFreeInPerMinute: "0.0515",
+    intlMultiplier: "1",
+  });
+});
+
+test("prices below our costs can still be saved", () => {
+  const prices = structuredClone(initialPrices);
+  prices.localNumber = "0.01";
+  prices.usage = { ...prices.usage, usPerMinute: "0", intlMultiplier: "0.5" };
+  expect(priceListProblems(prices)).toEqual([]);
 });
 
 test.each<[string, (prices: PriceList) => void, string]>([
@@ -34,26 +69,6 @@ test.each<[string, (prices: PriceList) => void, string]>([
   ["local number above its ceiling", (p) => (p.localNumber = "3.26"), "Local number 3.26"],
   ["add-on above its ceiling", (p) => (p.callRecording = "4.61"), "Call recording"],
   ["international multiplier above 6", (p) => (p.usage.intlMultiplier = "6.1"), "multiplier"],
-  ["US minute at vendor cost", (p) => (p.usage.usPerMinute = "0.01"), "highest US vendor"],
-  [
-    "plan not covering its included minutes",
-    (p) => (p.plan.includedUsMinutes = 100_000),
-    "included US minutes",
-  ],
-  [
-    "toll-free minute below provider cost after fees",
-    (p) => (p.usage.tollFreeInPerMinute = "0.05"),
-    "0.05 provider cost",
-  ],
-  [
-    "international below vendor rate",
-    (p) => {
-      p.usage.intlMultiplier = "1";
-      p.usage.intlMinimumPerMinute = "0";
-    },
-    "above the vendor rate",
-  ],
-  ["local number below provider cost", (p) => (p.localNumber = "2.36"), "Local number must"],
 ])("rejects a %s", (_name, change, problem) => {
   const prices = structuredClone(initialPrices);
   change(prices);

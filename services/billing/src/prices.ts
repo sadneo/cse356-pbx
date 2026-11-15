@@ -1,7 +1,7 @@
 import { desc, eq, lte, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import type { PriceList } from "@pbx/contracts/api";
-import { priceListProblems } from "./catalog.ts";
+import { ourCosts, priceListProblems } from "./catalog.ts";
 import { priceLists, type Database, type Transaction } from "./schema.ts";
 
 type Reader = Database | Transaction;
@@ -38,6 +38,7 @@ export const priceListView = (row: Row) => ({
   version: row.version,
   updatedAt: row.createdAt.toISOString(),
   prices: row.prices,
+  costs: ourCosts(),
 });
 
 /** Saves `prices` as the next version; a concurrent save of the same version fails on its key. */

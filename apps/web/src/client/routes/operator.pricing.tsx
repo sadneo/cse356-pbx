@@ -1,9 +1,20 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Button, Flex, Input, Table, Tag, Tooltip, Typography, theme } from "antd";
+import {
+  Alert,
+  Button,
+  Flex,
+  Input,
+  Popconfirm,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+  theme,
+} from "antd";
 import type { ColumnsType } from "antd/es/table";
-import type { CompetitorPrices, PriceList } from "@pbx/contracts/api";
+import type { CompetitorPrices, PriceList, PublicApiOutputs } from "@pbx/contracts/api";
 import { orpc, queryClient } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { OperatorShell, requireOperatorSession } from "../operator.tsx";
@@ -14,6 +25,7 @@ export const Route = createFileRoute("/operator/pricing")({
 });
 
 type Value = string | number | null;
+type Costs = PublicApiOutputs["operatorBilling"]["prices"]["get"]["costs"];
 interface Row {
   key: string;
   label: string;
@@ -22,13 +34,20 @@ interface Row {
   /** Null when other groups have no comparable value. */
   theirs: ((prices: CompetitorPrices) => Value) | null;
   set: (prices: PriceList, value: string) => void;
+  /** The lowest price that does not lose money, or null when nothing is at stake. */
+  cost?: (costs: Costs, prices: PriceList) => string | number;
   integer?: boolean;
   /** Included allowances: more is better. */
   higherIsBetter?: boolean;
 }
 
-const usd = (value: string | number) => `$${value}`;
-const perMinute = (value: string | number) => `$${value} / min`;
+/** Pads to whole cents ("9.5" -> "9.50") and keeps finer precision ("0.0515"). */
+const cents = (value: string | number) => {
+  const [whole, fraction = ""] = String(value).split(".");
+  return `${whole}.${fraction.padEnd(2, "0")}`;
+};
+const usd = (value: string | number) => `$${cents(value)}`;
+const perMinute = (value: string | number) => `$${cents(value)} / min`;
 const plain = (value: string | number) => String(value);
 
 const rows: Row[] = [
@@ -39,6 +58,7 @@ const rows: Row[] = [
     ours: (p) => p.plan.price,
     theirs: (c) => c.plan.price,
     set: (p, v) => (p.plan.price = v),
+    cost: (c, p) => Math.round(Number(c.usPerMinute) * p.plan.includedUsMinutes * 10000) / 10000,
   },
   {
     key: "includedExtensions",
@@ -67,6 +87,7 @@ const rows: Row[] = [
     ours: (p) => p.extension,
     theirs: (c) => c.extension,
     set: (p, v) => (p.extension = v),
+    cost: (c) => c.extension,
   },
   {
     key: "localNumber",
@@ -75,6 +96,7 @@ const rows: Row[] = [
     ours: (p) => p.localNumber,
     theirs: (c) => c.localNumber,
     set: (p, v) => (p.localNumber = v),
+    cost: (c) => c.localNumber,
   },
   {
     key: "tollFreeNumber",
@@ -83,6 +105,7 @@ const rows: Row[] = [
     ours: (p) => p.tollFreeNumber,
     theirs: (c) => c.tollFreeNumber,
     set: (p, v) => (p.tollFreeNumber = v),
+    cost: (c) => c.tollFreeNumber,
   },
   {
     key: "internationalCalling",
@@ -91,6 +114,7 @@ const rows: Row[] = [
     ours: (p) => p.internationalCalling,
     theirs: (c) => c.internationalCalling,
     set: (p, v) => (p.internationalCalling = v),
+    cost: (c) => c.internationalCalling,
   },
   {
     key: "callRecording",
@@ -99,6 +123,7 @@ const rows: Row[] = [
     ours: (p) => p.callRecording,
     theirs: (c) => c.callRecording,
     set: (p, v) => (p.callRecording = v),
+    cost: (c) => c.callRecording,
   },
   {
     key: "usPerMinute",
@@ -107,6 +132,7 @@ const rows: Row[] = [
     ours: (p) => p.usage.usPerMinute,
     theirs: (c) => c.usPerMinute,
     set: (p, v) => (p.usage.usPerMinute = v),
+    cost: (c) => c.usPerMinute,
   },
   {
     key: "tollFreeInPerMinute",
@@ -115,6 +141,7 @@ const rows: Row[] = [
     ours: (p) => p.usage.tollFreeInPerMinute,
     theirs: (c) => c.tollFreeInPerMinute,
     set: (p, v) => (p.usage.tollFreeInPerMinute = v),
+    cost: (c) => c.tollFreeInPerMinute,
   },
   {
     key: "intlMultiplier",
@@ -123,6 +150,7 @@ const rows: Row[] = [
     ours: (p) => p.usage.intlMultiplier,
     theirs: null,
     set: (p, v) => (p.usage.intlMultiplier = v),
+    cost: (c) => c.intlMultiplier,
   },
   {
     key: "intlMinimumPerMinute",
@@ -160,48 +188,57 @@ function OperatorPricing() {
 
   const groups = competitors.data?.groups ?? [];
   const edited = Object.entries(drafts).filter(([, value]) => value.trim() !== "");
-  const invalid = edited.some(
-    ([key, value]) =>
-      !valid(
-        rows.find((r) => r.key === key)!,
-        value.trim(),
-      ),
-  );
+  const row = (key: string) => rows.find((candidate) => candidate.key === key)!;
+  const invalid = edited.some(([key, value]) => !valid(row(key), value.trim()));
 
-  function best(row: Row, prices: PriceList): number | null {
-    if (!row.theirs) return null;
+  /** Live prices with every valid draft applied: what Save would send. */
+  function proposed(prices: PriceList) {
+    const next = structuredClone(prices);
+    for (const [key, value] of edited)
+      if (valid(row(key), value.trim())) row(key).set(next, value.trim());
+    return next;
+  }
+
+  const belowCost = (item: Row, prices: PriceList, costs: Costs) =>
+    !!item.cost && Number(item.ours(prices)) < Number(item.cost(costs, prices));
+
+  function best(item: Row, prices: PriceList): number | null {
+    if (!item.theirs) return null;
     const values = [
-      row.ours(prices),
-      ...groups.map((group) => (group.prices ? row.theirs!(group.prices) : null)),
+      item.ours(prices),
+      ...groups.map((group) => (group.prices ? item.theirs!(group.prices) : null)),
     ]
       .filter((value): value is string | number => value !== null)
       .map(Number);
     if (values.length < 2) return null;
-    return row.higherIsBetter ? Math.max(...values) : Math.min(...values);
+    return item.higherIsBetter ? Math.max(...values) : Math.min(...values);
   }
 
-  function cell(row: Row, value: Value, prices: PriceList) {
+  function cell(item: Row, value: Value, prices: PriceList, warn = false) {
     if (value === null) return <Typography.Text type="secondary">-</Typography.Text>;
-    const winner = Number(value) === best(row, prices);
+    const winner = Number(value) === best(item, prices);
     return (
-      <Flex gap="small" align="center">
+      <Flex gap="small" align="center" wrap>
         <Typography.Text {...(winner ? { strong: true, type: "success" as const } : {})}>
-          {row.format(value)}
+          {item.format(value)}
         </Typography.Text>
-        {winner && <Tag color="success">{row.higherIsBetter ? "most" : "lowest"}</Tag>}
+        {winner && <Tag color="success">{item.higherIsBetter ? "most" : "lowest"}</Tag>}
+        {warn && <Tag color="warning">below cost</Tag>}
       </Flex>
     );
   }
 
+  const next = live.data ? proposed(live.data.prices) : null;
+  const losing =
+    live.data && next ? rows.filter((item) => belowCost(item, next, live.data.costs)) : [];
+
   function submit() {
-    if (!live.data) return;
-    const prices = structuredClone(live.data.prices);
-    for (const [key, value] of edited)
-      rows.find((row) => row.key === key)!.set(prices, value.trim());
-    save.mutate({ expectedVersion: live.data.version, prices });
+    if (!live.data || !next) return;
+    save.mutate({ expectedVersion: live.data.version, prices: next });
   }
 
   const ourTint = { style: { background: token.colorPrimaryBg } };
+  const costTint = { style: { background: token.colorFillSecondary } };
   const columns: ColumnsType<Row> = live.data
     ? [
         { title: "Item", dataIndex: "label", rowScope: "row" },
@@ -210,7 +247,25 @@ function OperatorPricing() {
           key: "ours",
           onHeaderCell: () => ourTint,
           onCell: () => ourTint,
-          render: (_, row) => cell(row, row.ours(live.data.prices), live.data.prices),
+          render: (_, item) =>
+            cell(
+              item,
+              item.ours(live.data.prices),
+              live.data.prices,
+              belowCost(item, live.data.prices, live.data.costs),
+            ),
+        },
+        {
+          title: "Our cost",
+          key: "cost",
+          onHeaderCell: () => costTint,
+          onCell: () => costTint,
+          render: (_, item) =>
+            item.cost ? (
+              item.format(item.cost(live.data.costs, next ?? live.data.prices))
+            ) : (
+              <Typography.Text type="secondary">-</Typography.Text>
+            ),
         },
         ...groups.map((group) => ({
           title: group.error ? (
@@ -223,10 +278,10 @@ function OperatorPricing() {
             group.group
           ),
           key: group.group,
-          render: (_: unknown, row: Row) =>
+          render: (_: unknown, item: Row) =>
             cell(
-              row,
-              group.prices && row.theirs ? row.theirs(group.prices) : null,
+              item,
+              group.prices && item.theirs ? item.theirs(group.prices) : null,
               live.data.prices,
             ),
         })),
@@ -234,16 +289,23 @@ function OperatorPricing() {
           title: "New price",
           key: "draft",
           width: 160,
-          render: (_, row) => {
-            const value = drafts[row.key] ?? "";
+          render: (_, item) => {
+            const value = drafts[item.key]?.trim() ?? "";
+            const status = !value
+              ? ""
+              : !valid(item, value)
+                ? "error"
+                : next && belowCost(item, next, live.data.costs)
+                  ? "warning"
+                  : "";
             return (
               <Input
                 size="small"
-                aria-label={`New ${row.label}`}
-                placeholder={String(row.ours(live.data.prices))}
-                value={value}
-                status={value.trim() && !valid(row, value.trim()) ? "error" : ""}
-                onChange={(event) => setDrafts({ ...drafts, [row.key]: event.target.value })}
+                aria-label={`New ${item.label}`}
+                placeholder={String(item.ours(live.data.prices))}
+                value={drafts[item.key] ?? ""}
+                status={status}
+                onChange={(event) => setDrafts({ ...drafts, [item.key]: event.target.value })}
               />
             );
           },
@@ -251,12 +313,15 @@ function OperatorPricing() {
       ]
     : [];
 
+  const lossList = losing.map((item) => item.label.toLowerCase()).join(", ");
   return (
     <OperatorShell title="Pricing">
       <Typography.Text type="secondary">
         All prices are per 7-day billing period. New prices apply to new purchases and to calls
         answered after saving; existing subscriptions keep the price they were bought at. Leave a
-        box empty to keep the current price.
+        box empty to keep the current price. Our cost is the lowest price that does not lose money
+        after provider costs and card fees; the base plan&apos;s assumes every included minute goes
+        to the most expensive US route.
       </Typography.Text>
       <Flex gap="small" wrap align="center">
         <Button loading={competitors.isFetching} onClick={() => void competitors.refetch()}>
@@ -280,24 +345,39 @@ function OperatorPricing() {
         size="small"
         bordered
         pagination={false}
-        scroll={{ x: 900 }}
+        scroll={{ x: 1000 }}
         loading={live.isPending}
         dataSource={rows}
         columns={columns}
       />
+      {losing.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={`${edited.length ? "These prices would be" : "Live prices are"} below our cost: ${lossList}.`}
+        />
+      )}
       <ErrorNotice error={save.error} />
       <Flex gap="small" justify="end">
         <Button disabled={!edited.length || save.isPending} onClick={() => setDrafts({})}>
           Clear
         </Button>
-        <Button
-          type="primary"
-          disabled={!edited.length || invalid || !live.data}
-          loading={save.isPending}
-          onClick={submit}
+        <Popconfirm
+          disabled={!losing.length}
+          title="Save prices below cost?"
+          description={`We would lose money on: ${lossList}.`}
+          okText="Save anyway"
+          onConfirm={submit}
         >
-          Save prices
-        </Button>
+          <Button
+            type="primary"
+            disabled={!edited.length || invalid || !live.data}
+            loading={save.isPending}
+            onClick={losing.length ? undefined : submit}
+          >
+            Save prices
+          </Button>
+        </Popconfirm>
       </Flex>
     </OperatorShell>
   );

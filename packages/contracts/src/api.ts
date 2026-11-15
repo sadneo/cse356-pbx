@@ -1152,6 +1152,17 @@ const priceListView = z.object({
   version: z.int(),
   updatedAt: z.iso.datetime(),
   prices: priceListSchema,
+  /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
+  costs: z.object({
+    extension: usdAmount,
+    localNumber: usdAmount,
+    tollFreeNumber: usdAmount,
+    internationalCalling: usdAmount,
+    callRecording: usdAmount,
+    usPerMinute: usdAmount,
+    tollFreeInPerMinute: usdAmount,
+    intlMultiplier: usdAmount,
+  }),
 });
 
 const competitorPrice = usdAmount.nullable();
