@@ -1,19 +1,19 @@
-import {
-  DeleteObjectCommand,
-  GetObjectCommand,
-  PutObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { Upload } from "@aws-sdk/lib-storage";
 import { ORPCError } from "@orpc/server";
 
 export interface ObjectStore {
-  put(key: string, bytes: Uint8Array): Promise<void>;
+  /** Streams the body to storage; errors the body raises (validation, size) pass through. */
+  put(key: string, body: ReadableStream<Uint8Array>): Promise<void>;
   get(
     key: string,
     signal?: AbortSignal,
   ): Promise<{ body: ReadableStream<Uint8Array>; byteSize: number } | null>;
   remove(key: string): Promise<void>;
 }
+
+/** Six-hour recordings are ~350 MB; this matches Node's default 5-minute request timeout. */
+const putTimeoutMs = 5 * 60_000;
 
 export function objectStore(): ObjectStore {
   let client: S3Client | undefined;
@@ -61,14 +61,20 @@ export function objectStore(): ObjectStore {
     return new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio storage unavailable", cause });
   }
   return {
-    async put(key, bytes) {
+    async put(key, body) {
+      // Multipart upload holds a few 5 MB parts in memory instead of the whole object.
+      const upload = new Upload({
+        client: configured(),
+        params: { Bucket: bucket, Key: key, Body: body, ContentType: "audio/wav" },
+      });
+      const timer = setTimeout(() => void upload.abort(), putTimeoutMs);
       try {
-        await configured().send(
-          new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: "audio/wav" }),
-          { abortSignal: AbortSignal.timeout(30000) },
-        );
+        await upload.done();
       } catch (error) {
+        if (error instanceof ORPCError) throw error;
         throw unavailable(error);
+      } finally {
+        clearTimeout(timer);
       }
     },
     async get(key, signal) {

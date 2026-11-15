@@ -1509,10 +1509,9 @@ describe("deployed workspace slice", () => {
     ).toBe(401);
     expect((await producerUpload(path.replace(session, "invalid"))).status).toBe(400);
     expect((await producerUpload(path, wav({ channels: 2 }))).status).toBe(400);
-    expect((await producerUpload(path, Buffer.alloc(32 * 1024 * 1024 + 1))).status).toBe(413);
-    expect((await producerUpload(path, wav({ dataBytes: 32 * 1024 * 1024 - 44 }))).status).toBe(
-      201,
-    );
+    expect((await producerUpload(path, Buffer.alloc(400 * 1024 * 1024 + 1))).status).toBe(413);
+    // A six-hour call.
+    expect((await producerUpload(path, wav({ dataBytes: 6 * 3600 * 16000 }))).status).toBe(201);
     await postCall(a.actor.businessId, session);
     await eventually(async () =>
       expect(
@@ -1530,8 +1529,8 @@ describe("deployed workspace slice", () => {
     vi.unstubAllEnvs();
     const objects = new Map<string, Uint8Array>();
     const store = {
-      put: async (key: string, bytes: Uint8Array) => {
-        objects.set(key, bytes);
+      put: async (key: string, body: ReadableStream<Uint8Array>) => {
+        objects.set(key, new Uint8Array(await new Response(body).arrayBuffer()));
       },
       get: async () => null,
       remove: async (key: string) => {
@@ -1540,13 +1539,14 @@ describe("deployed workspace slice", () => {
     };
     const deps = { sql: client, db, store };
     const businessId = randomUUID();
-    const input = {
+    // A body streams once, so each attempt gets its own.
+    const input = () => ({
       businessId,
       kind: "greeting" as const,
       name: null,
-      bytes: wav(),
+      body: new Blob([wav()]).stream(),
       createdByUserId: null,
-    };
+    });
     try {
       const paused = new Proxy(db, {
         get(target, property, receiver) {
@@ -1558,7 +1558,7 @@ describe("deployed workspace slice", () => {
           return Reflect.get(target, property, receiver);
         },
       });
-      await expect(storeAsset({ ...deps, db: paused }, input)).rejects.toMatchObject({
+      await expect(storeAsset({ ...deps, db: paused }, input())).rejects.toMatchObject({
         status: 503,
       });
       expect(objects.size).toBe(0);
@@ -1573,11 +1573,11 @@ describe("deployed workspace slice", () => {
               },
             },
           },
-          input,
+          input(),
         ),
       ).rejects.toThrow();
       await expect(
-        storeAsset(deps, input, async () => {
+        storeAsset(deps, input(), async () => {
           throw new Error("finalization failed");
         }),
       ).rejects.toThrow();

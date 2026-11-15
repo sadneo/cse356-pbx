@@ -7,7 +7,7 @@ import { callsApi, id as uuid, internalBusinessInput, mediaCursorInput } from "@
 import { paidActor } from "@pbx/runtime/auth";
 import type { database } from "@pbx/runtime/database";
 import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
-import { parseWav } from "./wav.ts";
+import { WavParser } from "./wav.ts";
 import type { ObjectStore } from "./storage.ts";
 import { audioAssets, callRecordings, voicemailMailboxes, voicemailMessages } from "./schema.ts";
 import { logger } from "@pbx/runtime/log";
@@ -22,24 +22,23 @@ export async function storeAsset(
     businessId: string;
     kind: AssetKind;
     name: string | null;
-    bytes: Uint8Array;
+    body: ReadableStream<Uint8Array>;
     createdByUserId: string | null;
   },
-  finish?: (tx: Db, assetId: string) => Promise<{ id: string; created: boolean }>,
+  finish?: (tx: Db, assetId: string, sha256: string) => Promise<{ id: string; created: boolean }>,
 ) {
-  const { durationMs } = parseWav(input.bytes);
   const id = randomUUID(),
     key = `${input.businessId}/${id}.wav`;
-  const sha = createHash("sha256").update(input.bytes).digest("hex");
+  // Size, duration, and hash are known only once the body has streamed to storage.
   await db.insert(audioAssets).values({
     id,
     businessId: input.businessId,
     kind: input.kind,
     name: input.name,
     objectKey: key,
-    byteSize: input.bytes.length,
-    durationMs,
-    sha256: sha,
+    byteSize: 0,
+    durationMs: 0,
+    sha256: "",
     status: "pending",
     createdByUserId: input.createdByUserId,
   });
@@ -53,11 +52,38 @@ export async function storeAsset(
       throw new ORPCError("SERVICE_UNAVAILABLE", {
         message: "Upload intent expired; retry the upload",
       });
-    await store.put(key, input.bytes);
-    const result = finish ? await finish(tx, id) : { id, created: true };
+    const hash = createHash("sha256"),
+      wav = new WavParser();
+    let byteSize = 0,
+      durationMs = 0;
+    await store.put(
+      key,
+      input.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            wav.write(chunk);
+            hash.update(chunk);
+            byteSize += chunk.length;
+            controller.enqueue(chunk);
+          },
+          // Failing here, before the final part, keeps an invalid file out of storage.
+          flush() {
+            ({ durationMs } = wav.end());
+          },
+        }),
+      ),
+    );
+    const sha = hash.digest("hex");
+    const result = finish ? await finish(tx, id, sha) : { id, created: true };
     await tx
       .update(audioAssets)
-      .set({ status: result.created ? "ready" : "deleted", updatedAt: sql`now()` })
+      .set({
+        byteSize,
+        durationMs,
+        sha256: sha,
+        status: result.created ? "ready" : "deleted",
+        updatedAt: sql`now()`,
+      })
       .where(eq(audioAssets.id, id));
     return result;
   });
@@ -147,7 +173,7 @@ export function assetHandlers(deps: Deps) {
         businessId: who.businessId,
         kind: "greeting",
         name: input.query.name ?? null,
-        bytes: new Uint8Array(await input.body.arrayBuffer()),
+        body: input.body.stream(),
         createdByUserId: who.userId,
       });
       return { id: result.id };

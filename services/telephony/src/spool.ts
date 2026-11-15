@@ -69,7 +69,8 @@ export function spoolUpload(callsMediaUrl: string, telephonyUrl: string, token: 
           "content-type": contentType ?? "audio/wav",
           "content-length": size,
         },
-        signal: AbortSignal.timeout(60_000),
+        // A six-hour recording is ~350 MB.
+        signal: AbortSignal.timeout(5 * 60_000),
       },
     );
     const response = new Promise<number>((resolve) => {

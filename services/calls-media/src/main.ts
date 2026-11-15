@@ -167,7 +167,8 @@ const app = createApp(
   sql,
   {
     "/api/v1/audio-assets": 10 * 1024 * 1024,
-    "/internal/recordings": 32 * 1024 * 1024,
+    // Six hours of 8 kHz 16-bit mono is 345.6 MB.
+    "/internal/recordings": 400 * 1024 * 1024,
     "/internal/voicemail-messages": 16 * 1024 * 1024,
   },
   async (path, headers) => {

@@ -109,35 +109,26 @@ export function createApp(
       headers.delete("content-length");
       // oRPC file validation compares the exact type, so drop accepted MIME parameters.
       headers.set("content-type", "audio/wav");
-      const reader = c.req.raw.body?.getReader();
-      if (reader) {
-        const chunks: Uint8Array[] = [];
+      const body = c.req.raw.body;
+      if (body) {
         let size = 0;
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.length;
-            if (size > limit) {
-              await reader.cancel();
-              return c.json({ message: "Payload too large" }, 413);
-            }
-            chunks.push(value);
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        const init: RequestInit = {
-          headers,
-          duplex: "half",
-          body: new ReadableStream<Uint8Array>({
-            start(controller) {
-              for (const chunk of chunks) controller.enqueue(chunk);
-              controller.close();
+        // Streams on to the handler; going over the limit errors the body with a 413.
+        const counted = body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              size += chunk.length;
+              if (size > limit)
+                throw new ORPCError("PAYLOAD_TOO_LARGE", { message: "Payload too large" });
+              controller.enqueue(chunk);
             },
           }),
-        };
-        c.req.raw = new Request(c.req.raw, init);
+        );
+        c.req.raw = new Request(c.req.raw, {
+          method: "POST",
+          headers,
+          duplex: "half",
+          body: counted,
+        });
       }
       return await next();
     } finally {

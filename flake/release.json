@@ -1,6 +1,6 @@
 {
   "repository": "sadneo/cse356-pbx",
-  "revision": "6d3b23e110442abb36ed7ba41a0db29ffd7d0806",
+  "revision": "0bd67f6f99597034547e1f5ad05b2fb7b867979e",
   "system": "x86_64-linux",
   "images": {
     "billing": "ghcr.io/sadneo/cse356-pbx-billing@sha256:fbdb6e3ac72e40ba8ba857ecf0833ab6549b479cfd4216e00874985f92acf125",
