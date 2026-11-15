@@ -3,56 +3,19 @@
 Owns prices, usage rating, billing periods, accounts, signup payments, and invoices. Served at
 `/api/v1/billing`.
 
-## Status
+## Onboarding
 
-| Feature                                           | State                      |
-| ------------------------------------------------- | -------------------------- |
-| Public price list (`GET /billing/catalog`)        | Implemented                |
-| Operator pricing console (`/operator/pricing`)    | Implemented                |
-| Intake of billable call legs (`billing.legs`)     | Implemented                |
-| Call rating, billing periods, proration           | Implemented                |
-| Accounts (`GET /billing/account`)                 | Read-only financial status |
-| Card setup, signup invoices and payment recovery  | Implemented                |
-| Paid-access check for pending businesses (402)    | Implemented                |
-| Purchases, recurring collection, included minutes | Implemented                |
-| Calling restrictions for past-due accounts        | Implemented                |
-
-Identity remains login-capable throughout onboarding. Billing provisions a pending account when
-an administrator starts card setup, using Identity's internal business-timezone lookup. A missing
-account reads as pending without insertion. Only gateway-verified settlement activates Billing.
-Other services call Billing's internal `status` RPC and return 402 to pending businesses.
-
-The full design, including decisions, completion rules, and observed gateway behavior, is in
-[ONBOARDING.md](ONBOARDING.md).
-
-## Onboarding and recovery
-
-- `POST /billing/setup-intents` creates or resumes a gateway customer and SetupIntent. Explicit
-  replacement preserves the saved card until verification. Mutations require an administrator.
-- `POST /billing/setup-intents/{id}/complete` verifies ownership, freezes a prorated base-plan
-  invoice, and reconciles its PaymentIntent. It returns financial status and optional browser
-  authentication or replacement-card work. Stale setup IDs disclose status only.
-- `src/onboarding.ts` owns settlement and background reconciliation. Gateway I/O stays outside
-  database transactions. Creation claims and gateway lookup recover lost responses without
-  blindly issuing another payment. An inconclusive lookup returns 503 and can require operations
-  review if a claimed create never reached the gateway.
-- Paid-through plus 24 elapsed hours determines grace expiry. Saving a replacement card preserves
-  that deadline and never charges signup again.
-
-An account remains pending until its first payment is verified. The first invoice fixes the signup
-billing period; verified settlement activates the account and creates its base-plan subscription.
-Recurring collection uses the subscription's price and allowance snapshots.
+`POST /billing/setup-intents` and `POST /billing/setup-intents/{id}/complete` save a card and
+collect the prorated first invoice; only gateway-verified settlement activates an account. Until
+then, other services return 402 through Billing's internal `status` RPC.
+[ONBOARDING.md](ONBOARDING.md) has the flow, decisions, completion rules, and observed gateway
+behavior.
 
 ## Configuration
 
 Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` at startup. The
 secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
-the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options. Existing deployments
-should add the gateway Secret without regenerating their database or internal credentials.
-
-Compose needs the gateway variables in a protected environment or ignored `.env`. The database
-bootstrap creates the Billing role for fresh volumes; existing volumes need the missing role and
-schema provisioned deliberately, without deleting their data.
+the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options.
 
 Until the first payment is confirmed, the web app shows only the Billing page, without the menu
 or softphone. Administrators collect cards in the gateway's Card Element and complete any payment
@@ -99,31 +62,12 @@ Why big.js over decimal.js (same author):
 
 Prices live in `billing.price_lists`, one row per saved version; the highest version is live and
 every billing replica reads it per request. Rows are never updated, so the table is the price
-history. The baseline migration seeds version 1 from `initialPrices` in
-`src/catalog.ts`. Prices are per seven-day period unless noted.
-
-Recurring items are paid in advance. Call usage is postpaid and billed after each period.
-
-The public `/pricing` page and the authenticated Billing page share the price list from the catalog
-API. Login and signup link to `/pricing`, so customers can compare rates before creating an account.
-
-Initial prices:
-
-| Item                            | Price                              | Course ceiling                     |
-| ------------------------------- | ---------------------------------- | ---------------------------------- |
-| Plan (5 extensions, 250 US min) | $8.99                              | $11.50 per included extension      |
-| Extra extension                 | $1.99                              | $11.50                             |
-| Local number                    | $2.37                              | $3.25                              |
-| Toll-free number                | $3.40                              | $3.50                              |
-| International calling add-on    | $2.50                              | $4.60                              |
-| Call recording add-on           | $1.99                              | $4.60                              |
-| US minutes beyond included      | $0.02/min                          | $0.06/min                          |
-| Incoming toll-free              | $0.052/min                         | $0.06/min                          |
-| International                   | 3x vendor rate, at least $0.05/min | 6x vendor rate, at least $0.06/min |
-
-Ceilings are from `doc/requirements/PROJECT.md` section 2; customers do not buy above them.
-`ceilings` in `src/catalog.ts` holds them, and saving a price list above any ceiling fails with 400. A multiplier and minimum within their ceilings keep every per-prefix price within its
-ceiling.
+history. The baseline migration seeds version 1 from `initialPrices` in `src/catalog.ts`. Prices
+are per seven-day period unless noted, and the course ceilings (`doc/requirements/PROJECT.md`
+section 2) are `ceilings` beside them. Saving a price list above any ceiling fails with 400; a
+multiplier and minimum within their ceilings keep every per-prefix price within its ceiling.
+Recurring items are paid in advance; call usage is billed after each period. The public `/pricing`
+page and the Billing page show the same catalog API.
 
 Which price applies:
 
@@ -171,7 +115,8 @@ charge 2.9% + $0.30. `ourCosts` uses the most expensive route and provider fee f
 `rateLeg` in `src/rating.ts` computes a leg's charge; `src/usage.ts` applies it to stored legs:
 
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
-- The longest prefix across both course rate decks (`src/rates/*.json`) picks the vendor and rate.
+- The longest prefix across both course rate decks (`packages/contracts/src/rates/`) picks the vendor
+  and rate. Telephony routes outbound calls with the same decks.
 - US minutes use the plan's shared included minutes first, then the per-minute price.
   International and incoming toll-free time is always per minute.
 - The plan includes 250 US minutes per account per seven-day period. An unpaid renewal retains
@@ -247,11 +192,9 @@ scan delay, bounded by the account's 24-hour grace interval. Scheduled cancellat
 until period end. Unpaid items stop renewing at the next boundary. Missing coverage returns zero
 capacity and disabled add-ons.
 
-PBX must enforce `extensionLimit` when creating or enabling extensions, including concurrent requests.
-Telephony must check `internationalCalling` for every external leg outside the US and `callRecording`
-before recording. These checks are consumer integration work; the RPC does not enforce them by itself.
-Account status and overdue calling restrictions remain separate. The RPC computes access at request
-time; consumers must refresh it as coverage changes rather than retaining a snapshot indefinitely.
+PBX checks `extensionLimit` when creating extensions. Telephony receives the add-on flags in
+Billing's account snapshot and checks them per call. The RPC computes access at request time;
+consumers must not keep its result.
 
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
 subscription purchases exclude numbers. Provisioning owns number activation and release, while
@@ -350,9 +293,8 @@ If the old card's intent requires additional authentication, replacement first c
 and verifies cancellation before retrying with the saved card. Processing payments remain under
 reconciliation so an uncertain charge cannot be duplicated on the replacement card.
 
-The external PSTN routing/bridge path is a separate integration point in this repository. Every such
-path must honor the authorization decision before creating an external leg. Tests cover the HTTP
-policy and FreeSWITCH XML response; live SIP/PSTN call enforcement requires that routing integration.
+Kamailio asks Telephony before every PSTN leg, and Telephony applies the same policy (see the
+[telephony design](../../doc/telephony/DESIGN.md)).
 
 `billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
 of its invoice's remaining balance. A credit removes only that purchase's charge, following carried
@@ -410,26 +352,10 @@ the scan.
 
 ## Tests
 
-- Unit: `test/rating.test.ts`, `test/period.test.ts`, `test/catalog.test.ts` (ceilings and our
-  costs), `test/competitors.test.ts` (each group's response format and fetch limits).
-- Integration: `test/integration.test.ts` covers leg intake (each external leg stored once despite
-  duplicate CDRs) and the price list served from the built bundle.
-- `test/schema.integration.test.ts` checks repeated migrations, foreign keys, uniqueness, and
-  amount constraints.
-- `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
-  completion, lost responses, stale setup, ownership, settlement, replacement, grace expiry, price
-  list versioning, and signup settlement after a price change.
-- `test/scans.integration.test.ts` checks replica exclusion, failure recovery, independent scans,
-  and lock release after session termination against PostgreSQL.
-- `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
-  Ordinary integration tests use local fixtures and never contact the course gateway.
-
-Real gateway browser tests require all four `STRIPE_*` variables and explicit opt-in:
+Ordinary tests use local gateway fixtures and never contact the course gateway. Real gateway browser
+tests create remote customers and payments, so they need all four `STRIPE_*` variables and explicit
+opt-in:
 
 ```sh
 BILLING_GATEWAY_E2E=1 pnpm exec vitest run --project integration test/integration.test.ts -t 'gateway iframe signup'
 ```
-
-These tests create remote customers and payments. They cover normal payment, authentication,
-decline/replacement, reload reuse, one successful signup charge, card-data isolation and CSP.
-Keep credentials in protected environment variables and enable this suite deliberately.

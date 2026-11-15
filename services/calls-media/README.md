@@ -33,12 +33,12 @@ Audio
   Calls/media and Billing happens afterwards.
 - Billing consumes `call.leg.ended` itself, so call accounting keeps working while Calls/media is
   down. Either `call.leg.ended` or `call.leg.rated` may arrive first; both store the leg.
-- How FreeSWITCH reaches voicemail and stored audio is described in `doc/telephony/DESIGN.md`
-  (Feature calls). The spool and uploader are in `services/telephony/src/spool.ts`.
+- How FreeSWITCH reaches voicemail and stored audio is described in the
+  [telephony design](../../doc/telephony/DESIGN.md). The spool and uploader are in `services/telephony/src/spool.ts`.
 
 ## Data model
 
-Exact columns, constraints, and indexes are in `src/schema.ts`; migrations are in `drizzle/`.
+Exact columns, constraints, and indexes are in `src/schema.ts`.
 
 - **Sessions and legs.** A leg is one producer call leg. A session groups the legs of one logical
   call and keeps the earliest start and latest end across them. Sessions are keyed by
@@ -116,34 +116,6 @@ The contract, with every route and its input and output, is `callsApi` in
   layout; that needs an operator. Compose runs single-node Garage with a default bucket and needs no
   bootstrap. On k3s, `flake/nixos/platform/garage.nix` runs one Garage node per server and a Job
   that runs the bootstrap.
-
-## Code map
-
-| Path                       | Contents                                                       |
-| -------------------------- | -------------------------------------------------------------- |
-| `src/main.ts`              | Startup, event consumers, call history handlers, upload limits |
-| `src/schema.ts`            | Drizzle schema for `calls_media`                               |
-| `src/assets.ts`            | Asset storage and streaming, greeting API, cleanup sweep       |
-| `src/recordings.ts`        | Recording API and producer upload route                        |
-| `src/voicemail.ts`         | Mailbox projection, message API, and `*98` internal routes     |
-| `src/storage.ts`           | S3 client configured from `S3_*` variables                     |
-| `src/configure-storage.ts` | Garage layout, key, and bucket bootstrap                       |
-| `src/wav.ts`               | WAV format validation                                          |
-| `drizzle/`                 | Checked-in migrations; never regenerate applied history        |
-| `test/`                    | Unit tests                                                     |
-
-Outside this directory:
-
-| Path                              | Contents                                                  |
-| --------------------------------- | --------------------------------------------------------- |
-| `packages/contracts/src/api.ts`   | `callsApi` and media schemas (public contract)            |
-| `packages/contracts/src/index.ts` | Event payloads, `CallLegEnded`, `billableSeconds`         |
-| `packages/runtime/src/http.ts`    | Upload size limits and the `audio/wav` content check      |
-| `services/telephony/src/cdr.ts`   | Turns FreeSWITCH and Kamailio records into `CallLegEnded` |
-| `services/telephony/src/spool.ts` | Uploader for spooled audio and call records               |
-| `test/integration.test.ts`        | Service tests against real PostgreSQL, RabbitMQ, Garage   |
-| `apps/web/src/client/routes/`     | Call history, voicemail, greetings, and recordings pages  |
-| `flake/nixos/platform/garage.nix` | Garage deployment and bootstrap Job                       |
 
 ## Design decisions
 
