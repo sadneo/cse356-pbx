@@ -171,7 +171,7 @@ pkgs.testers.runNixOSTest (
                   assert attempts == "1|t", attempts
               client.succeed(register + "phone_b vm-phone-password")
 
-          with subtest("tenant-local calls answer, reject, cancel, and release media"):
+          with subtest("tenant-local calls answer, reject, cancel, transcode, and release media"):
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.sip_directory SET enabled=true; DELETE FROM kamailio.location'")
               calls = "python3 ${./calls/run.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
               for arguments in [
@@ -184,6 +184,7 @@ pkgs.testers.runNixOSTest (
                   "caller_a phone_a 6000 480 --target 102",
                   "caller_a phone_a 6000 403 --from-user phone_b",
                   "caller_a phone_a 6000 200 --transport t1",
+                  "caller_a phone_a 6000 200 --g723",
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
@@ -192,9 +193,9 @@ pkgs.testers.runNixOSTest (
               # Answered and cancelled dialogs. Busy and offline calls divert to FreeSWITCH, which
               # reports them; rejected requests never create a dialog.
               records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT sip_code, answered_at IS NOT NULL, caller, callee FROM telephony.kamailio_cdrs ORDER BY sip_code, caller\"").split()
-              assert records.count("200|t|102|101") == 3, records
+              assert records.count("200|t|102|101") == 4, records
               assert "487|f|102|101" in records, records
-              assert len(records) == 4, records
+              assert len(records) == 5, records
 
           with subtest("an attended transfer's Replaces INVITE reaches the consulted phone in the same business only"):
               client.succeed(calls + "caller_a phone_a 6000 200 --replaces phone_t")

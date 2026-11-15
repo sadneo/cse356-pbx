@@ -21,13 +21,22 @@ parser.add_argument("--rtp-failure", action="store_true")
 parser.add_argument("--transport", default="u1")
 parser.add_argument("--replaces", help="this user takes over the answered call with Replaces")
 parser.add_argument("--replaces-expected", default="200")
+parser.add_argument("--g723", action="store_true",
+                    help="the caller offers only G.723.1 and sends no audio; SIPp cannot encode it")
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
 
-def caller_scenario(expected, replaces=None):
+def caller_scenario(expected, replaces=None, g723=False):
     """caller.xml expecting `expected`, optionally taking over a call with a Replaces header."""
     scenario = minidom.parse(str(scenarios / "caller.xml"))
     root = scenario.documentElement
+    if g723:
+        for node in root.getElementsByTagName("send"):
+            for text in node.childNodes:
+                if text.nodeType == text.CDATA_SECTION_NODE:
+                    text.data = text.data.replace("RTP/AVP 0", "RTP/AVP 4").replace("rtpmap:0 PCMU", "rtpmap:4 G723")
+        for node in root.getElementsByTagName("nop"):
+            root.removeChild(node)
     final = [node for node in root.getElementsByTagName("recv")
              if node.getAttribute("response") == "200"][0]
     if expected != "200":
@@ -89,7 +98,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-timeout", "15s", "-nostdin",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
-        path.write_bytes(caller_scenario(args.expected))
+        path.write_bytes(caller_scenario(args.expected, g723=args.g723))
         # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
         command = [
             "sipp", f"{args.address}:5060", "-sf", str(path), "-s", args.target,

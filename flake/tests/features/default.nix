@@ -264,11 +264,9 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
-      with subtest("FreeSWITCH runs unprivileged with only the free G.729 codec"):
+      with subtest("FreeSWITCH runs unprivileged"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
-          server.succeed(cli + "'module_exists mod_bcg729' | grep -qx true")
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
-          server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
       # Dialplan steps appear in the container log if a call fails.
       server.succeed(cli + "'fsctl loglevel info'")
       server.succeed(cli + "'load mod_logfile'")

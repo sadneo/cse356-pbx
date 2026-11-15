@@ -27,7 +27,7 @@ policy; Provisioning owns numbers. Their service guides define current state and
 
 The fixed-host Kamailio workload uses the shared SIP realm, PostgreSQL-backed digest authentication,
 and DB-only contact storage. Direct same-business calls ring every registered contact and use
-the colocated RTPEngine with matching codecs. UDP/TCP PCMU and browser-to-browser audio have real
+the colocated RTPEngine, which transcodes between PCMU, PCMA, G.729, G.723.1, and Opus. UDP/TCP PCMU and browser-to-browser audio have real
 protocol coverage, including browser hold/resume, callee hangup, and relay cleanup. FreeSWITCH's VM
 test verifies dynamic directory authentication and plain PCMU RTP against the real Telephony
 service. Extension forwarding, ring groups, IVR menus with uploaded greetings, voicemail

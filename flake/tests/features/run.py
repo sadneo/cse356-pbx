@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as directory:
             # Real phones ring before one is answered, so the other phone's 180 arrives first.
             callee = pathlib.Path(directory, "slow-callee.xml")
             callee.write_text(pathlib.Path(args.callee_scenario).read_text().replace(
-                '<Reference variables="1"/>', '<Reference variables="1"/><pause milliseconds="1000"/>'))
+                '<Reference variables="1,2"/>', '<Reference variables="1,2"/><pause milliseconds="1000"/>'))
         if args.transfer:
             register("phone_a", 6000)
             receivers.append(answer(args.transfer, "phone_a", 6000, 8100, directory))

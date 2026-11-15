@@ -32,9 +32,6 @@
     <!-- Dialplan Interfaces -->
     <load module="mod_dialplan_xml" />
 
-    <!-- Codec Interfaces -->
-    <load module="mod_bcg729" />
-
     <!-- File Format Interfaces -->
     <load module="mod_sndfile" />
     <load module="mod_native_file" />
