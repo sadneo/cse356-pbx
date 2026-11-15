@@ -57,6 +57,12 @@ let
 
           networking.hostName = name;
 
+          # Keep slow-disk warnings from adding persistent I/O alongside etcd.
+          services.journald.settings.Journal = {
+            Storage = "volatile";
+            RuntimeMaxUse = "64M";
+          };
+
           services.openssh = {
             enable = true;
             openFirewall = true;
