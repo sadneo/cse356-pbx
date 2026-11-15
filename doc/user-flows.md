@@ -40,6 +40,8 @@ setup.
 - **(admin)** User can pay an open invoice by hand. `billing -> Stripe`
 - **(admin)** User can list or view invoices, see usage totals, and list charged call legs. `billing`
 - Anyone can view the price list. `billing`
+- Operator can compare our prices and costs with other groups' prices and change the live price
+  list. `identity <- billing -> other groups`
 - User can check whether the account is active or past due. `billing`
 
 ## Billing: scheduled

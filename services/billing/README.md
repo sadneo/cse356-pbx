@@ -8,6 +8,7 @@ Owns prices, usage rating, billing periods, accounts, signup payments, and invoi
 | Feature                                           | State                      |
 | ------------------------------------------------- | -------------------------- |
 | Public price list (`GET /billing/catalog`)        | Implemented                |
+| Operator pricing console (`/operator/pricing`)    | Implemented                |
 | Intake of billable call legs (`billing.legs`)     | Implemented                |
 | Call rating, billing periods, proration           | Implemented                |
 | Accounts (`GET /billing/account`)                 | Read-only financial status |
@@ -96,12 +97,17 @@ Why big.js over decimal.js (same author):
 
 ## Prices
 
-`pricing` in `src/catalog.ts`, per seven-day period unless noted:
+Prices live in `billing.price_lists`, one row per saved version; the highest version is live and
+every billing replica reads it per request. Rows are never updated, so the table is the price
+history. Migration `0013_operator_prices` seeds version 1 from `initialPrices` in
+`src/catalog.ts`. Prices are per seven-day period unless noted.
 
 Recurring items are paid in advance. Call usage is postpaid and billed after each period.
 
 The public `/pricing` page and the authenticated Billing page share the price list from the catalog
 API. Login and signup link to `/pricing`, so customers can compare rates before creating an account.
+
+Initial prices:
 
 | Item                            | Price                              | Course ceiling                     |
 | ------------------------------- | ---------------------------------- | ---------------------------------- |
@@ -116,18 +122,49 @@ API. Login and signup link to `/pricing`, so customers can compare rates before 
 | International                   | 3x vendor rate, at least $0.05/min | 6x vendor rate, at least $0.06/min |
 
 Ceilings are from `doc/requirements/PROJECT.md` section 2; customers do not buy above them.
-`ceilings` in `src/catalog.ts` holds them, and `test/catalog.test.ts` checks every price and every
-rate deck row against them, so a price change above a ceiling fails CI.
+`ceilings` in `src/catalog.ts` holds them, and saving a price list above any ceiling fails with 400. A multiplier and minimum within their ceilings keep every per-prefix price within its
+ceiling.
 
-Prices are below the course ceilings. US/Canada local numbers cost $1.50 per 7 days; UK local
+Which price applies:
+
+- Purchases use the live list, read inside the purchase transaction.
+- A signup invoice records its `price_list_version`; the plan subscription created when it is paid
+  uses that version, so a price change mid-signup cannot change what the customer bought.
+- Calls are rated with the list that was live when the call was answered (`answered_at`, else
+  `ended_at`).
+- Existing subscription items keep the unit price they were bought at.
+
+### Operator pricing console
+
+The operator account edits prices at `/operator/pricing`. The page compares our live prices with
+other groups' public prices and shows our cost: the lowest price per item that does not lose money
+(`ourCosts` in `src/catalog.ts`). Prices below cost save after a confirmation; only the course
+ceilings block a save.
+
+Endpoints are under `/api/v1/operator/billing` (Ingress routes them to Billing ahead of Identity's
+`/api/v1/operator`) and are left out of `/openapi.json`:
+
+| Endpoint                            | Purpose                                                         |
+| ----------------------------------- | --------------------------------------------------------------- |
+| `GET /operator/billing/prices`      | Live version, prices, and our costs                             |
+| `PUT /operator/billing/prices`      | Save `{ expectedVersion, prices }`; 409 if the version is stale |
+| `GET /operator/billing/competitors` | Fetch every other group's prices now                            |
+
+Every request checks the operator session (cookie or Bearer token) with Identity's internal
+`operatorIntrospect`; customer sessions get 401. Other groups' endpoints and response formats are
+hard-coded in `src/competitors.ts`: fetches never follow redirects, time out after 5 seconds, read
+at most 1 MB, and are validated before use. A group that fails shows as unavailable without failing
+the others. Results are never cached.
+
+### Costs
+
+US/Canada local numbers cost $1.50 per 7 days; UK local
 numbers cost $2 plus $1 setup. US toll-free costs $3 plus $2 setup; UK toll-free costs $2.50
 plus $5 setup. Local and toll-free prices cover the highest recurring provider fee plus a
 standalone card charge (2.9% + $0.30); setup and prorated purchases can still lose money.
 US minutes cost up to
 $0.015/min (Alaska; most US routes are $0.006/min), incoming toll-free $0.025/min in the US and $0.05/min in the UK, and each card
-charge 2.9% + $0.30. The US per-minute price and the plan's included minutes are set against the
-most expensive US route; `test/catalog.test.ts` fails if a call price drops below a route's cost.
-Existing subscription items keep the unit price they were bought at.
+charge 2.9% + $0.30. `ourCosts` uses the most expensive route and provider fee for each item.
 
 ## Rating
 
@@ -375,15 +412,16 @@ the scan.
 
 ## Tests
 
-- Unit: `test/rating.test.ts`, `test/period.test.ts`, `test/catalog.test.ts` (including the
-  ceiling check over real prices).
+- Unit: `test/rating.test.ts`, `test/period.test.ts`, `test/catalog.test.ts` (ceilings and our
+  costs), `test/competitors.test.ts` (each group's response format and fetch limits).
 - Integration: `test/integration.test.ts` covers leg intake (each external leg stored once despite
   duplicate CDRs) and the price list served from the built bundle.
 - `test/schema.integration.test.ts` checks fresh, populated-upgrade and repeated migrations,
   same-batch pending status, foreign keys, uniqueness, and amount constraints. The account-status
   migration takes an accounts-table lock; schedule upgrades accordingly.
 - `test/onboarding.integration.test.ts` uses real PostgreSQL with a gateway fixture for concurrent
-  completion, lost responses, stale setup, ownership, settlement, replacement, and grace expiry.
+  completion, lost responses, stale setup, ownership, settlement, replacement, grace expiry, price
+  list versioning, and signup settlement after a price change.
 - `test/scans.integration.test.ts` checks replica exclusion, failure recovery, independent scans,
   and lock release after session termination against PostgreSQL.
 - `apps/web/test/billing.test.ts` checks browser reconciliation and gateway CSP configuration.
