@@ -26,6 +26,8 @@
     <param name="liberal-dtmf" value="true" />
     <param name="inbound-codec-prefs" value="$${global_codec_prefs}" />
     <param name="outbound-codec-prefs" value="$${global_codec_prefs}" />
+    <!-- Playback must keep its cadence when a phone suppresses RTP during silence. -->
+    <param name="rtp-timer-name" value="soft" />
 
     <param name="rtp-ip" value="$${fs_rtp_ip}" />
     <param name="sip-ip" value="$${fs_sip_ip}" />

@@ -76,9 +76,8 @@
     Content-Length: 0
 
   ]]></send>
-  <!-- Phones send RTP from the start; FreeSWITCH playback paces itself on inbound media. -->
-  <nop><action><exec rtp_stream="tone.ulaw,-1,0"/></action></nop>
-  <pause milliseconds="2000"/>
+  <!-- A silent phone sends no RTP; prompts must still play at their normal cadence. -->
+  <pause milliseconds="4000"/>
   <!-- Send SIP INFO even though SDP also advertises RTP DTMF, as the web phone does. -->
   <send retrans="500"><![CDATA[
     INFO [next_url] SIP/2.0

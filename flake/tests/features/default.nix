@@ -177,10 +177,12 @@ pkgs.testers.runNixOSTest (
     nodes.client.environment.systemPackages = [
       pkgs.sipp
       pkgs.python3
+      pkgs.tcpdump
     ];
     # Answering phones' RTP echo ports, and the PSTN vendor's signaling port.
     nodes.client.networking.firewall.allowedUDPPorts = [
       6000
+      8000
       8100
       8200
     ];
@@ -301,8 +303,13 @@ pkgs.testers.runNixOSTest (
               # The uploader waits for the file to settle before delivering it.
               server.wait_until_succeeds(f"[ \"$({psql(messages)})\" = new ]", timeout=120)
           with subtest("*98 plays the caller's new message and 3 deletes it"):
+              # Capture two seconds of PCMU before the silent caller sends its first digit.
+              client.succeed("timeout 4 tcpdump -ni eth1 -c 100 'udp dst port 8000 and (udp[9] & 127) = 0' >/tmp/voicemail-rtp.log 2>&1 &")
               client.succeed(call.format(caller="${./check-caller.xml}") + "'*98' --no-callee")
+              client.succeed("grep -q '100 packets captured' /tmp/voicemail-rtp.log")
               idle()
+              accounting = "SELECT caller || '|' || direction || '|' || extension_id::text FROM calls_media.call_legs WHERE callee = '*98' ORDER BY started_at DESC LIMIT 1"
+              server.wait_until_succeeds(f"[ \"$({psql(accounting)})\" = '102|internal|{mailbox}' ]")
               deleted = sql(f"SELECT deleted_at IS NOT NULL AND asset_id IS NULL FROM calls_media.voicemail_messages WHERE mailbox_id = '{mailbox}'")
               assert deleted == "t", deleted
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):

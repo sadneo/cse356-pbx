@@ -915,8 +915,13 @@ describe("deployed workspace slice", () => {
       "Caller-Destination-Number": "*98",
       "variable_sip_h_X-PBX-Business": businessId,
       "variable_sip_h_X-PBX-Caller": extension.sipUsername,
+      "variable_sip_h_X-PBX-Extension": extension.id,
+      "Caller-Caller-ID-Number": extension.sipUsername,
     });
     expect(check).toContain(`pbx_mailbox_id=${extension.id}`);
+    expect(check).toContain('data="pbx_caller=101"');
+    expect(check).toContain('data="pbx_direction=internal"');
+    expect(check).toContain(`data="pbx_extension_id=${extension.id}"`);
     const session = { pbx_business_id: businessId, pbx_mailbox_id: extension.id };
     const params = (xml: string) =>
       Object.fromEntries(
