@@ -9,6 +9,8 @@ const routes = {
   "/api/v1/auth": "identity",
   "/api/v1/users": "identity",
   "/api/v1/support": "identity",
+  // Before /api/v1/operator: the proxy uses the first matching prefix.
+  "/api/v1/operator/billing": "billing",
   "/api/v1/operator": "identity",
   "/api/v1/extensions": "pbx",
   "/api/v1/me/softphone": "pbx",

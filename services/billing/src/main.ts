@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { implement } from "@orpc/server";
-import { billingApi, billingRpc } from "@pbx/contracts/api";
-import { actor, identityClient } from "@pbx/runtime/auth";
+import { billingApi, billingRpc, operatorBillingApi } from "@pbx/contracts/api";
+import { actor, identityClient, requireOperator } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
@@ -13,7 +13,9 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
-import { catalogView, pricing, rateDecks } from "./catalog.ts";
+import { catalogView, rateDecks } from "./catalog.ts";
+import { fetchCompetitors } from "./competitors.ts";
+import { currentPrices, priceListView, savePrices } from "./prices.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
@@ -61,7 +63,6 @@ if (worker) {
   schedule("usage", 1_000, usage.recover);
   schedule("onboarding", 15_000, () => billing.resume());
 }
-const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(sql, "billing", connection, "billing.legs", async (tx, c) => {
@@ -132,7 +133,9 @@ const router = implementer.router({
       ),
   },
 
-  catalog: base.catalog.handler(() => catalog),
+  catalog: base.catalog.handler(async () =>
+    catalogView((await currentPrices(db)).prices, rateDecks),
+  ),
   account: base.account
     .use(authenticated)
     .handler(({ context }) => billing.account(context.actor.businessId)),
@@ -143,6 +146,24 @@ const router = implementer.router({
     complete: base.setupIntents.complete
       .use(adminOnly)
       .handler(({ context, input }) => billing.complete(context.actor.businessId, input.id)),
+  },
+});
+
+const operatorImplementer = implement(operatorBillingApi).$context<RequestContext>();
+const operator = operatorImplementer
+  .use(databaseErrors)
+  .use(({ context, next }) => requireOperator(context.headers).then(() => next()));
+const operatorRouter = operatorImplementer.router({
+  operatorBilling: {
+    prices: {
+      get: operator.operatorBilling.prices.get.handler(async () =>
+        priceListView(await currentPrices(db)),
+      ),
+      update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
+        priceListView(await savePrices(db, input.expectedVersion, input.prices, "operator")),
+      ),
+    },
+    competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),
   },
 });
 
@@ -187,5 +208,6 @@ const internalRouter = internal
 
 const app = createApp(sql);
 mountApi(app, router);
+mountApi(app, operatorRouter);
 mountApi(app, internalRouter, "rpc");
 listen(app);

@@ -133,7 +133,10 @@ test.each([6, 7])(
       expect(
         await sql`SELECT status, policy_published, revision FROM billing.accounts WHERE business_id = ${businessId}`,
       ).toEqual([{ status: "past_due", policy_published: false, revision: 7 }]);
-      expect(await sql`SELECT * FROM billing.invoices WHERE id = ${id}`).toEqual(before);
+      // Migration 13 also ties existing signup invoices to the seeded price list.
+      expect(await sql`SELECT * FROM billing.invoices WHERE id = ${id}`).toEqual([
+        { ...before[0], price_list_version: 1 },
+      ]);
       await sql`UPDATE billing.accounts SET policy_published = true WHERE business_id = ${businessId}`;
       await migrateFrom();
       expect(

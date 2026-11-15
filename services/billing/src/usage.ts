@@ -2,7 +2,8 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "
 import { ORPCError } from "@orpc/server";
 import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
-import { pricing, rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
+import { rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
+import { pricesAt } from "./prices.ts";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";
@@ -197,7 +198,8 @@ export function usageService(db: Database) {
         didTollFree,
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
-        prices: pricing.usage,
+        // The price list live when the call was answered, not when it is rated.
+        prices: (await pricesAt(tx, row.answeredAt ?? row.endedAt)).prices.usage,
         tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);

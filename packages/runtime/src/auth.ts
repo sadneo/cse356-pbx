@@ -43,11 +43,20 @@ export const sipHa1 = (username: string, realm: string, password: string): strin
   createHash("md5").update(`${username}:${realm}:${password}`).digest("hex");
 
 export const SESSION_COOKIE = "pbx_session";
+export const OPERATOR_SESSION_COOKIE = "pbx_operator_session";
 
-export function sessionToken(headers: Headers): string {
+export function sessionToken(headers: Headers, cookie = SESSION_COOKIE): string {
   const authorization = headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
-  return parseCookie(headers.get("cookie") ?? "", SESSION_COOKIE)[SESSION_COOKIE] ?? "";
+  return parseCookie(headers.get("cookie") ?? "", cookie)[cookie] ?? "";
+}
+
+/** Checks the operator session with Identity on every call. */
+export async function requireOperator(headers: Headers): Promise<void> {
+  const token = sessionToken(headers, OPERATOR_SESSION_COOKIE);
+  if (!token || token.length > 100)
+    throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
+  await identityClient().operatorIntrospect({ token });
 }
 
 export const identityClient = (): ContractRouterClient<typeof identityRpc> =>

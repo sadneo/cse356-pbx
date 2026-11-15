@@ -12,6 +12,8 @@ import { gatewayConfig } from "./config.ts";
 const spec = await new OpenAPIGenerator({
   schemaConverters: [new ZodToJsonSchemaConverter()],
 }).generate(publicApi, {
+  // The operator pricing console is internal tooling; keep it out of the published API.
+  filter: ({ path }) => path[0] !== "operatorBilling",
   info: {
     title: "PBX API",
     version: "0.1.0",

@@ -92,6 +92,13 @@
       "when": 1794645933299,
       "tag": "0012_publish_timezone",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1794710280782,
+      "tag": "0013_operator_prices",
+      "breakpoints": true
     }
   ]
 }

@@ -6,7 +6,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
 import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
-import { pricing } from "./catalog.ts";
+import { currentPrices, pricesByVersion } from "./prices.ts";
 import {
   accounts,
   billingCycles,
@@ -201,6 +201,10 @@ export class Billing {
         .where(and(eq(invoices.id, invoice.id), eq(invoices.status, "open")))
         .returning({ id: invoices.id });
       if (!paid.length) return;
+      if (invoice.priceListVersion === null)
+        throw new Error("Signup invoice has no price list version");
+      // The price list the customer was charged, even if prices changed since.
+      const { prices } = await pricesByVersion(tx, invoice.priceListVersion);
       const deadline = new Date(invoice.periodEnd.getTime() + pastDueGrace);
       const status = this.now() >= deadline ? "past_due" : "active";
       const later = status === "active" ? deadline.toISOString() : null;
@@ -225,13 +229,13 @@ export class Billing {
           product: "plan",
           resourceRef: "plan",
           quantity: 1,
-          unitPrice: pricing.plan.price,
+          unitPrice: prices.plan.price,
           initialInvoiceId: invoice.id,
           effectiveAt: invoice.createdAt,
           periodStart: invoice.periodStart,
           periodEnd: invoice.periodEnd,
-          includedExtensions: pricing.plan.includedExtensions,
-          includedUsMinutes: pricing.plan.includedUsMinutes,
+          includedExtensions: prices.plan.includedExtensions,
+          includedUsMinutes: prices.plan.includedUsMinutes,
         })
         .onConflictDoNothing();
       await tx
@@ -282,7 +286,8 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const total = proratedCents(pricing.plan.price, at, period);
+      const priceList = await currentPrices(tx);
+      const total = proratedCents(priceList.prices.plan.price, at, period);
       const id = randomUUID();
       await tx.insert(invoices).values({
         id,
@@ -297,13 +302,14 @@ export class Billing {
         gatewayCustomerId: row.gatewayCustomerId!,
         setupIntentId: setup.id,
         paymentMethodId,
+        priceListVersion: priceList.version,
       });
       await tx.insert(invoiceLines).values({
         invoiceId: id,
         position: 0,
         description: "Base plan - prorated signup",
         quantity: "1",
-        unitPrice: pricing.plan.price,
+        unitPrice: priceList.prices.plan.price,
         amountCents: total,
       });
       // Null means this setup was applied; retain its ID for reload and stale-path protection.

@@ -107,7 +107,7 @@ const session = z
   .describe("Successful login and session creation.");
 
 const operation = (
-  method: "GET" | "POST" | "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: `/${string}`,
   description: string,
   successStatus = 200,
@@ -1116,6 +1116,109 @@ export const catalogSchema = z
     "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
   );
 
+const editablePrice = z
+  .string()
+  .regex(/^\d{1,4}(\.\d{1,4})?$/)
+  .describe("US dollars as a decimal string with at most four decimal places.");
+
+/** Every price an operator can set; the newest saved list is live. */
+export const priceListSchema = z
+  .object({
+    plan: z
+      .object({
+        price: editablePrice,
+        includedExtensions: z.int().min(1).max(1000),
+        includedUsMinutes: z.int().min(0).max(100_000),
+      })
+      .strict(),
+    extension: editablePrice,
+    localNumber: editablePrice,
+    tollFreeNumber: editablePrice,
+    internationalCalling: editablePrice,
+    callRecording: editablePrice,
+    usage: z
+      .object({
+        usPerMinute: editablePrice,
+        tollFreeInPerMinute: editablePrice,
+        intlMultiplier: editablePrice,
+        intlMinimumPerMinute: editablePrice,
+      })
+      .strict(),
+  })
+  .strict();
+export type PriceList = z.infer<typeof priceListSchema>;
+
+const priceListView = z.object({
+  version: z.int(),
+  updatedAt: z.iso.datetime(),
+  prices: priceListSchema,
+  /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
+  costs: z.object({
+    extension: usdAmount,
+    localNumber: usdAmount,
+    tollFreeNumber: usdAmount,
+    internationalCalling: usdAmount,
+    callRecording: usdAmount,
+    usPerMinute: usdAmount,
+    tollFreeInPerMinute: usdAmount,
+    intlMultiplier: usdAmount,
+  }),
+});
+
+const competitorPrice = usdAmount.nullable();
+export const competitorPricesSchema = z.object({
+  plan: z.object({
+    price: competitorPrice,
+    includedExtensions: z.int().nullable(),
+    includedUsMinutes: z.int().nullable(),
+  }),
+  extension: competitorPrice,
+  localNumber: competitorPrice,
+  tollFreeNumber: competitorPrice,
+  internationalCalling: competitorPrice,
+  callRecording: competitorPrice,
+  usPerMinute: competitorPrice,
+  tollFreeInPerMinute: competitorPrice,
+});
+export type CompetitorPrices = z.infer<typeof competitorPricesSchema>;
+
+// Operator-only console endpoints; apps/web/src/main.ts leaves them out of /openapi.json.
+export const operatorBillingApi = {
+  operatorBilling: {
+    prices: {
+      get: operation("GET", "/operator/billing/prices", "Read the live price list.")
+        .input(empty)
+        .output(priceListView),
+      update: operation(
+        "PUT",
+        "/operator/billing/prices",
+        "Save a new live price list. Fails with 409 when expectedVersion is not the live version.",
+      )
+        .input(z.object({ expectedVersion: z.int().min(1), prices: priceListSchema }).strict())
+        .output(priceListView),
+    },
+    competitors: operation(
+      "GET",
+      "/operator/billing/competitors",
+      "Fetch other groups' public prices now.",
+    )
+      .input(empty)
+      .output(
+        z.object({
+          groups: z.array(
+            z.object({
+              group: z.string(),
+              url: z.string(),
+              fetchedAt: z.iso.datetime(),
+              prices: competitorPricesSchema.nullable(),
+              error: z.string().nullable(),
+            }),
+          ),
+        }),
+      ),
+  },
+};
+
 export const invoiceStatuses = [
   "open",
   "deferred",
@@ -1795,12 +1898,15 @@ export const publicApi = {
   ...telephonyApi,
   ...callsApi,
   ...billingApi,
+  ...operatorBillingApi,
   ...provisioningApi,
 };
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
+  /** Fails with UNAUTHORIZED unless the token is a live operator session. */
+  operatorIntrospect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(ok),
   user: oc.input(z.object({ id })).output(actorSchema),
   business: oc.input(z.object({ id })).output(
     z.object({
