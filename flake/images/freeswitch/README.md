@@ -53,7 +53,8 @@ Ports and module settings are defined in [conf/](conf/).
 Allow UDP 16384-19999 (RTP, set in [switch.conf.xml](conf/autoload_configs/switch.conf.xml))
 between FreeSWITCH and its media peers. Calls from loopback skip digest authentication, so only a
 colocated Kamailio may send them. Plain PCMU RTP is
-verified in the VM; public NAT, SRTP/WebRTC, and codec interoperability need separate tests.
+verified in the VM; public NAT and SRTP/WebRTC need separate tests. FreeSWITCH negotiates only
+PCMU/PCMA: the colocated RTPEngine converts other codecs before media reaches it.
 
 The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
 the supplied password. `fs_cli` can use it inside the container or from a process sharing its

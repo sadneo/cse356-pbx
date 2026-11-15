@@ -1,43 +1,27 @@
-{
-  lib,
-  callPackage,
-  symlinkJoin,
+{ freeswitch }:
 
-  freeswitch,
-  nixpkgs,
-}:
-
-let
-  withModules = callPackage ../../lib/freeswitch-with-modules.nix {
-    inherit freeswitch;
-    availableModules = callPackage "${nixpkgs}/pkgs/by-name/fr/freeswitch/modules.nix" { };
-  };
-
-  core = withModules {
-    modules = m: [
-      m.xml_int.curl
-      m.event_handlers.json_cdr
+freeswitch.override {
+  modules =
+    m: with m; [
+      loggers.console
+      loggers.logfile
+      xml_int.rpc
+      xml_int.curl
+      event_handlers.json_cdr
+      event_handlers.event_socket
+      endpoints.sofia
+      applications.commands
+      applications.db
+      applications.dptools
+      applications.expr
+      applications.hash
+      applications.esf
+      applications.httapi
+      applications.spandsp
+      dialplans.xml
+      formats.sndfile
+      formats.native_file
+      formats.tone_stream
+      say.en
     ];
-    excludeModules = [ "codecs/mod_g729" ];
-  };
-
-  codec = callPackage ../mod-bcg729/package.nix { freeswitch = core; };
-in
-symlinkJoin {
-  name = "freeswitch-custom-${core.version}";
-  paths = [
-    core
-    codec
-  ];
-
-  passthru = { inherit core codec; };
-
-  meta = core.meta // {
-    license = lib.unique (
-      lib.flatten [
-        core.meta.license
-        codec.meta.license
-      ]
-    );
-  };
 }

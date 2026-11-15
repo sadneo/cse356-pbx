@@ -40,7 +40,15 @@ for its transport; the first to answer becomes the dialog's callee and the other
 UDP/TCP PCMU calls have real-protocol coverage. The persistent local-cluster test verifies SIP.js
 clients over trusted WSS, two-way decoded audio, hold/resume, callee hangup, relay cleanup, and
 certificate/database persistence across a VM restart. Browser-to-desk-phone interworking and
-TLS desk-phone media remain unverified. Clients must negotiate a matching codec.
+TLS desk-phone media remain unverified.
+
+RTPEngine converts codecs, so a phone may support a single codec. Offers toward a phone or vendor
+add PCMU, PCMA, G.729, G.723.1 (6.3 kbit/s), and Opus as transcodable options; offers toward
+FreeSWITCH are limited to PCMU/PCMA and telephone-event, so FreeSWITCH loads no codec modules and
+in-band DTMF reaches its IVRs as RFC 4733 events. The flags are `FS_CODECS` and `PEER_CODECS` in
+[kamailio.cfg](../../flake/images/kamailio/kamailio.cfg). G.723.1 uses FFmpeg's encoder and G.729
+uses bcg729. The VM suite checks that a G.723.1-only caller reaches a PCMU-only callee; decoded
+audio for each codec pair is unverified.
 
 [Telephony](../../services/telephony/src/main.ts) consumes extension snapshots and exposes private
 FreeSWITCH XML and CDR endpoints. Its [schema](../../services/telephony/src/schema.ts) separates
@@ -126,7 +134,7 @@ RTPEngine shares Kamailio's host network namespace. Its control and diagnostic l
 loopback; media binds to the selected private address and advertises the public address. The image
 and [platform module](../../flake/nixos/platform/sip-edge.nix) define the UDP media range, which must
 also be allowed by the cloud firewall. Pod readiness checks the SIP and media-control listeners.
-Media forwarding runs in userspace with transcoding disabled.
+Media forwarding, including transcoding, runs in userspace.
 
 The image's `--migrate` command initializes vendor-owned registration tables with upstream SQL under
 an advisory transaction lock. Kamailio validates their table versions at startup; upgrades require
@@ -200,12 +208,9 @@ browsers. Select outbound SDP policy from each registered contact's transport. W
 devices, process RTPEngine offers per branch with branch-specific identifiers and match answers to
 that branch. Test early media and losing-branch cleanup alongside the winning dialog.
 
-Prove every ordered codec pair among PCMU, PCMA, G.729, G.723.1, and Opus with two-way audio and
-RFC 4733 DTMF. Verify the actual translators in the built images against negotiated codecs and
-received audio. Direct internal calls need an independently verified RTPEngine translation path
-for every pair because FreeSWITCH is outside that path. Evaluate normalization of G.723.1 to PCMU
-toward FreeSWITCH, then measure any additional transcoding needed on the other leg. Pre-encode system
-prompts where supported and cache converted customer greetings to reduce per-call work.
+Prove every ordered codec pair among PCMU, PCMA, G.729, G.723.1, and Opus with two-way decoded
+audio and RFC 4733 DTMF, both for direct calls and through FreeSWITCH. Measure transcoding CPU per
+call, especially Opus and G.729 encoding, to size the SIP edge host.
 
 Evaluate RTPEngine kernel forwarding on the deployed NixOS kernel. Package the daemon and matching
 kernel module together, verify packets actually use the kernel path, and measure userspace fallback
@@ -273,7 +278,7 @@ nix build .#checks.x86_64-linux.kamailio-vm --no-link -L
 ```
 
 The test uses remote SIPp clients against the unprivileged image and PostgreSQL. It checks SIP
-listeners and WSS handshakes and exercises direct UDP calls and RTP. Browser registration using SIP.js HA1, public NAT traversal, codec interoperability,
+listeners and WSS handshakes and exercises direct UDP calls and RTP. Browser registration using SIP.js HA1, public NAT traversal, decoded audio across codecs,
 and failover remain separate acceptance work.
 
 ## 3. Prove direct internal calls
