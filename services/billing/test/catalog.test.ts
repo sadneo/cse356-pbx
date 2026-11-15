@@ -1,17 +1,10 @@
 import { expect, test } from "vitest";
-import { usdAmount } from "@pbx/contracts/api";
-import {
-  catalogView,
-  ceilings,
-  pricing,
-  rateDecks,
-  tollFreeInCostPerMinute,
-} from "../src/catalog.ts";
+import { usdAmount, type PriceList } from "@pbx/contracts/api";
+import { catalogView, initialPrices, priceListProblems, rateDecks } from "../src/catalog.ts";
 import { Decimal } from "../src/decimal.ts";
-import { intlPricePerMinute } from "../src/rating.ts";
 
 test("the price list shows customer prices by prefix from the course rate decks", () => {
-  const catalog = catalogView(pricing, rateDecks);
+  const catalog = catalogView(initialPrices, rateDecks);
   const find = (prefix: string) => catalog.destinations.find((row) => row.prefix === prefix);
   expect(find("1")).toMatchObject({ region: "us", pricePerMinute: "0.02" });
   expect(find("1808")).toMatchObject({ region: "us", destination: "United States - Hawaii" });
@@ -31,34 +24,45 @@ test("rate deck rows are well-formed", () => {
   }
 });
 
-test("call prices cover the vendor cost of every route", () => {
-  const highestUs = rateDecks.us
-    .map((row) => new Decimal(row.ratePerMinute))
-    .reduce((highest, rate) => (rate.gt(highest) ? rate : highest));
-  expect(new Decimal(pricing.usage.usPerMinute).gt(highestUs)).toBe(true);
-  expect(
-    new Decimal(pricing.plan.price).gt(highestUs.times(String(pricing.plan.includedUsMinutes))),
-    "the plan must cover its included US minutes at the most expensive US route",
-  ).toBe(true);
-  for (const number of ["+18005550999", "+448001234567"])
-    expect(
-      new Decimal(pricing.usage.tollFreeInPerMinute)
-        .times("0.971")
-        .gte(tollFreeInCostPerMinute(number)),
-    ).toBe(true);
-  expect(
-    new Decimal(pricing.usage.tollFreeInPerMinute).minus("0.001").times("0.971").lt("0.05"),
-  ).toBe(true);
-  for (const row of rateDecks.intl)
-    expect(
-      new Decimal(intlPricePerMinute(row.ratePerMinute, pricing.usage)).gt(row.ratePerMinute),
-      row.destination,
-    ).toBe(true);
+test("the initial prices pass every ceiling and cost check", () => {
+  expect(priceListProblems(initialPrices)).toEqual([]);
+});
+
+test.each<[string, (prices: PriceList) => void, string]>([
+  ["plan above 11.50 per included extension", (p) => (p.plan.price = "57.51"), "Plan price"],
+  ["extension above its ceiling", (p) => (p.extension = "11.51"), "Extension 11.51"],
+  ["local number above its ceiling", (p) => (p.localNumber = "3.26"), "Local number 3.26"],
+  ["add-on above its ceiling", (p) => (p.callRecording = "4.61"), "Call recording"],
+  ["international multiplier above 6", (p) => (p.usage.intlMultiplier = "6.1"), "multiplier"],
+  ["US minute at vendor cost", (p) => (p.usage.usPerMinute = "0.01"), "highest US vendor"],
+  [
+    "plan not covering its included minutes",
+    (p) => (p.plan.includedUsMinutes = 100_000),
+    "included US minutes",
+  ],
+  [
+    "toll-free minute below provider cost after fees",
+    (p) => (p.usage.tollFreeInPerMinute = "0.05"),
+    "0.05 provider cost",
+  ],
+  [
+    "international below vendor rate",
+    (p) => {
+      p.usage.intlMultiplier = "1";
+      p.usage.intlMinimumPerMinute = "0";
+    },
+    "above the vendor rate",
+  ],
+  ["local number below provider cost", (p) => (p.localNumber = "2.36"), "Local number must"],
+])("rejects a %s", (_name, change, problem) => {
+  const prices = structuredClone(initialPrices);
+  change(prices);
+  expect(priceListProblems(prices).join("\n")).toContain(problem);
 });
 
 test.each([
-  ["Local", pricing.localNumber, "2"],
-  ["Toll-free", pricing.tollFreeNumber, "3"],
+  ["Local", initialPrices.localNumber, "2"],
+  ["Toll-free", initialPrices.tollFreeNumber, "3"],
 ])(
   "%s renewal uses the lowest cent price covering the supplier and standalone payment fee",
   (_name, price, cost) => {
@@ -67,36 +71,3 @@ test.each([
     expect(net(new Decimal(price).minus("0.01")).lt(cost)).toBe(true);
   },
 );
-
-test("every price is within its course ceiling (PROJECT.md section 2)", () => {
-  const within = (name: string, price: string, ceiling: Decimal | string) =>
-    expect(
-      new Decimal(price).lte(ceiling),
-      `${name} ${price} exceeds the course ceiling ${ceiling.toString()}`,
-    ).toBe(true);
-  within(
-    "Plan",
-    pricing.plan.price,
-    new Decimal(ceilings.perIncludedExtension).times(String(pricing.plan.includedExtensions)),
-  );
-  within("Extension", pricing.extension, ceilings.extension);
-  within("Local number", pricing.localNumber, ceilings.localNumber);
-  within("Toll-free number", pricing.tollFreeNumber, ceilings.tollFreeNumber);
-  within("International calling", pricing.internationalCalling, ceilings.addOn);
-  within("Call recording", pricing.callRecording, ceilings.addOn);
-  within("US per minute", pricing.usage.usPerMinute, ceilings.usPerMinute);
-  within(
-    "Incoming toll-free per minute",
-    pricing.usage.tollFreeInPerMinute,
-    ceilings.tollFreeInPerMinute,
-  );
-  for (const row of rateDecks.intl)
-    within(
-      `${row.destination} per minute`,
-      intlPricePerMinute(row.ratePerMinute, pricing.usage),
-      intlPricePerMinute(row.ratePerMinute, {
-        intlMultiplier: ceilings.intlMultiplier,
-        intlMinimumPerMinute: ceilings.intlMinimumPerMinute,
-      }),
-    );
-});

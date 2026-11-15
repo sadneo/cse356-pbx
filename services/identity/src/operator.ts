@@ -3,20 +3,40 @@ import { and, eq, gt } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { implement, ORPCError } from "@orpc/server";
 import { generateCookie } from "hono/cookie";
-import { parse as parseCookie } from "hono/utils/cookie";
 import { operatorApi } from "@pbx/contracts/api";
-import { tokenHash, verifyPassword } from "@pbx/runtime/auth";
+import {
+  OPERATOR_SESSION_COOKIE,
+  sessionToken,
+  tokenHash,
+  verifyPassword,
+} from "@pbx/runtime/auth";
 import { databaseErrors, type RequestContext } from "@pbx/runtime/http";
 import { operatorSessions } from "./schema.ts";
 import { getTicket, listTickets } from "./support.ts";
 
-const cookieName = "pbx_operator_session";
-const token = (headers: Headers) => {
-  const authorization = headers.get("authorization");
-  return authorization?.startsWith("Bearer ")
-    ? authorization.slice(7)
-    : (parseCookie(headers.get("cookie") ?? "", cookieName)[cookieName] ?? "");
+const cookieName = OPERATOR_SESSION_COOKIE;
+const token = (headers: Headers) => sessionToken(headers, cookieName);
+const credentialVersion = () => {
+  const passwordHash = process.env.OPERATOR_PASSWORD_HASH;
+  return passwordHash ? tokenHash(passwordHash) : "";
 };
+
+/** Whether the token is an unexpired operator session for the current operator password. */
+export async function operatorSessionValid(db: PostgresJsDatabase, value: string) {
+  const version = credentialVersion();
+  if (!version || !value) return false;
+  const [session] = await db
+    .select({ tokenHash: operatorSessions.tokenHash })
+    .from(operatorSessions)
+    .where(
+      and(
+        eq(operatorSessions.tokenHash, tokenHash(value)),
+        gt(operatorSessions.expiresAt, new Date()),
+        eq(operatorSessions.credentialVersion, version),
+      ),
+    );
+  return !!session;
+}
 
 export function operatorRouter(
   db: PostgresJsDatabase,
@@ -24,24 +44,13 @@ export function operatorRouter(
   passwordWork: (work: () => Promise<boolean>) => Promise<boolean>,
 ) {
   const passwordHash = process.env.OPERATOR_PASSWORD_HASH;
-  const version = passwordHash ? tokenHash(passwordHash) : "";
+  const version = credentialVersion();
   let nextLoginAt = 0;
   const implementer = implement(operatorApi).$context<RequestContext>();
   const base = implementer.use(databaseErrors);
   const authenticated = implementer.middleware(async ({ context, next }) => {
-    if (!passwordHash) throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
-    const hash = tokenHash(token(context.headers));
-    const [session] = await db
-      .select({ tokenHash: operatorSessions.tokenHash })
-      .from(operatorSessions)
-      .where(
-        and(
-          eq(operatorSessions.tokenHash, hash),
-          gt(operatorSessions.expiresAt, new Date()),
-          eq(operatorSessions.credentialVersion, version),
-        ),
-      );
-    if (!session) throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
+    if (!(await operatorSessionValid(db, token(context.headers))))
+      throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
     return next();
   });
   const cookie = (context: RequestContext, value: string, maxAge: number) => {

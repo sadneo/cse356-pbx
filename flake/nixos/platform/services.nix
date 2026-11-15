@@ -241,6 +241,7 @@ in
             (route "/api/v1/auth" "identity")
             (route "/api/v1/users" "identity")
             (route "/api/v1/support" "identity")
+            (route "/api/v1/operator/billing" "billing")
             (route "/api/v1/operator" "identity")
             (route "/api/v1/extensions" "pbx")
             (route "/api/v1/me/softphone" "pbx")

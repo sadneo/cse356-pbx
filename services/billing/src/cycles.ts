@@ -4,7 +4,7 @@ import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
-import { numberProduct, subscriptionCatalog } from "./catalog.ts";
+import { numberProduct, subscriptionDescriptions } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
@@ -97,7 +97,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       const invoiceId = randomUUID();
       const lines = [
         ...renewing.map((item) => ({
-          description: `${subscriptionCatalog[item.product].description} (${item.quantity}) through ${end.toISOString()}`,
+          description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
           amountCents: new Decimal(item.unitPrice)
             .times(String(item.quantity))
             .times("100")

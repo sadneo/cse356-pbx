@@ -397,21 +397,23 @@ admin_token = "${garageToken}"
   // A test-only same-origin ingress, matching the production API ownership routes.
   ingress = createHttpServer((request, response) => {
     const path = request.url ?? "/";
-    const owner: Application = /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
-      ? "identity"
-      : /^\/api\/v1\/(extensions|call-features|number-routes|caller-blocklist|me\/softphone)(?:\/|\?|$)/.test(
-            path,
-          )
-        ? "pbx"
-        : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
+    const owner: Application = /^\/api\/v1\/operator\/billing(?:\/|\?|$)/.test(path)
+      ? "billing"
+      : /^\/api\/v1\/(auth|users|support|operator)(?:\/|\?|$)/.test(path)
+        ? "identity"
+        : /^\/api\/v1\/(extensions|call-features|number-routes|caller-blocklist|me\/softphone)(?:\/|\?|$)/.test(
               path,
             )
-          ? "calls-media"
-          : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
-            ? "billing"
-            : /^\/api\/v1\/numbers(?:\/|\?|$)/.test(path)
-              ? "provisioning"
-              : "web";
+          ? "pbx"
+          : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
+                path,
+              )
+            ? "calls-media"
+            : /^\/api\/v1\/billing(?:\/|\?|$)/.test(path)
+              ? "billing"
+              : /^\/api\/v1\/numbers(?:\/|\?|$)/.test(path)
+                ? "provisioning"
+                : "web";
     const upstream = proxyRequest(
       new URL(path, required(urls, owner)),
       {
@@ -2118,6 +2120,79 @@ describe("deployed workspace slice", () => {
         ).status,
       ).toBe(401);
     });
+  });
+
+  test("only operator sessions can read and change live prices, outside the published API", async () => {
+    const path = `${origin}/api/v1/operator/billing/prices`;
+    const customer = await signup("operator-prices@example.test", false);
+    const call = (token: string | null, data?: unknown) =>
+      fetch(path, {
+        method: data ? "PUT" : "GET",
+        headers: {
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(data ? { "content-type": "application/json" } : {}),
+        },
+        ...(data ? { body: JSON.stringify(data) } : {}),
+      });
+    expect((await call(null)).status).toBe(401);
+    expect((await call(customer.token)).status).toBe(401);
+    expect((await call("x".repeat(101))).status).toBe(401);
+    let login: Response;
+    await eventually(async () => {
+      login = await request("identity", "/api/v1/operator/auth/login", {
+        data: { username: "operator", password: operatorPassword },
+      });
+      expect(login.status).toBe(200);
+    });
+    const { token } = (await login!.json()) as { token: string };
+    const live = (await (
+      await call(token)
+    ).json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    const original = live.prices;
+    const cheaper = { ...original, extension: "1.49" };
+    expect(
+      (await call(customer.token, { expectedVersion: live.version, prices: cheaper })).status,
+    ).toBe(401);
+    expect((await call(token, { expectedVersion: live.version + 1, prices: cheaper })).status).toBe(
+      409,
+    );
+    expect(
+      (
+        await call(token, {
+          expectedVersion: live.version,
+          prices: { ...original, extension: "11.51" },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await call(token, { expectedVersion: live.version, prices: { ...cheaper, extra: "1" } }))
+        .status,
+    ).toBe(400);
+    const saved = await call(token, { expectedVersion: live.version, prices: cheaper });
+    expect(saved.status).toBe(200);
+    const next = (await saved.json()) as PublicApiOutputs["operatorBilling"]["prices"]["update"];
+    expect(next.version).toBe(live.version + 1);
+    try {
+      const catalog = (await (
+        await request("billing", "/api/v1/billing/catalog")
+      ).json()) as PublicApiOutputs["catalog"];
+      expect(catalog.extension).toBe("1.49");
+    } finally {
+      expect((await call(token, { expectedVersion: next.version, prices: original })).status).toBe(
+        200,
+      );
+    }
+    expect(
+      (await request("identity", "/api/v1/operator/auth/logout", { token, data: {} })).status,
+    ).toBe(200);
+    expect((await call(token)).status).toBe(401);
+    const spec = (await (await request("web", "/openapi.json")).json()) as {
+      paths: Record<string, unknown>;
+    };
+    expect(Object.keys(spec.paths).filter((key) => key.startsWith("/operator/billing"))).toEqual(
+      [],
+    );
+    expect(spec.paths["/operator/support/tickets"]).toBeDefined();
   });
 
   test("operator password rotation and missing configuration preserve customer access", async () => {

@@ -25,7 +25,7 @@ import {
 } from "@pbx/runtime/http";
 import { businesses, sessions, supportTickets, users } from "./schema.ts";
 import { getTicket, listTickets } from "./support.ts";
-import { operatorRouter } from "./operator.ts";
+import { operatorRouter, operatorSessionValid } from "./operator.ts";
 
 const { sql, db } = await database(
   "identity",
@@ -227,6 +227,11 @@ const internalRouter = internal.use(trusted).router({
     return business;
   }),
   introspect: internal.introspect.handler(({ input }) => authenticate(input.token)),
+  operatorIntrospect: internal.operatorIntrospect.handler(async ({ input }) => {
+    if (!(await operatorSessionValid(db, input.token)))
+      throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
+    return { ok: true as const };
+  }),
   user: internal.user.handler(async ({ input }) => {
     const [user] = await db
       .select()
