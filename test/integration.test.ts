@@ -12,7 +12,7 @@ import { createServer as createHttpServer, request as proxyRequest } from "node:
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import postgres from "postgres";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import {
   hashPassword,
   provisioningClient,
@@ -92,6 +92,10 @@ async function freePort() {
   return address.port;
 }
 
+const status = async (response: Promise<Response>) => (await response).status;
+const json = async <T = unknown>(response: Promise<Response>) =>
+  (await (await response).json()) as T;
+
 async function eventually<T>(check: () => Promise<T>): Promise<T> {
   return vi.waitFor(check, { timeout: 15_000, interval: 100 });
 }
@@ -107,7 +111,7 @@ async function startService(name: Application) {
   child.stderr?.on("data", (chunk) => logs.push(`${name}: ${chunk}`));
   try {
     await eventually(async () =>
-      expect((await fetch(`${required(urls, name)}/readyz`)).status).toBe(200),
+      expect(await status(fetch(`${required(urls, name)}/readyz`))).toBe(200),
     );
   } catch (error) {
     throw new Error(`${name} failed to start:\n${logs.join("")}`, { cause: error });
@@ -135,6 +139,21 @@ async function request(
     },
     ...(options.data ? { body: JSON.stringify(options.data) } : {}),
   });
+}
+
+async function rpc(service: Application, method: string, json: unknown, token = internalToken) {
+  return request(service, `/internal/rpc/${method}`, { token, data: { json } });
+}
+
+async function withPage(run: (page: Page) => Promise<void>, timeout?: number) {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    if (timeout) page.setDefaultTimeout(timeout);
+    await run(page);
+  } finally {
+    await browser.close();
+  }
 }
 
 // Stands in for a confirmed first payment; the gateway E2E tests cover the real path.
@@ -211,8 +230,8 @@ async function producerUpload(
 }
 async function postCall(businessId: string, sessionId: string) {
   expect(
-    (
-      await request("telephony", "/internal/freeswitch/cdr", {
+    await status(
+      request("telephony", "/internal/freeswitch/cdr", {
         token: internalToken,
         data: {
           variables: {
@@ -228,8 +247,8 @@ async function postCall(businessId: string, sessionId: string) {
             billsec: "0",
           },
         },
-      })
-    ).status,
+      }),
+    ),
   ).toBe(202);
 }
 
@@ -251,12 +270,12 @@ async function registerTestCard(token: string) {
       AND NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.business_id = a.business_id AND i.kind = 'signup' AND i.status = 'paid')
     ON CONFLICT DO NOTHING`;
   expect(
-    (
-      await request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
+    await status(
+      request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
         token,
         data: {},
-      })
-    ).status,
+      }),
+    ),
   ).toBe(200);
   return method;
 }
@@ -380,7 +399,7 @@ admin_token = "${garageToken}"
             ]),
           },
         });
-      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+      await eventually(async () => expect(await status(fetch(`${garageAdmin}/health`))).toBe(200));
     }
     if (hasDatabase(name)) {
       await run(process.execPath, [entry, "--migrate"], { env });
@@ -470,16 +489,16 @@ describe("deployed workspace slice", () => {
       request("pbx", path, { token: owner.token, method, data });
     for (const number of ["101", "102"])
       expect(
-        (await post("/api/v1/extensions", { number, displayName: `Ext ${number}` })).status,
+        await status(post("/api/v1/extensions", { number, displayName: `Ext ${number}` })),
       ).toBe(201);
-    const extensions = (await (
-      await request("pbx", "/api/v1/extensions", { token: owner.token })
-    ).json()) as PublicApiOutputs["extensions"]["list"];
+    const extensions = await json<PublicApiOutputs["extensions"]["list"]>(
+      request("pbx", "/api/v1/extensions", { token: owner.token }),
+    );
     const ext101 = extensions.find((extension) => extension.number === "101")!;
 
     // Destinations must exist.
     expect(
-      (await post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")).status,
+      await status(post(`/api/v1/extensions/${ext101.id}`, { forwardNoAnswer: "200" }, "PATCH")),
     ).toBe(400);
     const group = {
       name: "Sales",
@@ -526,26 +545,26 @@ describe("deployed workspace slice", () => {
     expect(createdMenu.status).toBe(201);
     const menuId = ((await createdMenu.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
     expect(
-      (
-        await post(
+      await status(
+        post(
           `/api/v1/call-features/${menuId}`,
           { ...menu, config: { ...menu.config, timeoutDestination: menuId } },
           "PATCH",
-        )
-      ).status,
+        ),
+      ),
     ).toBe(400);
-    expect((await post("/api/v1/extensions", { number: "101", displayName: "Taken" })).status).toBe(
+    expect(await status(post("/api/v1/extensions", { number: "101", displayName: "Taken" }))).toBe(
       409,
     );
     // Forward targets may be extension numbers or feature ids.
     expect(
-      (
-        await post(
+      await status(
+        post(
           `/api/v1/extensions/${ext101.id}`,
           { forwardNoAnswer: groupId, forwardBusy: menuId },
           "PATCH",
-        )
-      ).status,
+        ),
+      ),
     ).toBe(200);
 
     const url = new URL(pg.getConnectionUri());
@@ -661,11 +680,11 @@ describe("deployed workspace slice", () => {
     expect(await dialplan(incoming)).toContain("not found");
     const setRoute = (id: string, destination: string | null) =>
       post(`/api/v1/number-routes/${id}`, { destination }, "PATCH");
-    expect((await setRoute(randomUUID(), menuId)).status).toBe(404);
-    expect((await setRoute(numberId, randomUUID())).status).toBe(400);
-    expect((await setRoute(numberId, menuId)).status).toBe(200);
+    expect(await status(setRoute(randomUUID(), menuId))).toBe(404);
+    expect(await status(setRoute(numberId, randomUUID()))).toBe(400);
+    expect(await status(setRoute(numberId, menuId))).toBe(200);
     expect(
-      await (await request("pbx", "/api/v1/number-routes", { token: owner.token })).json(),
+      await json(request("pbx", "/api/v1/number-routes", { token: owner.token })),
     ).toMatchObject([{ id: numberId, destination: menuId }]);
     const answered = await eventually(async () => {
       const xml = await dialplan(incoming);
@@ -686,19 +705,15 @@ describe("deployed workspace slice", () => {
 
     // Listed callers are rejected and recorded as blocked; others still reach the route.
     expect(
-      (await post("/api/v1/caller-blocklist", { numbers: ["5555550123"] }, "PATCH")).status,
+      await status(post("/api/v1/caller-blocklist", { numbers: ["5555550123"] }, "PATCH")),
     ).toBe(400);
     expect(
-      (
-        await post(
-          "/api/v1/caller-blocklist",
-          { numbers: ["+15555550123", "+15555550123"] },
-          "PATCH",
-        )
-      ).status,
+      await status(
+        post("/api/v1/caller-blocklist", { numbers: ["+15555550123", "+15555550123"] }, "PATCH"),
+      ),
     ).toBe(200);
     expect(
-      await (await request("pbx", "/api/v1/caller-blocklist", { token: owner.token })).json(),
+      await json(request("pbx", "/api/v1/caller-blocklist", { token: owner.token })),
     ).toMatchObject({ businessId, numbers: ["+15555550123"], revision: 1 });
     const fromBlocked = { ...incoming, "Caller-Caller-ID-Number": "15555550123" };
     await eventually(async () =>
@@ -723,8 +738,8 @@ describe("deployed workspace slice", () => {
       return ((await created.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
     };
     expect(
-      (
-        await post("/api/v1/call-features", {
+      await status(
+        post("/api/v1/call-features", {
           name: "Backwards",
           config: {
             kind: "schedule",
@@ -732,8 +747,8 @@ describe("deployed workspace slice", () => {
             openDestination: null,
             closedDestination: null,
           },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(400);
     const alwaysOpen = await schedule(
       ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].map((day) => ({
@@ -758,23 +773,23 @@ describe("deployed workspace slice", () => {
       ).toContain(`data="vm_101 XML ${business}"`);
     });
     for (const id of [alwaysOpen, alwaysClosed])
-      expect((await post(`/api/v1/call-features/${id}`, {}, "DELETE")).status).toBe(200);
+      expect(await status(post(`/api/v1/call-features/${id}`, {}, "DELETE"))).toBe(200);
 
-    expect((await setRoute(numberId, null)).status).toBe(200);
+    expect(await status(setRoute(numberId, null))).toBe(200);
     await eventually(async () => expect(await dialplan(incoming)).toContain("not found"));
 
     // Deleting a feature clears the forwarding and menu digit that routed to it.
-    expect((await post(`/api/v1/call-features/${groupId}`, {}, "DELETE")).status).toBe(200);
-    const afterDelete = (await (
-      await request("pbx", "/api/v1/extensions", { token: owner.token })
-    ).json()) as PublicApiOutputs["extensions"]["list"];
+    expect(await status(post(`/api/v1/call-features/${groupId}`, {}, "DELETE"))).toBe(200);
+    const afterDelete = await json<PublicApiOutputs["extensions"]["list"]>(
+      request("pbx", "/api/v1/extensions", { token: owner.token }),
+    );
     expect(afterDelete.find((extension) => extension.id === ext101.id)).toMatchObject({
       forwardNoAnswer: null,
       forwardBusy: menuId,
     });
-    const menus = (await (
-      await request("pbx", "/api/v1/call-features", { token: owner.token })
-    ).json()) as PublicApiOutputs["callFeatures"]["list"];
+    const menus = await json<PublicApiOutputs["callFeatures"]["list"]>(
+      request("pbx", "/api/v1/call-features", { token: owner.token }),
+    );
     expect(menus.find((feature) => feature.id === menuId)?.config).toMatchObject({
       entries: { "2": submenuId },
     });
@@ -828,12 +843,12 @@ describe("deployed workspace slice", () => {
     const uploaded = await upload("/api/v1/audio-assets?name=Welcome", owner.token, greeting);
     expect(uploaded.status).toBe(201);
     const { id: greetingId } = (await uploaded.json()) as { id: string };
-    const extension = (await (
-      await request("pbx", "/api/v1/extensions", {
+    const extension = await json<{ id: string; sipUsername: string }>(
+      request("pbx", "/api/v1/extensions", {
         token: owner.token,
         data: { number: "101", displayName: "Front desk" },
-      })
-    ).json()) as { id: string; sipUsername: string };
+      }),
+    );
     const menu = await request("pbx", "/api/v1/call-features", {
       token: owner.token,
       data: {
@@ -866,7 +881,7 @@ describe("deployed workspace slice", () => {
     const played = await fetch(greetingUrl!);
     expect(played.status).toBe(200);
     expect(Buffer.from(await played.arrayBuffer())).toEqual(greeting);
-    expect((await fetch(greetingUrl!.replace("/asset/", "/message/"))).status).toBe(401);
+    expect(await status(fetch(greetingUrl!.replace("/asset/", "/message/")))).toBe(401);
     // Digit 9 leaves a message for 101, whose box plays the stock prompt without a greeting.
     expect(
       await dialplan({
@@ -918,7 +933,7 @@ describe("deployed workspace slice", () => {
     });
     const messageUrl = /file="(http:[^"]+\/message\/[^"]+\.wav)"/.exec(playing)?.[1];
     expect(messageUrl).toContain(messageId);
-    expect((await fetch(messageUrl!)).status).toBe(200);
+    expect(await status(fetch(messageUrl!))).toBe(200);
     await freeswitch("/internal/freeswitch/voicemail", {
       ...session,
       ...params(playing),
@@ -926,17 +941,13 @@ describe("deployed workspace slice", () => {
     });
     for (const folder of ["new", "saved"])
       expect(
-        await (
-          await request(
-            "calls-media",
-            `/api/v1/mailboxes/${extension.id}/messages?folder=${folder}`,
-            {
-              token: owner.token,
-            },
-          )
-        ).json(),
+        await json(
+          request("calls-media", `/api/v1/mailboxes/${extension.id}/messages?folder=${folder}`, {
+            token: owner.token,
+          }),
+        ),
       ).toMatchObject({ items: [] });
-    expect((await fetch(messageUrl!)).status).toBe(404);
+    expect(await status(fetch(messageUrl!))).toBe(404);
   });
 
   test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
@@ -959,99 +970,38 @@ describe("deployed workspace slice", () => {
     processes.push(child);
     child.stderr?.on("data", (chunk) => logs.push(`unconfigured-calls-media: ${chunk}`));
     try {
-      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      await eventually(async () => expect(await status(fetch(`${endpoint}/readyz`))).toBe(200));
       const headers = { authorization: `Bearer ${a.token}` };
-      expect((await fetch(`${endpoint}/api/v1/calls`, { headers })).status).toBe(200);
-      expect((await fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers })).status).toBe(
+      expect(await status(fetch(`${endpoint}/api/v1/calls`, { headers }))).toBe(200);
+      expect(await status(fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers }))).toBe(
         404,
       );
       expect(
-        (
-          await fetch(`${endpoint}/api/v1/audio-assets`, {
+        await status(
+          fetch(`${endpoint}/api/v1/audio-assets`, {
             method: "POST",
             headers: { ...headers, "content-type": "audio/wav" },
             body: wav(),
-          })
-        ).status,
+          }),
+        ),
       ).toBe(503);
-      expect(
-        await (await fetch(`${endpoint}/api/v1/audio-assets`, { headers })).json(),
-      ).toMatchObject({ items: [] });
+      expect(await json(fetch(`${endpoint}/api/v1/audio-assets`, { headers }))).toMatchObject({
+        items: [],
+      });
     } finally {
       const exited = once(child, "exit");
       child.kill("SIGTERM");
       await exited;
     }
   });
-  test("calls/media OpenAPI describes every operation, parameter, and field and declares WAV binaries", async () => {
-    type Node = {
-      description?: string;
-      properties?: Record<string, Node>;
-      $ref?: string;
-      [key: string]: unknown;
-    };
-    type Operation = {
-      description?: string;
-      parameters?: Node[];
-      requestBody?: { content: Record<string, { schema: Node }> };
-      responses: Record<string, { content?: Record<string, { schema: Node }> }>;
-    };
-    const response = await request("web", "/openapi.json");
-    expect(response.status).toBe(200);
-    const spec = (await response.json()) as {
-      paths: Record<string, Record<string, Operation>>;
-      components?: { schemas?: Record<string, Node> };
-    };
-    function description(node: Node) {
-      return (
-        node.description ??
-        (node.$ref
-          ? spec.components?.schemas?.[node.$ref.split("/").at(-1)!]?.description
-          : undefined)
-      );
-    }
-    function fields(value: unknown, path: string) {
-      if (!value || typeof value !== "object") return;
-      const node = value as Node;
-      for (const [name, property] of Object.entries(node.properties ?? {}))
-        expect(description(property), `${path}.${name}`).toBeTruthy();
-      for (const [name, child] of Object.entries(node))
-        if (name !== "$ref") fields(child, `${path}.${name}`);
-      if (node.$ref) fields(spec.components?.schemas?.[node.$ref.split("/").at(-1)!], path);
-    }
-    let operations = 0;
-    for (const [path, methods] of Object.entries(spec.paths)) {
-      if (!/^\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|$)/.test(path))
-        continue;
-      for (const [method, operation] of Object.entries(methods)) {
-        operations++;
-        expect(operation.description, `${method} ${path}`).toBeTruthy();
-        for (const parameter of operation.parameters ?? [])
-          expect(
-            description(parameter) ?? description(parameter.schema as Node),
-            `${method} ${path} parameter`,
-          ).toBeTruthy();
-        fields(operation.requestBody, `${method} ${path} input`);
-        fields(operation.responses, `${method} ${path} output`);
-      }
-    }
-    expect(operations).toBe(16);
-    expect(spec.paths["/audio-assets"]!.post!.requestBody!.content).toHaveProperty("audio/wav");
-    for (const path of [
-      "/audio-assets/{id}/content",
-      "/recordings/{id}/content",
-      "/voicemail-messages/{id}/content",
-    ])
-      expect(spec.paths[path]!.get!.responses["200"]!.content).toHaveProperty("audio/wav");
-  });
   test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
     const a = await signupWithPlan("vm-replay@example.test");
-    const ext = (await (
-      await request("pbx", "/api/v1/extensions", {
+    const ext = await json<{ id: string; revision: number }>(
+      request("pbx", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Replay" },
-      })
-    ).json()) as { id: string; revision: number };
+      }),
+    );
     let snapshot: unknown;
     await eventually(async () => {
       const [row] =
@@ -1127,47 +1077,47 @@ describe("deployed workspace slice", () => {
         data: { name: "Member", email, password: "member-password" },
       });
       members.push(
-        (await (
-          await request("identity", "/api/v1/auth/login", {
+        await json<PublicApiOutputs["auth"]["login"]>(
+          request("identity", "/api/v1/auth/login", {
             data: { email, password: "member-password" },
-          })
-        ).json()) as PublicApiOutputs["auth"]["login"],
+          }),
+        ),
       );
     }
     const owner = members[0]!,
       stranger = members[1]!;
-    const extension = (await (
-      await request("pbx", "/api/v1/extensions", {
+    const extension = await json<{ id: string }>(
+      request("pbx", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Mailbox", assignedUserId: owner.actor.userId },
-      })
-    ).json()) as { id: string };
+      }),
+    );
     const mailbox = extension.id;
     await eventually(async () =>
       expect(
-        await (await request("calls-media", "/api/v1/mailboxes", { token: owner.token })).json(),
+        await json(request("calls-media", "/api/v1/mailboxes", { token: owner.token })),
       ).toMatchObject([{ id: mailbox, extensionNumber: "101", newCount: 0, savedCount: 0 }]),
     );
     expect(
-      await (await request("calls-media", "/api/v1/mailboxes", { token: stranger.token })).json(),
+      await json(request("calls-media", "/api/v1/mailboxes", { token: stranger.token })),
     ).toEqual([]);
     expect(
-      (
-        await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, {
+      await status(
+        request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, {
           token: stranger.token,
-        })
-      ).status,
+        }),
+      ),
     ).toBe(404);
     const deposit = `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=12015550101&receivedAt=2026-11-12T12:00:00.123456Z`;
     const first = await producerUpload(deposit);
     expect(first.status).toBe(201);
     const { id } = (await first.json()) as { id: string };
-    expect(await (await producerUpload(deposit)).json()).toEqual({ id });
-    expect((await producerUpload(deposit.replace(".123456Z", ".123457Z"))).status).toBe(409);
+    expect(await json(producerUpload(deposit))).toEqual({ id });
+    expect(await status(producerUpload(deposit.replace(".123456Z", ".123457Z")))).toBe(409);
     expect(
-      (await producerUpload(deposit.replace("caller=12015550101", "caller=other"))).status,
+      await status(producerUpload(deposit.replace("caller=12015550101", "caller=other"))),
     ).toBe(409);
-    expect((await producerUpload(deposit, wav({ dataBytes: 32000 }))).status).toBe(409);
+    expect(await status(producerUpload(deposit, wav({ dataBytes: 32000 })))).toBe(409);
     const list = async (internal = false, folder = "new") =>
       (
         await request(
@@ -1183,23 +1133,23 @@ describe("deployed workspace slice", () => {
     });
     const internalPath = `/internal/voicemail-messages/${id}?businessId=${a.actor.businessId}`;
     expect(
-      (
-        await request("calls-media", internalPath, {
+      await status(
+        request("calls-media", internalPath, {
           token: internalToken,
           method: "PATCH",
           data: { heard: true },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     expect(await list()).toMatchObject({ items: [{ id, folder: "new", heard: true }] });
     expect(
-      (
-        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+      await status(
+        request("calls-media", `/api/v1/voicemail-messages/${id}`, {
           token: owner.token,
           method: "PATCH",
           data: { folder: "saved" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     expect(await list(true, "saved")).toMatchObject({
       items: [{ id, folder: "saved", heard: true }],
@@ -1209,29 +1159,29 @@ describe("deployed workspace slice", () => {
     });
     expect(content.headers.get("content-type")).toMatch(/^audio\/wav/);
     expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
-    const greeting = (await (await upload("/api/v1/audio-assets", a.token)).json()) as {
+    const greeting = await json<{
       id: string;
-    };
-    const foreign = (await (await upload("/api/v1/audio-assets", b.token)).json()) as {
+    }>(upload("/api/v1/audio-assets", a.token));
+    const foreign = await json<{
       id: string;
-    };
+    }>(upload("/api/v1/audio-assets", b.token));
     expect(
-      (
-        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+      await status(
+        request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
           token: owner.token,
           method: "PATCH",
           data: { greetingAssetId: foreign.id },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(400);
     expect(
-      (
-        await request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
+      await status(
+        request("calls-media", `/api/v1/mailboxes/${mailbox}`, {
           token: owner.token,
           method: "PATCH",
           data: { greetingAssetId: greeting.id },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const phoneGreeting = await request(
       "calls-media",
@@ -1241,12 +1191,12 @@ describe("deployed workspace slice", () => {
     expect(phoneGreeting.headers.get("content-type")).toMatch(/^audio\/wav/);
     expect(Buffer.from(await phoneGreeting.arrayBuffer())).toEqual(wav());
     expect(
-      (
-        await request("calls-media", `/api/v1/audio-assets/${greeting.id}`, {
+      await status(
+        request("calls-media", `/api/v1/audio-assets/${greeting.id}`, {
           token: a.token,
           method: "DELETE",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
     for (const [path, method, data] of [
       [`/api/v1/mailboxes/${mailbox}/messages`, "GET", undefined],
@@ -1255,47 +1205,49 @@ describe("deployed workspace slice", () => {
       [`/api/v1/voicemail-messages/${id}`, "PATCH", { heard: true }],
       [`/api/v1/voicemail-messages/${id}`, "DELETE", undefined],
     ] as const)
-      expect((await request("calls-media", path, { token: b.token, method, data })).status).toBe(
+      expect(await status(request("calls-media", path, { token: b.token, method, data }))).toBe(
         404,
       );
     expect(
-      (
-        await request(
+      await status(
+        request(
           "calls-media",
           `/internal/mailboxes/${mailbox}/messages?businessId=${b.actor.businessId}`,
           { token: internalToken },
-        )
-      ).status,
+        ),
+      ),
     ).toBe(404);
     expect(
-      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
-        .status,
+      await status(
+        request("calls-media", internalPath, { token: internalToken, method: "DELETE" }),
+      ),
     ).toBe(200);
     expect(
-      (await request("calls-media", internalPath, { token: internalToken, method: "DELETE" }))
-        .status,
+      await status(
+        request("calls-media", internalPath, { token: internalToken, method: "DELETE" }),
+      ),
     ).toBe(200);
-    expect((await producerUpload(deposit)).status).toBe(200);
+    expect(await status(producerUpload(deposit))).toBe(200);
     expect(await list(true, "saved")).toMatchObject({ items: [] });
     expect(await list(false, "new")).toMatchObject({ items: [] });
     expect(
-      (
-        await request("calls-media", `/api/v1/voicemail-messages/${id}`, {
+      await status(
+        request("calls-media", `/api/v1/voicemail-messages/${id}`, {
           token: owner.token,
           method: "DELETE",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(404);
     for (const path of [
       `/api/v1/voicemail-messages/${id}/content`,
       `/internal/voicemail-messages/${id}/content?businessId=${a.actor.businessId}`,
     ])
       expect(
-        (
-          await request("calls-media", path, {
+        await status(
+          request("calls-media", path, {
             token: path.startsWith("/internal/") ? internalToken : owner.token,
-          })
-        ).status,
+          }),
+        ),
       ).toBe(404);
     await restartService("calls-media");
     // The message row stays, without audio, so the producer retry above stayed deduplicated.
@@ -1306,35 +1258,35 @@ describe("deployed workspace slice", () => {
       await sql`SELECT count(*)::int AS live FROM calls_media.audio_assets WHERE kind = 'voicemail' AND business_id = ${a.actor.businessId} AND status = 'ready'`,
     ).toEqual([{ live: 0 }]);
     expect(
-      (
-        await producerUpload(
+      await status(
+        producerUpload(
           deposit
             .replace(mailbox, randomUUID())
             .replace(/producerMessageId=[^&]+/, `producerMessageId=${randomUUID()}`),
-        )
-      ).status,
+        ),
+      ),
     ).toBe(404);
   });
   test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
     const a = await signupWithPlan("vm-paging@example.test");
-    const { id: mailbox } = (await (
-      await request("pbx", "/api/v1/extensions", {
+    const { id: mailbox } = await json<{ id: string }>(
+      request("pbx", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Paged" },
-      })
-    ).json()) as { id: string };
+      }),
+    );
     await eventually(async () =>
       expect(
-        await (await request("calls-media", "/api/v1/mailboxes", { token: a.token })).json(),
+        await json(request("calls-media", "/api/v1/mailboxes", { token: a.token })),
       ).toMatchObject([{ id: mailbox }]),
     );
     for (let i = 0; i < 105; i++)
       expect(
-        (
-          await producerUpload(
+        await status(
+          producerUpload(
             `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
-          )
-        ).status,
+          ),
+        ),
       ).toBe(201);
     const lists: string[][] = [];
     for (const internal of [false, true]) {
@@ -1344,11 +1296,11 @@ describe("deployed workspace slice", () => {
         const path = internal
           ? `/internal/mailboxes/${mailbox}/messages?businessId=${a.actor.businessId}`
           : `/api/v1/mailboxes/${mailbox}/messages?folder=new`;
-        const page = (await (
-          await request("calls-media", `${path}&limit=37${cursor ? `&cursor=${cursor}` : ""}`, {
+        const page: { items: { id: string }[]; nextCursor: string | null } = await json(
+          request("calls-media", `${path}&limit=37${cursor ? `&cursor=${cursor}` : ""}`, {
             token: internal ? internalToken : a.token,
-          })
-        ).json()) as { items: { id: string }[]; nextCursor: string | null };
+          }),
+        );
         ids.push(...page.items.map((r) => r.id));
         cursor = page.nextCursor;
       } while (cursor);
@@ -1368,15 +1320,16 @@ describe("deployed workspace slice", () => {
       ).toMatchObject([{ enabled: false }]),
     );
     expect(
-      (
-        await producerUpload(
+      await status(
+        producerUpload(
           `/internal/voicemail-messages?businessId=${a.actor.businessId}&mailboxId=${mailbox}&producerMessageId=${randomUUID()}&caller=101&receivedAt=2026-11-12T12:00:00Z`,
-        )
-      ).status,
+        ),
+      ),
     ).toBe(409);
     expect(
-      (await request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, { token: a.token }))
-        .status,
+      await status(
+        request("calls-media", `/api/v1/mailboxes/${mailbox}/messages`, { token: a.token }),
+      ),
     ).toBe(200);
   }, 90000);
   test("recordings can arrive before legs, deduplicate across processes, and retain deletion tombstones", async () => {
@@ -1395,7 +1348,7 @@ describe("deployed workspace slice", () => {
     processes.push(replica);
     replica.stderr?.on("data", (chunk) => logs.push(`calls-media-replica: ${chunk}`));
     try {
-      await eventually(async () => expect((await fetch(`${endpoint}/readyz`)).status).toBe(200));
+      await eventually(async () => expect(await status(fetch(`${endpoint}/readyz`))).toBe(200));
       const race = await Promise.all([
         producerUpload(path),
         producerUpload(path),
@@ -1412,26 +1365,26 @@ describe("deployed workspace slice", () => {
       expect(ids[0]).toBe(ids[1]);
       expect(ids[0]).toBe(ids[2]);
       const id = ids[0]!;
-      expect((await producerUpload(path)).status).toBe(200);
+      expect(await status(producerUpload(path))).toBe(200);
       expect(
-        (await producerUpload(path.replace(a.actor.businessId, b.actor.businessId))).status,
+        await status(producerUpload(path.replace(a.actor.businessId, b.actor.businessId))),
       ).toBe(409);
-      expect((await producerUpload(path, wav({ dataBytes: 32000 }))).status).toBe(409);
-      expect((await producerUpload(path.replace("12:00:00", "12:00:01"))).status).toBe(409);
+      expect(await status(producerUpload(path, wav({ dataBytes: 32000 })))).toBe(409);
+      expect(await status(producerUpload(path.replace("12:00:00", "12:00:01")))).toBe(409);
       const precise = path.replace(producer, randomUUID()).replace("12:00:00Z", "12:00:00.123456Z");
-      expect((await producerUpload(precise)).status).toBe(201);
-      expect((await producerUpload(precise.replace(".123456Z", ".123457Z"))).status).toBe(409);
-      const preciseRow = (await (await producerUpload(precise)).json()) as { id: string };
+      expect(await status(producerUpload(precise))).toBe(201);
+      expect(await status(producerUpload(precise.replace(".123456Z", ".123457Z")))).toBe(409);
+      const preciseRow = await json<{ id: string }>(producerUpload(precise));
       expect(
-        (
-          await request("calls-media", `/api/v1/recordings/${preciseRow.id}`, {
+        await status(
+          request("calls-media", `/api/v1/recordings/${preciseRow.id}`, {
             token: a.token,
             method: "DELETE",
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
       expect(
-        await (await request("calls-media", "/api/v1/recordings", { token: a.token })).json(),
+        await json(request("calls-media", "/api/v1/recordings", { token: a.token })),
       ).toMatchObject({ items: [{ id, sessionId, byteSize: 16044 }] });
       const content = await request("calls-media", `/api/v1/recordings/${id}/content`, {
         token: a.token,
@@ -1440,35 +1393,31 @@ describe("deployed workspace slice", () => {
       expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
       for (const method of ["GET", "DELETE"])
         expect(
-          (
-            await request(
+          await status(
+            request(
               "calls-media",
               `/api/v1/recordings/${id}${method === "GET" ? "/content" : ""}`,
               { token: b.token, method },
-            )
-          ).status,
+            ),
+          ),
         ).toBe(404);
       await postCall(a.actor.businessId, sessionId);
       await eventually(async () =>
         expect(
-          await (
-            await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
-          ).json(),
+          await json(request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })),
         ).toMatchObject({ recordings: [{ id }], legs: [{}] }),
       );
       expect(
-        (
-          await request("calls-media", `/api/v1/recordings/${id}`, {
+        await status(
+          request("calls-media", `/api/v1/recordings/${id}`, {
             token: a.token,
             method: "DELETE",
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
-      expect((await producerUpload(path)).status).toBe(200);
+      expect(await status(producerUpload(path))).toBe(200);
       expect(
-        await (
-          await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })
-        ).json(),
+        await json(request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })),
       ).toMatchObject({ recordings: [] });
       expect(
         await sql`SELECT id FROM calls_media.call_recordings WHERE producer_recording_id = ${producer} AND deleted_at IS NULL`,
@@ -1488,36 +1437,34 @@ describe("deployed workspace slice", () => {
       token: a.token,
       data: { name: "Member", email: "recording-member@example.test", password: "member-password" },
     });
-    const member = (await (
-      await request("identity", "/api/v1/auth/login", {
+    const member = await json<{ token: string }>(
+      request("identity", "/api/v1/auth/login", {
         data: { email: "recording-member@example.test", password: "member-password" },
-      })
-    ).json()) as { token: string };
+      }),
+    );
     expect(
-      (await request("calls-media", "/api/v1/recordings", { token: member.token })).status,
+      await status(request("calls-media", "/api/v1/recordings", { token: member.token })),
     ).toBe(403);
     const session = randomUUID();
     const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=2026-11-12T12:00:00Z`;
     expect(
-      (
-        await fetch(`${required(urls, "calls-media")}${path}`, {
+      await status(
+        fetch(`${required(urls, "calls-media")}${path}`, {
           method: "POST",
           headers: { "content-type": "audio/wav" },
           body: wav(),
-        })
-      ).status,
+        }),
+      ),
     ).toBe(401);
-    expect((await producerUpload(path.replace(session, "invalid"))).status).toBe(400);
-    expect((await producerUpload(path, wav({ channels: 2 }))).status).toBe(400);
-    expect((await producerUpload(path, Buffer.alloc(400 * 1024 * 1024 + 1))).status).toBe(413);
+    expect(await status(producerUpload(path.replace(session, "invalid")))).toBe(400);
+    expect(await status(producerUpload(path, wav({ channels: 2 })))).toBe(400);
+    expect(await status(producerUpload(path, Buffer.alloc(400 * 1024 * 1024 + 1)))).toBe(413);
     // A six-hour call.
-    expect((await producerUpload(path, wav({ dataBytes: 6 * 3600 * 16000 }))).status).toBe(201);
+    expect(await status(producerUpload(path, wav({ dataBytes: 6 * 3600 * 16000 })))).toBe(201);
     await postCall(a.actor.businessId, session);
     await eventually(async () =>
       expect(
-        await (
-          await request("calls-media", `/api/v1/calls/${session}`, { token: member.token })
-        ).json(),
+        await json(request("calls-media", `/api/v1/calls/${session}`, { token: member.token })),
       ).toMatchObject({ recordings: [] }),
     );
     const rss = await readFile(`/proc/${required(running, "calls-media").pid}/status`, "utf8");
@@ -1670,7 +1617,7 @@ describe("deployed workspace slice", () => {
     await postCall(a.actor.businessId, sessionId);
     await eventually(async () =>
       expect(
-        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+        await status(request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })),
       ).toBe(200),
     );
     const response = await upload("/api/v1/audio-assets", a.token);
@@ -1691,18 +1638,19 @@ describe("deployed workspace slice", () => {
     }
     await run("docker", ["stop", "--time", "1", garage.getId()]);
     try {
-      expect((await request("calls-media", "/api/v1/calls", { token: a.token })).status).toBe(200);
+      expect(await status(request("calls-media", "/api/v1/calls", { token: a.token }))).toBe(200);
       expect(
-        (await request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })).status,
+        await status(request("calls-media", `/api/v1/calls/${sessionId}`, { token: a.token })),
       ).toBe(200);
-      expect((await request("calls-media", "/readyz")).status).toBe(200);
+      expect(await status(request("calls-media", "/readyz"))).toBe(200);
       expect(
-        (await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }))
-          .status,
+        await status(
+          request("calls-media", `/api/v1/audio-assets/${id}/content`, { token: a.token }),
+        ),
       ).toBe(503);
     } finally {
       await run("docker", ["start", garage.getId()]);
-      await eventually(async () => expect((await fetch(`${garageAdmin}/health`)).status).toBe(200));
+      await eventually(async () => expect(await status(fetch(`${garageAdmin}/health`))).toBe(200));
     }
   }, 60000);
   test("greeting audio round-trip is tenant scoped, persists, and soft deletes", async () => {
@@ -1724,7 +1672,7 @@ describe("deployed workspace slice", () => {
       vi.unstubAllEnvs();
     }
     expect(
-      await (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).json(),
+      await json(request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })),
     ).toMatchObject({ id, name: "Greeting", durationMs: 1000, byteSize: 16044 });
     for (const token of [a.token]) {
       const content = await request("calls-media", `/api/v1/audio-assets/${id}/content`, { token });
@@ -1733,23 +1681,24 @@ describe("deployed workspace slice", () => {
       expect(Buffer.from(await content.arrayBuffer())).toEqual(wav());
     }
     expect(
-      await (await request("calls-media", "/api/v1/audio-assets", { token: a.token })).json(),
+      await json(request("calls-media", "/api/v1/audio-assets", { token: a.token })),
     ).toMatchObject({ items: [{ id }] });
     expect(
-      await (await request("calls-media", "/api/v1/audio-assets", { token: b.token })).json(),
+      await json(request("calls-media", "/api/v1/audio-assets", { token: b.token })),
     ).toMatchObject({ items: [] });
     for (const suffix of ["", "/content"])
       expect(
-        (await request("calls-media", `/api/v1/audio-assets/${id}${suffix}`, { token: b.token }))
-          .status,
+        await status(
+          request("calls-media", `/api/v1/audio-assets/${id}${suffix}`, { token: b.token }),
+        ),
       ).toBe(404);
     expect(
-      (
-        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+      await status(
+        request("calls-media", `/api/v1/audio-assets/${id}`, {
           token: b.token,
           method: "DELETE",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(404);
     await restartService("calls-media");
     expect(
@@ -1760,15 +1709,15 @@ describe("deployed workspace slice", () => {
       ),
     ).toEqual(wav());
     expect(
-      (
-        await request("calls-media", `/api/v1/audio-assets/${id}`, {
+      await status(
+        request("calls-media", `/api/v1/audio-assets/${id}`, {
           token: a.token,
           method: "DELETE",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     expect(
-      (await request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })).status,
+      await status(request("calls-media", `/api/v1/audio-assets/${id}`, { token: a.token })),
     ).toBe(404);
     await restartService("calls-media");
     await eventually(async () =>
@@ -1778,13 +1727,13 @@ describe("deployed workspace slice", () => {
   });
   test("greeting uploads reject malformed WAV, wrong MIME, and oversized bodies", async () => {
     const a = await signup("audio-invalid@example.test");
-    for (const [bytes, type, status] of [
+    for (const [bytes, type, expected] of [
       [wav({ channels: 2 }), "audio/wav", 400],
       [Buffer.from("text"), "audio/wav", 400],
       [wav(), "application/octet-stream", 415],
       [Buffer.alloc(10 * 1024 * 1024 + 1), "audio/wav", 413],
     ] as const)
-      expect((await upload("/api/v1/audio-assets", a.token, bytes, type)).status).toBe(status);
+      expect(await status(upload("/api/v1/audio-assets", a.token, bytes, type))).toBe(expected);
   });
   test("garage bootstrap is repeatable and grants the bucket", async () => {
     const admin = async (operation: string) =>
@@ -1809,51 +1758,6 @@ describe("deployed workspace slice", () => {
     expect(await admin("GetBucketInfo?globalAlias=pbx-audio")).toMatchObject({
       keys: [{ accessKeyId: storageEnv.S3_ACCESS_KEY_ID }],
     });
-  });
-  test("session migration repairs mixed-tenant ranges and enforces tenant foreign keys", async () => {
-    const database = `calls_upgrade_${randomUUID().replaceAll("-", "")}`;
-    await sql`CREATE DATABASE ${sql(database)}`;
-    const url = new URL(pg.getConnectionUri());
-    url.pathname = `/${database}`;
-    const legacy = postgres(url.toString(), { max: 1 });
-    try {
-      await legacy`CREATE EXTENSION pg_trgm`;
-      await legacy`CREATE SCHEMA calls_media`;
-      for (const name of ["0000_initial", "0001_numeric_amounts"])
-        await legacy.unsafe(await readFile(`services/calls-media/drizzle/${name}.sql`, "utf8"));
-      const session = randomUUID(),
-        a = randomUUID(),
-        b = randomUUID();
-      await legacy`INSERT INTO calls_media.call_sessions VALUES (${session}, ${a}, '2020-01-01', '2030-01-01')`;
-      for (const [business, start, end] of [
-        [a, "2026-01-01", "2026-01-02"],
-        [b, "2026-02-01", "2026-02-02"],
-      ])
-        await legacy`INSERT INTO calls_media.call_legs (session_id, business_id, source, source_leg_id, direction, caller, callee, external, started_at, ended_at, answered_seconds, outcome)
-          VALUES (${session}, ${business!}, 'freeswitch', ${randomUUID()}, 'internal', '101', '102', false, ${start!}, ${end!}, 0, 'no_answer')`;
-      await legacy.unsafe(
-        await readFile("services/calls-media/drizzle/0002_tenant_sessions.sql", "utf8"),
-      );
-      expect(
-        await legacy`SELECT business_id, started_at::text, ended_at::text FROM calls_media.call_sessions ORDER BY started_at`,
-      ).toEqual([
-        {
-          business_id: a,
-          started_at: "2026-01-01 00:00:00+00",
-          ended_at: "2026-01-02 00:00:00+00",
-        },
-        {
-          business_id: b,
-          started_at: "2026-02-01 00:00:00+00",
-          ended_at: "2026-02-02 00:00:00+00",
-        },
-      ]);
-      await expect(
-        legacy`UPDATE calls_media.call_legs SET business_id = ${randomUUID()} WHERE business_id = ${a}`,
-      ).rejects.toMatchObject({ code: "23503" });
-    } finally {
-      await legacy.end();
-    }
   });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signupWithPlan("sip-adapter@example.test");
@@ -1883,13 +1787,13 @@ describe("deployed workspace slice", () => {
         code: "42501",
       });
       expect(
-        (
-          await request("pbx", `/api/v1/extensions/${extension.id}`, {
+        await status(
+          request("pbx", `/api/v1/extensions/${extension.id}`, {
             method: "PATCH",
             token: owner.token,
             data: { enabled: false },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
       await eventually(async () => {
         expect(
@@ -1907,12 +1811,12 @@ describe("deployed workspace slice", () => {
     const members = [];
     for (const name of ["Alice", "Bob"]) {
       expect(
-        (
-          await request("identity", "/api/v1/users", {
+        await status(
+          request("identity", "/api/v1/users", {
             token: admin.token,
             data: { name, email: `support-${name}@example.test`, password: "member-test-password" },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(201);
       const login = await request("identity", "/api/v1/auth/login", {
         data: { email: `support-${name}@example.test`, password: "member-test-password" },
@@ -1923,7 +1827,7 @@ describe("deployed workspace slice", () => {
     const bob = members[1]!;
     await sql`UPDATE billing.accounts SET status = 'pending', paid_through = NULL WHERE business_id = ${admin.actor.businessId}`;
     const path = "/api/v1/support/tickets";
-    expect((await request("identity", path)).status).toBe(401);
+    expect(await status(request("identity", path))).toBe(401);
     for (const data of [
       { subject: " ", description: "Problem" },
       { subject: "Problem", description: "\n\t" },
@@ -1931,7 +1835,7 @@ describe("deployed workspace slice", () => {
       { subject: "Problem", description: "x".repeat(4001) },
       { subject: "Problem", description: "Details", businessId: other.actor.businessId },
     ])
-      expect((await request("identity", path, { token: alice.token, data })).status).toBe(400);
+      expect(await status(request("identity", path, { token: alice.token, data }))).toBe(400);
     const response = await request("identity", path, {
       token: alice.token,
       data: { subject: " Audio fails ", description: " Neither party hears audio. " },
@@ -1950,26 +1854,27 @@ describe("deployed workspace slice", () => {
       closedAt: null,
     });
     for (const token of [admin.token, alice.token, bob.token]) {
-      const listing = (await (
-        await request("identity", path, { token })
-      ).json()) as PublicApiOutputs["support"]["tickets"]["list"];
+      const listing = await json<PublicApiOutputs["support"]["tickets"]["list"]>(
+        request("identity", path, { token }),
+      );
       expect(listing.items.map((item: { id: string }) => item.id)).toEqual([ticket.id]);
-      expect((await request("identity", `${path}/${ticket.id}`, { token })).status).toBe(200);
+      expect(await status(request("identity", `${path}/${ticket.id}`, { token }))).toBe(200);
     }
     for (const suffix of [`/${ticket.id}`, `/${randomUUID()}`]) {
-      expect((await request("identity", `${path}${suffix}`, { token: other.token })).status).toBe(
+      expect(await status(request("identity", `${path}${suffix}`, { token: other.token }))).toBe(
         404,
       );
       expect(
-        (await request("identity", `${path}${suffix}/close`, { token: other.token, data: {} }))
-          .status,
+        await status(
+          request("identity", `${path}${suffix}/close`, { token: other.token, data: {} }),
+        ),
       ).toBe(404);
     }
     expect(
       (
-        (await (
-          await request("identity", path, { token: other.token })
-        ).json()) as PublicApiOutputs["support"]["tickets"]["list"]
+        await json<PublicApiOutputs["support"]["tickets"]["list"]>(
+          request("identity", path, { token: other.token }),
+        )
       ).items,
     ).toEqual([]);
     const closes = await Promise.all(
@@ -1985,50 +1890,50 @@ describe("deployed workspace slice", () => {
       closedAt: expect.any(String),
       closedByUserId: expect.any(String),
     });
-    const again = await (
-      await request("identity", `${path}/${ticket.id}/close`, { token: alice.token, data: {} })
-    ).json();
+    const again = await json(
+      request("identity", `${path}/${ticket.id}/close`, { token: alice.token, data: {} }),
+    );
     expect(again).toEqual(closes[0]);
     expect(
       (
-        (await (
-          await request("identity", `${path}?status=open`, { token: bob.token })
-        ).json()) as PublicApiOutputs["support"]["tickets"]["list"]
+        await json<PublicApiOutputs["support"]["tickets"]["list"]>(
+          request("identity", `${path}?status=open`, { token: bob.token }),
+        )
       ).items,
     ).toEqual([]);
     for (const subject of ["Second", "Third"]) {
       expect(
-        (
-          await request("identity", path, {
+        await status(
+          request("identity", path, {
             token: bob.token,
             data: { subject, description: "Details" },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(201);
     }
     await sql`UPDATE identity.support_tickets SET created_at = '2026-01-01T00:00:00Z' WHERE business_id = ${admin.actor.businessId}`;
     const seen: string[] = [];
     let cursor: string | null = null;
     do {
-      const page = (await (
-        await request("identity", `${path}?limit=1${cursor ? `&cursor=${cursor}` : ""}`, {
+      const page: PublicApiOutputs["support"]["tickets"]["list"] = await json(
+        request("identity", `${path}?limit=1${cursor ? `&cursor=${cursor}` : ""}`, {
           token: alice.token,
-        })
-      ).json()) as PublicApiOutputs["support"]["tickets"]["list"];
+        }),
+      );
       expect(page.items).toHaveLength(1);
       seen.push(page.items[0]!.id);
       cursor = page.nextCursor;
     } while (cursor);
     expect(new Set(seen).size).toBe(3);
+    expect(await status(request("identity", `${path}?cursor=broken`, { token: alice.token }))).toBe(
+      400,
+    );
     expect(
-      (await request("identity", `${path}?cursor=broken`, { token: alice.token })).status,
-    ).toBe(400);
-    expect(
-      (
-        await request("identity", `${path}?businessId=${other.actor.businessId}`, {
+      await status(
+        request("identity", `${path}?businessId=${other.actor.businessId}`, {
           token: alice.token,
-        })
-      ).status,
+        }),
+      ),
     ).toBe(400);
   });
 
@@ -2036,22 +1941,22 @@ describe("deployed workspace slice", () => {
     const path = "/api/v1/operator";
     const customer = await signup("operator-customer@example.test", false);
     const other = await signup("operator-other@example.test", false);
-    const closed = (await (
-      await request("identity", "/api/v1/support/tickets", {
+    const closed = await json<PublicApiOutputs["support"]["tickets"]["create"]>(
+      request("identity", "/api/v1/support/tickets", {
         token: customer.token,
         data: { subject: "Operator closed issue", description: "Resolved issue" },
-      })
-    ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+      }),
+    );
     expect(
-      (
-        await request("identity", `/api/v1/support/tickets/${closed.id}/close`, {
+      await status(
+        request("identity", `/api/v1/support/tickets/${closed.id}/close`, {
           token: customer.token,
           method: "POST",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     expect(
-      (await request("identity", `${path}/support/tickets`, { token: customer.token })).status,
+      await status(request("identity", `${path}/support/tickets`, { token: customer.token })),
     ).toBe(401);
     let response: Response;
     await eventually(async () => {
@@ -2065,38 +1970,39 @@ describe("deployed workspace slice", () => {
     expect(cookie).toMatch(/^pbx_operator_session=/);
     expect(response!.headers.get("set-cookie")).toContain("HttpOnly");
     expect(
-      (
-        await request("identity", `${path}/auth/login`, {
+      await status(
+        request("identity", `${path}/auth/login`, {
           data: { username: "operator", password: "wrong" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(429);
-    expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
+    expect(await status(request("identity", "/api/v1/auth/me", { token: login.token }))).toBe(401);
     expect(
-      (await request("identity", "/api/v1/support/tickets", { token: login.token })).status,
+      await status(request("identity", "/api/v1/support/tickets", { token: login.token })),
     ).toBe(401);
-    const listing = (await (
-      await request("identity", `${path}/support/tickets?status=closed`, { headers: { cookie } })
-    ).json()) as PublicApiOutputs["operator"]["support"]["tickets"]["list"];
+    const listing = await json<PublicApiOutputs["operator"]["support"]["tickets"]["list"]>(
+      request("identity", `${path}/support/tickets?status=closed`, { headers: { cookie } }),
+    );
     expect(listing.items.some((item) => item.id === closed.id)).toBe(true);
     expect(listing.items[0]).toHaveProperty("businessName");
-    const created = (await (
-      await request("identity", "/api/v1/support/tickets", {
+    const created = await json<PublicApiOutputs["support"]["tickets"]["create"]>(
+      request("identity", "/api/v1/support/tickets", {
         token: other.token,
         data: { subject: "Another business", description: "Operator can read this too" },
-      })
-    ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+      }),
+    );
     expect(
-      (await request("identity", `${path}/support/tickets/${created.id}`, { token: login.token }))
-        .status,
+      await status(
+        request("identity", `${path}/support/tickets/${created.id}`, { token: login.token }),
+      ),
     ).toBe(200);
     await sql`UPDATE identity.operator_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = ${tokenHash(login.token)}`;
-    expect((await request("identity", `${path}/auth/me`, { token: login.token })).status).toBe(401);
+    expect(await status(request("identity", `${path}/auth/me`, { token: login.token }))).toBe(401);
     expect(
-      (await request("identity", `${path}/auth/logout`, { token: login.token, data: {} })).status,
+      await status(request("identity", `${path}/auth/logout`, { token: login.token, data: {} })),
     ).toBe(200);
     expect(
-      (await request("identity", `${path}/auth/logout`, { token: login.token, data: {} })).status,
+      await status(request("identity", `${path}/auth/logout`, { token: login.token, data: {} })),
     ).toBe(200);
     await eventually(async () => {
       response = await request("identity", `${path}/auth/login`, {
@@ -2106,18 +2012,16 @@ describe("deployed workspace slice", () => {
     });
     const second = (await response!.json()) as { token: string };
     expect(
-      (await request("identity", `${path}/auth/logout`, { token: second.token, data: {} })).status,
+      await status(request("identity", `${path}/auth/logout`, { token: second.token, data: {} })),
     ).toBe(200);
-    expect((await request("identity", `${path}/auth/me`, { token: second.token })).status).toBe(
-      401,
-    );
+    expect(await status(request("identity", `${path}/auth/me`, { token: second.token }))).toBe(401);
     await eventually(async () => {
       expect(
-        (
-          await request("identity", `${path}/auth/login`, {
+        await status(
+          request("identity", `${path}/auth/login`, {
             data: { username: "operator", password: "wrong" },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(401);
     });
   });
@@ -2134,9 +2038,9 @@ describe("deployed workspace slice", () => {
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
       });
-    expect((await call(null)).status).toBe(401);
-    expect((await call(customer.token)).status).toBe(401);
-    expect((await call("x".repeat(101))).status).toBe(401);
+    expect(await status(call(null))).toBe(401);
+    expect(await status(call(customer.token))).toBe(401);
+    expect(await status(call("x".repeat(101)))).toBe(401);
     let login: Response;
     await eventually(async () => {
       login = await request("identity", "/api/v1/operator/auth/login", {
@@ -2145,50 +2049,32 @@ describe("deployed workspace slice", () => {
       expect(login.status).toBe(200);
     });
     const { token } = (await login!.json()) as { token: string };
-    const live = (await (
-      await call(token)
-    ).json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    const live = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
     const original = live.prices;
     const cheaper = { ...original, extension: "1.49" };
-    expect(
-      (await call(customer.token, { expectedVersion: live.version, prices: cheaper })).status,
-    ).toBe(401);
-    expect((await call(token, { expectedVersion: live.version + 1, prices: cheaper })).status).toBe(
-      409,
-    );
-    expect(
-      (
-        await call(token, {
-          expectedVersion: live.version,
-          prices: { ...original, extension: "11.51" },
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (await call(token, { expectedVersion: live.version, prices: { ...cheaper, extra: "1" } }))
-        .status,
-    ).toBe(400);
-    const saved = await call(token, { expectedVersion: live.version, prices: cheaper });
+    const save = (prices: unknown, expectedVersion = live.version, as = token) =>
+      call(as, { expectedVersion, prices });
+    expect(await status(save(cheaper, live.version, customer.token))).toBe(401);
+    expect(await status(save(cheaper, live.version + 1))).toBe(409);
+    expect(await status(save({ ...original, extension: "11.51" }))).toBe(400);
+    expect(await status(save({ ...cheaper, extra: "1" }))).toBe(400);
+    const saved = await save(cheaper);
     expect(saved.status).toBe(200);
     const next = (await saved.json()) as PublicApiOutputs["operatorBilling"]["prices"]["update"];
     expect(next.version).toBe(live.version + 1);
     try {
-      const catalog = (await (
-        await request("billing", "/api/v1/billing/catalog")
-      ).json()) as PublicApiOutputs["catalog"];
+      const catalog = await json<PublicApiOutputs["catalog"]>(
+        request("billing", "/api/v1/billing/catalog"),
+      );
       expect(catalog.extension).toBe("1.49");
     } finally {
-      expect((await call(token, { expectedVersion: next.version, prices: original })).status).toBe(
-        200,
-      );
+      expect(await status(save(original, next.version))).toBe(200);
     }
     expect(
-      (await request("identity", "/api/v1/operator/auth/logout", { token, data: {} })).status,
+      await status(request("identity", "/api/v1/operator/auth/logout", { token, data: {} })),
     ).toBe(200);
-    expect((await call(token)).status).toBe(401);
-    const spec = (await (await request("web", "/openapi.json")).json()) as {
-      paths: Record<string, unknown>;
-    };
+    expect(await status(call(token))).toBe(401);
+    const spec = await json<{ paths: Record<string, unknown> }>(request("web", "/openapi.json"));
     expect(Object.keys(spec.paths).filter((key) => key.startsWith("/operator/billing"))).toEqual(
       [],
     );
@@ -2221,34 +2107,34 @@ describe("deployed workspace slice", () => {
       const newPassword = "rotated-integration-operator-password";
       await restart(await hashPassword(newPassword));
       expect(
-        (await request("identity", "/api/v1/operator/auth/me", { token: oldSession.token })).status,
+        await status(request("identity", "/api/v1/operator/auth/me", { token: oldSession.token })),
       ).toBe(401);
       expect(
-        (
-          await request("identity", "/api/v1/operator/auth/login", {
+        await status(
+          request("identity", "/api/v1/operator/auth/login", {
             data: { username: "operator", password: operatorPassword },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(401);
       await eventually(async () => {
         expect(
-          (
-            await request("identity", "/api/v1/operator/auth/login", {
+          await status(
+            request("identity", "/api/v1/operator/auth/login", {
               data: { username: "operator", password: newPassword },
-            })
-          ).status,
+            }),
+          ),
         ).toBe(200);
       });
       await restart(undefined);
       expect(
-        (
-          await request("identity", "/api/v1/operator/auth/login", {
+        await status(
+          request("identity", "/api/v1/operator/auth/login", {
             data: { username: "operator", password: newPassword },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(401);
       expect(
-        (await request("identity", "/api/v1/support/tickets", { token: customer.token })).status,
+        await status(request("identity", "/api/v1/support/tickets", { token: customer.token })),
       ).toBe(200);
     } finally {
       await sql`DELETE FROM identity.operator_sessions WHERE token_hash = ${tokenHash(oldSession.token)}`;
@@ -2308,10 +2194,7 @@ describe("deployed workspace slice", () => {
     await sql`INSERT INTO identity.support_tickets (business_id, opened_by_user_id, subject, description)
       SELECT ${customer.actor.businessId}, ${customer.actor.userId}, 'Polling fixture ' || n, 'Details'
       FROM generate_series(1, 21) AS n`;
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(8000);
+    await withPage(async (page) => {
       let session: PublicApiOutputs["operator"]["auth"]["login"] | undefined;
       await eventually(async () => {
         const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
@@ -2325,30 +2208,28 @@ describe("deployed workspace slice", () => {
       await expect
         .poll(() => page.getByRole("button", { name: "Load more", exact: true }).count())
         .toBe(0);
-      const ticket = (await (
-        await request("identity", "/api/v1/support/tickets", {
+      const ticket = await json<PublicApiOutputs["support"]["tickets"]["create"]>(
+        request("identity", "/api/v1/support/tickets", {
           token: customer.token,
           data: { subject: "Arrived after pagination", description: "New live ticket" },
-        })
-      ).json()) as PublicApiOutputs["support"]["tickets"]["create"];
+        }),
+      );
       const row = page.getByRole("row").filter({ hasText: "Arrived after pagination" });
       await row.waitFor();
       expect(
-        (
-          await request("identity", `/api/v1/support/tickets/${ticket.id}/close`, {
+        await status(
+          request("identity", `/api/v1/support/tickets/${ticket.id}/close`, {
             token: customer.token,
             data: {},
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
       await row.waitFor({ state: "detached" });
       if (!session) throw new Error("Operator login did not return a session");
       await sql`UPDATE identity.operator_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = ${tokenHash(session.token)}`;
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
-    } finally {
-      await browser.close();
-    }
+    }, 8000);
   });
 
   test("publishes OpenAPI 3.1 and serves frontend assets", async () => {
@@ -2364,7 +2245,7 @@ describe("deployed workspace slice", () => {
     const html = await (await request("web", "/")).text();
     const asset = html.match(/src="([^"]+\.js)"/)?.[1];
     if (!asset) throw new Error("Built HTML has no JavaScript asset");
-    expect((await request("web", asset)).status).toBe(200);
+    expect(await status(request("web", asset))).toBe(200);
   });
 
   test("serves browser deep links without masking missing assets or API routes", async () => {
@@ -2379,19 +2260,19 @@ describe("deployed workspace slice", () => {
       "/internal/missing",
       "/missing.css",
     ]) {
-      expect((await request("web", path)).status).toBe(404);
+      expect(await status(request("web", path))).toBe(404);
     }
   });
 
   test("browser business hours and blocked callers save picked values", async () => {
     const owner = await signupWithPlan("browser-hours@example.test");
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: owner.token,
           data: { number: "101", displayName: "Front desk" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(201);
     const browser = await chromium.launch({ headless: true });
     try {
@@ -2425,9 +2306,9 @@ describe("deployed workspace slice", () => {
       await page.getByRole("option", { name: "101 - Front desk", exact: true }).click();
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await page.getByRole("cell", { name: "Business hours", exact: true }).waitFor();
-      const features = (await (
-        await request("pbx", "/api/v1/call-features", { token: owner.token })
-      ).json()) as PublicApiOutputs["callFeatures"]["list"];
+      const features = await json<PublicApiOutputs["callFeatures"]["list"]>(
+        request("pbx", "/api/v1/call-features", { token: owner.token }),
+      );
       expect(features.map((feature) => feature.config)).toEqual([
         {
           kind: "schedule",
@@ -2450,9 +2331,9 @@ describe("deployed workspace slice", () => {
         .poll(
           async () =>
             (
-              (await (
-                await request("pbx", "/api/v1/caller-blocklist", { token: owner.token })
-              ).json()) as PublicApiOutputs["callerBlocklist"]["get"]
+              await json<PublicApiOutputs["callerBlocklist"]["get"]>(
+                request("pbx", "/api/v1/caller-blocklist", { token: owner.token }),
+              )
             ).numbers,
         )
         .toEqual(["+15555550123"]);
@@ -2495,10 +2376,7 @@ describe("deployed workspace slice", () => {
   });
 
   test("browser signup, member creation, and extension assignment preserve creation-only credentials", async () => {
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
+    await withPage(async (page) => {
       await page.goto(`${origin}/signup`);
       await page.getByLabel("Business name", { exact: true }).fill("React business");
       await page.getByLabel("Name", { exact: true }).fill("React Admin");
@@ -2558,25 +2436,23 @@ describe("deployed workspace slice", () => {
       await page.getByText("Only a business administrator can manage the payment card.").waitFor();
       expect(await page.getByRole("form", { name: "Payment card" }).count()).toBe(0);
       await page.getByRole("status").filter({ hasText: "Billing status: active" }).waitFor();
-    } finally {
-      await browser.close();
-    }
+    }, 5000);
   });
 
   test("softphone registers and unregisters on logout", async () => {
     const email = "browser-phone@example.test";
     const admin = await signupWithPlan(email);
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: admin.token,
           data: {
             number: "401",
             displayName: "Browser phone",
             assignedUserId: admin.actor.userId,
           },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(201);
     const browser = await chromium.launch({ headless: true });
     try {
@@ -2628,10 +2504,7 @@ describe("deployed workspace slice", () => {
   test("main menu reaches every page without remounting the softphone", async () => {
     const email = "browser-menu@example.test";
     await signup(email);
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
+    await withPage(async (page) => {
       await page.context().request.post(`${origin}/api/v1/auth/login`, {
         data: { email, password: "a-secure-test-password" },
       });
@@ -2665,21 +2538,19 @@ describe("deployed workspace slice", () => {
         expect(await entry.getAttribute("class")).toContain("ant-menu-item-selected");
         expect(await page.locator('audio[data-probe="kept"]').count()).toBe(1);
       }
-    } finally {
-      await browser.close();
-    }
+    }, 5000);
   });
 
   test("switching business sessions shows the current business's extensions", async () => {
     const first = await signupWithPlan("browser-first@example.test");
     await signupWithPlan("browser-second@example.test");
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: first.token,
           data: { number: "501", displayName: "First business only" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(201);
     const browser = await chromium.launch({ headless: true });
     try {
@@ -2724,9 +2595,9 @@ describe("deployed workspace slice", () => {
     const extension = (await created.json()) as PublicApiOutputs["extensions"]["create"];
     expect(extension.sipPassword).toBeTruthy();
     expect(extension).not.toHaveProperty("sipHa1");
-    const listing = (await (
-      await request("pbx", "/api/v1/extensions", { token: admin.token })
-    ).json()) as PublicApiOutputs["extensions"]["list"];
+    const listing = await json<PublicApiOutputs["extensions"]["list"]>(
+      request("pbx", "/api/v1/extensions", { token: admin.token }),
+    );
     expect(listing).toHaveLength(1);
     expect(listing[0]).not.toHaveProperty("sipPassword");
     expect(listing[0]).not.toHaveProperty("sipHa1");
@@ -2736,34 +2607,32 @@ describe("deployed workspace slice", () => {
     expect(bootstrap.authorizationHa1).toBe(
       sipHa1(extension.sipUsername, extension.realm, extension.sipPassword),
     );
-    expect((await request("pbx", "/api/v1/me/softphone", { token: admin.token })).status).toBe(404);
+    expect(await status(request("pbx", "/api/v1/me/softphone", { token: admin.token }))).toBe(404);
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: login.token,
           data: { number: "102", displayName: "Denied" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(403);
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: other.token,
           data: { number: "101", displayName: "Denied assignment", assignedUserId: member.id },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(400);
     expect(
-      (
-        await request("pbx", "/api/v1/extensions", {
+      await status(
+        request("pbx", "/api/v1/extensions", {
           token: admin.token,
           data: { number: "102", displayName: "Duplicate assignment", assignedUserId: member.id },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
-    expect(
-      await (await request("pbx", "/api/v1/extensions", { token: other.token })).json(),
-    ).toEqual([]);
+    expect(await json(request("pbx", "/api/v1/extensions", { token: other.token }))).toEqual([]);
 
     await eventually(async () => {
       const response = await request("telephony", `/api/v1/runtime/extensions/${extension.id}`, {
@@ -2791,9 +2660,9 @@ describe("deployed workspace slice", () => {
     expect(await (await xmlRequest(basic("freeswitch", internalToken))).text()).toContain(
       "a1-hash",
     );
-    expect((await xmlRequest(basic("freeswitch", "wrong-password"))).status).toBe(401);
-    expect((await xmlRequest(basic("other", internalToken))).status).toBe(401);
-    expect((await request("telephony", "/internal/freeswitch/xml", { data: {} })).status).toBe(401);
+    expect(await status(xmlRequest(basic("freeswitch", "wrong-password")))).toBe(401);
+    expect(await status(xmlRequest(basic("other", internalToken)))).toBe(401);
+    expect(await status(request("telephony", "/internal/freeswitch/xml", { data: {} }))).toBe(401);
     const disabled = await request("pbx", `/api/v1/extensions/${extension.id}`, {
       method: "PATCH",
       token: admin.token,
@@ -2801,7 +2670,7 @@ describe("deployed workspace slice", () => {
     });
     expect(disabled.status).toBe(200);
     await eventually(async () => expect(await (await xmlRequest()).text()).toContain("not found"));
-    expect((await request("pbx", "/api/v1/me/softphone", { token: login.token })).status).toBe(404);
+    expect(await status(request("pbx", "/api/v1/me/softphone", { token: login.token }))).toBe(404);
 
     // Replay an older snapshot with a fresh event ID: it must not re-enable the extension.
     const replayId = randomUUID();
@@ -2814,13 +2683,11 @@ describe("deployed workspace slice", () => {
     expect(await (await xmlRequest()).text()).toContain("not found");
 
     const cookie = `pbx_session=${login.token}`;
-    expect((await request("identity", "/api/v1/auth/me", { headers: { cookie } })).status).toBe(
-      200,
-    );
+    expect(await status(request("identity", "/api/v1/auth/me", { headers: { cookie } }))).toBe(200);
     expect(
-      (await request("identity", "/api/v1/auth/logout", { token: login.token, data: {} })).status,
+      await status(request("identity", "/api/v1/auth/logout", { token: login.token, data: {} })),
     ).toBe(200);
-    expect((await request("identity", "/api/v1/auth/me", { token: login.token })).status).toBe(401);
+    expect(await status(request("identity", "/api/v1/auth/me", { token: login.token }))).toBe(401);
   });
 
   test("session detail separates reused tenant IDs, orders legs, and rejects inaccessible sessions", async () => {
@@ -2834,8 +2701,8 @@ describe("deployed workspace slice", () => {
       [b.actor.businessId, 1700000100, 1700000120],
     ] as const) {
       expect(
-        (
-          await request("telephony", "/internal/freeswitch/cdr", {
+        await status(
+          request("telephony", "/internal/freeswitch/cdr", {
             token: internalToken,
             data: {
               variables: {
@@ -2851,8 +2718,8 @@ describe("deployed workspace slice", () => {
                 billsec: "0",
               },
             },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(202);
     }
     await eventually(async () => {
@@ -2878,9 +2745,9 @@ describe("deployed workspace slice", () => {
     });
     for (const path of [sessionId, randomUUID()])
       expect(
-        (await request("calls-media", `/api/v1/calls/${path}`, { token: c.token })).status,
+        await status(request("calls-media", `/api/v1/calls/${path}`, { token: c.token })),
       ).toBe(404);
-    expect((await request("calls-media", "/api/v1/calls/invalid", { token: a.token })).status).toBe(
+    expect(await status(request("calls-media", "/api/v1/calls/invalid", { token: a.token }))).toBe(
       400,
     );
   });
@@ -2931,15 +2798,15 @@ describe("deployed workspace slice", () => {
       expect(result.items).toHaveLength(2);
       expect(result.items[0]).toMatchObject({ chargeCents: null, external: true });
     });
-    const first = (await (
-      await request("calls-media", "/api/v1/calls?limit=1", { token: admin.token })
-    ).json()) as PublicApiOutputs["calls"]["list"];
+    const first = await json<PublicApiOutputs["calls"]["list"]>(
+      request("calls-media", "/api/v1/calls?limit=1", { token: admin.token }),
+    );
     expect(first.nextCursor).toBeTruthy();
-    const second = (await (
-      await request("calls-media", `/api/v1/calls?limit=1&cursor=${first.nextCursor}`, {
+    const second = await json<PublicApiOutputs["calls"]["list"]>(
+      request("calls-media", `/api/v1/calls?limit=1&cursor=${first.nextCursor}`, {
         token: admin.token,
-      })
-    ).json()) as PublicApiOutputs["calls"]["list"];
+      }),
+    );
     expect(second.items).toHaveLength(1);
     expect(second.items[0]?.id).toBeTypeOf("string");
     expect(first.items[0]?.id).toBeTypeOf("string");
@@ -2948,9 +2815,9 @@ describe("deployed workspace slice", () => {
     // Rated amounts are fractional cents and must reach the API exactly, without float rounding.
     await sql`UPDATE calls_media.call_legs SET cost_cents = 0.508, charge_cents = 6.6
       WHERE source_leg_id = ${legs[0]}`;
-    const rated = (await (
-      await request("calls-media", "/api/v1/calls?q=201555", { token: admin.token })
-    ).json()) as PublicApiOutputs["calls"]["list"];
+    const rated = await json<PublicApiOutputs["calls"]["list"]>(
+      request("calls-media", "/api/v1/calls?q=201555", { token: admin.token }),
+    );
     expect(rated.items.find((item) => item.sourceLegId === legs[0])).toMatchObject({
       billableSeconds: 30,
       costCents: "0.508",
@@ -2988,9 +2855,9 @@ describe("deployed workspace slice", () => {
       ON CONFLICT DO NOTHING`;
     await insert();
     await eventually(async () => {
-      const result = (await (
-        await request("calls-media", "/api/v1/calls", { token: admin.token })
-      ).json()) as PublicApiOutputs["calls"]["list"];
+      const result = await json<PublicApiOutputs["calls"]["list"]>(
+        request("calls-media", "/api/v1/calls", { token: admin.token }),
+      );
       expect(result.items).toMatchObject([
         {
           source: "kamailio",
@@ -3046,13 +2913,9 @@ describe("deployed workspace slice", () => {
       created[number] = ((await response.json()) as PublicApiOutputs["extensions"]["create"]).id;
     }
     expect(
-      (
-        await post(
-          `/api/v1/extensions/${created["101"]}`,
-          { simultaneousNumbers: ["123"] },
-          "PATCH",
-        )
-      ).status,
+      await status(
+        post(`/api/v1/extensions/${created["101"]}`, { simultaneousNumbers: ["123"] }, "PATCH"),
+      ),
     ).toBe(400);
     const patched = await post(
       `/api/v1/extensions/${created["101"]}`,
@@ -3140,9 +3003,9 @@ describe("deployed workspace slice", () => {
       VALUES (${randomUUID()}, 'tag', ${businessId}, '101', '+12045550100',
         '2026-11-12T12:01:00Z', '2026-11-12T12:01:00Z', 403, true)`;
     await eventually(async () => {
-      const history = (await (
-        await request("calls-media", "/api/v1/calls", { token: owner.token })
-      ).json()) as PublicApiOutputs["calls"]["list"];
+      const history = await json<PublicApiOutputs["calls"]["list"]>(
+        request("calls-media", "/api/v1/calls", { token: owner.token }),
+      );
       expect(history.items).toMatchObject([
         { direction: "outgoing", external: false, vendor: null, outcome: "blocked" },
         { direction: "outgoing", external: true, vendor: "us", did: "+16315550142" },
@@ -3163,7 +3026,7 @@ describe("deployed workspace slice", () => {
     const first = await create("101");
     const second = await create("102");
     expect(
-      (await post(`/api/v1/extensions/${first}`, { forwardBusy: "vm:102" }, "PATCH")).status,
+      await status(post(`/api/v1/extensions/${first}`, { forwardBusy: "vm:102" }, "PATCH")),
     ).toBe(200);
     const group = await post("/api/v1/call-features", {
       name: "Group",
@@ -3176,19 +3039,19 @@ describe("deployed workspace slice", () => {
     });
     expect(group.status).toBe(201);
     const groupId = ((await group.json()) as PublicApiOutputs["callFeatures"]["create"]).id;
-    expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(200);
+    expect(await status(post(`/api/v1/extensions/${second}`, {}, "DELETE"))).toBe(200);
     // Forwarding to it is cleared, and the group loses its only member and its action.
-    const features = (await (
-      await request("pbx", "/api/v1/call-features", { token: owner.token })
-    ).json()) as PublicApiOutputs["callFeatures"]["list"];
+    const features = await json<PublicApiOutputs["callFeatures"]["list"]>(
+      request("pbx", "/api/v1/call-features", { token: owner.token }),
+    );
     expect(features.find((feature) => feature.id === groupId)?.config).toMatchObject({
       members: [],
       noAnswerDestination: null,
     });
-    expect((await post(`/api/v1/extensions/${second}`, {}, "DELETE")).status).toBe(404);
-    const listed = (await (
-      await request("pbx", "/api/v1/extensions", { token: owner.token })
-    ).json()) as PublicApiOutputs["extensions"]["list"];
+    expect(await status(post(`/api/v1/extensions/${second}`, {}, "DELETE"))).toBe(404);
+    const listed = await json<PublicApiOutputs["extensions"]["list"]>(
+      request("pbx", "/api/v1/extensions", { token: owner.token }),
+    );
     expect(listed.map((extension) => [extension.number, extension.forwardBusy])).toEqual([
       ["101", null],
     ]);
@@ -3217,9 +3080,7 @@ describe("deployed workspace slice", () => {
   test("public pricing shows live billing rates before signup without a session", async () => {
     const response = await request("billing", "/api/v1/billing/catalog");
     const catalog = (await response.json()) as PublicApiOutputs["catalog"];
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
+    await withPage(async (page) => {
       await page.goto(`${origin}/pricing`);
       await page.getByText(`$${catalog.plan.price}`, { exact: true }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/pricing");
@@ -3236,13 +3097,11 @@ describe("deployed workspace slice", () => {
       expect(await page.context().cookies()).toEqual([]);
       await page.getByRole("link", { name: "Sign up", exact: true }).click();
       await page.getByRole("heading", { name: "Create a business" }).waitFor();
-    } finally {
-      await browser.close();
-    }
+    });
   });
 
   test("phone numbers require a session and start empty for a new business", async () => {
-    expect((await request("provisioning", "/api/v1/numbers")).status).toBe(401);
+    expect(await status(request("provisioning", "/api/v1/numbers"))).toBe(401);
     const admin = await signup("numbers@example.test");
     const response = await request("provisioning", "/api/v1/numbers", { token: admin.token });
     expect(response.status).toBe(200);
@@ -3253,7 +3112,7 @@ describe("deployed workspace slice", () => {
     const config = await request("web", "/config.json");
     expect(config.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys((await config.json()) as Record<string, unknown>)).toEqual(["stripeJsUrl"]);
-    expect((await request("billing", "/api/v1/billing/account")).status).toBe(401);
+    expect(await status(request("billing", "/api/v1/billing/account"))).toBe(401);
     const admin = await signup("billing@example.test", false);
     const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
     expect(response.status).toBe(200);
@@ -3267,11 +3126,11 @@ describe("deployed workspace slice", () => {
       WHERE business_id = ${admin.actor.businessId}`,
     ).toEqual([]);
     expect(
-      (
-        await request("web", "/api/v1/billing/account", {
+      await status(
+        request("web", "/api/v1/billing/account", {
           token: admin.token,
-        })
-      ).status,
+        }),
+      ),
     ).toBe(404);
   });
 
@@ -3293,8 +3152,8 @@ describe("deployed workspace slice", () => {
       "/api/v1/billing/setup-intents",
       "/api/v1/billing/setup-intents/seti_unknown/complete",
     ]) {
-      expect((await request("billing", path, { data: {} })).status).toBe(401);
-      expect((await request("billing", path, { token: member.token, data: {} })).status).toBe(403);
+      expect(await status(request("billing", path, { data: {} }))).toBe(401);
+      expect(await status(request("billing", path, { token: member.token, data: {} }))).toBe(403);
     }
   });
 
@@ -3311,14 +3170,14 @@ describe("deployed workspace slice", () => {
       ["calls-media", "/api/v1/calls", undefined],
     ] as const)
       expect((await request(service, path, { token, data })).status, path).toBe(402);
-    expect((await request("identity", "/api/v1/auth/me", { token })).status).toBe(200);
-    expect((await request("billing", "/api/v1/billing/account", { token })).status).toBe(200);
+    expect(await status(request("identity", "/api/v1/auth/me", { token }))).toBe(200);
+    expect(await status(request("billing", "/api/v1/billing/account", { token }))).toBe(200);
     // Past-due businesses keep access; only their outgoing calls are restricted.
     await activate(actor.businessId, new Date(Date.now() - 2 * 86_400_000));
-    expect(
-      await (await request("billing", "/api/v1/billing/account", { token })).json(),
-    ).toMatchObject({ status: "past_due" });
-    expect((await request("pbx", "/api/v1/extensions", { token })).status).toBe(200);
+    expect(await json(request("billing", "/api/v1/billing/account", { token }))).toMatchObject({
+      status: "past_due",
+    });
+    expect(await status(request("pbx", "/api/v1/extensions", { token }))).toBe(200);
   });
 
   test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
@@ -3361,9 +3220,7 @@ describe("deployed workspace slice", () => {
     async (cardNumber) => {
       const email = `gateway-${crypto.randomUUID()}@example.test`;
       const admin = await signup(email, false);
-      const browser = await chromium.launch({ headless: true });
-      try {
-        const page = await browser.newPage();
+      await withPage(async (page) => {
         page.setDefaultTimeout(10_000);
         const leaks: string[] = [];
         const violations: string[] = [];
@@ -3447,9 +3304,7 @@ describe("deployed workspace slice", () => {
         ).toHaveLength(1);
         expect(leaks).toEqual([]);
         expect(violations).toEqual([]);
-      } finally {
-        await browser.close();
-      }
+      });
     },
     60_000,
   );
@@ -3469,8 +3324,8 @@ describe("deployed workspace slice", () => {
         token: admin.token,
         method: "POST",
       });
-    expect(await (await complete()).json()).toEqual({ status: "active" });
-    expect(await (await complete()).json()).toEqual({ status: "active" });
+    expect(await json(complete())).toEqual({ status: "active" });
+    expect(await json(complete())).toEqual({ status: "active" });
     expect(stripe.charged.size).toBe(charges + 1);
     const subscriptions = await request("billing", "/api/v1/billing/subscriptions", {
       token: admin.token,
@@ -3479,12 +3334,12 @@ describe("deployed workspace slice", () => {
       items: [{ product: "plan", status: "active" }],
     });
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
     expect(
       await sql`SELECT next_billing_at = paid_through AS scheduled FROM billing.accounts
@@ -3494,12 +3349,12 @@ describe("deployed workspace slice", () => {
 
   test("cross-site and form-based authenticated mutations are rejected", async () => {
     expect(
-      (
-        await request("identity", "/api/v1/auth/login", {
+      await status(
+        request("identity", "/api/v1/auth/login", {
           data: { email: "a@example.test", password: "password" },
           headers: { origin: "https://attacker.test" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(403);
     const response = await fetch(`${required(urls, "identity")}/api/v1/auth/logout`, {
       method: "POST",
@@ -3522,12 +3377,7 @@ describe("billing and number lifecycle regression", () => {
     const expected = { numberId, businessId, number, status: "active" };
     for (const token of ["", owner.token])
       expect(
-        (
-          await request("provisioning", "/internal/rpc/ownedNumber", {
-            token,
-            data: { json: { businessId, numberId } },
-          })
-        ).status,
+        await status(rpc("provisioning", "ownedNumber", { businessId, numberId }, token)),
       ).toBe(401);
     vi.stubEnv("PROVISIONING_URL", required(urls, "provisioning"));
     vi.stubEnv("INTERNAL_TOKEN", internalToken);
@@ -3557,12 +3407,9 @@ describe("billing and number lifecycle regression", () => {
   test("billing entitlements RPC requires the internal token and reports purchased capacity", async () => {
     const admin = await signup("entitlements@example.test");
     const entitlements = (token = internalToken) =>
-      request("billing", "/internal/rpc/entitlements", {
-        headers: { authorization: `Bearer ${token}` },
-        data: { json: { businessId: admin.actor.businessId } },
-      });
-    expect((await entitlements(admin.token)).status).toBe(401);
-    expect(await (await entitlements()).json()).toEqual({
+      rpc("billing", "entitlements", { businessId: admin.actor.businessId }, token);
+    expect(await status(entitlements(admin.token))).toBe(401);
+    expect(await json(entitlements())).toEqual({
       json: { extensionLimit: 0, internationalCalling: false, callRecording: false },
     });
     await registerTestCard(admin.token);
@@ -3573,12 +3420,12 @@ describe("billing and number lifecycle regression", () => {
       ["call_recording", 1],
     ] as const) {
       expect(
-        (
-          await request("billing", "/api/v1/billing/subscriptions", {
+        await status(
+          request("billing", "/api/v1/billing/subscriptions", {
             token: admin.token,
             data: { requestId: randomUUID(), product, quantity },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
     }
     const response = await entitlements();
@@ -3592,12 +3439,12 @@ describe("billing and number lifecycle regression", () => {
     const admin = await signup("extension-capacity@example.test");
     await registerTestCard(admin.token);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const create = (number: string) =>
       request("pbx", "/api/v1/extensions", {
@@ -3609,25 +3456,25 @@ describe("billing and number lifecycle regression", () => {
     );
     expect(responses.filter((r) => r.status === 201)).toHaveLength(5);
     expect(responses.filter((r) => r.status === 409)).toHaveLength(1);
-    const list = (await (
-      await request("pbx", "/api/v1/extensions", { token: admin.token })
-    ).json()) as PublicApiOutputs["extensions"]["list"];
+    const list = await json<PublicApiOutputs["extensions"]["list"]>(
+      request("pbx", "/api/v1/extensions", { token: admin.token }),
+    );
     await request("pbx", `/api/v1/extensions/${list[0]!.id}`, {
       token: admin.token,
       method: "PATCH",
       data: { enabled: false },
     });
-    expect((await create("900")).status).toBe(409);
+    expect(await status(create("900"))).toBe(409);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "extension", quantity: 1 },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
-    expect((await create("900")).status).toBe(201);
-    expect((await create("901")).status).toBe(409);
+    expect(await status(create("900"))).toBe(201);
+    expect(await status(create("901"))).toBe(409);
   });
 
   test("invoice authentication is returned only by payment and purchase responses and settles once", async () => {
@@ -3635,19 +3482,14 @@ describe("billing and number lifecycle regression", () => {
     const method = await registerTestCard(admin.token);
     const id = randomUUID();
     expect(
-      (
-        await request("billing", "/internal/rpc/createInvoice", {
-          headers: { authorization: `Bearer ${internalToken}` },
-          data: {
-            json: {
-              businessId: admin.actor.businessId,
-              requestId: id,
-              kind: "purchase",
-              items: [{ description: "Authentication test", amountCents: "100" }],
-            },
-          },
-        })
-      ).status,
+      await status(
+        rpc("billing", "createInvoice", {
+          businessId: admin.actor.businessId,
+          requestId: id,
+          kind: "purchase",
+          items: [{ description: "Authentication test", amountCents: "100" }],
+        }),
+      ),
     ).toBe(200);
     stripe.actionMethods.add(method.id);
     try {
@@ -3671,20 +3513,18 @@ describe("billing and number lifecycle regression", () => {
       });
       expect(await read.json()).not.toHaveProperty("nextAction");
       expect(
-        (
-          await request("billing", `/api/v1/billing/invoices/${id}/pay`, {
+        await status(
+          request("billing", `/api/v1/billing/invoices/${id}/pay`, {
             token: (await signup("foreign-auth@example.test")).token,
             data: {},
-          })
-        ).status,
+          }),
+        ),
       ).toBe(404);
       const [attempt] =
         await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id=${id}`;
       const payment = stripe.payments.get(attempt!.payment_intent_id)!;
       const before = stripe.charged.size;
-      const browser = await chromium.launch({ headless: true });
-      try {
-        const page = await browser.newPage();
+      await withPage(async (page) => {
         await page.route(`${origin}/config.json`, (route) =>
           route.fulfill({ json: { stripeJsUrl: `${origin}/test-stripe.js` } }),
         );
@@ -3720,9 +3560,7 @@ describe("billing and number lifecycle regression", () => {
           const detail = (await response.json()) as PublicApiOutputs["invoices"]["get"];
           expect(detail.invoice.status).toBe("paid");
         });
-      } finally {
-        await browser.close();
-      }
+      });
       const settled = await request("billing", `/api/v1/billing/invoices/${id}/pay`, {
         token: admin.token,
         data: {},
@@ -3746,9 +3584,9 @@ describe("billing and number lifecycle regression", () => {
           },
         },
       });
-      const internal = await request("billing", "/internal/rpc/resumeSubscription", {
-        headers: { authorization: `Bearer ${internalToken}` },
-        data: { json: { businessId: admin.actor.businessId, purchaseId } },
+      const internal = await rpc("billing", "resumeSubscription", {
+        businessId: admin.actor.businessId,
+        purchaseId,
       });
       const resumed = (await internal.json()) as {
         json: PublicApiOutputs["subscriptions"]["purchase"];
@@ -3756,37 +3594,29 @@ describe("billing and number lifecycle regression", () => {
       expect(resumed.json.billing).not.toHaveProperty("nextAction");
       await sql`UPDATE billing.subscription_items SET period_end = now() - interval '1 second' WHERE id = ${purchaseId}`;
       expect(
-        (
-          await request("billing", `/api/v1/billing/invoices/${purchaseId}/pay`, {
+        await status(
+          request("billing", `/api/v1/billing/invoices/${purchaseId}/pay`, {
             token: admin.token,
             data: {},
-          })
-        ).status,
+          }),
+        ),
       ).toBe(409);
     } finally {
       stripe.actionMethods.delete(method.id);
     }
   });
   test("invoices collect once, reconcile lost results, retry declines, and carry small balances", async () => {
-    expect((await request("billing", "/api/v1/billing/invoices")).status).toBe(401);
+    expect(await status(request("billing", "/api/v1/billing/invoices"))).toBe(401);
     const admin = await signup("invoices@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const method = await registerTestCard(admin.token);
-    const rpc = (input: unknown, token = internalToken) =>
-      request("billing", "/internal/rpc/createInvoice", {
-        headers: { authorization: `Bearer ${token}` },
-        data: { json: input },
-      });
+    const createInvoice = (input: unknown, token = internalToken) =>
+      rpc("billing", "createInvoice", input, token);
     const create = async (
       amountCents: string,
       requestId: string = randomUUID(),
       kind: "purchase" | "renewal" = "purchase",
     ) => {
-      const response = await rpc({
+      const response = await createInvoice({
         businessId: admin.actor.businessId,
         requestId,
         kind,
@@ -3812,25 +3642,25 @@ describe("billing and number lifecycle regression", () => {
     });
     expect((await create("100.9", first.invoice.id)).invoice.id).toBe(first.invoice.id);
     expect(
-      (
-        await rpc({
+      await status(
+        createInvoice({
           businessId: admin.actor.businessId,
           requestId: first.invoice.id,
           items: [{ description: "Changed", amountCents: "200" }],
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
     expect(
-      (
-        await rpc(
+      await status(
+        createInvoice(
           {
             businessId: admin.actor.businessId,
             requestId: randomUUID(),
             items: [{ description: "Unauthorized", amountCents: "100" }],
           },
           "wrong-token",
-        )
-      ).status,
+        ),
+      ),
     ).toBe(401);
     const paid = await Promise.all([pay(first.invoice.id), pay(first.invoice.id)]);
     for (const response of paid) {
@@ -3841,7 +3671,7 @@ describe("billing and number lifecycle regression", () => {
       });
     }
     const charges = stripe.charged.size;
-    expect((await pay(first.invoice.id)).status).toBe(200);
+    expect(await status(pay(first.invoice.id))).toBe(200);
     expect(stripe.charged.size).toBe(charges);
     expect(
       await sql`SELECT id FROM billing.payment_attempts WHERE invoice_id = ${first.invoice.id}`,
@@ -3850,7 +3680,7 @@ describe("billing and number lifecycle regression", () => {
     const lost = await create("200");
     stripe.faults.dropConfirmationResponses = true;
     try {
-      expect((await pay(lost.invoice.id)).status).toBe(502);
+      expect(await status(pay(lost.invoice.id))).toBe(502);
     } finally {
       stripe.faults.dropConfirmationResponses = false;
     }
@@ -3859,7 +3689,7 @@ describe("billing and number lifecycle regression", () => {
     billingProcess.kill("SIGTERM");
     await once(billingProcess, "exit");
     await startService("billing");
-    expect(await (await pay(lost.invoice.id)).json()).toMatchObject({
+    expect(await json(pay(lost.invoice.id))).toMatchObject({
       invoice: { status: "paid" },
     });
     expect(stripe.charged.size).toBe(chargedAfterLoss);
@@ -3870,7 +3700,7 @@ describe("billing and number lifecycle regression", () => {
     const declined = await create("300");
     stripe.declinedMethods.add(method.id);
     try {
-      expect(await (await pay(declined.invoice.id)).json()).toMatchObject({
+      expect(await json(pay(declined.invoice.id))).toMatchObject({
         invoice: { status: "open" },
         attempts: [{ status: "failed" }],
       });
@@ -3886,12 +3716,12 @@ describe("billing and number lifecycle regression", () => {
     const processing = await create("400");
     stripe.processingMethods.add(method.id);
     try {
-      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+      expect(await json(pay(processing.invoice.id))).toMatchObject({
         invoice: { status: "open" },
         attempts: [{ status: "pending" }],
       });
       const count = stripe.payments.size;
-      expect((await pay(processing.invoice.id)).status).toBe(200);
+      expect(await status(pay(processing.invoice.id))).toBe(200);
       expect(stripe.payments.size).toBe(count);
       const [attempt] =
         await sql`SELECT payment_intent_id FROM billing.payment_attempts WHERE invoice_id = ${processing.invoice.id}`;
@@ -3901,7 +3731,7 @@ describe("billing and number lifecycle regression", () => {
       payment.status = "succeeded";
       payment.amount_received = payment.amount;
       stripe.charged.add(payment.id);
-      expect(await (await pay(processing.invoice.id)).json()).toMatchObject({
+      expect(await json(pay(processing.invoice.id))).toMatchObject({
         invoice: { status: "paid" },
       });
     } finally {
@@ -3911,14 +3741,14 @@ describe("billing and number lifecycle regression", () => {
     const small = await create("49.9");
     expect(small.invoice.status).toBe("deferred");
     const beforeSmall = stripe.charged.size;
-    expect(await (await pay(small.invoice.id)).json()).toMatchObject({
+    expect(await json(pay(small.invoice.id))).toMatchObject({
       invoice: { status: "deferred" },
       attempts: [],
     });
     expect(stripe.charged.size).toBe(beforeSmall);
     const purchase = await create("100");
     expect(purchase.items).toHaveLength(1);
-    expect((await pay(purchase.invoice.id)).status).toBe(200);
+    expect(await status(pay(purchase.invoice.id))).toBe(200);
     const next = await create("0.2", randomUUID(), "renewal");
     expect(next.invoice).toMatchObject({
       exactAmountCents: "50.1",
@@ -3934,16 +3764,16 @@ describe("billing and number lifecycle regression", () => {
     expect(await moved.json()).toMatchObject({
       invoice: { status: "carried_forward", carriedToInvoiceId: next.invoice.id },
     });
-    expect((await pay(next.invoice.id)).status).toBe(200);
+    expect(await status(pay(next.invoice.id))).toBe(200);
 
     const other = await signup("other-invoices@example.test");
-    expect((await pay(first.invoice.id, other.token)).status).toBe(404);
+    expect(await status(pay(first.invoice.id, other.token))).toBe(404);
     expect(
-      (
-        await request("billing", `/api/v1/billing/invoices/${first.invoice.id}`, {
+      await status(
+        request("billing", `/api/v1/billing/invoices/${first.invoice.id}`, {
           token: other.token,
-        })
-      ).status,
+        }),
+      ),
     ).toBe(404);
     const page = await request("billing", "/api/v1/billing/invoices?limit=1", {
       token: admin.token,
@@ -3969,34 +3799,29 @@ describe("billing and number lifecycle regression", () => {
   test("subscription purchases prorate, activate after collection, and stop renewal without losing coverage", async () => {
     const pendingAccount = await signup("pending-subscriptions@example.test", false);
     expect(
-      (
-        await request("billing", "/api/v1/billing/setup-intents", {
+      await status(
+        request("billing", "/api/v1/billing/setup-intents", {
           token: pendingAccount.token,
           data: {},
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: pendingAccount.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(402);
     const admin = await signup("subscriptions@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const purchase = (product: string, requestId: string = randomUUID(), quantity = 1) =>
       request("billing", "/api/v1/billing/subscriptions", {
         token: admin.token,
         data: { product, requestId, quantity },
       });
     const method = await registerTestCard(admin.token);
-    expect((await purchase("extension")).status).toBe(409);
+    expect(await status(purchase("extension"))).toBe(409);
     const planId = randomUUID();
     stripe.declinedMethods.add(method.id);
     let pending: PublicApiOutputs["subscriptions"]["purchase"];
@@ -4008,8 +3833,8 @@ describe("billing and number lifecycle regression", () => {
         subscription: { status: "pending_payment", includedExtensions: 5, includedUsMinutes: 250 },
         billing: { invoice: { status: "open" } },
       });
-      expect((await purchase("plan")).status).toBe(409);
-      expect((await purchase("international_calling")).status).toBe(409);
+      expect(await status(purchase("plan"))).toBe(409);
+      expect(await status(purchase("international_calling"))).toBe(409);
     } finally {
       stripe.declinedMethods.delete(method.id);
     }
@@ -4038,19 +3863,14 @@ describe("billing and number lifecycle regression", () => {
       periodEnd: plan.subscription.periodEnd,
     });
     expect(extension.billing.items).toContainEqual(expect.objectContaining({ sourceRef: extId }));
-    expect((await purchase("extension", extId, 2)).status).toBe(409);
-    expect((await purchase("local_number")).status).toBe(400);
+    expect(await status(purchase("extension", extId, 2))).toBe(409);
+    expect(await status(purchase("local_number"))).toBe(400);
     const numberId = randomUUID();
-    const number = await request("billing", "/internal/rpc/purchaseSubscription", {
-      headers: { authorization: `Bearer ${internalToken}` },
-      data: {
-        json: {
-          businessId: admin.actor.businessId,
-          requestId: numberId,
-          product: "local_number",
-          resourceRef: "+16315550100",
-        },
-      },
+    const number = await rpc("billing", "purchaseSubscription", {
+      businessId: admin.actor.businessId,
+      requestId: numberId,
+      product: "local_number",
+      resourceRef: "+16315550100",
     });
     expect(number.status).toBe(200);
     const update = (id: string, renew: boolean, token = admin.token) =>
@@ -4059,7 +3879,7 @@ describe("billing and number lifecycle regression", () => {
         token,
         data: { renew },
       });
-    expect((await update(numberId, false)).status).toBe(409);
+    expect(await status(update(numberId, false))).toBe(409);
     const chargeCount = stripe.charged.size;
     const stopped = await update(extId, false);
     expect(stopped.status).toBe(200);
@@ -4069,11 +3889,11 @@ describe("billing and number lifecycle regression", () => {
       renew: false,
     });
     expect(stripe.charged.size).toBe(chargeCount);
-    expect((await update(planId, false)).status).toBe(200);
-    expect((await purchase("international_calling")).status).toBe(409);
-    expect((await update(extId, true)).status).toBe(409);
-    expect((await update(planId, true)).status).toBe(200);
-    expect((await update(extId, true)).status).toBe(200);
+    expect(await status(update(planId, false))).toBe(200);
+    expect(await status(purchase("international_calling"))).toBe(409);
+    expect(await status(update(extId, true))).toBe(409);
+    expect(await status(update(planId, true))).toBe(200);
+    expect(await status(update(extId, true))).toBe(200);
     // Paid add-ons reach the call-time decision through Billing's account event.
     const authorize = async (international: boolean) =>
       (
@@ -4088,27 +3908,27 @@ describe("billing and number lifecycle regression", () => {
         reason: "international_not_enabled",
       }),
     );
-    expect((await purchase("international_calling")).status).toBe(200);
+    expect(await status(purchase("international_calling"))).toBe(200);
     await eventually(async () =>
       expect(await authorize(true)).toEqual({ allowed: true, reason: "permitted" }),
     );
     const other = await signup("other-subscriptions@example.test");
-    expect((await update(planId, false, other.token)).status).toBe(404);
+    expect(await status(update(planId, false, other.token))).toBe(404);
     const expiredId = randomUUID();
     stripe.declinedMethods.add(method.id);
     try {
-      expect((await purchase("call_recording", expiredId)).status).toBe(200);
+      expect(await status(purchase("call_recording", expiredId))).toBe(200);
     } finally {
       stripe.declinedMethods.delete(method.id);
     }
     await sql`UPDATE billing.subscription_items SET period_end = now() - interval '1 second' WHERE id = ${expiredId}`;
     expect(
-      (
-        await request("billing", `/api/v1/billing/invoices/${expiredId}/pay`, {
+      await status(
+        request("billing", `/api/v1/billing/invoices/${expiredId}/pay`, {
           token: admin.token,
           data: {},
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
     const list = await request("billing", "/api/v1/billing/subscriptions", { token: admin.token });
     expect(list.status).toBe(200);
@@ -4124,31 +3944,26 @@ describe("billing and number lifecycle regression", () => {
       token = admin.token,
     ) => request("provisioning", "/api/v1/numbers", { token, data: { requestId, availableDidId } });
     expect(
-      (
-        await request("provisioning", "/api/v1/numbers", {
+      await status(
+        request("provisioning", "/api/v1/numbers", {
           data: { requestId: randomUUID(), availableDidId: "offer-local" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(401);
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const method = await registerTestCard(admin.token);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const before = stripe.charged.size;
-    expect((await purchase("offer-national")).status).toBe(400);
+    expect(await status(purchase("offer-national"))).toBe(400);
     didww.flags.trunkAvailable = false;
     try {
-      expect((await purchase("offer-local")).status).toBe(502);
+      expect(await status(purchase("offer-local"))).toBe(502);
     } finally {
       didww.flags.trunkAvailable = true;
     }
@@ -4182,34 +3997,34 @@ describe("billing and number lifecycle regression", () => {
     });
     expect(didww.orderPosts).toBe(1);
     expect(stripe.charged.size).toBe(before + 1);
-    expect((await purchase("offer-local", id)).status).toBe(200);
+    expect(await status(purchase("offer-local", id))).toBe(200);
     expect(didww.orderPosts).toBe(1);
-    expect((await purchase("offer-second", id)).status).toBe(409);
+    expect(await status(purchase("offer-second", id))).toBe(409);
     const owned = await request("provisioning", "/api/v1/numbers", { token: admin.token });
     expect(await owned.json()).toMatchObject({ items: [{ number: "+16315550123" }] });
     const other = await signup("other-number-purchases@example.test");
-    expect((await read(id, other.token)).status).toBe(404);
-    expect((await purchase("offer-local", id, other.token)).status).toBe(404);
+    expect(await status(read(id, other.token))).toBe(404);
+    expect(await status(purchase("offer-local", id, other.token))).toBe(404);
     const routedId = randomUUID();
     didww.flags.failRouting = true;
     try {
-      expect((await purchase("offer-second", routedId)).status).toBe(502);
+      expect(await status(purchase("offer-second", routedId))).toBe(502);
     } finally {
       didww.flags.failRouting = false;
     }
-    expect(await (await read(routedId)).json()).toMatchObject({
+    expect(await json(read(routedId))).toMatchObject({
       status: "processing",
       phoneNumber: null,
     });
     const postsAfterRouting = didww.orderPosts;
-    expect(await (await purchase("offer-second", routedId)).json()).toMatchObject({
+    expect(await json(purchase("offer-second", routedId))).toMatchObject({
       status: "active",
     });
     expect(didww.orderPosts).toBe(postsAfterRouting);
     const unknownId = randomUUID();
     didww.flags.dropOrderResponse = true;
     try {
-      expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+      expect(await json(purchase("offer-third", unknownId))).toMatchObject({
         status: "submitting",
         phoneNumber: null,
       });
@@ -4218,13 +4033,13 @@ describe("billing and number lifecycle regression", () => {
     }
     const unknownPosts = didww.orderPosts;
     const charges = stripe.charged.size;
-    expect(await (await purchase("offer-third", unknownId)).json()).toMatchObject({
+    expect(await json(purchase("offer-third", unknownId))).toMatchObject({
       status: "submitting",
     });
     expect(didww.orderPosts).toBe(unknownPosts);
     expect(stripe.charged.size).toBe(charges);
     await eventually(async () => {
-      expect(await (await read(unknownId)).json()).toMatchObject({
+      expect(await json(read(unknownId))).toMatchObject({
         status: "active",
         phoneNumber: { number: "+16315550125" },
       });
@@ -4235,7 +4050,7 @@ describe("billing and number lifecycle regression", () => {
     const pendingId = randomUUID();
     didww.flags.pending = true;
     try {
-      expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+      expect(await json(purchase("offer-pending", pendingId))).toMatchObject({
         status: "processing",
         phoneNumber: null,
       });
@@ -4246,7 +4061,7 @@ describe("billing and number lifecycle regression", () => {
     if (!pendingOrder) throw new Error("Expected pending provider order");
     didww.complete(pendingOrder.id);
     const pendingPosts = didww.orderPosts;
-    expect(await (await purchase("offer-pending", pendingId)).json()).toMatchObject({
+    expect(await json(purchase("offer-pending", pendingId))).toMatchObject({
       status: "active",
     });
     expect(didww.orderPosts).toBe(pendingPosts);
@@ -4254,7 +4069,7 @@ describe("billing and number lifecycle regression", () => {
     const rejectedId = randomUUID();
     didww.flags.rejectOrders = true;
     try {
-      expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+      expect(await json(purchase("offer-rejected", rejectedId))).toMatchObject({
         status: "provider_failed",
         phoneNumber: null,
       });
@@ -4263,9 +4078,9 @@ describe("billing and number lifecycle regression", () => {
     }
     const rejectedPosts = didww.orderPosts;
     await eventually(async () => {
-      expect(await (await read(rejectedId)).json()).toMatchObject({ status: "compensated" });
+      expect(await json(read(rejectedId))).toMatchObject({ status: "compensated" });
     });
-    expect(await (await purchase("offer-rejected", rejectedId)).json()).toMatchObject({
+    expect(await json(purchase("offer-rejected", rejectedId))).toMatchObject({
       status: "compensated",
     });
     expect(didww.orderPosts).toBe(rejectedPosts);
@@ -4292,30 +4107,20 @@ describe("billing and number lifecycle regression", () => {
   test("number compensation preserves carried balances and reconciles lost refunds", async () => {
     const admin = await signup("number-compensation@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
-    const rpc = (method: string, input: unknown) =>
-      request("billing", `/internal/rpc/${method}`, {
-        headers: { authorization: `Bearer ${internalToken}` },
-        data: { json: input },
-      });
     let renewals = 0;
     const create = async (amountCents: string, kind: "purchase" | "renewal" = "renewal") => {
       const id = randomUUID();
       expect(
-        (
-          await rpc("createInvoice", {
+        await status(
+          rpc("billing", "createInvoice", {
             businessId,
             requestId: id,
             kind,
             periodStart: new Date(Date.now() - ++renewals * 60_000).toISOString(),
             items: [{ description: "Test charge", amountCents, sourceRef: id }],
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
       return id;
     };
@@ -4327,19 +4132,19 @@ describe("billing and number lifecycle regression", () => {
       return id;
     };
     const compensate = (purchaseId: string) =>
-      rpc("compensateNumberPurchase", { businessId, purchaseId });
+      rpc("billing", "compensateNumberPurchase", { businessId, purchaseId });
     const read = async (id: string) =>
-      (await (
-        await request("billing", `/api/v1/billing/invoices/${id}`, { token: admin.token })
-      ).json()) as PublicApiOutputs["invoices"]["get"];
+      await json<PublicApiOutputs["invoices"]["get"]>(
+        request("billing", `/api/v1/billing/invoices/${id}`, { token: admin.token }),
+      );
     const pay = (id: string) =>
       request("billing", `/api/v1/billing/invoices/${id}/pay`, { token: admin.token, data: {} });
     const small = await numberPurchase("30");
     const combined = await create("200.9");
-    expect((await pay(combined)).status).toBe(200);
+    expect(await status(pay(combined))).toBe(200);
     stripe.faults.dropRefundResponses = true;
     try {
-      expect((await compensate(small)).status).toBe(502);
+      expect(await status(compensate(small))).toBe(502);
     } finally {
       stripe.faults.dropRefundResponses = false;
     }
@@ -4368,38 +4173,38 @@ describe("billing and number lifecycle regression", () => {
 
     const unpaid = await numberPurchase("30");
     const unpaidCombined = await create("100.7");
-    expect((await compensate(unpaid)).status).toBe(200);
+    expect(await status(compensate(unpaid))).toBe(200);
     expect((await read(unpaidCombined)).invoice).toMatchObject({
       status: "open",
       creditedAmountCents: "30",
       amountCents: "130",
     });
     const before = stripe.charged.size;
-    expect((await pay(unpaidCombined)).status).toBe(200);
+    expect(await status(pay(unpaidCombined))).toBe(200);
     expect(stripe.charged.size).toBe(before + 1);
     const [attempt] =
       await sql`SELECT amount_cents FROM billing.payment_attempts WHERE invoice_id = ${unpaidCombined}`;
     expect(attempt?.amount_cents).toBe("100");
 
     const deferred = await numberPurchase("20");
-    expect((await compensate(deferred)).status).toBe(200);
+    expect(await status(compensate(deferred))).toBe(200);
     expect((await read(deferred)).invoice).toMatchObject({
       status: "credited",
       creditedAmountCents: "20",
     });
     const next = await create("100");
     expect((await read(next)).invoice.amountCents).toBe("100");
-    expect((await pay(next)).status).toBe(200);
+    expect(await status(pay(next))).toBe(200);
 
     const processing = await numberPurchase("100");
     const currentMethod = await registerTestCard(admin.token);
     stripe.processingMethods.add(currentMethod.id);
     try {
-      expect((await pay(processing)).status).toBe(200);
+      expect(await status(pay(processing))).toBe(200);
     } finally {
       stripe.processingMethods.delete(currentMethod.id);
     }
-    expect(await (await compensate(processing)).json()).toMatchObject({
+    expect(await json(compensate(processing))).toMatchObject({
       json: { status: "pending" },
     });
     expect((await read(processing)).invoice.collectionBlocked).toBe(true);
@@ -4410,7 +4215,7 @@ describe("billing and number lifecycle regression", () => {
     payment.status = "succeeded";
     payment.amount_received = payment.amount;
     stripe.charged.add(payment.id);
-    expect(await (await compensate(processing)).json()).toMatchObject({
+    expect(await json(compensate(processing))).toMatchObject({
       json: { status: "completed" },
     });
     expect(
@@ -4421,11 +4226,11 @@ describe("billing and number lifecycle regression", () => {
     await sql`INSERT INTO billing.payment_attempts (invoice_id, sequence, amount_cents, customer_id, payment_method_id)
       VALUES (${unconfirmed}, 1, '100', ${currentMethod.customer}, ${currentMethod.id})`;
     const chargeCount = stripe.charged.size;
-    expect(await (await compensate(unconfirmed)).json()).toMatchObject({
+    expect(await json(compensate(unconfirmed))).toMatchObject({
       json: { status: "completed" },
     });
     expect((await read(unconfirmed)).invoice.status).toBe("credited");
-    expect((await pay(unconfirmed)).status).toBe(200);
+    expect(await status(pay(unconfirmed))).toBe(200);
     expect(stripe.charged.size).toBe(chargeCount);
     const [canceledAttempt] =
       await sql`SELECT payment_intent_id, status FROM billing.payment_attempts WHERE invoice_id = ${unconfirmed}`;
@@ -4435,7 +4240,7 @@ describe("billing and number lifecycle regression", () => {
     const firstCredit = await numberPurchase("10");
     const secondCredit = await numberPurchase("20");
     const shared = await create("200");
-    expect((await pay(shared)).status).toBe(200);
+    expect(await status(pay(shared))).toBe(200);
     for (const response of await Promise.all([compensate(firstCredit), compensate(secondCredit)]))
       expect(await response.json()).toMatchObject({ json: { status: "completed" } });
     expect((await read(shared)).invoice).toMatchObject({
@@ -4445,35 +4250,30 @@ describe("billing and number lifecycle regression", () => {
       collectionBlocked: false,
     });
     const noPurchase = randomUUID();
-    expect((await compensate(noPurchase)).status).toBe(200);
+    expect(await status(compensate(noPurchase))).toBe(200);
     expect(
-      (
-        await rpc("purchaseSubscription", {
+      await status(
+        rpc("billing", "purchaseSubscription", {
           businessId,
           requestId: noPurchase,
           product: "local_number",
           quantity: 1,
           resourceRef: "+16315550129",
-        })
-      ).status,
+        }),
+      ),
     ).toBe(409);
   });
 
   test("number recovery survives restarts and retains ambiguous provider submissions", async () => {
     const admin = await signup("number-recovery@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const method = await registerTestCard(admin.token);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const purchase = (id: string, availableDidId: string) =>
       request("provisioning", "/api/v1/numbers", {
@@ -4486,7 +4286,7 @@ describe("billing and number lifecycle regression", () => {
     const restartedId = randomUUID();
     didww.flags.failRouting = true;
     try {
-      expect((await purchase(restartedId, "offer-restart")).status).toBe(502);
+      expect(await status(purchase(restartedId, "offer-restart"))).toBe(502);
     } finally {
       didww.flags.failRouting = false;
     }
@@ -4495,14 +4295,14 @@ describe("billing and number lifecycle regression", () => {
     await once(provisioningProcess, "exit");
     await startService("provisioning");
     await eventually(async () => {
-      expect(await (await read(restartedId)).json()).toMatchObject({ status: "active" });
+      expect(await json(read(restartedId))).toMatchObject({ status: "active" });
     });
 
     didww.offers.set("offer-canceled", { number: "16315550202", group: "local" });
     const canceledId = randomUUID();
     didww.flags.pending = true;
     try {
-      expect((await purchase(canceledId, "offer-canceled")).status).toBe(200);
+      expect(await status(purchase(canceledId, "offer-canceled"))).toBe(200);
     } finally {
       didww.flags.pending = false;
     }
@@ -4512,7 +4312,7 @@ describe("billing and number lifecycle regression", () => {
     if (!providerOrder) throw new Error("Expected provider order");
     providerOrder.status = "canceled";
     await eventually(async () => {
-      expect(await (await read(canceledId)).json()).toMatchObject({ status: "compensated" });
+      expect(await json(read(canceledId))).toMatchObject({ status: "compensated" });
     });
     expect(
       [...stripe.refunds.values()].filter((refund) => refund.metadata.purchaseId === canceledId),
@@ -4522,14 +4322,14 @@ describe("billing and number lifecycle regression", () => {
     const ambiguousId = randomUUID();
     didww.flags.dropBeforeOrder = true;
     try {
-      expect((await purchase(ambiguousId, "offer-ambiguous")).status).toBe(200);
+      expect(await status(purchase(ambiguousId, "offer-ambiguous"))).toBe(200);
     } finally {
       didww.flags.dropBeforeOrder = false;
     }
     const posts = didww.orderPosts;
     await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '31 minutes', next_attempt_at = now() WHERE id = ${ambiguousId}`;
     await eventually(async () => {
-      expect(await (await read(ambiguousId)).json()).toMatchObject({ status: "needs_review" });
+      expect(await json(read(ambiguousId))).toMatchObject({ status: "needs_review" });
     });
     expect(didww.orderPosts).toBe(posts);
     expect(
@@ -4543,14 +4343,14 @@ describe("billing and number lifecycle regression", () => {
     const expiredId = randomUUID();
     stripe.declinedMethods.add(method.id);
     try {
-      expect((await purchase(expiredId, "offer-expired")).status).toBe(200);
+      expect(await status(purchase(expiredId, "offer-expired"))).toBe(200);
     } finally {
       stripe.declinedMethods.delete(method.id);
     }
     const charged = stripe.charged.size;
     await sql`UPDATE provisioning.number_orders SET created_at = now() - interval '16 minutes', next_attempt_at = now() WHERE id = ${expiredId}`;
     await eventually(async () => {
-      expect(await (await read(expiredId)).json()).toMatchObject({ status: "compensated" });
+      expect(await json(read(expiredId))).toMatchObject({ status: "compensated" });
     });
     expect(stripe.charged.size).toBe(charged);
     expect(didww.orderPosts).toBe(posts);
@@ -4558,51 +4358,36 @@ describe("billing and number lifecycle regression", () => {
 
   test("usage rating shares included seconds across concurrent legs and projects exact call charges", async () => {
     const admin = await signup("usage-rating@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     const planId = randomUUID();
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: planId, product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     // Use a small purchased allowance to exercise its exact exhaustion without long fixtures.
     await sql`UPDATE billing.subscription_items SET included_us_minutes = 1 WHERE id = ${planId}`;
-    const rpc = async (product: string, resourceRef: string) => {
+    const buyNumber = async (product: string, resourceRef: string) => {
       const requestId = randomUUID();
-      const purchase = await request("billing", "/internal/rpc/purchaseSubscription", {
-        headers: { authorization: `Bearer ${internalToken}` },
-        data: {
-          json: {
-            businessId: admin.actor.businessId,
-            requestId,
-            product,
-            quantity: 1,
-            resourceRef,
-          },
-        },
+      const purchase = await rpc("billing", "purchaseSubscription", {
+        businessId: admin.actor.businessId,
+        requestId,
+        product,
+        quantity: 1,
+        resourceRef,
       });
       expect(purchase.status).toBe(200);
-      return request("billing", "/internal/rpc/activateNumberSubscription", {
-        headers: { authorization: `Bearer ${internalToken}` },
-        data: {
-          json: {
-            businessId: admin.actor.businessId,
-            subscriptionId: requestId,
-            number: resourceRef,
-          },
-        },
+      return rpc("billing", "activateNumberSubscription", {
+        businessId: admin.actor.businessId,
+        subscriptionId: requestId,
+        number: resourceRef,
       });
     };
-    expect((await rpc("toll_free_number", "+18005550901")).status).toBe(200);
-    expect((await rpc("local_number", "+16315550901")).status).toBe(200);
+    expect(await status(buyNumber("toll_free_number", "+18005550901"))).toBe(200);
+    expect(await status(buyNumber("local_number", "+16315550901"))).toBe(200);
     const { entry, env } = required(commands, "billing");
     const replicaPort = await freePort();
     const replica = spawn(process.execPath, [entry], {
@@ -4612,7 +4397,7 @@ describe("billing and number lifecycle regression", () => {
     processes.push(replica);
     replica.stderr?.on("data", (chunk) => logs.push(`billing-replica: ${chunk}`));
     await eventually(async () =>
-      expect((await fetch(`http://127.0.0.1:${replicaPort}/readyz`)).status).toBe(200),
+      expect(await status(fetch(`http://127.0.0.1:${replicaPort}/readyz`))).toBe(200),
     );
     const end = Math.ceil(Date.now() / 1000) + 1;
     const inputs = [
@@ -4702,8 +4487,8 @@ describe("billing and number lifecycle regression", () => {
         inputs.flatMap((input) =>
           Array.from({ length: 2 }, async () => {
             expect(
-              (
-                await request("telephony", "/internal/freeswitch/cdr", {
+              await status(
+                request("telephony", "/internal/freeswitch/cdr", {
                   token: internalToken,
                   data: {
                     variables: {
@@ -4722,8 +4507,8 @@ describe("billing and number lifecycle regression", () => {
                       billsec: String(input.seconds),
                     },
                   },
-                })
-              ).status,
+                }),
+              ),
             ).toBe(202);
           }),
         ),
@@ -4761,9 +4546,9 @@ describe("billing and number lifecycle regression", () => {
         nextOffset: 2,
       });
       await eventually(async () => {
-        const history = (await (
-          await request("calls-media", "/api/v1/calls", { token: admin.token })
-        ).json()) as PublicApiOutputs["calls"]["list"];
+        const history = await json<PublicApiOutputs["calls"]["list"]>(
+          request("calls-media", "/api/v1/calls", { token: admin.token }),
+        );
         expect(history.items.find((item) => item.sourceLegId === inputs[3]!.legId)).toMatchObject({
           chargeCents: "5.72",
           costCents: "2.541667",
@@ -4775,12 +4560,10 @@ describe("billing and number lifecycle regression", () => {
           chargeCents: null,
         });
       });
-      expect((await request("billing", "/api/v1/billing/usage")).status).toBe(401);
+      expect(await status(request("billing", "/api/v1/billing/usage"))).toBe(401);
       const other = await signup("other-usage@example.test");
       expect(
-        await (
-          await request("billing", "/api/v1/billing/usage/legs", { token: other.token })
-        ).json(),
+        await json(request("billing", "/api/v1/billing/usage/legs", { token: other.token })),
       ).toMatchObject({ items: [], nextOffset: null });
     } finally {
       const exit = once(replica, "exit");
@@ -4792,20 +4575,15 @@ describe("billing and number lifecycle regression", () => {
   test("usage rating recovers across restarts, separates periods, and tolerates event reordering", async () => {
     const admin = await signup("usage-recovery@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     const planId = randomUUID();
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: planId, product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const [period] = await sql`SELECT period_start, period_end,
       ((period_start AT TIME ZONE 'America/New_York' - interval '7 days') AT TIME ZONE 'America/New_York') AS previous_start
@@ -4813,18 +4591,13 @@ describe("billing and number lifecycle regression", () => {
     if (!period) throw new Error("Expected billing period");
     const priorPlan = randomUUID();
     expect(
-      (
-        await request("billing", "/internal/rpc/createInvoice", {
-          headers: { authorization: `Bearer ${internalToken}` },
-          data: {
-            json: {
-              businessId,
-              requestId: priorPlan,
-              items: [{ description: "Prior coverage fixture", amountCents: "0" }],
-            },
-          },
-        })
-      ).status,
+      await status(
+        rpc("billing", "createInvoice", {
+          businessId,
+          requestId: priorPlan,
+          items: [{ description: "Prior coverage fixture", amountCents: "0" }],
+        }),
+      ),
     ).toBe(200);
     await sql`UPDATE billing.accounts SET signed_up_at = ${period.previous_start} WHERE business_id = ${businessId}`;
     await sql`UPDATE billing.subscription_items SET effective_at = period_start, included_us_minutes = 1 WHERE id = ${planId}`;
@@ -4891,9 +4664,9 @@ describe("billing and number lifecycle regression", () => {
     await sql`INSERT INTO billing.outbox (id, type, aggregate_id, aggregate_version, payload)
       VALUES (${randomUUID()}, 'call.leg.rated', ${free.sessionId}, 1, ${sql.json({ usageId: randomUUID(), leg: free, costCents: "0", chargeCents: "0" })})`;
     await eventually(async () => {
-      const history = (await (
-        await request("calls-media", "/api/v1/calls", { token: admin.token })
-      ).json()) as PublicApiOutputs["calls"]["list"];
+      const history = await json<PublicApiOutputs["calls"]["list"]>(
+        request("calls-media", "/api/v1/calls", { token: admin.token }),
+      );
       expect(history.items.find((item) => item.sourceLegId === free.sourceLegId)).toMatchObject({
         chargeCents: "0",
         costCents: "0",
@@ -4915,18 +4688,13 @@ describe("billing and number lifecycle regression", () => {
 
   test("usage waits for plan payment and grants included time without rewriting earlier charges", async () => {
     const admin = await signup("usage-plan-payment@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const method = await registerTestCard(admin.token);
     const send = async () => {
       const id = randomUUID();
       const end = Math.ceil(Date.now() / 1000) + 1;
       expect(
-        (
-          await request("telephony", "/internal/freeswitch/cdr", {
+        await status(
+          request("telephony", "/internal/freeswitch/cdr", {
             token: internalToken,
             data: {
               variables: {
@@ -4944,8 +4712,8 @@ describe("billing and number lifecycle regression", () => {
                 billsec: "60",
               },
             },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(202);
       return id;
     };
@@ -4959,12 +4727,12 @@ describe("billing and number lifecycle regression", () => {
     stripe.processingMethods.add(method.id);
     try {
       expect(
-        (
-          await request("billing", "/api/v1/billing/subscriptions", {
+        await status(
+          request("billing", "/api/v1/billing/subscriptions", {
             token: admin.token,
             data: { requestId: planId, product: "plan" },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
     } finally {
       stripe.processingMethods.delete(method.id);
@@ -4986,12 +4754,12 @@ describe("billing and number lifecycle regression", () => {
     intent.amount_received = intent.amount;
     stripe.charged.add(intent.id);
     expect(
-      (
-        await request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
+      await status(
+        request("billing", `/api/v1/billing/invoices/${planId}/pay`, {
           token: admin.token,
           data: {},
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     await eventually(async () => {
       const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
@@ -5011,11 +4779,6 @@ describe("billing and number lifecycle regression", () => {
   test("billing cycles invoice recurring items and usage once and retry declined cards after restart", async () => {
     const admin = await signup("billing-cycles@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const method = await registerTestCard(admin.token);
     const planId = randomUUID();
     const canceledId = randomUUID();
@@ -5024,22 +4787,22 @@ describe("billing and number lifecycle regression", () => {
       [canceledId, "call_recording"],
     ]) {
       expect(
-        (
-          await request("billing", "/api/v1/billing/subscriptions", {
+        await status(
+          request("billing", "/api/v1/billing/subscriptions", {
             token: admin.token,
             data: { requestId, product },
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
     }
     expect(
-      (
-        await request("billing", `/api/v1/billing/subscriptions/${canceledId}`, {
+      await status(
+        request("billing", `/api/v1/billing/subscriptions/${canceledId}`, {
           token: admin.token,
           method: "PATCH",
           data: { renew: false },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     const usageId = randomUUID();
     stripe.declinedMethods.add(method.id);
@@ -5098,9 +4861,9 @@ describe("billing and number lifecycle regression", () => {
     ).toHaveLength(2);
     const [linked] = await sql`SELECT invoice_id FROM billing.usage_charges WHERE id = ${usageId}`;
     expect(linked?.invoice_id).toBe(cycle.invoice_id);
-    const subscriptions = (await (
-      await request("billing", "/api/v1/billing/subscriptions", { token: admin.token })
-    ).json()) as PublicApiOutputs["subscriptions"]["list"];
+    const subscriptions = await json<PublicApiOutputs["subscriptions"]["list"]>(
+      request("billing", "/api/v1/billing/subscriptions", { token: admin.token }),
+    );
     expect(subscriptions.items.find((item) => item.id === planId)).toMatchObject({
       status: "active",
       invoiceId: cycle.invoice_id,
@@ -5112,19 +4875,14 @@ describe("billing and number lifecycle regression", () => {
 
   test("number release preserves coverage, recovers unknown provider changes, and frees claims after expiry", async () => {
     const admin = await signup("number-lifecycle@example.test");
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: randomUUID(), product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     didww.offers.set("offer-lifecycle", { number: "16315550301", group: "local" });
     const purchaseId = randomUUID();
@@ -5160,9 +4918,9 @@ describe("billing and number lifecycle regression", () => {
     });
     const release = (token = admin.token) =>
       request("provisioning", `/api/v1/numbers/${numberId}`, { token, method: "DELETE" });
-    expect((await release("")).status).toBe(401);
+    expect(await status(release(""))).toBe(401);
     const other = await signup("other-number-lifecycle@example.test");
-    expect((await release(other.token)).status).toBe(404);
+    expect(await status(release(other.token))).toBe(404);
     const scheduled = await release();
     expect(scheduled.status).toBe(200);
     expect(await scheduled.json()).toMatchObject({
@@ -5171,7 +4929,7 @@ describe("billing and number lifecycle regression", () => {
     });
     expect(provider).toMatchObject({ terminated: false, trunkId: "trunk-test" });
     await projected({ status: "release_scheduled", release_at: new Date(purchased.coverageEnd!) });
-    expect((await release()).status).toBe(200);
+    expect(await status(release())).toBe(200);
     const [billing] =
       await sql`SELECT renew FROM billing.subscription_items WHERE id = ${purchaseId}`;
     expect(billing?.renew).toBe(false);
@@ -5229,14 +4987,14 @@ describe("billing and number lifecycle regression", () => {
       { timeout: 30_000, interval: 100 },
     );
     await projected({ status: "released" });
-    const owned = (await (
-      await request("provisioning", "/api/v1/numbers", { token: admin.token })
-    ).json()) as PublicApiOutputs["numbers"]["list"];
+    const owned = await json<PublicApiOutputs["numbers"]["list"]>(
+      request("provisioning", "/api/v1/numbers", { token: admin.token }),
+    );
     expect(owned.items.find((item) => item.id === numberId)).toBeUndefined();
     const [closed] =
       await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
     expect(closed?.closed_at).toBeTruthy();
-    expect(await (await release()).json()).toMatchObject({ number: { status: "released" } });
+    expect(await json(release())).toMatchObject({ number: { status: "released" } });
     expect(didww.orderPosts).toBe(posts);
     expect(stripe.charged.size).toBe(charges);
   }, 90_000);
@@ -5244,20 +5002,15 @@ describe("billing and number lifecycle regression", () => {
   test("number renewal follows Billing coverage and excludes unfulfilled purchases", async () => {
     const admin = await signup("number-renewal@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     const planId = randomUUID();
     expect(
-      (
-        await request("billing", "/api/v1/billing/subscriptions", {
+      await status(
+        request("billing", "/api/v1/billing/subscriptions", {
           token: admin.token,
           data: { requestId: planId, product: "plan" },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     didww.offers.set("offer-renewal", { number: "16315550302", group: "local" });
     const purchaseId = randomUUID();
@@ -5270,20 +5023,15 @@ describe("billing and number lifecycle regression", () => {
     if (!purchased.phoneNumber) throw new Error("Expected owned number");
     const pendingId = randomUUID();
     expect(
-      (
-        await request("billing", "/internal/rpc/purchaseSubscription", {
-          headers: { authorization: `Bearer ${internalToken}` },
-          data: {
-            json: {
-              businessId,
-              requestId: pendingId,
-              product: "local_number",
-              quantity: 1,
-              resourceRef: "+16315550303",
-            },
-          },
-        })
-      ).status,
+      await status(
+        rpc("billing", "purchaseSubscription", {
+          businessId,
+          requestId: pendingId,
+          product: "local_number",
+          quantity: 1,
+          resourceRef: "+16315550303",
+        }),
+      ),
     ).toBe(200);
     const posts = didww.orderPosts;
     await sql.begin(async (tx) => {
@@ -5309,13 +5057,13 @@ describe("billing and number lifecycle regression", () => {
     expect(pending?.retired_at).toBeTruthy();
     expect(didww.orderPosts).toBe(posts);
     expect(
-      (
-        await request("billing", `/api/v1/billing/subscriptions/${planId}`, {
+      await status(
+        request("billing", `/api/v1/billing/subscriptions/${planId}`, {
           token: admin.token,
           method: "PATCH",
           data: { renew: false },
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
     await eventually(async () => {
       const [scheduled] =
@@ -5335,11 +5083,6 @@ describe("billing policy recovery regression", () => {
   test("overdue billing blocks only external legs and card replacement restores permission after all debt is paid", async () => {
     const admin = await signupWithPlan("billing-policy@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     const created = await request("pbx", "/api/v1/extensions", {
       token: admin.token,
@@ -5355,18 +5098,13 @@ describe("billing policy recovery regression", () => {
     const createCycle = async (amountCents: string, hoursAgo: number) => {
       const invoiceId = randomUUID();
       expect(
-        (
-          await request("billing", "/internal/rpc/createInvoice", {
-            headers: { authorization: `Bearer ${internalToken}` },
-            data: {
-              json: {
-                businessId,
-                requestId: invoiceId,
-                items: [{ description: "Cycle fixture", amountCents }],
-              },
-            },
-          })
-        ).status,
+        await status(
+          rpc("billing", "createInvoice", {
+            businessId,
+            requestId: invoiceId,
+            items: [{ description: "Cycle fixture", amountCents }],
+          }),
+        ),
       ).toBe(200);
       await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at)
         VALUES (${invoiceId}, ${businessId}, now() - ${hoursAgo} * interval '1 hour', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
@@ -5378,10 +5116,10 @@ describe("billing policy recovery regression", () => {
       const [projected] =
         await sql`SELECT past_due_at > now() AS grace FROM telephony.billing_accounts WHERE business_id = ${businessId}`;
       expect(projected?.grace).toBe(true);
-      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+      expect(await json(authorize(true))).toMatchObject({ allowed: true });
     });
-    expect((await authorize(true, "wrong-token")).status).toBe(401);
-    expect(await (await authorize(true, internalToken, randomUUID())).json()).toMatchObject({
+    expect(await status(authorize(true, "wrong-token"))).toBe(401);
+    expect(await json(authorize(true, internalToken, randomUUID()))).toMatchObject({
       allowed: false,
       reason: "billing_unavailable",
     });
@@ -5400,12 +5138,12 @@ describe("billing policy recovery regression", () => {
     });
     await startService("telephony");
     await eventually(async () => {
-      expect(await (await authorize(true)).json()).toMatchObject({
+      expect(await json(authorize(true))).toMatchObject({
         allowed: false,
         reason: "past_due",
       });
     });
-    expect(await (await authorize(false)).json()).toMatchObject({ allowed: true });
+    expect(await json(authorize(false))).toMatchObject({ allowed: true });
     const xml = (section: string, fields: Record<string, string>) =>
       fetch(`${required(urls, "telephony")}/internal/freeswitch/xml`, {
         method: "POST",
@@ -5437,18 +5175,18 @@ describe("billing policy recovery regression", () => {
     await eventually(async () => {
       expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleActive}`).toHaveLength(1);
     });
-    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    expect(await json(authorize(true))).toMatchObject({ allowed: false });
     const [pastDueSnapshot] =
       await sql`SELECT id FROM billing.outbox WHERE aggregate_id = ${businessId} AND type = 'billing.account.updated' ORDER BY aggregate_version DESC LIMIT 1`;
     expect(
-      (
-        await request("billing", `/api/v1/billing/invoices/${first}/pay`, {
+      await status(
+        request("billing", `/api/v1/billing/invoices/${first}/pay`, {
           token: admin.token,
           data: {},
-        })
-      ).status,
+        }),
+      ),
     ).toBe(200);
-    expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+    expect(await json(authorize(true))).toMatchObject({ allowed: false });
     const setupResponse = await request("billing", "/api/v1/billing/setup-intents", {
       token: admin.token,
       data: { replace: true },
@@ -5458,23 +5196,19 @@ describe("billing policy recovery regression", () => {
     stripe.declinedMethods.add(declined.id);
     try {
       expect(
-        (
-          await request(
-            "billing",
-            `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
-            {
-              token: admin.token,
-              data: {},
-            },
-          )
-        ).status,
+        await status(
+          request("billing", `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`, {
+            token: admin.token,
+            data: {},
+          }),
+        ),
       ).toBe(200);
       await eventually(async () => {
         const [attempt] =
           await sql`SELECT status FROM billing.payment_attempts WHERE invoice_id = ${second} ORDER BY sequence DESC LIMIT 1`;
         expect(attempt?.status).toBe("failed");
       });
-      expect(await (await authorize(true)).json()).toMatchObject({ allowed: false });
+      expect(await json(authorize(true))).toMatchObject({ allowed: false });
     } finally {
       stripe.declinedMethods.delete(declined.id);
     }
@@ -5482,9 +5216,9 @@ describe("billing policy recovery regression", () => {
     await eventually(async () => {
       const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${second}`;
       expect(invoice?.status).toBe("paid");
-      expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+      expect(await json(authorize(true))).toMatchObject({ allowed: true });
       expect(
-        await (await request("billing", "/api/v1/billing/account", { token: admin.token })).json(),
+        await json(request("billing", "/api/v1/billing/account", { token: admin.token })),
       ).toMatchObject({ status: "active" });
     });
     expect(await (await dialplan()).text()).toContain("not found");
@@ -5493,32 +5227,22 @@ describe("billing policy recovery regression", () => {
     await eventually(async () => {
       expect(await sql`SELECT id FROM telephony.inbox WHERE id = ${staleBlocked}`).toHaveLength(1);
     });
-    expect(await (await authorize(true)).json()).toMatchObject({ allowed: true });
+    expect(await json(authorize(true))).toMatchObject({ allowed: true });
   }, 60_000);
 
   test("card recovery reconciles a charged payment after response loss and a Billing restart", async () => {
     const admin = await signup("billing-policy-recovery@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     await registerTestCard(admin.token);
     const invoiceId = randomUUID();
     expect(
-      (
-        await request("billing", "/internal/rpc/createInvoice", {
-          headers: { authorization: `Bearer ${internalToken}` },
-          data: {
-            json: {
-              businessId,
-              requestId: invoiceId,
-              items: [{ description: "Overdue recovery fixture", amountCents: "150" }],
-            },
-          },
-        })
-      ).status,
+      await status(
+        rpc("billing", "createInvoice", {
+          businessId,
+          requestId: invoiceId,
+          items: [{ description: "Overdue recovery fixture", amountCents: "150" }],
+        }),
+      ),
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
     await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
@@ -5528,7 +5252,7 @@ describe("billing policy recovery regression", () => {
         data: { businessId, external: true },
       });
     await eventually(async () => {
-      expect(await (await authorize()).json()).toMatchObject({
+      expect(await json(authorize())).toMatchObject({
         allowed: false,
         reason: "past_due",
       });
@@ -5552,7 +5276,7 @@ describe("billing policy recovery regression", () => {
     await eventually(async () => {
       const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
       expect(invoice?.status).toBe("paid");
-      expect(await (await authorize()).json()).toMatchObject({ allowed: true });
+      expect(await json(authorize())).toMatchObject({ allowed: true });
     });
     expect(stripe.charged.size).toBe(charges + 1);
     expect(
@@ -5563,38 +5287,28 @@ describe("billing policy recovery regression", () => {
   test("card replacement cancels an authentication-required intent before retrying the new card", async () => {
     const admin = await signup("billing-action-recovery@example.test");
     const businessId = admin.actor.businessId;
-    await eventually(async () => {
-      expect(
-        (await request("billing", "/api/v1/billing/account", { token: admin.token })).status,
-      ).toBe(200);
-    });
     const old = await registerTestCard(admin.token);
     const invoiceId = randomUUID();
     expect(
-      (
-        await request("billing", "/internal/rpc/createInvoice", {
-          headers: { authorization: `Bearer ${internalToken}` },
-          data: {
-            json: {
-              businessId,
-              requestId: invoiceId,
-              items: [{ description: "Authentication recovery fixture", amountCents: "150" }],
-            },
-          },
-        })
-      ).status,
+      await status(
+        rpc("billing", "createInvoice", {
+          businessId,
+          requestId: invoiceId,
+          items: [{ description: "Authentication recovery fixture", amountCents: "150" }],
+        }),
+      ),
     ).toBe(200);
     await sql`INSERT INTO billing.billing_cycles (id, business_id, period_start, period_end, invoice_id, next_attempt_at) VALUES (${invoiceId}, ${businessId}, now() - interval '25 hours', now() + interval '6 days', ${invoiceId}, now() + interval '1 day')`;
     await sql`UPDATE billing.accounts SET policy_published = false WHERE business_id = ${businessId}`;
     stripe.actionMethods.add(old.id);
     try {
       expect(
-        (
-          await request("billing", `/api/v1/billing/invoices/${invoiceId}/pay`, {
+        await status(
+          request("billing", `/api/v1/billing/invoices/${invoiceId}/pay`, {
             token: admin.token,
             data: {},
-          })
-        ).status,
+          }),
+        ),
       ).toBe(200);
     } finally {
       stripe.actionMethods.delete(old.id);

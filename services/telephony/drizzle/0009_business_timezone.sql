@@ -1,1 +1,0 @@
-ALTER TABLE "telephony"."billing_accounts" ADD COLUMN "timezone" text;

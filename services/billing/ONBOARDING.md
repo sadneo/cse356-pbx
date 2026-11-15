@@ -210,5 +210,5 @@ Each is covered by `test/onboarding.integration.test.ts`, `test/integration.test
   treat as signup for proration?
 - How long does the clone retain idempotency keys? Until known, uncertain creates are reconciled by
   lookup only.
-- Desk phones register through Telephony's FreeSWITCH directory, which has no payment check. Only
-  extensions created before the paid-access check could be affected.
+- SIP registration (Kamailio's directory view) has no payment check. Only extensions created before
+  the paid-access check could be affected.

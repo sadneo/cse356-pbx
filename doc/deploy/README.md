@@ -1,8 +1,8 @@
 # Deployment
 
-Run these commands from the repository root. The platform includes the HTTP/event slice and a
-fixed-host Kamailio/RTPEngine edge for internal calls. Carrier routing and durable real-call
-accounting remain unfinished.
+Run these commands from the repository root. The platform runs the application services, their
+PostgreSQL, RabbitMQ, and Garage dependencies, and a fixed-host SIP edge (Kamailio, RTPEngine, and
+FreeSWITCH).
 
 ## Setup
 
@@ -70,10 +70,8 @@ GHCR digests. Kamailio and RTPEngine images are built and preloaded on their sel
 it is separate from the application release catalog. Local application images are also preloaded
 in offline VM tests.
 
-For SIP activation, promote a release containing Telephony's directory-view migration and
-`--configure-kamailio` command before deploying the corresponding Nix configuration. Provision the
-additional credential described below. Existing promoted application images may predate that
-interface; changing only the node configuration does not update registry-backed applications.
+Changing only the node configuration does not update registry-backed applications; promote a
+release for application changes.
 
 For changes that restart k3s, deploy one node at a time and verify recovery before continuing.
 `--parallel 1` serializes activation but does not wait for Kubernetes readiness:
@@ -139,8 +137,7 @@ node. The disk service formats devices with no recognized signature and preserve
 filesystems. Verify disk identities and contents before activation. Provision the disk mounts on
 every Garage node before installing the shared Garage manifests on `cluster-1`.
 
-Preserve the existing `pbx-garage` Secret. The promoted calls-media image must support
-`--configure-storage`; the bootstrap Job configures the cluster layout, audio bucket, and application
+Preserve the existing `pbx-garage` Secret. The bootstrap Job configures the cluster layout, audio bucket, and application
 key. A changed Job specification receives a new name. Verify the workload and bootstrap together:
 
 ```sh
@@ -156,15 +153,9 @@ volumes. Verify an S3 write/read/delete using the calls-media credentials withou
 Garage replication tolerates a replica failure; backup/restore and permanent node-loss recovery
 require separate verification.
 
-## Local deployment test
-
-PR and main-branch CI run `nix flake check` and the application integration suite. The
-`nix build .#checks.x86_64-linux.kamailio-vm --no-link -L` test exercises the SIP image
-with PostgreSQL and remote SIPp clients, including identity binding and contact persistence. Normal
-`nix flake check` includes it. These tests provide all disposable fixtures and need no live-cluster
-secrets or course credentials. `pnpm test:cluster` separately verifies real browser audio over
-trusted WSS, hold/resume, hangup, relay cleanup, and local-cluster restart persistence. See the
-root README for its local VM workflow.
+PR and main-branch CI run `nix flake check` (including the SIP VM suites) and the application
+integration suite. These tests provide their own fixtures and need no live-cluster secrets or course
+credentials.
 
 ## SIP activation and manual registration
 
@@ -189,10 +180,12 @@ pnpm --silent secrets:generate --kamailio |
   ssh cluster-1 'umask 077; set -C; cat > /var/lib/pbx-platform/kamailio-secret.yaml'
 ```
 
-This refuses to overwrite the file. Preserve `/var/lib/pbx-platform/secrets.yaml` and its existing
-credentials. The normal first-time secrets command below generates application secrets; this separate
-Kamailio file is also required by the named cluster configuration. Back up both securely. The module
-supports supplying the Secret through an existing secret-management workflow instead.
+This refuses to overwrite the file. Back it up securely, like the application secrets below.
+
+Outbound PSTN calls need the `pbx-pstn` Secret; the edge handles internal calls without it. With
+`PSTN_US_USERNAME`, `PSTN_US_PASSWORD`, `PSTN_INTL_USERNAME`, and `PSTN_INTL_PASSWORD` (from Course
+Services) in the environment, `pnpm --silent secrets:generate --pstn` prints its manifest. Apply it
+to the `pbx` namespace without saving it in Git or the Nix store, then restart `kamailio-1`.
 
 After release promotion and an explicitly authorized deployment:
 
@@ -220,9 +213,8 @@ its deployment to load the updated certificate:
 ssh cluster-1 'k3s kubectl rollout restart deployment/kamailio-1 -n pbx'
 ```
 
-This interrupts SIP connections and requires client reconnect/re-registration. Automatic certificate
-reload and call-aware draining remain follow-up work. The single pinned edge has no host/public-IP
-failover yet. See [the telephony design](../telephony/DESIGN.md) for protocol coverage and next steps.
+This interrupts SIP connections and requires client reconnect/re-registration. See
+[the telephony design](../telephony/DESIGN.md) for protocol coverage and remaining work.
 
 ## First-time secrets only
 
@@ -236,8 +228,7 @@ Supply `STRIPE_SECRET_KEY` and `DIDWW_API_KEY` through the protected environment
 secrets. Billing alone receives the Stripe key from `pbx-billing-gateway`; Provisioning receives
 the DID provider key from `pbx-didww`. Configure the platform role's `stripePublicKey`,
 `stripeApiUrl`, and `stripeJsUrl` public options as described in
-[Billing configuration](../../services/billing/README.md#configuration). Existing clusters need
-the gateway Secret added deliberately while preserving their database and internal credentials.
+[Billing configuration](../../services/billing/README.md#configuration).
 
 ```sh
 pnpm install --frozen-lockfile

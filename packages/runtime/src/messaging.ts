@@ -18,7 +18,7 @@ import {
   type EventPayloads,
   type EventType,
 } from "@pbx/contracts";
-import type { Sql, Transaction } from "./database.ts";
+import type { Database, Sql, Transaction } from "./database.ts";
 import { requiredEnv } from "./http.ts";
 import { logger } from "./log.ts";
 
@@ -150,8 +150,8 @@ export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
 }
 
 export async function consume<Q extends keyof typeof subscriptions>(
-  sql: Sql,
-  schema: string,
+  db: Database,
+  inbox: ReturnType<typeof messagingTables>["inbox"],
   connection: ChannelModel,
   queue: Q,
   // A returned function runs after the transaction commits and before the ack. Its errors are
@@ -182,9 +182,12 @@ export async function consume<Q extends keyof typeof subscriptions>(
         channel.ack(message);
         return;
       }
-      const afterCommit = await sql.begin(async (tx) => {
-        const inserted =
-          await tx`INSERT INTO ${tx(`${schema}.inbox`)} (id) VALUES (${value.id}) ON CONFLICT DO NOTHING RETURNING id`;
+      const afterCommit = await db.transaction(async (tx) => {
+        const inserted = await tx
+          .insert(inbox)
+          .values({ id: value.id })
+          .onConflictDoNothing()
+          .returning({ id: inbox.id });
         return inserted.length
           ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
           : undefined;

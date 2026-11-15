@@ -25,12 +25,12 @@ container. See the [service guide](../../doc/add-service.md) for workspace and c
 
 [freeswitch/](freeswitch/README.md) contains the image definition, bundled XML, startup environment,
 storage requirements, and container checks. It is built separately from the application release
-catalog. Feature-call placement and discovery remain separate work.
+catalog and runs in the SIP edge pod.
 
 ## SIP edge and media relay
 
-[kamailio/](kamailio/default.nix) supplies digest registration and tenant-local UDP calling.
-[rtpengine/](rtpengine/default.nix) supplies the userspace plain-RTP relay with matching codecs.
+[kamailio/](kamailio/default.nix) supplies registration, call routing, and PSTN vendor access.
+[rtpengine/](rtpengine/default.nix) supplies the userspace media relay with matching codecs.
 Both images run as unprivileged containers in one fixed-host network namespace; the
 [platform module](../nixos/platform/sip-edge.nix) defines placement, addresses, secrets, probes,
 and firewall ports. See the [telephony design](../../doc/telephony/DESIGN.md) for configuration,

@@ -5,43 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1794365704798,
-      "tag": "0000_initial",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1794542211408,
-      "tag": "0001_call_features",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1794635901819,
-      "tag": "0002_feature_ids",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1794635910409,
-      "tag": "0003_number_routes",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1794641276119,
-      "tag": "0004_caller_blocklists",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
       "when": 1794653004351,
-      "tag": "0005_simultaneous_numbers",
+      "tag": "0000_initial",
       "breakpoints": true
     }
   ]

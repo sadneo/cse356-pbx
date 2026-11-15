@@ -1,10 +1,11 @@
 import postgres from "postgres";
-import { drizzle } from "drizzle-orm/postgres-js";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { requiredEnv } from "./http.ts";
 
 export type Sql = ReturnType<typeof postgres>;
-export type Transaction = postgres.TransactionSql;
+export type Database = PostgresJsDatabase;
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export async function database(schema: string, migrationsFolder: string, { max = 5 } = {}) {
   const migrating = process.argv.includes("--migrate");
