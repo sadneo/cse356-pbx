@@ -1,19 +1,27 @@
-{
-  callPackage,
-  freeswitch,
-  nixpkgs,
-}:
+{ freeswitch }:
 
-let
-  withModules = callPackage ../../lib/freeswitch-with-modules.nix {
-    inherit freeswitch;
-    availableModules = callPackage "${nixpkgs}/pkgs/by-name/fr/freeswitch/modules.nix" { };
-  };
-in
-# RTPEngine converts every leg FreeSWITCH sees to G.711, so FreeSWITCH needs no extra codecs.
-withModules {
-  modules = m: [
-    m.xml_int.curl
-    m.event_handlers.json_cdr
-  ];
+freeswitch.override {
+  modules =
+    m: with m; [
+      loggers.console
+      loggers.logfile
+      xml_int.rpc
+      xml_int.curl
+      event_handlers.json_cdr
+      event_handlers.event_socket
+      endpoints.sofia
+      applications.commands
+      applications.db
+      applications.dptools
+      applications.expr
+      applications.hash
+      applications.esf
+      applications.httapi
+      applications.spandsp
+      dialplans.xml
+      formats.sndfile
+      formats.native_file
+      formats.tone_stream
+      say.en
+    ];
 }
