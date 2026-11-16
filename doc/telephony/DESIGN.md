@@ -47,6 +47,10 @@ limits, Secret mounts, and host firewall ports.
   makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
   phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
   suppression.
+- **TLS phone media.** Phones on TLS get SDES-SRTP limited to `AES_CM_128_HMAC_SHA1_80`, the suite
+  RFC 4568 requires of every endpoint. Some desk phones answer with crypto tag 1 whatever tag their
+  chosen suite had, and RTPEngine rejects an answer whose tag mismatches the offer, leaving the call
+  without audio; with one suite offered, its tag is 1.
 - **Transfers.** Kamailio relays REFER and NOTIFY inside dialogs and routes an INVITE with Replaces
   to the consultation dialog's other party, within the same business.
 - **Accounting.** Kamailio writes one `telephony.kamailio_cdrs` row per finished dialog (spooling
@@ -126,8 +130,9 @@ connections. Kamailio loads its certificate at startup, so a renewed certificate
 - [Kamailio VM suite](../../flake/tests/kamailio/default.nix): registration (multiple contacts,
   invalid credentials, identity mismatch, disable propagation, restricted grants, contacts retained
   across process replacement), tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
-  destinations, spoofing, forged hangups, relay failure, two-way PCMU audio, and a G.723.1-only
-  caller reaching a PCMU-only callee.
+  destinations, spoofing, forged hangups, relay failure, two-way PCMU audio, a G.723.1-only
+  caller reaching a PCMU-only callee, a G.723.1 `annexa=no` callee, and two-way audio with a TLS
+  callee that answers SRTP with tag 1.
 - [Feature-call VM suite](../../flake/tests/features/default.nix): real SIPp calls through Kamailio,
   FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage covering forwarding, ring groups, DID
   routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers, and
@@ -137,7 +142,7 @@ connections. Kamailio loads its certificate at startup, so a renewed certificate
 
 ## Remaining work
 
-- Browser-to-desk-phone interworking and TLS desk-phone media (SDES-SRTP) are unverified, as are
+- Browser-to-desk-phone interworking is unverified, as are
   decoded audio and RFC 4733 DTMF for each ordered pair of PCMU, PCMA, G.729, G.723.1, and Opus,
   direct and through FreeSWITCH.
 - Public SIP/RTP reachability through the cloud firewall and NAT needs live verification.

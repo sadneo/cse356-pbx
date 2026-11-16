@@ -25,6 +25,8 @@ parser.add_argument("--g723", action="store_true",
                     help="the caller offers only G.723.1 and sends no audio; SIPp cannot encode it")
 parser.add_argument("--callee-g723", action="store_true",
                     help="the callee answers only G.723.1 with annexa=no, as some desk phones do")
+parser.add_argument("--callee-srtp", action="store_true",
+                    help="the callee registers over TLS and answers SRTP with crypto tag 1, as some desk phones do")
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
 
@@ -99,6 +101,44 @@ def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False):
     return scenario.toxml(encoding="UTF-8")
 
 
+def srtp_callee_scenario(register_scenario):
+    """Registers over TLS and answers on the same connection with SDES tag 1, whatever tag the
+    offer gave AES_CM_128_HMAC_SHA1_80. Its key is the offered one, so echoed audio decrypts.
+
+    SIPp matches requests to a call by Call-ID, so the callee and caller share a fixed one.
+    """
+    scenario = minidom.parse(register_scenario)
+    root = scenario.documentElement
+    registered = root.getElementsByTagName("recv")[-1]
+    action = scenario.createElement("action")
+    touch = scenario.createElement("exec")
+    touch.setAttribute("command", "touch registered")
+    action.appendChild(touch)
+    registered.appendChild(action)
+    callee = (scenarios / "callee.xml").read_text()
+    callee = callee.replace(
+        '<Reference variables="1,2"/>',
+        '<Reference variables="1,2,3"/>')
+    callee = callee.replace(
+        '      <ereg regexp="a=rtpmap:[0-9]+ PCMU/8000"',
+        '      <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/=]+)" '
+        'search_in="msg" check_it="true" assign_to="3,4"/>\n'
+        '      <ereg regexp="a=rtpmap:[0-9]+ PCMU/8000"')
+    callee = callee.replace(
+        "Contact: <sip:[service]@[local_ip]:[local_port]>",
+        "Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>")
+    callee = callee.replace(
+        "RTP/AVP 0\n    a=rtpmap:0 PCMU/8000",
+        "RTP/SAVP 0\n    a=rtpmap:0 PCMU/8000\n    a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:[$4]")
+    assert "inline:[$4]" in callee and "assign_to=\"3,4\"" in callee and "transport=[transport]>" in callee
+    for node in minidom.parseString(callee).documentElement.childNodes:
+        root.appendChild(scenario.importNode(node, True))
+    return scenario.toxml(encoding="UTF-8")
+
+
+# The SRTP callee's REGISTER and the caller's INVITE share this Call-ID.
+srtp_call = "srtp-callee@pbx.test"
+
 # The consultation dialog: SIPp's fixed Call-ID, the caller's tag (its call number), and the
 # callee scenario's tag.
 consultation = "attended-transfer@pbx.test"
@@ -106,7 +146,25 @@ consultation = "attended-transfer@pbx.test"
 receiver = None
 with tempfile.TemporaryDirectory() as directory:
     try:
-        if args.expected in ["200", "486", "487"]:
+        if args.callee_srtp:
+            endpoint = pathlib.Path(directory) / "callee-srtp.xml"
+            endpoint.write_bytes(srtp_callee_scenario(args.register_scenario))
+            receiver = subprocess.Popen([
+                "sipp", f"{args.address}:5061", "-sf", str(endpoint), "-s", args.callee,
+                "-au", args.callee, "-ap", "vm-phone-password",
+                "-key", "from_user", args.callee, "-key", "aor_user", args.callee,
+                "-t", "l1", "-tls_cert", "/run/client.crt", "-tls_key", "/run/client.key",
+                "-mp", "8100", "-rtp_echo", "-m", "1", "-l", "1",
+                "-key", "attack_script", str(scenarios / "forged-bye.py"),
+                "-timeout", "20s", "-nostdin", "-cid_str", srtp_call,
+            ], cwd=directory)
+            registered = pathlib.Path(directory) / "registered"
+            for _ in range(100):
+                if registered.exists() or receiver.poll() is not None:
+                    break
+                time.sleep(0.1)
+            assert registered.exists(), "SRTP callee did not register"
+        elif args.expected in ["200", "486", "487"]:
             subprocess.run([
                 "python3", args.register_script, args.address, args.register_scenario,
                 args.callee, "vm-phone-password", "--local-port", args.port,
@@ -144,6 +202,8 @@ with tempfile.TemporaryDirectory() as directory:
             "-timeout", "15s", "-nostdin", "-audiotolerance", "0.5",
             "-rtpcheck_debug",
         ]
+        if args.callee_srtp:
+            command += ["-cid_str", srtp_call]
         if args.replaces:
             caller = subprocess.Popen(command + ["-cid_str", consultation], cwd=directory)
             # The transferee takes over once the consultation call is answered.
