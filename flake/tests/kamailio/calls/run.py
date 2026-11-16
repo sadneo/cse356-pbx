@@ -23,20 +23,45 @@ parser.add_argument("--replaces", help="this user takes over the answered call w
 parser.add_argument("--replaces-expected", default="200")
 parser.add_argument("--g723", action="store_true",
                     help="the caller offers only G.723.1 and sends no audio; SIPp cannot encode it")
+parser.add_argument("--callee-g723", action="store_true",
+                    help="the callee answers only G.723.1 with annexa=no, as some desk phones do")
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
 
-def caller_scenario(expected, replaces=None, g723=False):
-    """caller.xml expecting `expected`, optionally taking over a call with a Replaces header."""
+def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False):
+    """caller.xml expecting `expected`, optionally taking over a call with a Replaces header.
+
+    With `answer_pcmu`, the caller also offers DTMF events, as FreeSWITCH does, and the answer must
+    still offer its PCMU. Audio through G.723.1 returns altered, so that call sends none.
+    """
     scenario = minidom.parse(str(scenarios / "caller.xml"))
     root = scenario.documentElement
+    if g723 or answer_pcmu:
+        for node in root.getElementsByTagName("nop"):
+            root.removeChild(node)
+    if answer_pcmu:
+        for node in root.getElementsByTagName("send"):
+            for text in node.childNodes:
+                if text.nodeType == text.CDATA_SECTION_NODE:
+                    text.data = text.data.replace("RTP/AVP 0\n", "RTP/AVP 0 101\n").replace(
+                        "a=rtpmap:0 PCMU/8000", "a=rtpmap:0 PCMU/8000\n    a=rtpmap:101 telephone-event/8000")
+        answer = [node for node in root.getElementsByTagName("recv")
+                  if node.getAttribute("response") == "200"][0]
+        action = scenario.createElement("action")
+        check = scenario.createElement("ereg")
+        for name, value in [("regexp", "m=audio [0-9]+ RTP/AVP 0"), ("search_in", "body"),
+                            ("check_it", "true"), ("assign_to", "1")]:
+            check.setAttribute(name, value)
+        action.appendChild(check)
+        answer.appendChild(action)
+        reference = scenario.createElement("Reference")
+        reference.setAttribute("variables", "1")
+        root.insertBefore(reference, answer.nextSibling)
     if g723:
         for node in root.getElementsByTagName("send"):
             for text in node.childNodes:
                 if text.nodeType == text.CDATA_SECTION_NODE:
                     text.data = text.data.replace("RTP/AVP 0", "RTP/AVP 4").replace("rtpmap:0 PCMU", "rtpmap:4 G723")
-        for node in root.getElementsByTagName("nop"):
-            root.removeChild(node)
     final = [node for node in root.getElementsByTagName("recv")
              if node.getAttribute("response") == "200"][0]
     if expected != "200":
@@ -88,6 +113,16 @@ with tempfile.TemporaryDirectory() as directory:
             ], check=True, timeout=20)
             endpoint = {"200": scenarios / "callee.xml", "486": args.busy_scenario,
                         "487": scenarios / "cancel.xml"}[args.expected]
+            if args.callee_g723:
+                callee = (scenarios / "callee.xml").read_text()
+                callee = callee.replace("a=rtpmap:[0-9]+ PCMU/8000", "a=rtpmap:4 G723/8000")
+                callee = callee.replace(
+                    "RTP/AVP 0\n    a=rtpmap:0 PCMU/8000",
+                    "RTP/AVP 4 101\n    a=rtpmap:4 G723/8000\n    a=fmtp:4 annexa=no\n"
+                    "    a=rtpmap:101 telephone-event/8000\n    a=ptime:30")
+                assert "annexa=no" in callee
+                endpoint = pathlib.Path(directory) / "callee-g723.xml"
+                endpoint.write_text(callee)
             # With --replaces, the callee also answers the transferee's call.
             calls = "2" if args.replaces and args.replaces_expected == "200" else "1"
             receiver = subprocess.Popen([
@@ -98,7 +133,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-timeout", "15s", "-nostdin",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
-        path.write_bytes(caller_scenario(args.expected, g723=args.g723))
+        path.write_bytes(caller_scenario(args.expected, g723=args.g723, answer_pcmu=args.callee_g723))
         # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
         command = [
             "sipp", f"{args.address}:5060", "-sf", str(path), "-s", args.target,
