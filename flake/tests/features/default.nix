@@ -331,6 +331,9 @@ pkgs.testers.runNixOSTest (
               idle()
               pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true'"
               server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
+              # The vendor leg has no destination URI; a failed media policy would reuse the
+              # transport of whatever message the worker handled before.
+              server.fail("podman logs kamailio 2>&1 | grep -E 'invalid uri|expression evaluation failed'")
           with subtest("an extension's external call goes through FreeSWITCH, so it can be transferred"):
               client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
               idle()

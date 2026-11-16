@@ -212,6 +212,15 @@ in
                   nodeSelector."kubernetes.io/hostname" = cfg.nodeName;
                   hostNetwork = true;
                   dnsPolicy = "ClusterFirstWithHostNet";
+                  # Resolve service FQDNs directly over TCP: a lost UDP query stalls the resolver for
+                  # 5 seconds, past FreeSWITCH's dialplan fetch timeout.
+                  dnsConfig.options = [
+                    {
+                      name = "ndots";
+                      value = "1";
+                    }
+                    { name = "use-vc"; }
+                  ];
                   automountServiceAccountToken = false;
                   terminationGracePeriodSeconds = 30;
                   securityContext = {
