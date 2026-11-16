@@ -29,8 +29,11 @@ limits, Secret mounts, and host firewall ports.
 
 - **Authentication.** Kamailio's digest auth reads `telephony.kamailio_subscriber`, a view of
   enabled extensions that casts fields to `varchar` for the native module. Disabled extensions
-  disappear from it. Contacts live in Kamailio's own schema with `usrloc db_mode=3` (database only),
-  so they survive a restart; live TCP/TLS/WSS connections do not, and clients reconnect. REGISTER
+  disappear from it. Contacts live in shared memory with `usrloc db_mode=2` and reach Kamailio's own
+  schema from a 10-second timer, so registering and ringing a phone never wait on PostgreSQL. A
+  restart reloads them from the table, losing at most one interval of changes, which phones replace
+  when they re-register; live TCP/TLS/WSS connections do not survive, and clients reconnect. Only
+  one Kamailio may serve the location table, which the single SIP edge pod guarantees. REGISTER
   binds both From and To usernames; caller-supplied `X-PBX-*` headers are stripped.
 - **Direct calls.** `telephony.kamailio_dial` resolves a dialed short number to an extension.
   Kamailio rings every registered contact at once, each branch with its own RTPEngine offer for its
@@ -40,7 +43,10 @@ limits, Secret mounts, and host firewall ports.
   toward FreeSWITCH are limited to PCMU/PCMA and telephone-event, so FreeSWITCH loads no codec
   modules and in-band DTMF reaches its IVRs as RFC 4733 events. The flags are `FS_CODECS` and
   `PEER_CODECS` in [kamailio.cfg](../../flake/images/kamailio/kamailio.cfg). G.723.1 uses FFmpeg's
-  encoder and G.729 uses bcg729.
+  encoder and G.729 uses bcg729. [A local patch](../../flake/packages/rtpengine/g723-format-params.patch)
+  makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
+  phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
+  suppression.
 - **Transfers.** Kamailio relays REFER and NOTIFY inside dialogs and routes an INVITE with Replaces
   to the consultation dialog's other party, within the same business.
 - **Accounting.** Kamailio writes one `telephony.kamailio_cdrs` row per finished dialog (spooling

@@ -58,6 +58,9 @@ stdenv.mkDerivation (finalAttrs: {
     spandsp3
     bcg729
   ];
+  # G.723.1 compares format parameters literally, so an answer's annexa=no misses the offered
+  # G723 and transcoding drops the audio. Annex A only toggles silence suppression.
+  patches = [ ./g723-format-params.patch ];
   postPatch = "patchShebangs utils";
   # shortcut: userspace forwarding; add kernel forwarding when tested.
   makeFlags = [
