@@ -2,14 +2,8 @@
 # lost packets stall them. It answers on the cluster DNS address itself, so pods and host-network
 # workloads use it without kubelet changes; if it stops, its iptables rules go with it and queries
 # reach CoreDNS directly again.
-{
-  config,
-  lib,
-  pkgs,
-  ...
-}:
+{ pkgs, ... }:
 let
-  platform = config.services.pbx.platform;
   # The chart is published only as an OCI artifact, so package it from its source.
   source = pkgs.fetchFromGitHub {
     owner = "deliveryhero";
@@ -26,27 +20,19 @@ let
       '';
 in
 {
-  config.services.k3s = lib.mkMerge [
-    (lib.mkIf platform.deploy {
-      autoDeployCharts.node-local-dns = {
-        package = chart;
-        targetNamespace = "kube-system";
-        values.config = {
-          # k3s' default cluster DNS service address.
-          dnsServer = "10.43.0.10";
-          localDns = "169.254.20.10";
-          # Listen only on those addresses, never on the node's own.
-          bindIp = true;
-          # Every zone goes to CoreDNS, which also serves k3s' node host names, so answers match
-          # CoreDNS's and only gain a local cache.
-          upstreamServers = "__PILLAR__CLUSTER__DNS__";
-          upstreamForwardConfig.protocol = "force_tcp";
-        };
-      };
-    })
-    # Other servers also serve the chart; see the cloudnative-pg chart in default.nix.
-    (lib.mkIf (config.services.k3s.role == "server" && !platform.deploy) {
-      charts.node-local-dns = chart;
-    })
-  ];
+  config.services.pbx.platform.helmCharts.node-local-dns = {
+    package = chart;
+    targetNamespace = "kube-system";
+    values.config = {
+      # k3s' default cluster DNS service address.
+      dnsServer = "10.43.0.10";
+      localDns = "169.254.20.10";
+      # Listen only on those addresses, never on the node's own.
+      bindIp = true;
+      # Every zone goes to CoreDNS, which also serves k3s' node host names, so answers match
+      # CoreDNS's and only gain a local cache.
+      upstreamServers = "__PILLAR__CLUSTER__DNS__";
+      upstreamForwardConfig.protocol = "force_tcp";
+    };
+  };
 }

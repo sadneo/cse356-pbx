@@ -1,11 +1,9 @@
-{
-  lib,
-  imageRefs,
-  publicHost,
-  tlsSecretName ? null,
-  sipEdgeEnabled ? false,
-}:
+{ config, lib, ... }:
 let
+  platform = config.services.pbx.platform;
+  inherit (platform) imageRefs tlsSecretName;
+  sipEdgeEnabled = platform.sipEdge.enable;
+  publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" platform.publicOrigin);
   namespace = "pbx";
 
   catalog = lib.importJSON ../../../services/catalog.json;
@@ -224,55 +222,59 @@ let
     };
   };
 in
-[
-  {
-    apiVersion = "networking.k8s.io/v1";
-    kind = "Ingress";
-    metadata = {
-      name = "pbx";
-      inherit namespace;
-    };
-    spec = {
-      ingressClassName = "traefik";
-      tls = [
-        (
-          {
-            hosts = [ publicHost ];
-          }
-          // (if tlsSecretName == null then { } else { secretName = tlsSecretName; })
-        )
-      ];
-      rules = [
-        {
-          host = publicHost;
-          http.paths = [
-            (route "/api/v1/auth" "identity")
-            (route "/api/v1/users" "identity")
-            (route "/api/v1/support" "identity")
-            (route "/api/v1/operator/billing" "billing")
-            (route "/api/v1/operator" "identity")
-            (route "/api/v1/extensions" "pbx")
-            (route "/api/v1/me/softphone" "pbx")
-            (route "/api/v1/call-features" "pbx")
-            (route "/api/v1/number-routes" "pbx")
-            (route "/api/v1/caller-blocklist" "pbx")
-            (route "/api/v1/runtime" "telephony")
-            (route "/api/v1/calls" "calls-media")
-            (route "/api/v1/audio-assets" "calls-media")
-            (route "/api/v1/recordings" "calls-media")
-            (route "/api/v1/mailboxes" "calls-media")
-            (route "/api/v1/voicemail-messages" "calls-media")
-            (route "/api/v1/billing" "billing")
-            (route "/api/v1/numbers" "provisioning")
-            (route "/" "web")
+{
+  config.services.k3s.manifests."40-pbx-services" = lib.mkIf platform.deploy {
+    content = [
+      {
+        apiVersion = "networking.k8s.io/v1";
+        kind = "Ingress";
+        metadata = {
+          name = "pbx";
+          inherit namespace;
+        };
+        spec = {
+          ingressClassName = "traefik";
+          tls = [
+            (
+              {
+                hosts = [ publicHost ];
+              }
+              // (if tlsSecretName == null then { } else { secretName = tlsSecretName; })
+            )
           ];
-        }
-      ];
-    };
-  }
-]
-++ builtins.concatMap (name: [
-  (deployment name)
-  (service name)
-]) names
-++ [ billingWorker ]
+          rules = [
+            {
+              host = publicHost;
+              http.paths = [
+                (route "/api/v1/auth" "identity")
+                (route "/api/v1/users" "identity")
+                (route "/api/v1/support" "identity")
+                (route "/api/v1/operator/billing" "billing")
+                (route "/api/v1/operator" "identity")
+                (route "/api/v1/extensions" "pbx")
+                (route "/api/v1/me/softphone" "pbx")
+                (route "/api/v1/call-features" "pbx")
+                (route "/api/v1/number-routes" "pbx")
+                (route "/api/v1/caller-blocklist" "pbx")
+                (route "/api/v1/runtime" "telephony")
+                (route "/api/v1/calls" "calls-media")
+                (route "/api/v1/audio-assets" "calls-media")
+                (route "/api/v1/recordings" "calls-media")
+                (route "/api/v1/mailboxes" "calls-media")
+                (route "/api/v1/voicemail-messages" "calls-media")
+                (route "/api/v1/billing" "billing")
+                (route "/api/v1/numbers" "provisioning")
+                (route "/" "web")
+              ];
+            }
+          ];
+        };
+      }
+    ]
+    ++ builtins.concatMap (name: [
+      (deployment name)
+      (service name)
+    ]) names
+    ++ [ billingWorker ];
+  };
+}

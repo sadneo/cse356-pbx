@@ -33,6 +33,10 @@ nodes are k3s servers; `cluster-4` is an agent. Only `cluster-1` bootstraps etcd
 manifests.
 
 `flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
+Each component is a module that adds its Kubernetes objects to `services.k3s.manifests` on the
+deploy node. Helm charts go in `services.pbx.platform.helmCharts`
+([helm-charts.nix](../../flake/nixos/platform/helm-charts.nix)), which installs them from the deploy
+node and serves the chart from every server, since k3s' Helm jobs can reach any of them.
 `nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
 their own settings. To build an OpenStack image, use `just build-image cluster-1`. Deployments
 use Colmena through `deploy-services` and `test-services`.
