@@ -82,7 +82,9 @@ The contract, with every route and its input and output, is `callsApi` in
 `packages/contracts/src/api.ts`.
 
 - Every public route requires a paid session (`paidActor`: a valid session plus Billing's
-  paid-access check), so the public API depends on Identity and Billing being up.
+  paid-access check), so the public API depends on Identity and Billing being up. Each service
+  reuses a valid session or a paid status for 10 seconds, so a logout or lapse reaches it within
+  that time; a new login or first payment takes effect at once.
 - Call history and greetings: any member. Deleting a greeting: its uploader or an admin; a greeting
   assigned to a mailbox cannot be deleted (409).
 - Voicemail: the mailbox's assigned user or an admin. Other members get 404.
