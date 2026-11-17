@@ -22,8 +22,9 @@ done
 : "${FS_XML_CURL_URL:?FS_XML_CURL_URL is required}"
 # CDRs go to Telephony next to its XML callback unless set explicitly.
 FS_CDR_URL=${FS_CDR_URL:-${FS_XML_CURL_URL%/xml}/cdr}
-# The image sets this to its bundled prompts.
+# The image sets these to its bundled prompts and hold music.
 FS_SOUND_PREFIX=${FS_SOUND_PREFIX:-}
+FS_MUSIC_DIR=${FS_MUSIC_DIR:-}
 
 FS_SIP_PORT=${FS_SIP_PORT:-5060}
 if [[ ! $FS_SIP_PORT =~ ^[0-9]{1,5}$ ]]; then
@@ -34,7 +35,7 @@ FS_RTP_IP=${FS_RTP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_SIP_IP=${FS_EXTERNAL_SIP_IP:-$FS_SIP_IP}
 FS_EXTERNAL_RTP_IP=${FS_EXTERNAL_RTP_IP:-$FS_RTP_IP}
 
-for name in SIP_REALM FS_SIP_IP FS_SIP_PORT FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_CDR_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD FS_SOUND_PREFIX; do
+for name in SIP_REALM FS_SIP_IP FS_SIP_PORT FS_RTP_IP FS_EXTERNAL_SIP_IP FS_EXTERNAL_RTP_IP FS_XML_CURL_URL FS_CDR_URL FS_EVENT_SOCKET_PASSWORD FS_XML_CURL_PASSWORD FS_SOUND_PREFIX FS_MUSIC_DIR; do
   value=${!name}
   if [[ $value == *'$'* || $value == *[![:print:]]* ]]; then
     echo "$name must contain printable ASCII without dollar expressions" >&2

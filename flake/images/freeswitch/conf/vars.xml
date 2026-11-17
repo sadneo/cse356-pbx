@@ -8,6 +8,7 @@
   <X-PRE-PROCESS cmd="env-set" data="fs_cdr_url=$FS_CDR_URL"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_sound_prefix=$FS_SOUND_PREFIX"/>
   <X-PRE-PROCESS cmd="set" data="sound_prefix=$${fs_sound_prefix}"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_music_dir=$FS_MUSIC_DIR"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_xml_curl_password=$FS_XML_CURL_PASSWORD"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_event_socket_password=$FS_EVENT_SOCKET_PASSWORD"/>
   <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA"/>
