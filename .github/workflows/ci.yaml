@@ -19,7 +19,7 @@ jobs:
         include:
           - system: x64
 
-    runs-on: [self-hosted, linux, "${{ matrix.system }}"]
+    runs-on: [self-hosted, linux, "${{ matrix.system }}", clanode]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +38,7 @@ jobs:
 
   integration:
     name: Application integration tests
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, clanode]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +56,7 @@ jobs:
     name: Publish application images
     needs: [check, integration]
     if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, clanode]
     permissions:
       contents: read
       packages: write
@@ -111,7 +111,7 @@ jobs:
     if: ${{ always() }}
     needs: [check, integration, publish]
 
-    runs-on: [self-hosted, linux]
+    runs-on: [self-hosted, linux, clanode]
 
     steps:
       - name: Exit with error
