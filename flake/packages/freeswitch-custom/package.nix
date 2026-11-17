@@ -21,6 +21,7 @@ freeswitch.override {
       dialplans.xml
       formats.sndfile
       formats.native_file
+      formats.local_stream
       formats.tone_stream
       say.en
     ];

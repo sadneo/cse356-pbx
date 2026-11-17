@@ -2,7 +2,8 @@
   lib,
   postgresInstances,
   rabbitmqReplicas,
-  storageClass,
+  postgresStorageClass,
+  rabbitmqStorageClass,
   sipEdgeEnabled ? false,
   sipEdgeAddresses ? [ ],
 }:
@@ -55,7 +56,7 @@ in
       };
       storage = {
         size = "10Gi";
-        inherit storageClass;
+        storageClass = postgresStorageClass;
       };
       inherit resources;
       postgresql.parameters = {
@@ -105,7 +106,7 @@ in
       replicas = rabbitmqReplicas;
       persistence = {
         storage = "5Gi";
-        storageClassName = storageClass;
+        storageClassName = rabbitmqStorageClass;
       };
       inherit resources;
       rabbitmq.additionalConfig = ''

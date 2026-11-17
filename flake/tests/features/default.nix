@@ -339,6 +339,9 @@ pkgs.testers.runNixOSTest (
               idle()
               dialed = "SELECT payload->>'caller', payload->>'direction' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102'"
               server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = '102|outgoing' ]", timeout=60)
+          with subtest("the vendor hangs up from another port than it answered from"):
+              client.succeed(direct + "2125551234 --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
+              idle()
           with subtest("an external call the business may not make is recorded as blocked"):
               # Canada is on the international vendor's deck; the business has no add-on.
               client.execute(direct + "12045550100 --no-callee")

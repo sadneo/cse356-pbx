@@ -35,6 +35,8 @@
     <!-- File Format Interfaces -->
     <load module="mod_sndfile" />
     <load module="mod_native_file" />
+    <!-- local_stream://moh, FreeSWITCH's default hold music. -->
+    <load module="mod_local_stream" />
     <!-- tone_stream:// for IVR menus without an uploaded greeting and the voicemail beep. -->
     <load module="mod_tone_stream" />
 

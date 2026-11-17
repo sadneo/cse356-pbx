@@ -25,7 +25,7 @@ callback password. Supply `FS_EVENT_SOCKET_PASSWORD` and `FS_XML_CURL_PASSWORD`,
 and the URL to its private `/internal/freeswitch/xml` endpoint.
 The same password authenticates httapi voicemail requests and CDR posts. `FS_CDR_URL` defaults to
 the `/cdr` endpoint next to the XML one. `FS_SOUND_PREFIX` is set by the image to its bundled 8 kHz
-prompts.
+prompts, and `FS_MUSIC_DIR` is set to the bundled music files.
 `FS_SIP_PORT` defaults to 5060. `FS_RTP_IP` defaults to `FS_SIP_IP`; `FS_EXTERNAL_SIP_IP` and
 `FS_EXTERNAL_RTP_IP` default to their respective bind addresses. Set advertised addresses explicitly
 when they differ.
