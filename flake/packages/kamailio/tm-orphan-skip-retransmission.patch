@@ -1,0 +1,25 @@
+From 715382db41051c0a52c8e92ba1f655bf36efa739 Mon Sep 17 00:00:00 2001
+From: Dragos Oancea <dragos.oancea.3.141592@gmail.com>
+Date: Mon, 2 Nov 2026 20:45:12 +0200
+Subject: [PATCH] tm: avoid releasing transactions on retransmission
+
+Prevent t_unref() from releasing an existing transaction when processing a SIP request retransmission (REQ_EXIST).
+
+(cherry picked from commit 5284ddf4624868090a7558cb3f19b497308269bf)
+---
+ src/modules/tm/t_lookup.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/modules/tm/t_lookup.c b/src/modules/tm/t_lookup.c
+index 30658a9d79a..75cbf6b3e9f 100644
+--- a/src/modules/tm/t_lookup.c
++++ b/src/modules/tm/t_lookup.c
+@@ -2094,7 +2094,7 @@ int t_unref(struct sip_msg *p_msg)
+ 			LM_WARN("script writer didn't release transaction\n");
+ 			t_release_transaction(T);
+ 		} else if(unlikely(T->nr_of_outgoings == 0
+-						   && !(kr & (REQ_RPLD | REQ_RLSD))
++						   && !(kr & (REQ_RPLD | REQ_RLSD | REQ_EXIST))
+ 						   && !(T->flags & T_IN_AGONY))) {
+ 			LM_WARN("dropping orphaned transaction without branches"
+ 					" T=%p kr=%d\n",
