@@ -21,6 +21,7 @@ in
     ./cinder-csi.nix
     ./garage-disk.nix
     ./k3s.nix
+    ./node-local-dns.nix
     ./sip-edge.nix
   ];
 

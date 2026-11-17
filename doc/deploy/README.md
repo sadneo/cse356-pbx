@@ -129,6 +129,20 @@ archives. Cold imports on the course volumes can exceed the deployment progress 
 `journalctl -u k3s` for import completion and `k3s crictl images` for the expected image tags before
 diagnosing `ErrImageNeverPull` as a missing image. Retry rollout verification after imports finish.
 
+### DNS
+
+Every node runs NodeLocal DNSCache ([node-local-dns.nix](../../flake/nixos/platform/node-local-dns.nix)),
+a DaemonSet in `kube-system` that answers on the cluster DNS address (`10.43.0.10`) and forwards
+misses to CoreDNS over TCP. Each node should show both cache addresses on its `nodelocaldns`
+interface:
+
+```sh
+ssh cluster-2 'k3s kubectl get pods -n kube-system -l app.kubernetes.io/name=node-local-dns -o wide'
+ssh cluster-1 'ip -4 address show dev nodelocaldns'
+```
+
+If the cache stops, it removes its iptables rules and lookups go to CoreDNS directly.
+
 ## Garage storage
 
 The Garage node list and disk devices are configured in `flake/nixos/default.nix`. Each Garage node
