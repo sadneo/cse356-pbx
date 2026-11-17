@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, eq, gt, isNull, lt, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
@@ -362,7 +362,23 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           eq(callFeatures.id, featureId),
         ),
       );
-    if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")) target = { feature };
+    if (feature?.config.kind === "ring_group" && prefix === "feature") {
+      const members = feature.config.members.map((member) => member.number);
+      const rows = members.length
+        ? await db
+            .select({ id: sipDirectory.id, number: sipDirectory.number })
+            .from(sipDirectory)
+            .where(
+              and(
+                eq(sipDirectory.businessId, businessId),
+                eq(sipDirectory.enabled, true),
+                inArray(sipDirectory.number, members),
+              ),
+            )
+        : [];
+      target = { feature, extensionIds: Object.fromEntries(rows.map((r) => [r.number, r.id])) };
+    } else if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu"))
+      target = { feature };
   }
   return dialplanXml(call, target);
 }
