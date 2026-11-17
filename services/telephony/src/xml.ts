@@ -1,5 +1,6 @@
 import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
 import { create } from "xmlbuilder2";
+import { dialedE164 } from "./policy.ts";
 
 /** Element tree in xmlbuilder2's object form: `@name` keys are attributes, arrays repeat. */
 export type XmlNode = Record<string, unknown>;
@@ -197,12 +198,21 @@ export type DialTarget =
   | {
       extension: Pick<
         ExtensionSnapshot,
-        "number" | "forwardAlways" | "forwardBusy" | "forwardNoAnswer" | "simultaneousNumbers"
+        | "id"
+        | "number"
+        | "forwardAlways"
+        | "forwardBusy"
+        | "forwardNoAnswer"
+        | "simultaneousNumbers"
       >;
     }
   /** An external phone number in E.164. */
   | { external: string }
-  | { feature: { id: string; config: CallFeatureSnapshot["config"] } }
+  /** `extensionIds` maps a ring group's member numbers to their enabled extensions. */
+  | {
+      feature: { id: string; config: CallFeatureSnapshot["config"] };
+      extensionIds?: Record<string, string>;
+    }
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
   /** A number route's destination. */
@@ -291,7 +301,7 @@ function route(call: CallContext, target: DialTarget): Action[] {
         )
       : action("hangup", cause);
   const legs = (
-    members: { number: string; seconds?: number }[],
+    members: { number: string; seconds?: number; extensionId?: string | undefined }[],
     separator: "," | "|",
     forwarded: boolean,
   ) =>
@@ -300,10 +310,15 @@ function route(call: CallContext, target: DialTarget): Action[] {
       call.extension ? `,sip_h_X-PBX-Extension=${call.extension.id}` : ""
     }${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
     members
-      .map(
-        ({ number, seconds }) =>
-          `${seconds ? `[leg_timeout=${seconds}]` : ""}sofia/internal/${number}@${kamailio}`,
-      )
+      .map(({ number, seconds, extensionId }) => {
+        // Each leg's call record names whom it rang (see parseFreeSwitchCdr).
+        const vars = [
+          ...(seconds ? [`leg_timeout=${seconds}`] : []),
+          `pbx_callee=${/^\d{1,8}$/.test(number) ? number : (dialedE164(number) ?? number)}`,
+          ...(extensionId ? [`pbx_leg_extension_id=${extensionId}`] : []),
+        ];
+        return `[${vars.join(",")}]sofia/internal/${number}@${kamailio}`;
+      })
       .join(separator);
 
   if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
@@ -371,19 +386,15 @@ function route(call: CallContext, target: DialTarget): Action[] {
     if (call.reason === "bridge" || (!call.reason && extension.simultaneousNumbers.length > 0)) {
       // FreeSWITCH rings the devices and external numbers together and handles busy and
       // no-answer itself.
-      const members = [extension.number, ...extension.simultaneousNumbers];
+      const members = [
+        { number: extension.number, extensionId: extension.id },
+        ...extension.simultaneousNumbers.map((number) => ({ number })),
+      ];
       return [
         action("set", "continue_on_fail=true"),
         action("set", "hangup_after_bridge=true"),
         action("set", `call_timeout=${noAnswerSeconds}`),
-        action(
-          "bridge",
-          legs(
-            members.map((number) => ({ number })),
-            ",",
-            true,
-          ),
-        ),
+        action("bridge", legs(members, ",", true)),
         action("set", "pbx_divert=${originate_disposition}"),
         action("transfer", `${extension.number} ${business}`),
       ];
@@ -403,7 +414,10 @@ function route(call: CallContext, target: DialTarget): Action[] {
     }
     return [
       action("set", "hangup_after_bridge=true"),
-      action("bridge", legs([{ number: extension.number }], ",", call.forwarded)),
+      action(
+        "bridge",
+        legs([{ number: extension.number, extensionId: extension.id }], ",", call.forwarded),
+      ),
     ];
   }
 
@@ -417,7 +431,17 @@ function route(call: CallContext, target: DialTarget): Action[] {
       action("set", "hangup_after_bridge=true"),
       action("set", "continue_on_fail=true"),
       action("set", "ignore_early_media=true"),
-      action("bridge", legs(members, config.strategy === "simultaneous" ? "," : "|", true)),
+      action(
+        "bridge",
+        legs(
+          members.map((member) => ({
+            ...member,
+            extensionId: target.extensionIds?.[member.number],
+          })),
+          config.strategy === "simultaneous" ? "," : "|",
+          true,
+        ),
+      ),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
     ];
   }

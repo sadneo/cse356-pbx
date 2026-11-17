@@ -331,6 +331,9 @@ pkgs.testers.runNixOSTest (
               idle()
               pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true'"
               server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
+              # FreeSWITCH's own leg to the forward target names whom it rang.
+              forward_leg = "SELECT payload->>'outcome' FROM telephony.cdr_receipts WHERE source = 'freeswitch' AND payload->>'callee' = '+12125551234'"
+              server.wait_until_succeeds(f"{psql(forward_leg)} | grep -qx answered", timeout=60)
               # The vendor leg has no destination URI; a failed media policy would reuse the
               # transport of whatever message the worker handled before.
               server.fail("podman logs kamailio 2>&1 | grep -E 'invalid uri|expression evaluation failed'")
@@ -339,6 +342,9 @@ pkgs.testers.runNixOSTest (
               idle()
               dialed = "SELECT payload->>'caller', payload->>'direction' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102'"
               server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = '102|outgoing' ]", timeout=60)
+          with subtest("the vendor hangs up from another port than it answered from"):
+              client.succeed(direct + "2125551234 --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
+              idle()
           with subtest("an external call the business may not make is recorded as blocked"):
               # Canada is on the international vendor's deck; the business has no add-on.
               client.execute(direct + "12045550100 --no-callee")

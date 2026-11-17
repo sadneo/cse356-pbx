@@ -8,8 +8,11 @@ const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
 const didwwApiKey = process.env.DIDWW_API_KEY;
 const args = process.argv.slice(2);
 const mode = args[0];
-if (args.length > 1 || (mode !== undefined && mode !== "--kamailio" && mode !== "--pstn")) {
-  throw new Error("Usage: secrets:generate [--kamailio | --pstn]");
+if (
+  args.length > 1 ||
+  (mode !== undefined && mode !== "--kamailio" && mode !== "--pstn" && mode !== "--cinder")
+) {
+  throw new Error("Usage: secrets:generate [--kamailio | --pstn | --cinder]");
 }
 const pstnKeys = [
   "PSTN_US_USERNAME",
@@ -24,6 +27,21 @@ if (mode === "--pstn") {
       `Set ${missing.join(", ")} to the PSTN vendor credentials from Course Services`,
     );
 }
+// Standard OpenStack environment names, as exported by an application credential openrc.
+const cinderKeys = [
+  "OS_AUTH_URL",
+  "OS_REGION_NAME",
+  "OS_APPLICATION_CREDENTIAL_ID",
+  "OS_APPLICATION_CREDENTIAL_SECRET",
+] as const;
+if (mode === "--cinder") {
+  const missing = cinderKeys.filter((key) => !process.env[key]);
+  if (missing.length)
+    throw new Error(`Set ${missing.join(", ")} to an OpenStack application credential`);
+}
+// gcfg treats ; and # as comments in bare values, so quote every value.
+const gcfgValue = (value: string | undefined) =>
+  `"${(value ?? "").replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 if (mode === undefined) {
   if (!stripeSecretKey)
     throw new Error("Set STRIPE_SECRET_KEY before generating deployment secrets");
@@ -101,25 +119,46 @@ process.stdout.write(
     apiVersion: "v1",
     kind: "List",
     items:
-      mode === "--pstn"
+      mode === "--cinder"
         ? [
             {
               apiVersion: "v1",
               kind: "Secret",
-              metadata: { name: "pbx-pstn", namespace: "pbx" },
-              stringData: Object.fromEntries(pstnKeys.map((key) => [key, process.env[key]])),
+              metadata: { name: "cinder-csi-cloud-config", namespace: "kube-system" },
+              stringData: {
+                "cloud.conf": [
+                  "[Global]",
+                  `auth-url=${gcfgValue(process.env.OS_AUTH_URL)}`,
+                  `region=${gcfgValue(process.env.OS_REGION_NAME)}`,
+                  `application-credential-id=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_ID)}`,
+                  `application-credential-secret=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_SECRET)}`,
+                  "[BlockStorage]",
+                  // The course cloud's Cinder only has the "nova" zone, unlike its compute zones.
+                  "ignore-volume-az=true",
+                  "",
+                ].join("\n"),
+              },
             },
           ]
-        : mode === "--kamailio"
+        : mode === "--pstn"
           ? [
-              databaseSecret("kamailio", "pbx_kamailio"),
               {
                 apiVersion: "v1",
                 kind: "Secret",
-                metadata: { name: "pbx-freeswitch", namespace: "pbx" },
-                stringData: { eventSocketPassword: secret() },
+                metadata: { name: "pbx-pstn", namespace: "pbx" },
+                stringData: Object.fromEntries(pstnKeys.map((key) => [key, process.env[key]])),
               },
             ]
-          : items,
+          : mode === "--kamailio"
+            ? [
+                databaseSecret("kamailio", "pbx_kamailio"),
+                {
+                  apiVersion: "v1",
+                  kind: "Secret",
+                  metadata: { name: "pbx-freeswitch", namespace: "pbx" },
+                  stringData: { eventSocketPassword: secret() },
+                },
+              ]
+            : items,
   }),
 );

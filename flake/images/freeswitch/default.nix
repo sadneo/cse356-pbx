@@ -20,6 +20,16 @@ let
       }
     } -C $out
   '';
+  # Hold music, played to a held caller as local_stream://moh.
+  music = runCommand "freeswitch-sounds-music-8000-1.0.52" { } ''
+    mkdir -p $out
+    tar -xzf ${
+      fetchurl {
+        url = "https://files.freeswitch.org/releases/sounds/freeswitch-sounds-music-8000-1.0.52.tar.gz";
+        hash = "sha256-JJHcuSppximwPqBw0kg5CKUuLFMN13eR9JpFpNcKqgc=";
+      }
+    } -C $out
+  '';
   entrypoint = writeShellApplication {
     name = "freeswitch-entrypoint";
     runtimeInputs = [ coreutils ];
@@ -69,6 +79,7 @@ let
       Env = [
         "SSL_CERT_FILE=${cacert}/etc/ssl/certs/ca-bundle.crt"
         "FS_SOUND_PREFIX=${sounds}/en/us/callie"
+        "FS_MUSIC_DIR=${music}/music"
       ];
       ExposedPorts = {
         "5060/udp" = { };
