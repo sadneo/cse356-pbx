@@ -124,6 +124,8 @@ let
             inherit garageNodes;
             # Only Garage nodes have the extra volume; the mount blocks boot without it.
             garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
+            cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
+            postgresStorageClass = "csi-cinder-sc-delete";
             publicOrigin = "https://${publicHostname}";
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";

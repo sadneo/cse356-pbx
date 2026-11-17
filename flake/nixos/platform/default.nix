@@ -10,10 +10,15 @@ let
   release = lib.importJSON ../../release.json;
   catalog = lib.importJSON ../../../services/catalog.json;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
+  cnpgChart = pkgs.fetchurl {
+    url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
+    hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
+  };
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
   imports = [
+    ./cinder-csi.nix
     ./garage-disk.nix
     ./k3s.nix
     ./sip-edge.nix
@@ -78,10 +83,16 @@ in
       description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
-    storageClass = lib.mkOption {
+    postgresStorageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
-      description = "Persistent storage class for PostgreSQL and RabbitMQ.";
+      description = "Storage class for new PostgreSQL volumes; existing instances keep theirs until CloudNativePG recreates them.";
+    };
+
+    rabbitmqStorageClass = lib.mkOption {
+      type = lib.types.str;
+      default = "local-path";
+      description = "Storage class for RabbitMQ volumes; the StatefulSet cannot change it in place.";
     };
 
     secretsFile = lib.mkOption {
@@ -180,12 +191,13 @@ in
     services.k3s = {
       clusterInit = lib.mkDefault coordinator;
       images = lib.optionals cfg.preloadImages (lib.attrValues cfg.images);
+      # The Helm job fetches charts through the API service, which can route to any server.
+      charts = lib.mkIf (config.services.k3s.role == "server" && !cfg.deploy) {
+        cloudnative-pg = cnpgChart;
+      };
       autoDeployCharts = lib.mkIf cfg.deploy {
         cloudnative-pg = {
-          package = pkgs.fetchurl {
-            url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
-            hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
-          };
+          package = cnpgChart;
           targetNamespace = "cnpg-system";
           createNamespace = true;
         };
@@ -207,7 +219,12 @@ in
         };
         "20-pbx-infrastructure".content = import ./infrastructure.nix {
           inherit lib;
-          inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
+          inherit (cfg)
+            postgresInstances
+            rabbitmqReplicas
+            postgresStorageClass
+            rabbitmqStorageClass
+            ;
           sipEdgeEnabled = cfg.sipEdge.enable;
           sipEdgeAddresses = [ cfg.sipEdge.privateAddress ] ++ cfg.sipEdge.extraSourceAddresses;
         };
