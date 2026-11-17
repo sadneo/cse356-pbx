@@ -5,7 +5,7 @@
 // <spool>/kamailio-cdr/cdr_<epoch>.jsonl and rotates to a new file every minute. A file is removed
 // only after its receiver accepts it.
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -35,6 +35,10 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
       const path = join(dir, route, name);
       const { mtimeMs, size } = await stat(path);
       if (now - mtimeMs < settleMs) continue;
+      // FreeSWITCH writes audio only as media arrives and sets the RIFF length when it closes the
+      // file, so a call without media for a while looks settled before it is finished.
+      if (name.endsWith(".wav") && now - mtimeMs <= retryMs && !(await wavComplete(path, size)))
+        continue;
       const query = name.replace(/\.wav$/, "");
       const status = await upload(route, query, path, size).catch((error: unknown) => {
         logger.warn({ err: error, route }, "Spooled upload failed; retry scheduled");
@@ -47,6 +51,16 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
         await rename(path, join(dir, "failed", route, name));
       }
     }
+  }
+}
+
+async function wavComplete(path: string, size: number) {
+  const file = await open(path);
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(8), 0, 8, 0);
+    return bytesRead === 8 && buffer.readUInt32LE(4) + 8 === size;
+  } finally {
+    await file.close();
   }
 }
 

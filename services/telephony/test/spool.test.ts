@@ -5,12 +5,18 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { drainSpool, spoolUpload } from "../src/spool.ts";
 
-async function spool(files: Record<string, number>) {
+// A RIFF header whose length FreeSWITCH has set (or, unfinished, left at 0), then the name.
+const wav = (name: string, finished = true) => {
+  const header = Buffer.from("RIFF\0\0\0\0");
+  header.writeUInt32LE(finished ? name.length : 0, 4);
+  return Buffer.concat([header, Buffer.from(name)]);
+};
+async function spool(files: Record<string, number>, unfinished: string[] = []) {
   const dir = await mkdtemp(join(tmpdir(), "spool-"));
   await mkdir(join(dir, "recordings"));
   for (const [name, ageMs] of Object.entries(files)) {
     const path = join(dir, "recordings", `${name}.wav`);
-    await writeFile(path, name);
+    await writeFile(path, wav(name, !unfinished.includes(name)));
     const at = new Date(Date.now() - ageMs);
     await utimes(path, at, at);
   }
@@ -26,12 +32,26 @@ test("accepted uploads leave the spool, retryable ones stay, and rejected ones m
   const sent: string[] = [];
   await drainSpool(dir, async (route, query, path) => {
     sent.push(`${route}?${query}`);
-    expect(await readFile(path, "utf8")).toBe(query);
+    expect((await readFile(path)).subarray(8).toString()).toBe(query);
     return statuses[query]!;
   });
   expect(sent).not.toContain("recordings?fresh");
   expect(await ls(dir, "recordings")).toEqual(["busy.wav", "fresh.wav"]);
   expect(await ls(dir, "failed/recordings")).toEqual(["bad.wav"]);
+});
+
+test("recordings wait until FreeSWITCH finishes them, however long media pauses", async () => {
+  const dir = await spool({ paused: 10 * 60_000, abandoned: 25 * 60 * 60_000 }, [
+    "paused",
+    "abandoned",
+  ]);
+  const sent: string[] = [];
+  await drainSpool(dir, async (_route, query) => {
+    sent.push(query);
+    return 400;
+  });
+  expect(sent).toEqual(["abandoned"]);
+  expect(await ls(dir, "recordings")).toEqual(["paused.wav"]);
 });
 
 test("undelivered CDRs are replayed and leave the spool once Telephony accepts them", async () => {
