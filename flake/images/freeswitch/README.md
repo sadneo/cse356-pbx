@@ -54,7 +54,9 @@ Allow UDP 16384-19999 (RTP, set in [switch.conf.xml](conf/autoload_configs/switc
 between FreeSWITCH and its media peers. Calls from loopback skip digest authentication, so only a
 colocated Kamailio may send them. Plain PCMU RTP is
 verified in the VM; public NAT needs separate tests. FreeSWITCH negotiates only PCMU/PCMA: the
-colocated RTPEngine converts other codecs before media reaches it.
+colocated RTPEngine converts other codecs before media reaches it. RTPEngine offers FreeSWITCH the
+host's private address, so their RTP stays off the floating-IP NAT path. The profile uses the soft
+RTP timer, so prompts keep their cadence when a phone sends no RTP during silence.
 
 The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
 the supplied password. `fs_cli` can use it inside the container or from a process sharing its

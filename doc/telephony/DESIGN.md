@@ -57,8 +57,10 @@ limits, Secret mounts, and host firewall ports.
   lines it could not insert); Telephony imports them. FreeSWITCH posts its legs with
   `mod_json_cdr`. Telephony stores each `(source, source_leg_id)` receipt once and publishes the leg
   in the same transaction. Each leg FreeSWITCH places names the number it dials and, for an
-  extension, the extension, so ring group and forwarding legs record whom they rang. An unanswered
-  caller's leg takes the outcome of its bridge rather than its own normal hangup.
+  extension, the extension, so ring group and forwarding legs record whom they rang. Kamailio names
+  the authenticated extension on every call it hands to FreeSWITCH, so a phone's feature calls
+  record the calling extension too. An unanswered caller's leg takes the outcome of its bridge
+  rather than its own normal hangup.
 
 ## Feature calls
 
