@@ -288,7 +288,7 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const priceList = await currentPrices(tx);
+      const priceList = await currentPrices(tx, new Date(at.epochMilliseconds));
       const total = proratedCents(priceList.prices.plan.price, at, period);
       const id = randomUUID();
       await tx.insert(invoices).values({
@@ -390,6 +390,10 @@ export class Billing {
       await this.freeze(row, setup);
       invoice = await this.open(row.businessId);
       if (!invoice) return { status: (await this.account(row.businessId)).status };
+    }
+    if (invoice.totalCents === 0 && !invoice.paymentIntentId && !invoice.paymentCreateStartedAt) {
+      await this.settle(invoice);
+      return { status: (await this.account(row.businessId)).status };
     }
     let payment: Payment | null = invoice.paymentIntentId
       ? await this.gateway.getPayment(invoice.paymentIntentId)

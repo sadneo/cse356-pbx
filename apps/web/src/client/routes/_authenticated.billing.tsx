@@ -21,7 +21,7 @@ const statusTags = {
 function Billing() {
   const { actor } = Route.useRouteContext();
   const account = useQuery(orpc.account.queryOptions({ input: {}, staleTime: 0 }));
-  const catalog = useQuery(orpc.catalog.queryOptions({ input: {} }));
+  const catalog = useQuery(orpc.catalog.queryOptions({ input: {}, refetchInterval: 15_000 }));
   const plan = catalog.data?.plan;
   const [editing, setEditing] = useState(false);
   const { refetch } = account;

@@ -16,6 +16,7 @@ import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, rateDecks } from "./catalog.ts";
 import { fetchCompetitors } from "./competitors.ts";
 import { currentPrices, priceListView, savePrices } from "./prices.ts";
+import { customerGrowth } from "./growth.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
@@ -141,9 +142,15 @@ const router = implementer.router({
       ),
   },
 
-  catalog: base.catalog.handler(async () =>
-    catalogView((await currentPrices(db)).prices, rateDecks),
-  ),
+  catalog: base.catalog.handler(async () => {
+    const live = await currentPrices(db);
+    return {
+      ...catalogView(live.prices, rateDecks),
+      ...(live.flashSale.enabled
+        ? { flashSale: { ...live.flashSale, regularPrices: live.regularPrices } }
+        : {}),
+    };
+  }),
   account: base.account
     .use(authenticated)
     .handler(({ context }) => billing.account(context.actor.businessId)),
@@ -168,10 +175,19 @@ const operatorRouter = operatorImplementer.router({
         priceListView(await currentPrices(db)),
       ),
       update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
-        priceListView(await savePrices(db, input.expectedVersion, input.prices, "operator")),
+        priceListView(
+          await savePrices(
+            db,
+            input.expectedVersion,
+            input.prices,
+            "operator",
+            input.flashSaleEnabled,
+          ),
+        ),
       ),
     },
     competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),
+    growth: operator.operatorBilling.growth.handler(() => customerGrowth(db)),
   },
 });
 

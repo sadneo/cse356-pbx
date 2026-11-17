@@ -4,6 +4,7 @@ import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { pricesAt } from "./prices.ts";
+import { salePrices } from "./flash-sale.ts";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";
@@ -194,13 +195,16 @@ export function usageService(db: Database) {
       const grant = balance.planSubscriptionId
         ? balance.includedSeconds
         : (plan?.includedUsMinutes ?? 0) * 60;
+      const freeCall = (await pricesAt(tx, row.startedAt ?? row.answeredAt ?? row.endedAt))
+        .flashSale.active;
+      const priceList = await pricesAt(tx, row.answeredAt ?? row.endedAt);
       const result = rateLeg({
         leg,
         didTollFree,
-        includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
+        includedSecondsRemaining: plan && !freeCall ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         // The price list live when the call was answered, not when it is rated.
-        prices: (await pricesAt(tx, row.answeredAt ?? row.endedAt)).prices.usage,
+        prices: (freeCall ? salePrices(priceList.regularPrices) : priceList.regularPrices).usage,
         tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);

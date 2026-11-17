@@ -1050,7 +1050,7 @@ export const usdAmount = decimalAmount.describe("Exact decimal amount of US doll
 const usd = (description: string) =>
   usdAmount.describe(`${description} US dollars as a decimal string, e.g. "8.99".`);
 
-export const catalogSchema = z
+const baseCatalogSchema = z
   .object({
     currency: z.literal("USD").describe("Currency of every price."),
     plan: z
@@ -1148,10 +1148,28 @@ export const priceListSchema = z
   .strict();
 export type PriceList = z.infer<typeof priceListSchema>;
 
+const flashSaleSchema = z.object({
+  enabled: z.boolean(),
+  active: z.boolean(),
+  timezone: z.literal("America/New_York"),
+  nextChangeAt: z.iso.datetime().nullable(),
+});
+
+export const catalogSchema = baseCatalogSchema.extend({
+  flashSale: flashSaleSchema
+    .extend({ regularPrices: priceListSchema })
+    .optional()
+    .describe(
+      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
+    ),
+});
+
 const priceListView = z.object({
   version: z.int(),
   updatedAt: z.iso.datetime(),
   prices: priceListSchema,
+  effectivePrices: priceListSchema,
+  flashSale: flashSaleSchema,
   /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
   costs: z.object({
     extension: usdAmount,
@@ -1194,9 +1212,40 @@ export const operatorBillingApi = {
         "/operator/billing/prices",
         "Save a new live price list. Fails with 409 when expectedVersion is not the live version.",
       )
-        .input(z.object({ expectedVersion: z.int().min(1), prices: priceListSchema }).strict())
+        .input(
+          z
+            .object({
+              expectedVersion: z.int().min(1),
+              prices: priceListSchema,
+              flashSaleEnabled: z.boolean().optional(),
+            })
+            .strict(),
+        )
         .output(priceListView),
     },
+    growth: operation(
+      "GET",
+      "/operator/billing/growth",
+      "Customer signups and completed onboarding over the last seven days, with the previous seven days for comparison.",
+    )
+      .input(empty)
+      .output(
+        z.object({
+          periodStart: z.iso.datetime(),
+          periodEnd: z.iso.datetime(),
+          signups: z.int().nonnegative(),
+          activations: z.int().nonnegative(),
+          previousSignups: z.int().nonnegative(),
+          previousActivations: z.int().nonnegative(),
+          hours: z.array(
+            z.object({
+              hour: z.iso.datetime(),
+              signups: z.int().nonnegative(),
+              activations: z.int().nonnegative(),
+            }),
+          ),
+        }),
+      ),
     competitors: operation(
       "GET",
       "/operator/billing/competitors",
@@ -1904,6 +1953,11 @@ export const publicApi = {
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
+  businessSignups: oc.input(z.object({ from: z.iso.datetime(), to: z.iso.datetime() })).output(
+    z.object({
+      hours: z.array(z.object({ hour: z.iso.datetime(), count: z.int().nonnegative() })),
+    }),
+  ),
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
   /** Fails with UNAUTHORIZED unless the token is a live operator session. */
   operatorIntrospect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(ok),
