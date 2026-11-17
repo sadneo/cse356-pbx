@@ -83,6 +83,9 @@ and [telephony](doc/telephony/DESIGN.md). Use [the deployment guide](doc/deploy/
 release promotion and the existing cluster, and [the service guide](doc/add-service.md) before
 adding a deployable.
 
+The [CI runner guide](doc/ci-runner.md) covers provisioning and maintaining the self-hosted Ubuntu
+runner.
+
 ## Design decisions
 
 - **Service ownership.** Each service owns its schema, migrations, and database role; other
