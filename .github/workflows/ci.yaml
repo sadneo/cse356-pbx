@@ -29,6 +29,7 @@ jobs:
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: pbx
+          skipAddingSubstituter: true
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       - name: Run flake checks
@@ -64,6 +65,7 @@ jobs:
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: pbx
+          skipAddingSubstituter: true
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       - name: Authenticate to GHCR
