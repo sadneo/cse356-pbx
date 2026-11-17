@@ -35,6 +35,39 @@ test("a leg whose external call Kamailio refused is blocked, unlike a vendor's r
   ).toBe("busy");
 });
 
+test("a leg that rang without being answered is no_answer, not failed", () => {
+  const unanswered = { ...variables, answer_epoch: "0", billsec: "0" };
+  // Another phone answered, the caller hung up, or the caller's bridge timed out.
+  for (const hangup_cause of ["LOSE_RACE", "ORIGINATOR_CANCEL"])
+    expect(parseFreeSwitchCdr({ variables: { ...unanswered, hangup_cause } }).outcome).toBe(
+      "no_answer",
+    );
+  const caller = { ...unanswered, hangup_cause: "NORMAL_CLEARING" };
+  expect(
+    parseFreeSwitchCdr({ variables: { ...caller, originate_disposition: "NO_ANSWER" } }).outcome,
+  ).toBe("no_answer");
+  expect(
+    parseFreeSwitchCdr({ variables: { ...caller, originate_disposition: "USER_BUSY" } }).outcome,
+  ).toBe("busy");
+  expect(parseFreeSwitchCdr({ variables: caller }).outcome).toBe("failed");
+  // An answered leg keeps its outcome whatever an earlier bridge did.
+  expect(
+    parseFreeSwitchCdr({ variables: { ...variables, originate_disposition: "NO_ANSWER" } }).outcome,
+  ).toBe("answered");
+});
+
+test("a leg placed to an extension names it and its number", () => {
+  const leg = parseFreeSwitchCdr({
+    variables: {
+      ...variables,
+      pbx_callee: "101",
+      pbx_leg_extension_id: id,
+      pbx_extension_id: undefined,
+    },
+  });
+  expect(leg).toMatchObject({ callee: "101", extensionId: id });
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),
