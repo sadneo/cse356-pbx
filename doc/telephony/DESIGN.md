@@ -51,6 +51,11 @@ limits, Secret mounts, and host firewall ports.
   RFC 4568 requires of every endpoint. Some desk phones answer with crypto tag 1 whatever tag their
   chosen suite had, and RTPEngine rejects an answer whose tag mismatches the offer, leaving the call
   without audio; with one suite offered, its tag is 1.
+- **Retransmissions.** Kamailio asks Telephony how to route an external call before relaying it, and
+  FreeSWITCH retransmits its INVITE after 500 ms. Kamailio 6.1.5 released a transaction that had
+  not been relayed yet when a retransmission's processing ended, so a slow routing answer lost the
+  call. [Two upstream fixes](../../flake/packages/kamailio/package.nix), applied as patches until a
+  6.1 release includes them, keep the transaction.
 - **Transfers.** Kamailio relays REFER and NOTIFY inside dialogs and routes an INVITE with Replaces
   to the consultation dialog's other party, within the same business.
 - **Accounting.** Kamailio writes one `telephony.kamailio_cdrs` row per finished dialog (spooling
