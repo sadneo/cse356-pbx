@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { implement } from "@orpc/server";
 import { billingApi, billingRpc, operatorBillingApi } from "@pbx/contracts/api";
-import { actor, identityClient, requireOperator } from "@pbx/runtime/auth";
+import { actor, identityClient, pbxClient, requireOperator } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
@@ -20,7 +20,7 @@ import { customerGrowth } from "./growth.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
-import { subscriptionService } from "./subscriptions.ts";
+import { cancelSubscriptions, subscriptionService } from "./subscriptions.ts";
 import { compensationService } from "./compensations.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
@@ -50,7 +50,11 @@ const billingInvoices = invoiceService(db, (businessId, id) => billing.complete(
 const subscriptions = subscriptionService(db, billingInvoices);
 const compensate = compensationService(db);
 const usage = usageService(db);
-const cycles = cycleService(db, billingInvoices);
+const cycles = cycleService(
+  db,
+  billingInvoices,
+  async (businessId) => (await pbxClient().departureStatus({ businessId })).departed,
+);
 const policy = billingPolicyService(db);
 function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
   const tick = () =>
@@ -70,6 +74,10 @@ if (worker) {
 }
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
+await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
+  if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
+    await cancelSubscriptions(tx, c.businessId);
+});
 await consume(db, inbox, connection, "billing.legs", async (tx, c) => {
   const [leg] = await tx
     .insert(usageLegs)

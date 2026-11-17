@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { and, eq, inArray, or, sql as expression } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, CallFeatureSnapshot } from "@pbx/contracts";
-import { pbxApi } from "@pbx/contracts/api";
+import { pbxApi, pbxRpc } from "@pbx/contracts/api";
 import { database, type Transaction } from "@pbx/runtime/database";
 import {
   billingClient,
@@ -18,10 +18,12 @@ import {
   listen,
   mountApi,
   requiredEnv,
+  requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, event, startOutbox } from "@pbx/runtime/messaging";
 import { callerBlocklists, callFeatures, extensions, numberRoutes, outbox } from "./schema.ts";
+import { departureStatus } from "./departure.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
@@ -456,6 +458,13 @@ const router = implementer.router({
             revision: row!.revision + 1,
           }),
         );
+        const [remaining] = await tx
+          .select({ id: extensions.id })
+          .from(extensions)
+          .where(eq(extensions.businessId, businessId))
+          .limit(1);
+        if (!remaining)
+          await tx.insert(outbox).values(event("business.departed", businessId, 1, { businessId }));
       });
       return { ok: true as const };
     }),
@@ -464,4 +473,20 @@ const router = implementer.router({
 
 const app = createApp(sql);
 mountApi(app, router);
+const internal = implement(pbxRpc).$context<RequestContext>();
+mountApi(
+  app,
+  internal
+    .use(databaseErrors)
+    .use(({ context, next }) => {
+      requireInternal(context.headers);
+      return next();
+    })
+    .router({
+      departureStatus: internal.departureStatus.handler(({ input }) =>
+        departureStatus(db, input.businessId),
+      ),
+    }),
+  "rpc",
+);
 listen(app);

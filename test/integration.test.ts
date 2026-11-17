@@ -369,6 +369,7 @@ admin_token = "${garageToken}"
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
+      PBX_URL: required(urls, "pbx"),
       PROVISIONING_URL: required(urls, "provisioning"),
       CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
@@ -3152,6 +3153,43 @@ describe("deployed workspace slice", () => {
         { id: replacement, enabled: true, deleted: false },
         { id: second, enabled: false, deleted: true },
       ]),
+    );
+  });
+
+  test("deleting the last extension cancels every subscription through the durable outbox", async () => {
+    const owner = await signupWithPlan("departure@example.test");
+    const businessId = owner.actor.businessId;
+    await request("billing", "/api/v1/billing/subscriptions", {
+      token: owner.token,
+      data: { requestId: randomUUID(), product: "call_recording", quantity: 1 },
+    });
+    const ids: string[] = [];
+    for (const number of ["101", "102"]) {
+      const extension = await json<PublicApiOutputs["extensions"]["create"]>(
+        request("pbx", "/api/v1/extensions", {
+          token: owner.token,
+          data: { number, displayName: number },
+        }),
+      );
+      ids.push(extension.id);
+    }
+    expect(
+      await status(
+        request("pbx", `/api/v1/extensions/${ids[0]}`, { token: owner.token, method: "DELETE" }),
+      ),
+    ).toBe(200);
+    expect(
+      await sql`SELECT count(*)::int AS n FROM pbx.outbox WHERE type = 'business.departed' AND aggregate_id = ${businessId}`,
+    ).toEqual([{ n: 0 }]);
+    expect(
+      await status(
+        request("pbx", `/api/v1/extensions/${ids[1]}`, { token: owner.token, method: "DELETE" }),
+      ),
+    ).toBe(200);
+    await eventually(async () =>
+      expect(
+        await sql`SELECT renew FROM billing.subscription_items WHERE business_id = ${businessId}`,
+      ).toEqual([{ renew: false }, { renew: false }]),
     );
   });
 

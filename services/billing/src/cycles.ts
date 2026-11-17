@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";
+import { cancelSubscriptions } from "./subscriptions.ts";
 import type { invoiceService } from "./invoices.ts";
 import { numberProduct, subscriptionDescriptions } from "./catalog.ts";
 import {
@@ -32,7 +33,11 @@ export function nextRetry(invoiceCreatedAt: Date, now: number): Date | null {
   return new Date(Math.min(at, giveUp));
 }
 
-export function cycleService(db: Database, billing: ReturnType<typeof invoiceService>) {
+export function cycleService(
+  db: Database,
+  billing: ReturnType<typeof invoiceService>,
+  hasDeparted: (businessId: string) => Promise<boolean>,
+) {
   async function close(businessId: string) {
     await db.transaction(async (tx) => {
       const [account] = await tx
@@ -59,6 +64,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         );
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
+      // Check PBX before renewing, including departures from before the event consumer existed.
+      if (await hasDeparted(businessId)) await cancelSubscriptions(tx, businessId);
       const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
       const items = await currentSubscriptions(tx).where(
         and(

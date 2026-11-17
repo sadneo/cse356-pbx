@@ -1477,6 +1477,12 @@ const subscriptionPurchaseResult = z
   .object({ subscription: subscriptionSchema, billing: invoiceDetailSchema })
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
+export const pbxRpc = {
+  departureStatus: oc
+    .input(z.object({ businessId: id }))
+    .output(z.object({ departed: z.boolean() })),
+};
+
 export const billingRpc = {
   entitlements: oc.input(z.object({ businessId: id })).output(
     z.object({
