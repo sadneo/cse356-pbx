@@ -51,6 +51,12 @@ in
       description = "Application image references, pinned to registry digests for promoted releases.";
     };
 
+    replicas = lib.mkOption {
+      type = lib.types.attrsOf lib.types.ints.positive;
+      default.telephony = 2;
+      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Each replica adds up to five PostgreSQL connections against max_connections = 100.";
+    };
+
     postgresInstances = lib.mkOption {
       type = lib.types.enum [
         1
