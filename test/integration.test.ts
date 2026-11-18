@@ -193,12 +193,15 @@ async function purchaseSignupPlan(token: string) {
   expect(response.status).toBe(200);
   const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
   stripe.confirm(setup.setupIntentId);
-  const payment = await request(
-    "billing",
-    `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
-    { token, data: {} },
-  );
-  expect(await payment.json()).toMatchObject({ status: "active" });
+  // The worker can claim the payment first; reconcile the same setup until it settles.
+  await eventually(async () => {
+    const payment = await request(
+      "billing",
+      `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
+      { token, data: {} },
+    );
+    expect(await payment.json()).toMatchObject({ status: "active" });
+  });
 }
 
 async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
