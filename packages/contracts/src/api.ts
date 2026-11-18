@@ -697,7 +697,11 @@ export const callLegSchema = z
     callee: text.describe(
       "Called party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
     ),
-    extensionId: id.nullable().describe("Related extension, if known."),
+    extensionId: id
+      .nullable()
+      .describe(
+        "The extension this leg rang, or for other legs the calling extension; null when neither is known.",
+      ),
     did: z
       .string()
       .nullable()
@@ -721,7 +725,9 @@ export const callLegSchema = z
       .describe("Actual answered seconds before customer billing increments."),
     outcome: z
       .enum(["answered", "busy", "no_answer", "failed", "blocked"])
-      .describe("Call-leg outcome."),
+      .describe(
+        "Call-leg outcome. A leg that rang until the caller hung up or another phone answered is no_answer.",
+      ),
   })
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
 
