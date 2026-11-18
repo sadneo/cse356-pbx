@@ -109,6 +109,23 @@ test("the voicemail check hands the caller's mailbox to the httapi conversation"
   );
 });
 
+test.each(["101", "*98"])(
+  "internal calls to %s retain the calling extension in accounting",
+  (destination) => {
+    const xml = actions(
+      dialplanXml(
+        { ...base, context: "public", destination, extension: { id: menuId, number: "102" } },
+        destination === "*98"
+          ? { voicemail: { mailboxId: menuId, httapiUrl: "http://telephony/voicemail" } }
+          : { extension },
+      ),
+    );
+    expect(xml).toContain("export pbx_direction=internal");
+    expect(xml).toContain("export pbx_caller=102");
+    expect(xml).toContain(`export pbx_extension_id=${menuId}`);
+  },
+);
+
 test("first steps export accounting variables and record only for recording businesses", () => {
   const first = { ...base, context: "public", reason: "bridge" as const };
   const plain = actions(dialplanXml({ ...first, recording: false }, { extension }));

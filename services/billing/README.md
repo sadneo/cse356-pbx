@@ -6,7 +6,8 @@ Owns prices, usage rating, billing periods, accounts, signup payments, and invoi
 ## Onboarding
 
 `POST /billing/setup-intents` and `POST /billing/setup-intents/{id}/complete` save a card and
-collect the prorated first invoice; only gateway-verified settlement activates an account. Until
+collect the prorated first invoice. Account activation requires a verified card and settlement;
+a zero-dollar invoice settles without creating a gateway charge. Until
 then, other services return 402 through Billing's internal `status` RPC.
 [ONBOARDING.md](ONBOARDING.md) has the flow, decisions, completion rules, and observed gateway
 behavior.
@@ -76,7 +77,25 @@ Which price applies:
   uses that version, so a price change mid-signup cannot change what the customer bought.
 - Calls are rated with the list that was live when the call was answered (`answered_at`, else
   `ended_at`).
-- Existing subscription items keep the unit price they were bought at.
+- Existing subscription items keep their saved renewal unit price.
+
+Scheduled flash sales are controlled by `flashSaleEnabled` on the existing operator price update
+endpoint. The toggle defaults to off. Regular prices remain stored in each version; effective prices
+are calculated from `src/flash-sale.ts` in New York time, including daylight saving time. The windows
+are daily 03:00-07:00 and Monday/Wednesday 15:30-16:50. No boundary job or temporary price overwrite is
+needed, so replicas and restarts use the same schedule.
+
+Sale purchases cost zero through their first billing period and save the regular price for renewal.
+Signup still verifies a card through its SetupIntent; a zero invoice completes without creating a
+PaymentIntent. Calls starting inside a sale window cost zero, retain provider costs, and do not consume
+included minutes. Older call records without a start time fall back to answer time or end time.
+Other calls retain the regular price list effective at answer time.
+
+The public catalog exposes the active promotion, next boundary, and regular renewal prices. The
+operator Pricing page shows the toggle, effective and regular prices, and hourly customer growth.
+Growth counts Identity business creation and paid signup-invoice completion over seven New York
+calendar days including today, compared with the same elapsed window one week earlier. Free signup
+invoices count as completed onboarding. This is our own customer data, separate from market rankings.
 
 ### Operator pricing console
 
@@ -88,11 +107,12 @@ ceilings block a save.
 Endpoints are under `/api/v1/operator/billing` (Ingress routes them to Billing ahead of Identity's
 `/api/v1/operator`) and are left out of `/openapi.json`:
 
-| Endpoint                            | Purpose                                                         |
-| ----------------------------------- | --------------------------------------------------------------- |
-| `GET /operator/billing/prices`      | Live version, prices, and our costs                             |
-| `PUT /operator/billing/prices`      | Save `{ expectedVersion, prices }`; 409 if the version is stale |
-| `GET /operator/billing/competitors` | Fetch every other group's prices now                            |
+| Endpoint                            | Purpose                                                            |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| `GET /operator/billing/prices`      | Regular and effective prices, sale state, and provider costs       |
+| `PUT /operator/billing/prices`      | Save prices and optional `flashSaleEnabled`; reject stale versions |
+| `GET /operator/billing/competitors` | Fetch every other group's prices now                               |
+| `GET /operator/billing/growth`      | Hourly signups and completed onboarding with previous-week totals  |
 
 Every request checks the operator session (cookie or Bearer token) with Identity's internal
 `operatorIntrospect`; customer sessions get 401. Other groups' endpoints and response formats are

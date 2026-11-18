@@ -35,7 +35,8 @@ const fields = [
 
 function Signup() {
   const { error, authenticate } = useAuthentication();
-  const plan = useQuery(orpc.catalog.queryOptions({ input: {} })).data?.plan;
+  const catalog = useQuery(orpc.catalog.queryOptions({ input: {}, refetchInterval: 15_000 })).data;
+  const plan = catalog?.plan;
   const form = useAppForm({
     defaultValues: {
       businessName: "",
@@ -54,7 +55,11 @@ function Signup() {
       {plan && (
         <Alert
           type="info"
-          title={`$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. The first invoice is prorated.`}
+          title={
+            catalog?.flashSale?.active
+              ? `$0 for the first billing period, then $${catalog.flashSale.regularPrices.plan.price} every 7 days. Register your card during the sale to qualify. Includes ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes.`
+              : `$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. The first invoice is prorated.`
+          }
         />
       )}
       <ErrorNotice error={error} />

@@ -187,7 +187,7 @@ export interface CallContext {
    * FreeSWITCH data and file names.
    */
   caller: string;
-  /** The extension placing an external call, on the call's first step. */
+  /** The authenticated calling extension, on the call's first step. */
   extension: { id: string; number: string } | null;
   now: Date;
   /** URL that FreeSWITCH can play for stored audio. */
@@ -236,7 +236,9 @@ export function dialplanXml(call: CallContext, target: DialTarget | undefined): 
       "@expression": `^${call.destination.replace(/[*+]/g, "\\$&")}$`,
     },
     [
-      ...(call.context === "public" ? firstStep(call) : []),
+      ...(call.context === "public"
+        ? firstStep(call, target !== undefined && "external" in target)
+        : []),
       action("set", `pbx_hops=${call.hops + 1}`),
       ...actions,
     ],
@@ -244,15 +246,12 @@ export function dialplanXml(call: CallContext, target: DialTarget | undefined): 
 }
 
 // Accounting variables follow the CDR contract in cdr.ts; exported ones reach bridged legs.
-function firstStep(call: CallContext): Action[] {
+function firstStep(call: CallContext, external: boolean): Action[] {
   const iso = call.now.toISOString();
   return [
     action("export", `pbx_business_id=${call.businessId}`),
     action("export", "pbx_session_id=${uuid}"),
-    action(
-      "export",
-      `pbx_direction=${call.did ? "incoming" : call.extension ? "outgoing" : "internal"}`,
-    ),
+    action("export", `pbx_direction=${call.did ? "incoming" : external ? "outgoing" : "internal"}`),
     ...(call.did ? [action("export", `pbx_did=${call.did}`)] : []),
     ...(call.extension
       ? [

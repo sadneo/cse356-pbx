@@ -288,9 +288,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
         )
     )[0];
-  // The extension dialing an external number, which Kamailio identifies.
+  // Kamailio identifies the authenticated extension on every feature call.
   const calling =
-    isPublic && match?.[6]
+    isPublic && uuidPattern.test(request["variable_sip_h_X-PBX-Extension"])
       ? await extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
       : undefined;
   if (isPublic && match?.[6] && !calling) return notFound;
@@ -316,7 +316,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     recording: account?.recording ?? false,
     // Until Billing republishes an older account, its schedules use UTC.
     timezone: account?.timezone ?? "UTC",
-    caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
+    caller: encodeURIComponent(
+      (calling?.number ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
+    ),
     extension: calling ? { id: calling.id, number: calling.number } : null,
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),

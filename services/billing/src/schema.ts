@@ -76,6 +76,7 @@ export const priceLists = billing.table("price_lists", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   createdBy: text("created_by").notNull(),
   prices: jsonb("prices").$type<PriceList>().notNull(),
+  flashSaleEnabled: boolean("flash_sale_enabled").notNull().default(false),
 });
 
 export const invoices = billing.table(

@@ -56,7 +56,9 @@ between FreeSWITCH and its media peers. Calls from `FS_KAMAILIO_IP` skip digest 
 through Kamailio at `FS_KAMAILIO_IP:5070` with the `FS_TRUNK_TOKEN` header Kamailio requires before
 trusting their business context. Plain PCMU RTP is verified in the VM; public NAT needs separate
 tests. FreeSWITCH negotiates only PCMU/PCMA: RTPEngine converts other codecs before media reaches
-it.
+it. RTPEngine offers FreeSWITCH its edge node's private address (its `priv` interface), so their RTP
+stays off the floating-IP NAT path. The profile uses the soft RTP timer, so prompts keep their
+cadence when a phone sends no RTP during silence.
 
 The [event socket](conf/autoload_configs/event_socket.conf.xml) listens on loopback and requires
 the supplied password. `fs_cli` can use it inside the container or from a process sharing its

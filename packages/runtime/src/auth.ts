@@ -2,6 +2,7 @@ import { argon2, randomBytes, createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createORPCClient, ORPCError, type NestedClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
+import { LRUCache } from "lru-cache";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
 import type { billingRpc, identityRpc, provisioningRpc } from "@pbx/contracts/api";
@@ -83,10 +84,32 @@ function internalClient<T extends NestedClient<Record<never, never>>>(
   );
 }
 
+/**
+ * Each request's session and payment checks are calls to other services, and every call risks a
+ * lost packet on the cluster network. Successful answers are reused for 10 seconds, so a logout,
+ * role change, or lapse takes effect on other services within that time. Concurrent requests share
+ * one lookup, and failures are not kept.
+ */
+const cache = { max: 10_000, ttl: 10_000 };
+const sessions = new LRUCache<string, Actor>({
+  ...cache,
+  fetchMethod: (token) => identityClient().introspect({ token }),
+});
+// Only paid statuses are kept: "pending" must clear as soon as a business pays.
+const paidStatuses = new LRUCache<string, string>({
+  ...cache,
+  fetchMethod: async (businessId) => {
+    const { status } = await billingClient().status({ businessId });
+    return status === "pending" ? undefined : status;
+  },
+});
+const billingStatus = async (businessId: string) =>
+  (await paidStatuses.fetch(businessId)) ?? "pending";
+
 export async function actor(headers: Headers, admin = false): Promise<Actor> {
   const token = sessionToken(headers);
   if (!token) throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
-  const result = await identityClient().introspect({ token });
+  const result = (await sessions.fetch(token))!;
   if (admin && result.role !== "admin")
     throw new ORPCError("FORBIDDEN", { message: "Admin required" });
   return result;
@@ -95,7 +118,7 @@ export async function actor(headers: Headers, admin = false): Promise<Actor> {
 /** Rejects businesses that have not completed their first payment; past-due businesses pass. */
 export async function requirePaid(
   businessId: string,
-  status = async (id: string) => (await billingClient().status({ businessId: id })).status,
+  status: (id: string) => Promise<string> = billingStatus,
 ): Promise<void> {
   if ((await status(businessId)) === "pending")
     throw new ORPCError("PAYMENT_REQUIRED", {

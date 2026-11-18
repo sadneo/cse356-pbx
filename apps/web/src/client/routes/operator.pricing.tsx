@@ -4,8 +4,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   Alert,
   Button,
+  Card,
   Flex,
   Input,
+  Switch,
   Popconfirm,
   Table,
   Tag,
@@ -18,6 +20,7 @@ import type { CompetitorPrices, PriceList, PublicApiOutputs } from "@pbx/contrac
 import { orpc, queryClient } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { OperatorShell, requireOperatorSession } from "../operator.tsx";
+import { CustomerGrowth } from "../customer-growth.tsx";
 
 export const Route = createFileRoute("/operator/pricing")({
   beforeLoad: requireOperatorSession,
@@ -168,7 +171,13 @@ const valid = (row: Row, value: string) =>
 function OperatorPricing() {
   const { token } = theme.useToken();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const live = useQuery(orpc.operatorBilling.prices.get.queryOptions({ input: {}, staleTime: 0 }));
+  const live = useQuery(
+    orpc.operatorBilling.prices.get.queryOptions({
+      input: {},
+      staleTime: 0,
+      refetchInterval: 15_000,
+    }),
+  );
   const competitors = useQuery(
     orpc.operatorBilling.competitors.queryOptions({
       input: {},
@@ -250,10 +259,15 @@ function OperatorPricing() {
           render: (_, item) =>
             cell(
               item,
-              item.ours(live.data.prices),
-              live.data.prices,
-              belowCost(item, live.data.prices, live.data.costs),
+              item.ours(live.data.effectivePrices),
+              live.data.effectivePrices,
+              belowCost(item, live.data.effectivePrices, live.data.costs),
             ),
+        },
+        {
+          title: "Regular price / renewal",
+          key: "regular",
+          render: (_, item) => item.format(item.ours(live.data.prices)),
         },
         {
           title: "Our cost",
@@ -282,7 +296,7 @@ function OperatorPricing() {
             cell(
               item,
               group.prices && item.theirs ? item.theirs(group.prices) : null,
-              live.data.prices,
+              live.data.effectivePrices,
             ),
         })),
         {
@@ -316,6 +330,47 @@ function OperatorPricing() {
   const lossList = losing.map((item) => item.label.toLowerCase()).join(", ");
   return (
     <OperatorShell title="Pricing">
+      <Card title="Scheduled flash sale">
+        <Flex gap="middle" align="center" wrap>
+          <Switch
+            aria-label="Enable scheduled flash sale"
+            checked={live.data?.flashSale.enabled ?? false}
+            disabled={!live.data || edited.length > 0}
+            loading={save.isPending}
+            onChange={(enabled) =>
+              live.data &&
+              save.mutate({
+                expectedVersion: live.data.version,
+                prices: live.data.prices,
+                flashSaleEnabled: enabled,
+              })
+            }
+          />
+          <Typography.Text>
+            Daily 3-7 AM and Monday/Wednesday 3:30-4:50 PM, America/New_York.
+          </Typography.Text>
+          <Tag color={live.data?.flashSale.active ? "green" : "default"}>
+            {live.data?.flashSale.active ? "SALE ACTIVE: all prices $0" : "Regular prices active"}
+          </Tag>
+        </Flex>
+        <Typography.Paragraph>
+          Sale purchases are free through the current billing period and renew at the regular prices
+          saved here. Calls starting during a sale are free. Turning the schedule off restores
+          regular prices immediately.
+        </Typography.Paragraph>
+        {live.data?.flashSale.nextChangeAt && (
+          <Typography.Text>
+            Next change:{" "}
+            {new Intl.DateTimeFormat("en-US", {
+              timeZone: "America/New_York",
+              dateStyle: "medium",
+              timeStyle: "short",
+            }).format(new Date(live.data.flashSale.nextChangeAt))}{" "}
+            New York time.
+          </Typography.Text>
+        )}
+      </Card>
+      <CustomerGrowth />
       <Typography.Text type="secondary">
         All prices are per 7-day billing period. New prices apply to new purchases and to calls
         answered after saving; existing subscriptions keep the price they were bought at. Leave a

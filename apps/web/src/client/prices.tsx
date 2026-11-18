@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { Card, Descriptions, Flex, Input, Table, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
+import { FlashSaleNotice } from "./flash-sale.tsx";
 
 export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] }) {
   const [query, setQuery] = useState("");
   const search = query.trim().toLowerCase().replace(/^\+/, "");
+  const sale = catalog.flashSale;
+  const recurring = (price: string, regular: string | undefined) =>
+    sale?.active ? `$${price} this period; then $${regular} / 7 days` : `$${price}`;
   const destinations = catalog.destinations.filter(
     (row) =>
       !search || row.destination.toLowerCase().includes(search) || row.prefix.startsWith(search),
@@ -12,6 +16,7 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
   return (
     <Card title="Price list">
       <Flex vertical gap="middle">
+        <FlashSaleNotice catalog={catalog} />
         <Typography.Text type="secondary">
           Recurring prices are per 7-day billing period and prorated when bought mid-period. Calls
           are billed after each period: at least 30 seconds, then per started 6 seconds.
@@ -21,22 +26,36 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
           size="small"
           bordered
           items={[
-            { key: "extension", label: "Additional extension", children: `$${catalog.extension}` },
-            { key: "local", label: "Local number", children: `$${catalog.phoneNumbers.local}` },
+            {
+              key: "extension",
+              label: "Additional extension",
+              children: recurring(catalog.extension, sale?.regularPrices.extension),
+            },
+            {
+              key: "local",
+              label: "Local number",
+              children: recurring(catalog.phoneNumbers.local, sale?.regularPrices.localNumber),
+            },
             {
               key: "tollFree",
               label: "Toll-free number",
-              children: `$${catalog.phoneNumbers.tollFree}`,
+              children: recurring(
+                catalog.phoneNumbers.tollFree,
+                sale?.regularPrices.tollFreeNumber,
+              ),
             },
             {
               key: "intl",
               label: "International calling add-on",
-              children: `$${catalog.addOns.internationalCalling}`,
+              children: recurring(
+                catalog.addOns.internationalCalling,
+                sale?.regularPrices.internationalCalling,
+              ),
             },
             {
               key: "recording",
               label: "Call recording add-on",
-              children: `$${catalog.addOns.callRecording}`,
+              children: recurring(catalog.addOns.callRecording, sale?.regularPrices.callRecording),
             },
             {
               key: "us",
