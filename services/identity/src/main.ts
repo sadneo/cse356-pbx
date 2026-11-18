@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { and, eq, gt, gte, lt, isNull, sql as expression } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { generateCookie } from "hono/cookie";
 import type { Actor } from "@pbx/contracts";
@@ -218,22 +218,6 @@ const trusted = internal.middleware(({ context, next }) => {
   return next();
 });
 const internalRouter = internal.use(trusted).router({
-  businessSignups: internal.businessSignups.handler(async ({ input }) => {
-    const from = new Date(input.from);
-    const to = new Date(input.to);
-    if (to <= from || to.getTime() - from.getTime() > 31 * 86_400_000)
-      throw new ORPCError("BAD_REQUEST", {
-        message: "Signup metrics require a range of at most 31 days",
-      });
-    const hour = expression<string>`to_char(date_trunc('hour', ${businesses.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
-    const hours = await db
-      .select({ hour, count: expression<number>`count(*)::int` })
-      .from(businesses)
-      .where(and(gte(businesses.createdAt, from), lt(businesses.createdAt, to)))
-      .groupBy(hour)
-      .orderBy(hour);
-    return { hours };
-  }),
   business: internal.business.handler(async ({ input }) => {
     const [business] = await db
       .select({ timezone: businesses.timezone })

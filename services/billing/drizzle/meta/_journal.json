@@ -15,6 +15,13 @@
       "when": 1794893684049,
       "tag": "0001_dizzy_bloodaxe",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794977936197,
+      "tag": "0002_mixed_shen",
+      "breakpoints": true
     }
   ]
 }

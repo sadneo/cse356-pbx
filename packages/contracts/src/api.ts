@@ -1154,11 +1154,30 @@ export const priceListSchema = z
   .strict();
 export type PriceList = z.infer<typeof priceListSchema>;
 
+export const saleWindowsSchema = z
+  .array(
+    z
+      .object({
+        days: z.array(z.int().min(1).max(7)).min(1).max(7),
+        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+      })
+      .strict()
+      .refine((window) => window.start < window.end, {
+        message: "End must be later than start; split overnight sales into two windows",
+      }),
+  )
+  .max(28);
+export type SaleWindows = z.infer<typeof saleWindowsSchema>;
+
 const flashSaleSchema = z.object({
   enabled: z.boolean(),
   active: z.boolean(),
   timezone: z.literal("America/New_York"),
   nextChangeAt: z.iso.datetime().nullable(),
+  windows: saleWindowsSchema.describe(
+    "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
+  ),
 });
 
 export const catalogSchema = baseCatalogSchema.extend({
@@ -1224,30 +1243,34 @@ export const operatorBillingApi = {
               expectedVersion: z.int().min(1),
               prices: priceListSchema,
               flashSaleEnabled: z.boolean().optional(),
+              flashSaleWindows: saleWindowsSchema.optional(),
             })
             .strict(),
         )
         .output(priceListView),
     },
-    growth: operation(
+    forecast: operation(
       "GET",
-      "/operator/billing/growth",
-      "Customer signups and completed onboarding over the last seven days, with the previous seven days for comparison.",
+      "/operator/billing/forecast",
+      "Scheduled recurring charges and known unbilled balances, assuming future renewals are paid. Excludes future usage and provider costs.",
     )
-      .input(empty)
+      .input(z.object({ days: z.coerce.number().int().min(1).max(28).default(14) }))
       .output(
         z.object({
-          periodStart: z.iso.datetime(),
-          periodEnd: z.iso.datetime(),
-          signups: z.int().nonnegative(),
-          activations: z.int().nonnegative(),
-          previousSignups: z.int().nonnegative(),
-          previousActivations: z.int().nonnegative(),
-          hours: z.array(
+          asOf: z.iso.datetime(),
+          timezone: z.literal("America/New_York"),
+          outstandingCents: centsAmount.describe(
+            "Open invoice balances, excluding collection-blocked invoices. Kept separate from scheduled new charges.",
+          ),
+          days: z.array(
             z.object({
-              hour: z.iso.datetime(),
-              signups: z.int().nonnegative(),
-              activations: z.int().nonnegative(),
+              date: z.iso.date(),
+              recurringCents: centsAmount,
+              knownUsageCents: centsAmount,
+              deferredCents: centsAmount,
+              expectedChargeCents: centsAmount.describe(
+                "Whole cents collectible on this day, accounting for the gateway minimum and carried balances.",
+              ),
             }),
           ),
         }),
@@ -1965,11 +1988,6 @@ export const publicApi = {
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
-  businessSignups: oc.input(z.object({ from: z.iso.datetime(), to: z.iso.datetime() })).output(
-    z.object({
-      hours: z.array(z.object({ hour: z.iso.datetime(), count: z.int().nonnegative() })),
-    }),
-  ),
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
   /** Fails with UNAUTHORIZED unless the token is a live operator session. */
   operatorIntrospect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(ok),
