@@ -1,0 +1,1 @@
+ALTER TABLE "billing"."price_lists" ADD COLUMN "flash_sale_enabled" boolean DEFAULT false NOT NULL;

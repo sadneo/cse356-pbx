@@ -2075,6 +2075,54 @@ describe("deployed workspace slice", () => {
     } finally {
       expect(await status(save(original, next.version))).toBe(200);
     }
+    const growthPath = `${origin}/api/v1/operator/billing/growth`;
+    const growth = (as: string | null) =>
+      fetch(growthPath, { headers: as ? { authorization: `Bearer ${as}` } : {} });
+    expect(await status(growth(null))).toBe(401);
+    expect(await status(growth(customer.token))).toBe(401);
+    const beforeGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(growth(token));
+    const acquired = await signupWithPlan("growth-metrics@example.test");
+    const afterGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(growth(token));
+    expect(afterGrowth.signups).toBe(beforeGrowth.signups + 1);
+    expect(afterGrowth.activations).toBe(beforeGrowth.activations + 1);
+    await sql`UPDATE identity.businesses SET created_at = ((created_at AT TIME ZONE 'America/New_York') - interval '7 days') AT TIME ZONE 'America/New_York' WHERE id = ${acquired.actor.businessId}`;
+    await sql`UPDATE billing.invoices SET paid_at = ((paid_at AT TIME ZONE 'America/New_York') - interval '7 days') AT TIME ZONE 'America/New_York' WHERE business_id = ${acquired.actor.businessId} AND kind = 'signup'`;
+    const historicalGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(
+      growth(token),
+    );
+    expect(historicalGrowth.signups).toBe(beforeGrowth.signups);
+    expect(historicalGrowth.previousSignups).toBe(beforeGrowth.previousSignups + 1);
+    expect(historicalGrowth.previousActivations).toBe(beforeGrowth.previousActivations + 1);
+    const regular = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
+    const toggle = await call(token, {
+      expectedVersion: regular.version,
+      prices: original,
+      flashSaleEnabled: true,
+    });
+    expect(toggle.status).toBe(200);
+    const scheduled = (await toggle.json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    try {
+      expect(scheduled.flashSale).toMatchObject({ enabled: true, timezone: "America/New_York" });
+      const advertised = await json<PublicApiOutputs["catalog"]>(
+        request("billing", "/api/v1/billing/catalog"),
+      );
+      expect(advertised.flashSale).toMatchObject({
+        enabled: true,
+        active: scheduled.flashSale.active,
+        regularPrices: original,
+      });
+      expect(advertised.plan.price).toBe(scheduled.flashSale.active ? "0" : original.plan.price);
+    } finally {
+      expect(
+        await status(
+          call(token, {
+            expectedVersion: scheduled.version,
+            prices: original,
+            flashSaleEnabled: false,
+          }),
+        ),
+      ).toBe(200);
+    }
     expect(
       await status(request("identity", "/api/v1/operator/auth/logout", { token, data: {} })),
     ).toBe(200);
@@ -2084,6 +2132,40 @@ describe("deployed workspace slice", () => {
       [],
     );
     expect(spec.paths["/operator/support/tickets"]).toBeDefined();
+  });
+
+  test("operators control the sale schedule and see customer growth in the browser", async () => {
+    await withPage(async (page) => {
+      await eventually(async () => {
+        const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
+          data: { username: "operator", password: operatorPassword },
+        });
+        expect(response.status()).toBe(200);
+      });
+      await page.goto(`${origin}/operator/pricing`);
+      await page.getByText("Customer growth", { exact: true }).waitFor();
+      await page.getByText("Completed onboarding", { exact: true }).first().waitFor();
+      const toggle = page.getByRole("switch", { name: "Enable scheduled flash sale" });
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.getAttribute("aria-checked")).toBe("false");
+      try {
+        await toggle.click();
+        await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
+        await expect.poll(() => toggle.isEnabled()).toBe(true);
+        const catalog = await page.context().request.get(`${origin}/api/v1/billing/catalog`);
+        expect((await catalog.json()).flashSale.enabled).toBe(true);
+        await page.goto(`${origin}/pricing`);
+        await page.getByText(/Daily 3-7 AM/).waitFor();
+      } finally {
+        await page.goto(`${origin}/operator/pricing`);
+        await expect.poll(() => toggle.isEnabled()).toBe(true);
+        if ((await toggle.getAttribute("aria-checked")) === "true") {
+          await toggle.click();
+          await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
+          await expect.poll(() => toggle.isEnabled()).toBe(true);
+        }
+      }
+    });
   });
 
   test("operator password rotation and missing configuration preserve customer access", async () => {
