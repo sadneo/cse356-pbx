@@ -277,7 +277,8 @@ def srtp_callee_scenario(register_scenario):
     return scenario.toxml(encoding="UTF-8")
 
 
-# The SRTP callee's REGISTER and the caller's INVITE share this Call-ID.
+# The SRTP callee's REGISTER and the caller's INVITE share this Call-ID. It is unique per run so
+# that repeated SRTP calls do not reuse an earlier dialog.
 srtp_call = f"srtp-callee-{time.time_ns()}@pbx.test"
 
 # The consultation dialog: SIPp's fixed Call-ID, the caller's tag (its call number), and the
@@ -297,7 +298,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-t", "l1", "-tls_cert", "/run/client.crt", "-tls_key", "/run/client.key",
                 "-mp", "8100", "-rtp_echo", "-m", "1", "-l", "1",
                 "-key", "attack_script", str(scenarios / "forged-bye.py"),
-                "-timeout", "20s", "-nostdin", "-cid_str", srtp_call, "-trace_err", "-trace_msg",
+                "-timeout", "20s", "-nostdin", "-cid_str", srtp_call,
             ], cwd=directory)
             registered = pathlib.Path(directory) / "registered"
             for _ in range(100):
@@ -332,7 +333,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-p", args.port, "-mp", "8100", "-rtp_echo", "-m", calls, "-l", calls,
                 # Other calls cover forged BYEs; a takeover call's tags are not the scenario's own.
                 "-key", "attack_script", "/dev/null" if args.replaces else str(scenarios / "forged-bye.py"),
-                "-timeout", "15s", "-nostdin", "-trace_err", "-trace_msg",
+                "-timeout", "15s", "-nostdin",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
         path.write_bytes(caller_scenario(
@@ -347,7 +348,6 @@ with tempfile.TemporaryDirectory() as directory:
             "-t", args.transport,
             "-timeout", "15s", "-nostdin", "-audiotolerance", "0.5",
             "-rtpcheck_debug",
-            "-trace_err", "-trace_msg",
         ]
         if args.callee_srtp:
             command += ["-cid_str", srtp_call]
@@ -371,8 +371,6 @@ with tempfile.TemporaryDirectory() as directory:
         else:
             result = subprocess.run(command, timeout=25, cwd=directory)
         if result.returncode != (253 if args.rtp_failure else 0):
-            for log in pathlib.Path(directory).glob("*messages.log"):
-                print(log.read_text()[-8000:])
             for log in pathlib.Path(directory).glob("debugafile"):
                 lines = log.read_text().splitlines()
                 print(f"RTP check: {sum('NODATA' in line for line in lines)} empty reads, "
