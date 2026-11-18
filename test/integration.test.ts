@@ -2076,24 +2076,14 @@ describe("deployed workspace slice", () => {
     } finally {
       expect(await status(save(original, next.version))).toBe(200);
     }
-    const growthPath = `${origin}/api/v1/operator/billing/growth`;
-    const growth = (as: string | null) =>
-      fetch(growthPath, { headers: as ? { authorization: `Bearer ${as}` } : {} });
-    expect(await status(growth(null))).toBe(401);
-    expect(await status(growth(customer.token))).toBe(401);
-    const beforeGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(growth(token));
-    const acquired = await signupWithPlan("growth-metrics@example.test");
-    const afterGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(growth(token));
-    expect(afterGrowth.signups).toBe(beforeGrowth.signups + 1);
-    expect(afterGrowth.activations).toBe(beforeGrowth.activations + 1);
-    await sql`UPDATE identity.businesses SET created_at = ((created_at AT TIME ZONE 'America/New_York') - interval '7 days') AT TIME ZONE 'America/New_York' WHERE id = ${acquired.actor.businessId}`;
-    await sql`UPDATE billing.invoices SET paid_at = ((paid_at AT TIME ZONE 'America/New_York') - interval '7 days') AT TIME ZONE 'America/New_York' WHERE business_id = ${acquired.actor.businessId} AND kind = 'signup'`;
-    const historicalGrowth = await json<PublicApiOutputs["operatorBilling"]["growth"]>(
-      growth(token),
-    );
-    expect(historicalGrowth.signups).toBe(beforeGrowth.signups);
-    expect(historicalGrowth.previousSignups).toBe(beforeGrowth.previousSignups + 1);
-    expect(historicalGrowth.previousActivations).toBe(beforeGrowth.previousActivations + 1);
+    const forecastPath = `${origin}/api/v1/operator/billing/forecast?days=14`;
+    const forecast = (as: string | null) =>
+      fetch(forecastPath, { headers: as ? { authorization: `Bearer ${as}` } : {} });
+    expect(await status(forecast(null))).toBe(401);
+    expect(await status(forecast(customer.token))).toBe(401);
+    const projected = await json<PublicApiOutputs["operatorBilling"]["forecast"]>(forecast(token));
+    expect(projected.days).toHaveLength(14);
+    expect(projected.timezone).toBe("America/New_York");
     const regular = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
     const toggle = await call(token, {
       expectedVersion: regular.version,
@@ -2120,6 +2110,7 @@ describe("deployed workspace slice", () => {
             expectedVersion: scheduled.version,
             prices: original,
             flashSaleEnabled: false,
+            flashSaleWindows: regular.flashSale.windows,
           }),
         ),
       ).toBe(200);
@@ -2135,7 +2126,7 @@ describe("deployed workspace slice", () => {
     expect(spec.paths["/operator/support/tickets"]).toBeDefined();
   });
 
-  test("operators control the sale schedule and see customer growth in the browser", async () => {
+  test("operators save sale windows and see upcoming billing income in the browser", async () => {
     await withPage(async (page) => {
       await eventually(async () => {
         const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
@@ -2143,32 +2134,45 @@ describe("deployed workspace slice", () => {
         });
         expect(response.status()).toBe(200);
       });
-      await page.goto(`${origin}/operator/pricing`);
-      await page.getByText("Customer growth", { exact: true }).waitFor();
-      await page.getByText("Completed onboarding", { exact: true }).first().waitFor();
-      const toggle = page.getByRole("switch", { name: "Enable scheduled flash sale" });
-      await expect.poll(() => toggle.isEnabled()).toBe(true);
-      expect(await toggle.getAttribute("aria-checked")).toBe("false");
+      const settingsUrl = `${origin}/api/v1/operator/billing/prices`;
+      const original = await (await page.context().request.get(settingsUrl)).json();
       try {
-        await toggle.click();
-        await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
-        await expect.poll(() => toggle.isEnabled()).toBe(true);
-        const catalog = await page.context().request.get(`${origin}/api/v1/billing/catalog`);
-        expect((await catalog.json()).flashSale.enabled).toBe(true);
-        await page.goto(`${origin}/pricing`);
-        await page.getByText(/Daily 3-7 AM/).waitFor();
-      } finally {
         await page.goto(`${origin}/operator/pricing`);
-        await expect.poll(() => toggle.isEnabled()).toBe(true);
-        if ((await toggle.getAttribute("aria-checked")) === "true") {
-          await toggle.click();
-          await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
-          await expect.poll(() => toggle.isEnabled()).toBe(true);
-        }
+        await page.getByText("Expected billing income", { exact: true }).waitFor();
+        await page
+          .getByRole("columnheader", { name: "Expected card charges", exact: true })
+          .waitFor();
+        await page.getByLabel("Sale start 1", { exact: true }).fill("00:00");
+        await page.getByLabel("Sale end 1", { exact: true }).fill("24:00");
+        await page.getByRole("button", { name: "Remove sale window 2", exact: true }).click();
+        await page.getByRole("switch", { name: "Enable scheduled flash sale" }).click();
+        await page.getByRole("button", { name: "Save sale schedule", exact: true }).click();
+        await expect
+          .poll(
+            async () =>
+              (await (await page.context().request.get(`${origin}/api/v1/billing/catalog`)).json())
+                .plan.price,
+          )
+          .toBe("0");
+        await page.reload();
+        expect(await page.getByLabel("Sale start 1", { exact: true }).inputValue()).toBe("00:00");
+        await page.goto(`${origin}/pricing`);
+        await page.getByText(/00:00-24:00/).waitFor();
+        await page.getByText("$0", { exact: true }).first().waitFor();
+      } finally {
+        const current = await (await page.context().request.get(settingsUrl)).json();
+        const restored = await page.context().request.put(settingsUrl, {
+          data: {
+            expectedVersion: current.version,
+            prices: original.prices,
+            flashSaleEnabled: original.flashSale.enabled,
+            flashSaleWindows: original.flashSale.windows,
+          },
+        });
+        expect(restored.status()).toBe(200);
       }
     });
   });
-
   test("operator password rotation and missing configuration preserve customer access", async () => {
     const original = required(commands, "identity");
     const customer = await signup("operator-rotation@example.test", false);
