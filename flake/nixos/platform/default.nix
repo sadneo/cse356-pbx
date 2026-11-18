@@ -10,17 +10,17 @@ let
   release = lib.importJSON ../../release.json;
   catalog = lib.importJSON ../../../services/catalog.json;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
-  cnpgChart = pkgs.fetchurl {
-    url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
-    hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
-  };
-  publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
   imports = [
     ./cinder-csi.nix
     ./garage-disk.nix
+    ./garage.nix
+    ./helm-charts.nix
+    ./infrastructure.nix
     ./k3s.nix
+    ./node-local-dns.nix
+    ./services.nix
     ./sip-edge.nix
   ];
 
@@ -188,20 +188,18 @@ in
       ];
     };
 
+    services.pbx.platform.helmCharts.cloudnative-pg = {
+      package = pkgs.fetchurl {
+        url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
+        hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
+      };
+      targetNamespace = "cnpg-system";
+      createNamespace = true;
+    };
+
     services.k3s = {
       clusterInit = lib.mkDefault coordinator;
       images = lib.optionals cfg.preloadImages (lib.attrValues cfg.images);
-      # The Helm job fetches charts through the API service, which can route to any server.
-      charts = lib.mkIf (config.services.k3s.role == "server" && !cfg.deploy) {
-        cloudnative-pg = cnpgChart;
-      };
-      autoDeployCharts = lib.mkIf cfg.deploy {
-        cloudnative-pg = {
-          package = cnpgChart;
-          targetNamespace = "cnpg-system";
-          createNamespace = true;
-        };
-      };
       manifests = lib.mkIf cfg.deploy {
         "00-pbx-namespace".content = {
           apiVersion = "v1";
@@ -216,21 +214,6 @@ in
         "10-rabbitmq-operator".source = pkgs.fetchurl {
           url = "https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.2/cluster-operator.yml";
           hash = "sha256-WLdL1RV2cSPDujvN0BAW6AhWXJP9pQHrTwVnm/Tcdz8=";
-        };
-        "20-pbx-infrastructure".content = import ./infrastructure.nix {
-          inherit lib;
-          inherit (cfg)
-            postgresInstances
-            rabbitmqReplicas
-            postgresStorageClass
-            rabbitmqStorageClass
-            ;
-          sipEdgeEnabled = cfg.sipEdge.enable;
-          sipEdgeAddresses = [ cfg.sipEdge.privateAddress ] ++ cfg.sipEdge.extraSourceAddresses;
-        };
-        "25-pbx-garage".content = import ./garage.nix {
-          nodes = cfg.garageNodes;
-          callsMediaImage = cfg.imageRefs.calls-media;
         };
         "30-pbx-config".content = {
           apiVersion = "v1";
@@ -255,11 +238,6 @@ in
             TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
-        };
-        "40-pbx-services".content = import ./services.nix {
-          inherit lib publicHost;
-          inherit (cfg) imageRefs tlsSecretName;
-          sipEdgeEnabled = cfg.sipEdge.enable;
         };
       };
     };

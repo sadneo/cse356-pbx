@@ -33,6 +33,10 @@ nodes are k3s servers; `cluster-4` is an agent. Only `cluster-1` bootstraps etcd
 manifests.
 
 `flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
+Each component is a module that adds its Kubernetes objects to `services.k3s.manifests` on the
+deploy node. Helm charts go in `services.pbx.platform.helmCharts`
+([helm-charts.nix](../../flake/nixos/platform/helm-charts.nix)), which installs them from the deploy
+node and serves the chart from every server, since k3s' Helm jobs can reach any of them.
 `nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
 their own settings. To build an OpenStack image, use `just build-image cluster-1`. Deployments
 use Colmena through `deploy-services` and `test-services`.
@@ -128,6 +132,20 @@ Kamailio and RTPEngine use `imagePullPolicy: Never` and wait for k3s to import t
 archives. Cold imports on the course volumes can exceed the deployment progress deadline. Check
 `journalctl -u k3s` for import completion and `k3s crictl images` for the expected image tags before
 diagnosing `ErrImageNeverPull` as a missing image. Retry rollout verification after imports finish.
+
+### DNS
+
+Every node runs NodeLocal DNSCache ([node-local-dns.nix](../../flake/nixos/platform/node-local-dns.nix)),
+a DaemonSet in `kube-system` that answers on the cluster DNS address (`10.43.0.10`) and forwards
+misses to CoreDNS over TCP. Each node should show both cache addresses on its `nodelocaldns`
+interface:
+
+```sh
+ssh cluster-2 'k3s kubectl get pods -n kube-system -l app.kubernetes.io/name=node-local-dns -o wide'
+ssh cluster-1 'ip -4 address show dev nodelocaldns'
+```
+
+If the cache stops, it removes its iptables rules and lookups go to CoreDNS directly.
 
 ## Garage storage
 
