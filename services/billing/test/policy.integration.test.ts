@@ -20,6 +20,7 @@ import { currentPrices, savePrices } from "../src/prices.ts";
 import { subscriptionPrice } from "../src/catalog.ts";
 import { Decimal } from "../src/decimal.ts";
 import { Temporal } from "temporal-polyfill";
+import { revenueForecast } from "../src/forecast.ts";
 
 const stripe = stripeFixture();
 const cycleService = (
@@ -132,7 +133,7 @@ test.each([
   },
 );
 
-test("calls starting during the sale stay free across its end without consuming included minutes", async () => {
+test("sale calls consume included minutes and stay free across the sale's end", async () => {
   const db = drizzle(sql);
   const live = await currentPrices(db);
   await savePrices(db, live.version, live.regularPrices, "test", true);
@@ -145,20 +146,24 @@ test("calls starting during the sale stay free across its end without consuming 
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(end);
   try {
+    await insertUsageLeg(false, 14940);
+    await usageService(db).recover();
     const id = await insertUsageLeg(false, 120);
     await usageService(db).recover();
     const [charge] =
       await sql`SELECT charge_cents, cost_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`;
-    expect(charge).toMatchObject({ charge_cents: "0", included_seconds: 0 });
+    expect(charge).toMatchObject({ charge_cents: "0", included_seconds: 60 });
     expect(charge!.cost_cents).not.toBe("0");
-    const [balance] =
-      await sql`SELECT used_seconds FROM billing.usage_periods WHERE business_id = ${businessId}`;
-    expect(balance?.used_seconds).toBe(0);
+    expect(await usageService(db).summary(businessId)).toMatchObject({
+      usedSeconds: 15000,
+      remainingSeconds: 0,
+    });
     const normal = await insertUsageLeg(false, 30);
     await usageService(db).recover();
     expect(
       await sql`SELECT included_seconds FROM billing.usage_charges WHERE id = ${normal}`,
-    ).toEqual([{ included_seconds: 30 }]);
+    ).toEqual([{ included_seconds: 0 }]);
+    expect(await usageService(db).summary(businessId)).toMatchObject({ chargeCents: "1" });
   } finally {
     vi.useRealTimers();
     await sql`TRUNCATE billing.accounts CASCADE`;
@@ -1277,5 +1282,147 @@ test("deferred and carried-forward add-ons match published recording and interna
     }
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test("forecast matches future invoices and excludes canceled or unfulfilled products", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "extension",
+    quantity: 2,
+    resourceRef: null,
+  });
+  const canceled = await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "call_recording",
+    quantity: 1,
+    resourceRef: null,
+  });
+  await subscriptions.update(businessId, canceled.subscription.id, false);
+  await subscriptions.purchase({
+    businessId,
+    requestId: randomUUID(),
+    product: "local_number",
+    quantity: 1,
+    resourceRef: "+12015550999",
+  });
+  const forecast = await revenueForecast(db, 28);
+  const projected = forecast.days.filter((day) => day.recurringCents !== "0");
+  expect(projected.length).toBeGreaterThanOrEqual(2);
+  expect(projected.every((day) => day.recurringCents === "1297")).toBe(true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (const expected of projected.slice(0, 2)) {
+      const [account] =
+        await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+      vi.setSystemTime(new Date(account!.next_billing_at));
+      await cycleService(db, collection).recover();
+      const [cycle] =
+        await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId} ORDER BY period_start DESC LIMIT 1`;
+      const actual = (await collection.get(businessId, cycle!.invoice_id)).invoice;
+      expect(actual.amountCents).toBe(expected.expectedChargeCents);
+      expect(
+        Temporal.Instant.from(actual.periodStart)
+          .toZonedDateTimeISO("America/New_York")
+          .toPlainDate()
+          .toString(),
+      ).toBe(expected.date);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("forecast carries small balances until an actual invoice can be charged", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  await sql`UPDATE billing.subscription_items SET unit_price = 0.20, included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
+  await collection.create({
+    businessId,
+    requestId: randomUUID(),
+    kind: "purchase",
+    items: [{ description: "Small balance", amountCents: "20", sourceRef: null }],
+  });
+  await insertUsageLeg(false, 30);
+  await usageService(db).recover();
+  const forecast = await revenueForecast(db, 28);
+  const scheduled = forecast.days.filter((day) => day.recurringCents !== "0");
+  expect(scheduled[0]).toMatchObject({
+    recurringCents: "20",
+    knownUsageCents: "1",
+    deferredCents: "20",
+    expectedChargeCents: "0",
+  });
+  expect(scheduled[1]).toMatchObject({
+    recurringCents: "20",
+    knownUsageCents: "0",
+    expectedChargeCents: "61",
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const [account] =
+        await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+      vi.setSystemTime(new Date(account!.next_billing_at));
+      await cycleService(db, collection).recover();
+    }
+    const [cycle] =
+      await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId} ORDER BY period_start DESC LIMIT 1`;
+    expect((await collection.get(businessId, cycle!.invoice_id)).invoice).toMatchObject({
+      amountCents: "61",
+      status: "paid",
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("forecast keeps unpaid invoices separate and stops projecting unpaid plan renewals", async () => {
+  await unpaidRenewal();
+  const forecast = await revenueForecast(drizzle(sql), 28);
+  expect(forecast.outstandingCents).toBe("899");
+  expect(forecast.days.every((day) => day.expectedChargeCents === "0")).toBe(true);
+});
+
+test("editing a sale schedule does not change the price of an earlier call", async () => {
+  const db = drizzle(sql);
+  const live = await currentPrices(db);
+  const at = Temporal.Now.zonedDateTimeISO("America/New_York")
+    .add({ days: 1 })
+    .withPlainTime("10:01");
+  const days = [at.dayOfWeek];
+  await savePrices(db, live.version, live.regularPrices, "test", true, [
+    { days, start: "10:00", end: "11:00" },
+  ]);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(at.epochMilliseconds));
+  try {
+    await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
+    const earlier = await insertUsageLeg(false, 30);
+    await savePrices(db, live.version + 1, live.regularPrices, "test", true, [
+      { days, start: "12:00", end: "13:00" },
+    ]);
+    await sql`UPDATE billing.price_lists SET created_at = ${at.toInstant().toString()} WHERE version = ${live.version + 2}`;
+    await usageService(db).recover();
+    expect(
+      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === earlier)
+        ?.chargeCents,
+    ).toBe("0");
+    vi.setSystemTime(new Date(at.add({ minutes: 1 }).epochMilliseconds));
+    const later = await insertUsageLeg(false, 30);
+    await usageService(db).recover();
+    expect(
+      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === later)
+        ?.chargeCents,
+    ).toBe("1");
+  } finally {
+    vi.useRealTimers();
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
   }
 });

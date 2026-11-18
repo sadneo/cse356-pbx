@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
-import { coveredBy } from "./account.ts";
 import { cancelSubscriptions } from "./subscriptions.ts";
+import { renewingSubscriptions } from "./subscriptions.ts";
 import type { invoiceService } from "./invoices.ts";
-import { numberProduct, subscriptionDescriptions } from "./catalog.ts";
+import { subscriptionDescriptions } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
@@ -74,22 +74,7 @@ export function cycleService(
           lte(subscriptionItems.periodEnd, boundary),
         ),
       );
-      const renewPlan = items.some(
-        (row) =>
-          row.subscription_items.product === "plan" &&
-          row.subscription_items.renew &&
-          coveredBy(row.invoices.status),
-      );
-      const renewing = items
-        .filter(
-          (row) =>
-            renewPlan &&
-            row.subscription_items.renew &&
-            (!numberProduct(row.subscription_items.product) ||
-              row.subscription_items.numberFulfilledAt !== null) &&
-            coveredBy(row.invoices.status),
-        )
-        .map((row) => row.subscription_items);
+      const renewing = renewingSubscriptions(items);
       const usage = await tx
         .select()
         .from(usageCharges)

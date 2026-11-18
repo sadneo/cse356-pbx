@@ -84,21 +84,29 @@ Which price applies:
 
 Scheduled flash sales are controlled by `flashSaleEnabled` on the existing operator price update
 endpoint. The toggle defaults to off. Regular prices remain stored in each version; effective prices
-are calculated from `src/flash-sale.ts` in New York time, including daylight saving time. The windows
-are daily 03:00-07:00 and Monday/Wednesday 15:30-16:50. No boundary job or temporary price overwrite is
-needed, so replicas and restarts use the same schedule.
+are calculated from `src/flash-sale.ts` in New York time, including daylight saving time. Operators
+edit weekly windows using `flashSaleWindows` on the same endpoint. Each window has weekdays
+(Monday=1 through Sunday=7), `start`, and `end` in HH:mm format; 24:00 is allowed as an end.
+Split overnight windows at midnight. Overlapping windows form one continuous sale. Existing price
+versions retain their previous windows, so late call records use the schedule that applied when
+the call started. No boundary job or temporary price overwrite is needed.
 
 Sale purchases cost zero through their first billing period and save the regular price for renewal.
 Signup still verifies a card through its SetupIntent; a zero invoice completes without creating a
-PaymentIntent. Calls starting inside a sale window cost zero, retain provider costs, and do not consume
-included minutes. Older call records without a start time fall back to answer time or end time.
+PaymentIntent. Calls starting inside a sale window cost zero and retain provider costs. US calls
+consume included minutes first; excess minutes are free during the sale. Older call records
+without a start time fall back to answer time or end time.
 Other calls retain the regular price list effective at answer time.
 
 The public catalog exposes the active promotion, next boundary, and regular renewal prices. The
-operator Pricing page shows the toggle, effective and regular prices, and hourly customer growth.
-Growth counts Identity business creation and paid signup-invoice completion over seven New York
-calendar days including today, compared with the same elapsed window one week earlier. Free signup
-invoices count as completed onboarding. This is our own customer data, separate from market rankings.
+operator Pricing page shows the schedule editor, effective and regular prices, and a daily billing
+forecast for 7, 14, or 28 days including today, grouped in New York time. Forecasts use saved
+subscription prices and the same renewal eligibility as period closing. Canceled products and
+unfulfilled numbers are excluded. Known unbilled usage and eligible deferred balances are added
+when due; balances below the gateway minimum carry forward. Future renewals are assumed paid.
+Open invoice balances appear separately. Future calls, new purchases, retries, provider costs,
+and payment success probabilities are excluded, so this is scheduled gross billing, not profit
+or guaranteed collections. Forecast reads use one consistent database snapshot and write nothing.
 
 ### Operator pricing console
 
@@ -115,7 +123,7 @@ Endpoints are under `/api/v1/operator/billing` (Ingress routes them to Billing a
 | `GET /operator/billing/prices`      | Regular and effective prices, sale state, and provider costs       |
 | `PUT /operator/billing/prices`      | Save prices and optional `flashSaleEnabled`; reject stale versions |
 | `GET /operator/billing/competitors` | Fetch every other group's prices now                               |
-| `GET /operator/billing/growth`      | Hourly signups and completed onboarding with previous-week totals  |
+| `GET /operator/billing/forecast`    | Daily scheduled billing; `days` defaults to 14 and accepts 1-28    |
 
 Every request checks the operator session (cookie or Bearer token) with Identity's internal
 `operatorIntrospect`; customer sessions get 401. Other groups' endpoints and response formats are

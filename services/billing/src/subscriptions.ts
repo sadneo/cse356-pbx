@@ -30,6 +30,24 @@ export async function cancelSubscriptions(tx: Transaction, businessId: string) {
     .where(and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt)));
 }
 
+export function renewingSubscriptions(
+  rows: { subscription_items: Item; invoices: { status: string } }[],
+) {
+  const planRenews = rows.some(
+    ({ subscription_items: item, invoices: invoice }) =>
+      item.product === "plan" && item.renew && coveredBy(invoice.status),
+  );
+  return rows
+    .filter(
+      ({ subscription_items: item, invoices: invoice }) =>
+        planRenews &&
+        item.renew &&
+        coveredBy(invoice.status) &&
+        (!numberProduct(item.product) || item.numberFulfilledAt !== null),
+    )
+    .map((row) => row.subscription_items);
+}
+
 async function planRenews(reader: Database | Transaction, businessId: string) {
   const [plan] = await reader
     .select({ renew: subscriptionItems.renew })

@@ -4,10 +4,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   Alert,
   Button,
-  Card,
   Flex,
   Input,
-  Switch,
   Popconfirm,
   Table,
   Tag,
@@ -20,7 +18,8 @@ import type { CompetitorPrices, PriceList, PublicApiOutputs } from "@pbx/contrac
 import { orpc, queryClient } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { OperatorShell, requireOperatorSession } from "../operator.tsx";
-import { CustomerGrowth } from "../customer-growth.tsx";
+import { RevenueForecast } from "../revenue-forecast.tsx";
+import { SaleSchedule } from "../sale-schedule.tsx";
 
 export const Route = createFileRoute("/operator/pricing")({
   beforeLoad: requireOperatorSession,
@@ -330,47 +329,22 @@ function OperatorPricing() {
   const lossList = losing.map((item) => item.label.toLowerCase()).join(", ");
   return (
     <OperatorShell title="Pricing">
-      <Card title="Scheduled flash sale">
-        <Flex gap="middle" align="center" wrap>
-          <Switch
-            aria-label="Enable scheduled flash sale"
-            checked={live.data?.flashSale.enabled ?? false}
-            disabled={!live.data || edited.length > 0}
-            loading={save.isPending}
-            onChange={(enabled) =>
-              live.data &&
-              save.mutate({
-                expectedVersion: live.data.version,
-                prices: live.data.prices,
-                flashSaleEnabled: enabled,
-              })
-            }
-          />
-          <Typography.Text>
-            Daily 3-7 AM and Monday/Wednesday 3:30-4:50 PM, America/New_York.
-          </Typography.Text>
-          <Tag color={live.data?.flashSale.active ? "green" : "default"}>
-            {live.data?.flashSale.active ? "SALE ACTIVE: all prices $0" : "Regular prices active"}
-          </Tag>
-        </Flex>
-        <Typography.Paragraph>
-          Sale purchases are free through the current billing period and renew at the regular prices
-          saved here. Calls starting during a sale are free. Turning the schedule off restores
-          regular prices immediately.
-        </Typography.Paragraph>
-        {live.data?.flashSale.nextChangeAt && (
-          <Typography.Text>
-            Next change:{" "}
-            {new Intl.DateTimeFormat("en-US", {
-              timeZone: "America/New_York",
-              dateStyle: "medium",
-              timeStyle: "short",
-            }).format(new Date(live.data.flashSale.nextChangeAt))}{" "}
-            New York time.
-          </Typography.Text>
-        )}
-      </Card>
-      <CustomerGrowth />
+      {live.data && (
+        <SaleSchedule
+          key={live.data.version}
+          prices={live.data}
+          saving={save.isPending}
+          onSave={(enabled, windows) =>
+            save.mutate({
+              expectedVersion: live.data.version,
+              prices: live.data.prices,
+              flashSaleEnabled: enabled,
+              flashSaleWindows: windows,
+            })
+          }
+        />
+      )}
+      <RevenueForecast />
       <Typography.Text type="secondary">
         All prices are per 7-day billing period. New prices apply to new purchases and to calls
         answered after saving; existing subscriptions keep the price they were bought at. Leave a

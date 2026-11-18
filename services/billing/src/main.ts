@@ -16,7 +16,7 @@ import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, rateDecks } from "./catalog.ts";
 import { fetchCompetitors } from "./competitors.ts";
 import { currentPrices, priceListView, savePrices } from "./prices.ts";
-import { customerGrowth } from "./growth.ts";
+import { revenueForecast } from "./forecast.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
@@ -190,12 +190,15 @@ const operatorRouter = operatorImplementer.router({
             input.prices,
             "operator",
             input.flashSaleEnabled,
+            input.flashSaleWindows,
           ),
         ),
       ),
     },
     competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),
-    growth: operator.operatorBilling.growth.handler(() => customerGrowth(db)),
+    forecast: operator.operatorBilling.forecast.handler(({ input }) =>
+      revenueForecast(db, input.days),
+    ),
   },
 });
 
