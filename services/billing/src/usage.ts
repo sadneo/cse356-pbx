@@ -201,7 +201,7 @@ export function usageService(db: Database) {
       const result = rateLeg({
         leg,
         didTollFree,
-        includedSecondsRemaining: plan && !freeCall ? Math.max(0, grant - balance.usedSeconds) : 0,
+        includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         // The price list live when the call was answered, not when it is rated.
         prices: (freeCall ? salePrices(priceList.regularPrices) : priceList.regularPrices).usage,
