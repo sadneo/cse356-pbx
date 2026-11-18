@@ -1,0 +1,23 @@
+From b89cf755f496ecc7329431722afb0023316a61a2 Mon Sep 17 00:00:00 2001
+From: Federico Cabiddu <federico.cabiddu@gmail.com>
+Date: Tue, 20 Oct 2026 07:18:32 +0200
+Subject: [PATCH] tm: skip replied or released transactions in t_unref() orphan
+ check
+
+(cherry picked from commit ba3c315ec801b51697572dba8e48f0be6d7e479b)
+---
+ src/modules/tm/t_lookup.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/modules/tm/t_lookup.c b/src/modules/tm/t_lookup.c
+index 8ae030e35f3..30658a9d79a 100644
+--- a/src/modules/tm/t_lookup.c
++++ b/src/modules/tm/t_lookup.c
+@@ -2094,6 +2094,7 @@ int t_unref(struct sip_msg *p_msg)
+ 			LM_WARN("script writer didn't release transaction\n");
+ 			t_release_transaction(T);
+ 		} else if(unlikely(T->nr_of_outgoings == 0
++						   && !(kr & (REQ_RPLD | REQ_RLSD))
+ 						   && !(T->flags & T_IN_AGONY))) {
+ 			LM_WARN("dropping orphaned transaction without branches"
+ 					" T=%p kr=%d\n",

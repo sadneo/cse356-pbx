@@ -342,6 +342,19 @@ pkgs.testers.runNixOSTest (
               idle()
               dialed = "SELECT payload->>'caller', payload->>'direction' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102'"
               server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = '102|outgoing' ]", timeout=60)
+          with subtest("an external call survives FreeSWITCH retransmitting while Kamailio awaits routing"):
+              # Every packet to Telephony waits 600 ms, so Kamailio's routing request outlasts
+              # FreeSWITCH's 500 ms INVITE retransmission; the vendor's challenge must still be answered.
+              server.succeed(
+                  "tc qdisc add dev lo root handle 1: prio && "
+                  "tc qdisc add dev lo parent 1:3 handle 30: netem delay 600ms && "
+                  "tc filter add dev lo parent 1:0 protocol ip prio 3 u32 match ip dport 3000 0xffff flowid 1:3"
+              )
+              try:
+                  client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
+                  idle()
+              finally:
+                  server.succeed("tc qdisc del dev lo root")
           with subtest("the vendor hangs up from another port than it answered from"):
               client.succeed(direct + "2125551234 --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
               idle()
