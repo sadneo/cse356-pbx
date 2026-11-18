@@ -630,8 +630,8 @@ describe("deployed workspace slice", () => {
       "Caller-Context": business,
       "Caller-Destination-Number": `feature_${groupId}`,
     });
-    expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
-    expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
+    expect(ringing).toContain("sofia/internal/101@${pbx_kamailio},");
+    expect(ringing).toContain("sofia/internal/102@${pbx_kamailio}");
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -3038,7 +3038,7 @@ describe("deployed workspace slice", () => {
         }),
       })
     ).text();
-    expect(xml).toContain("sofia/internal/+12125550199@127.0.0.1:5060");
+    expect(xml).toContain("sofia/internal/+12125550199@${pbx_kamailio}");
 
     // Menus can repeat themselves; ring groups take an overall timeout.
     const menu = await post("/api/v1/call-features", {
