@@ -10,9 +10,9 @@ import { stripeFixture } from "./stripe.ts";
 import { Billing } from "../src/onboarding.ts";
 import { createGateway } from "../src/gateway.ts";
 import { invoiceService } from "../src/invoices.ts";
-import { subscriptionService } from "../src/subscriptions.ts";
+import { cancelSubscriptions, subscriptionService } from "../src/subscriptions.ts";
 import { compensationService } from "../src/compensations.ts";
-import { cycleService } from "../src/cycles.ts";
+import { cycleService as createCycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { usageService } from "../src/usage.ts";
 import { usageLegs } from "../src/schema.ts";
@@ -22,6 +22,10 @@ import { Decimal } from "../src/decimal.ts";
 import { Temporal } from "temporal-polyfill";
 
 const stripe = stripeFixture();
+const cycleService = (
+  db: Parameters<typeof createCycleService>[0],
+  billing: Parameters<typeof createCycleService>[1],
+) => createCycleService(db, billing, async () => false);
 let pg: StartedPostgreSqlContainer;
 let sql: ReturnType<typeof postgres>;
 let businessId: string;
@@ -739,6 +743,77 @@ test("included minutes work when renewal runs first", async () => {
   expect(
     await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
   ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
+});
+
+test.each([
+  [false, 0],
+  [false, 300 * 60],
+  [true, 300 * 60],
+] as const)(
+  "departure cancels every renewal and collects final usage within a day: event received=%s, seconds=%s",
+  async (eventReceived, seconds) => {
+    const db = drizzle(sql);
+    const collection = invoiceService(db);
+    const subscriptions = subscriptionService(db, collection);
+    for (const product of [
+      "extension",
+      "call_recording",
+      "international_calling",
+      "local_number",
+    ] as const) {
+      const purchase = await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product,
+        quantity: 1,
+        resourceRef: product === "local_number" ? "+12015550999" : null,
+      });
+      if (product === "local_number")
+        await subscriptions.activateNumber(businessId, purchase.subscription.id, "+12015550999");
+    }
+    if (eventReceived) {
+      const before = await subscriptions.entitlements(businessId);
+      await db.transaction((tx) => cancelSubscriptions(tx, businessId));
+      await db.transaction((tx) => cancelSubscriptions(tx, businessId));
+      expect(await subscriptions.entitlements(businessId)).toEqual(before);
+    }
+    await shiftPeriod(7);
+    const [account] = await sql`SELECT next_billing_at FROM billing.accounts`;
+    const boundary = new Date(account!.next_billing_at);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(boundary.getTime() - 3_600_000));
+      const legId = await insertUsageLeg(false, seconds);
+      await usageService(db).recover();
+      vi.setSystemTime(new Date(boundary.getTime() + 3_600_000));
+      const cycles = createCycleService(db, collection, async () => !eventReceived);
+      await cycles.recover();
+      await cycles.recover();
+      expect(
+        await sql`SELECT total_cents, status, paid_at < ${boundary.toISOString()}::timestamptz + interval '1 day' AS within_day FROM billing.invoices WHERE kind = 'renewal'`,
+      ).toEqual([{ total_cents: seconds ? 100 : 0, status: "paid", within_day: true }]);
+      expect(
+        await sql`SELECT renew, retired_at IS NOT NULL AS retired FROM billing.subscription_items`,
+      ).toEqual(Array.from({ length: 5 }, () => ({ renew: false, retired: true })));
+      expect(
+        await sql`SELECT invoice_id IS NOT NULL AS billed FROM billing.usage_charges WHERE id = ${legId}`,
+      ).toEqual([{ billed: true }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("a failed departure lookup leaves the period unclosed instead of charging a renewal", async () => {
+  await shiftPeriod(7);
+  const db = drizzle(sql);
+  const before = await sql`SELECT next_billing_at FROM billing.accounts`;
+  const cycles = createCycleService(db, invoiceService(db), async () => {
+    throw new Error("PBX unavailable");
+  });
+  await cycles.recover();
+  expect(await sql`SELECT next_billing_at FROM billing.accounts`).toEqual(before);
+  expect(await sql`SELECT count(*)::int AS n FROM billing.billing_cycles`).toEqual([{ n: 0 }]);
 });
 
 test.each([false, true])(

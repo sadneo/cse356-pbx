@@ -190,7 +190,7 @@ test("a cancelled base plan stops coverage at its period end despite empty renew
   const [ended] =
     await sql`SELECT paid_through FROM billing.accounts WHERE business_id = ${businessId}`;
 
-  await cycleService(db, invoiceService(db)).recover();
+  await cycleService(db, invoiceService(db), async () => false).recover();
   expect(
     await sql`SELECT i.status, i.total_cents::text AS total FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`,
   ).toEqual([{ status: "paid", total: "0" }]);

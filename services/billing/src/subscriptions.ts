@@ -22,6 +22,14 @@ import {
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
 
+export async function cancelSubscriptions(tx: Transaction, businessId: string) {
+  await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
+  await tx
+    .update(subscriptionItems)
+    .set({ renew: false })
+    .where(and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt)));
+}
+
 async function planRenews(reader: Database | Transaction, businessId: string) {
   const [plan] = await reader
     .select({ renew: subscriptionItems.renew })

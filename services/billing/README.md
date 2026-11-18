@@ -18,6 +18,9 @@ Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` 
 secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
 the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options.
 
+`PBX_URL` supplies PBX's internal service URL. Billing checks its authenticated `departureStatus`
+RPC before renewing subscriptions. A failed lookup leaves the period open for a later scan.
+
 Until the first payment is confirmed, the web app shows only the Billing page, without the menu
 or softphone. Administrators collect cards in the gateway's Card Element and complete any payment
 authentication before server reconciliation; members can read status. The web service needs
@@ -196,6 +199,16 @@ feature. Prices and included plan allowances are snapshotted on each purchased i
 Current subscriptions can stop renewal while their invoice is unpaid; the existing debt remains
 payable. Resuming renewal requires current accepted coverage.
 
+Deleting a business's last extension cancels renewal for every subscription, including its plan,
+add-ons, extension capacity, and phone numbers. PBX publishes `business.departed` through its
+transactional outbox; Billing consumes it on `billing.departures` and confirms that the business
+still has no extensions before cancelling. Paid coverage continues through period end. Creating
+extensions again leaves renewal settings unchanged; resuming subscriptions requires an explicit action.
+
+The period-close check also recognizes businesses with no extensions and an extension-deletion
+history in PBX's outbox. Businesses that have never created extensions retain their renewal settings.
+Disabled extensions count as remaining extensions.
+
 Renewal requires the ending subscription period's invoice to be paid, deferred, or carried forward.
 An unpaid period expires at its boundary; its items stop renewing, and Provisioning releases its
 numbers through the lifecycle worker. Existing invoices remain payable. Paying after expiry settles
@@ -252,6 +265,12 @@ plus available uninvoiced usage ending before the boundary. Call lines identify 
 destination, billed seconds, and included seconds. Late accounting goes onto a later invoice.
 Pending accounting gets a settlement window within the one-hour invoicing deadline; accounting
 requiring review stays unbilled. Subscription period history preserves earlier coverage and invoices.
+
+Departed businesses still receive a period-close invoice for available uninvoiced usage and deferred
+balances, with no new recurring charges. The worker schedules collection at period close, allowing
+the accounting settlement window above, to attempt collection within one day of the period ending.
+Card declines, required authentication, gateway outages, and balances below the $0.50 gateway
+minimum can delay payment. Late accounting is included in a later invoice.
 
 The account cursor, coverage changes, invoice, and usage references commit together under an account
 lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
