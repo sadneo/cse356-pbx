@@ -26,7 +26,7 @@ export function FlashSaleNotice({ catalog }: { catalog: PublicApiOutputs["catalo
           )
           .join("; ") + " (New York time).",
         sale.active
-          ? `${change ? `Sale ends ${change}.` : "This sale has no scheduled end."} Purchases priced during this sale are free through their current billing period. Plans renew at $${sale.regularPrices.plan.price} per 7 days; other products renew at the regular prices in the price list.`
+          ? `${change ? `Sale ends ${change}.` : "This sale has no scheduled end."} Purchases priced during this sale are free through their current billing period. The current regular plan price is $${sale.regularPrices.plan.price} per 7 days. Renewals use the regular prices effective when each period starts.`
           : `${change ? `Next sale starts ${change}.` : "No sale windows are scheduled."} Regular prices currently apply.`,
         "A registered card is required. US calls starting during a sale use included minutes first; excess usage is free during the sale.",
       ].join(" ")}

@@ -80,7 +80,9 @@ Which price applies:
   uses that version, so a price change mid-signup cannot change what the customer bought.
 - Calls are rated with the list that was live when the call was answered (`answered_at`, else
   `ended_at`).
-- Existing subscription items keep their saved renewal unit price.
+- Renewals use the regular price list effective at the new period's start, even when the worker
+  closes the period later. The subscription's saved unit price is updated for the new period.
+  Issued invoices keep their amounts through payment retries.
 
 Scheduled flash sales are controlled by `flashSaleEnabled` on the existing operator price update
 endpoint. The toggle defaults to off. Regular prices remain stored in each version; effective prices
@@ -91,7 +93,8 @@ Split overnight windows at midnight. Overlapping windows form one continuous sal
 versions retain their previous windows, so late call records use the schedule that applied when
 the call started. No boundary job or temporary price overwrite is needed.
 
-Sale purchases cost zero through their first billing period and save the regular price for renewal.
+Sale purchases cost zero through their first billing period. Renewals use the regular prices
+effective at each period's start; the first-period discount applies to new purchases.
 Signup still verifies a card through its SetupIntent; a zero invoice completes without creating a
 PaymentIntent. Calls starting inside a sale window cost zero and retain provider costs. US calls
 consume included minutes first; excess minutes are free during the sale. Older call records
@@ -100,8 +103,9 @@ Other calls retain the regular price list effective at answer time.
 
 The public catalog exposes the active promotion, next boundary, and regular renewal prices. The
 operator Pricing page shows the schedule editor, effective and regular prices, and a daily billing
-forecast for 7, 14, or 28 days including today, grouped in New York time. Forecasts use saved
-subscription prices and the same renewal eligibility as period closing. Canceled products and
+forecast for 7, 14, or 28 days including today, grouped in New York time. Forecasts use the regular
+price list effective at each renewal boundary and the same renewal eligibility as period closing.
+Future periods assume the latest known prices continue. Canceled products and
 unfulfilled numbers are excluded. Known unbilled usage and eligible deferred balances are added
 when due; balances below the gateway minimum carry forward. Future renewals are assumed paid.
 Open invoice balances appear separately. Future calls, new purchases, retries, provider costs,

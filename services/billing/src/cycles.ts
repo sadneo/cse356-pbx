@@ -5,7 +5,8 @@ import { periodDates } from "./period.ts";
 import { cancelSubscriptions } from "./subscriptions.ts";
 import { renewingSubscriptions } from "./subscriptions.ts";
 import type { invoiceService } from "./invoices.ts";
-import { subscriptionDescriptions } from "./catalog.ts";
+import { subscriptionDescriptions, subscriptionPrice } from "./catalog.ts";
+import { pricesAt } from "./prices.ts";
 import {
   accounts,
   billingCycles,
@@ -75,6 +76,7 @@ export function cycleService(
         ),
       );
       const renewing = renewingSubscriptions(items);
+      const { regularPrices } = await pricesAt(tx, boundary);
       const usage = await tx
         .select()
         .from(usageCharges)
@@ -91,7 +93,7 @@ export function cycleService(
       const lines = [
         ...renewing.map((item) => ({
           description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
-          amountCents: new Decimal(item.unitPrice)
+          amountCents: new Decimal(subscriptionPrice(regularPrices, item.product))
             .times(String(item.quantity))
             .times("100")
             .toString(),
@@ -130,7 +132,11 @@ export function cycleService(
             .values({ subscriptionId: item.id, periodStart: boundary, periodEnd: end, invoiceId });
           await tx
             .update(subscriptionItems)
-            .set({ periodStart: boundary, periodEnd: end })
+            .set({
+              unitPrice: subscriptionPrice(regularPrices, item.product),
+              periodStart: boundary,
+              periodEnd: end,
+            })
             .where(eq(subscriptionItems.id, item.id));
         } else
           await tx
