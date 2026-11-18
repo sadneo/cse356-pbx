@@ -1,14 +1,14 @@
 {
   "repository": "sadneo/cse356-pbx",
-  "revision": "3a8af256c1b24ea87730e3aa8bfb62f0eee3c8ae",
+  "revision": "6a641f3ca0979d8c4b968b84984a94ead4b8d10f",
   "system": "x86_64-linux",
   "images": {
-    "billing": "ghcr.io/sadneo/cse356-pbx-billing@sha256:cf5dc8f9e93f9d0f67dbe77a0e41592691a7fee46e76843b0079a82a38c1520e",
-    "calls-media": "ghcr.io/sadneo/cse356-pbx-calls-media@sha256:fd8f9b863aa032ebef5ca6bc04d41dd4e52b250496203a1e0102c9d3acd6df5c",
-    "identity": "ghcr.io/sadneo/cse356-pbx-identity@sha256:e81a9bfbaab237f585399df0cb22c4c952f7e758922bfd1b8e4ad26908ef68a1",
-    "pbx": "ghcr.io/sadneo/cse356-pbx-pbx@sha256:f8a60e61e6fe8f564c3371207624d221df04b7b5efc7f2e21640b6b6a4850b3b",
-    "provisioning": "ghcr.io/sadneo/cse356-pbx-provisioning@sha256:4152e75f987d0ddc9260e88d29496c09f5f96bf964a8f4810d590dfc7e0e2a30",
-    "telephony": "ghcr.io/sadneo/cse356-pbx-telephony@sha256:acf31b05f61bc4aa98e59662df3ee0ab2b1cc5b03a7caafd963f4ad52fbbc05d",
-    "web": "ghcr.io/sadneo/cse356-pbx-web@sha256:fbe4cb8496eee3842d81dec6a2109d930ffb4f8274fb1983db5fed4e50ac0a16"
+    "billing": "ghcr.io/sadneo/cse356-pbx-billing@sha256:949fc7fc814955b0c59fb8919f7c4b1b2d3f07a58e7df5c7def7951ec55e0e75",
+    "calls-media": "ghcr.io/sadneo/cse356-pbx-calls-media@sha256:24ca186e629afaf31dcaead01814ee8c01dc339c27fb97c9d96bcd2e50e15a7c",
+    "identity": "ghcr.io/sadneo/cse356-pbx-identity@sha256:4f825aae1b4ab1cb1029923e3f1d14210872b8a2f7d8add59b1c4e7b8a3dbd52",
+    "pbx": "ghcr.io/sadneo/cse356-pbx-pbx@sha256:c7164df2d438914dfb05087c0a50cdcc1546ac6e2610467d98961cfdf5088072",
+    "provisioning": "ghcr.io/sadneo/cse356-pbx-provisioning@sha256:1c3f87ee7bc6fc1cfc35e4f35c9d759e2103fd1c83730c2e3c47a70d4a0c9f6b",
+    "telephony": "ghcr.io/sadneo/cse356-pbx-telephony@sha256:f44804c5e329c8bc4349d838efce9be01b7994ac3bcdb2575e36024764808c9b",
+    "web": "ghcr.io/sadneo/cse356-pbx-web@sha256:6feb2f9f9cbd81f457a762aecaf44f86dffb94b3c1e111b4583e97897669c951"
   }
 }
