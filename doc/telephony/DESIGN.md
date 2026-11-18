@@ -38,6 +38,9 @@ limits, Secret mounts, and host firewall ports.
 - **Direct calls.** `telephony.kamailio_dial` resolves a dialed short number to an extension.
   Kamailio rings every registered contact at once, each branch with its own RTPEngine offer for its
   transport; the first to answer wins and the others are canceled.
+- **Caller ID.** After authenticating a phone, Kamailio presents its business-local extension number
+  in the SIP From URI. The UAC module maintains the original SIP identity on the caller's side of
+  the dialog. Calls from FreeSWITCH and the DID provider retain their supplied caller identity.
 - **Codecs.** RTPEngine transcodes, so a phone may support a single codec. Offers toward a phone or
   vendor add PCMU, PCMA, G.729, G.723.1 (6.3 kbit/s), and Opus as transcodable options; offers
   toward FreeSWITCH are limited to PCMU/PCMA and telephone-event, so FreeSWITCH loads no codec
@@ -47,6 +50,9 @@ limits, Secret mounts, and host firewall ports.
   makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
   phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
   suppression.
+- **Hold/resume.** In-dialog offers use RTPEngine's `static-codecs` flag to preserve the receiving
+  endpoint's negotiated codecs and RTP payload numbers. Each endpoint can keep its own codec while
+  RTPEngine transcodes between them.
 - **TLS phone media.** Phones on TLS get SDES-SRTP limited to `AES_CM_128_HMAC_SHA1_80`, the suite
   RFC 4568 requires of every endpoint. Some desk phones answer with crypto tag 1 whatever tag their
   chosen suite had, and RTPEngine rejects an answer whose tag mismatches the offer, leaving the call
@@ -143,7 +149,9 @@ connections. Kamailio loads its certificate at startup, so a renewed certificate
   across process replacement), tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
   destinations, spoofing, forged hangups, relay failure, two-way PCMU audio, a G.723.1-only
   caller reaching a PCMU-only callee, a G.723.1 `annexa=no` callee, and two-way audio with a TLS
-  callee that answers SRTP with tag 1.
+  callee that answers SRTP with tag 1. It also checks presented extension caller IDs, PCMU audio after
+  hold/resume with plain RTP and an SRTP callee, and Opus SDP codec/payload preservation across
+  hold/resume with both callee transports. The Opus cases check signaling rather than decoded audio.
 - [Feature-call VM suite](../../flake/tests/features/default.nix): real SIPp calls through Kamailio,
   FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage covering forwarding, ring groups, DID
   routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers, and

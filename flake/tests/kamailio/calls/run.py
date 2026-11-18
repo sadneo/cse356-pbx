@@ -27,10 +27,23 @@ parser.add_argument("--callee-g723", action="store_true",
                     help="the callee answers only G.723.1 with annexa=no, as some desk phones do")
 parser.add_argument("--callee-srtp", action="store_true",
                     help="the callee registers over TLS and answers SRTP with crypto tag 1, as some desk phones do")
+parser.add_argument("--reinvite", action="store_true",
+                    help="the callee holds and resumes the call; both phones retain their negotiated codec")
+parser.add_argument("--opus", action="store_true",
+                    help="the caller offers only Opus; check SDP without SIPp's PCMU audio pattern")
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
 
-def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False):
+def append_actions(scenario, node, xml):
+    actions = node.getElementsByTagName("action")
+    action = actions[0] if actions else scenario.createElement("action")
+    if not actions:
+        node.appendChild(action)
+    for child in minidom.parseString(f"<action>{xml}</action>").documentElement.childNodes:
+        action.appendChild(scenario.importNode(child, True))
+
+
+def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False, opus=False, reinvite=False):
     """caller.xml expecting `expected`, optionally taking over a call with a Replaces header.
 
     With `answer_pcmu`, the caller also offers DTMF events, as FreeSWITCH does, and the answer must
@@ -38,7 +51,7 @@ def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False):
     """
     scenario = minidom.parse(str(scenarios / "caller.xml"))
     root = scenario.documentElement
-    if g723 or answer_pcmu:
+    if g723 or answer_pcmu or opus:
         for node in root.getElementsByTagName("nop"):
             root.removeChild(node)
     if answer_pcmu:
@@ -98,7 +111,134 @@ def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False):
             for text in node.childNodes:
                 if text.nodeType == text.CDATA_SECTION_NODE and text.data.lstrip().startswith("INVITE"):
                     text.data = text.data.replace("Call-ID: [call_id]", f"Call-ID: [call_id]\n    Replaces: {replaces}")
+    if opus:
+        for node in root.getElementsByTagName("send"):
+            for text in node.childNodes:
+                if text.nodeType == text.CDATA_SECTION_NODE:
+                    text.data = text.data.replace("RTP/AVP 0", "RTP/AVP 111").replace(
+                        "rtpmap:0 PCMU/8000", "rtpmap:111 opus/48000/2")
+        append_actions(scenario, final, """
+            <ereg regexp="m=audio [0-9]+ RTP/AVP 111"
+                  search_in="body" check_it="true" assign_to="9"/>
+        """)
+        reference = scenario.createElement("Reference")
+        reference.setAttribute("variables", "9")
+        root.insertBefore(reference, final.nextSibling)
+    if reinvite:
+        append_actions(scenario, final, """
+            <ereg regexp=".*" search_in="hdr" header="From:" assign_to="local"/>
+            <ereg regexp=".*" search_in="hdr" header="To:" assign_to="remote"/>
+        """)
+        bye = root.getElementsByTagName("send")[-1]
+        for text in bye.childNodes:
+            if text.nodeType == text.CDATA_SECTION_NODE:
+                text.data = text.data.replace("[last_From:]", "From: [$local]").replace(
+                    "[last_To:]", "To: [$remote]")
+        codec = "111" if opus else "0"
+        rtpmap = "opus/48000/2" if opus else "PCMU/8000"
+        steps = ""
+        for version, direction in [(2, "sendonly"), (3, "sendrecv")]:
+            steps += f"""
+  <recv request="INVITE" timeout="5000">
+    <action>
+      <ereg regexp="m=audio [0-9]+ RTP/AVP {codec}" search_in="body" check_it="true" assign_to="7"/>
+    </action>
+  </recv>
+  <send><![CDATA[
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Contact: <sip:[from_user]@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=caller 1 {version} IN IP4 [local_ip]
+    s=Internal call
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP {codec}
+    a=rtpmap:{codec} {rtpmap}
+    a={"recvonly" if direction == "sendonly" else direction}
+  ]]></send>
+  <recv request="ACK" timeout="5000"/>
+"""
+        steps += '<Reference variables="7"/>'
+        before = root.getElementsByTagName("nop")[0] if not opus else root.getElementsByTagName("pause")[0]
+        for node in minidom.parseString(f"<steps>{steps}</steps>").documentElement.childNodes:
+            root.insertBefore(scenario.importNode(node, True), before)
     return scenario.toxml(encoding="UTF-8")
+
+
+def callee_scenario():
+    scenario = minidom.parse(str(scenarios / "callee.xml"))
+    root = scenario.documentElement
+    initial = root.getElementsByTagName("recv")[0]
+    check = scenario.createElement("ereg")
+    number = "(102|105)" if args.replaces == "phone_t" else "102"
+    for name, value in [("regexp", f"From:.*sip:{number}@pbx.test"), ("search_in", "msg"),
+                        ("check_it", "true"), ("assign_to", "8")]:
+        check.setAttribute(name, value)
+    initial.getElementsByTagName("action")[0].appendChild(check)
+    root.getElementsByTagName("Reference")[0].setAttribute("variables", "1,2,8")
+    if args.reinvite:
+        append_actions(scenario, initial, """
+            <ereg regexp=".*" search_in="hdr" header="From:" assign_to="remote"/>
+            <ereg regexp=".*" search_in="hdr" header="To:" assign_to="local"/>
+        """)
+        steps = ""
+        for cseq, direction in [(10, "sendonly"), (11, "sendrecv")]:
+            steps += f"""
+  <send retrans="500"><![CDATA[
+    INVITE [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    From: [$local];tag=callee-[call_number]
+    To: [$remote]
+    Call-ID: [call_id]
+    CSeq: {cseq} INVITE
+    Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>
+    Max-Forwards: 10
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=callee 1 {cseq} IN IP4 [local_ip]
+    s=Internal call
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 0
+    a=rtpmap:0 PCMU/8000
+    a={direction}
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="200" timeout="5000">
+    <action>
+      <ereg regexp="m=audio [0-9]+ RTP/AVP 0" search_in="body" check_it="true" assign_to="7"/>
+    </action>
+  </recv>
+  <send><![CDATA[
+    ACK [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: {cseq} ACK
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+"""
+        steps += '<Reference variables="7"/>'
+        before = [node for node in root.getElementsByTagName("recv")
+                  if node.getAttribute("request") == "BYE"][0]
+        for node in minidom.parseString(f"<steps>{steps}</steps>").documentElement.childNodes:
+            root.insertBefore(scenario.importNode(node, True), before)
+    return scenario.toxml(encoding="UTF-8").decode()
 
 
 def srtp_callee_scenario(register_scenario):
@@ -115,10 +255,10 @@ def srtp_callee_scenario(register_scenario):
     touch.setAttribute("command", "touch registered")
     action.appendChild(touch)
     registered.appendChild(action)
-    callee = (scenarios / "callee.xml").read_text()
+    callee = callee_scenario()
     callee = callee.replace(
-        '<Reference variables="1,2"/>',
-        '<Reference variables="1,2,3"/>')
+        '<Reference variables="1,2,8"/>',
+        '<Reference variables="1,2,3,8"/>')
     callee = callee.replace(
         '      <ereg regexp="a=rtpmap:[0-9]+ PCMU/8000"',
         '      <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/=]+)" '
@@ -130,6 +270,7 @@ def srtp_callee_scenario(register_scenario):
     callee = callee.replace(
         "RTP/AVP 0\n    a=rtpmap:0 PCMU/8000",
         "RTP/SAVP 0\n    a=rtpmap:0 PCMU/8000\n    a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:[$4]")
+    callee = callee.replace('RTP/AVP 0"', 'RTP/SAVP 0"')
     assert "inline:[$4]" in callee and "assign_to=\"3,4\"" in callee and "transport=[transport]>" in callee
     for node in minidom.parseString(callee).documentElement.childNodes:
         root.appendChild(scenario.importNode(node, True))
@@ -137,7 +278,7 @@ def srtp_callee_scenario(register_scenario):
 
 
 # The SRTP callee's REGISTER and the caller's INVITE share this Call-ID.
-srtp_call = "srtp-callee@pbx.test"
+srtp_call = f"srtp-callee-{time.time_ns()}@pbx.test"
 
 # The consultation dialog: SIPp's fixed Call-ID, the caller's tag (its call number), and the
 # callee scenario's tag.
@@ -156,7 +297,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-t", "l1", "-tls_cert", "/run/client.crt", "-tls_key", "/run/client.key",
                 "-mp", "8100", "-rtp_echo", "-m", "1", "-l", "1",
                 "-key", "attack_script", str(scenarios / "forged-bye.py"),
-                "-timeout", "20s", "-nostdin", "-cid_str", srtp_call,
+                "-timeout", "20s", "-nostdin", "-cid_str", srtp_call, "-trace_err", "-trace_msg",
             ], cwd=directory)
             registered = pathlib.Path(directory) / "registered"
             for _ in range(100):
@@ -171,6 +312,9 @@ with tempfile.TemporaryDirectory() as directory:
             ], check=True, timeout=20)
             endpoint = {"200": scenarios / "callee.xml", "486": args.busy_scenario,
                         "487": scenarios / "cancel.xml"}[args.expected]
+            if args.expected == "200":
+                endpoint = pathlib.Path(directory) / "callee.xml"
+                endpoint.write_text(callee_scenario())
             if args.callee_g723:
                 callee = (scenarios / "callee.xml").read_text()
                 callee = callee.replace("a=rtpmap:[0-9]+ PCMU/8000", "a=rtpmap:4 G723/8000")
@@ -188,10 +332,12 @@ with tempfile.TemporaryDirectory() as directory:
                 "-p", args.port, "-mp", "8100", "-rtp_echo", "-m", calls, "-l", calls,
                 # Other calls cover forged BYEs; a takeover call's tags are not the scenario's own.
                 "-key", "attack_script", "/dev/null" if args.replaces else str(scenarios / "forged-bye.py"),
-                "-timeout", "15s", "-nostdin",
+                "-timeout", "15s", "-nostdin", "-trace_err", "-trace_msg",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
-        path.write_bytes(caller_scenario(args.expected, g723=args.g723, answer_pcmu=args.callee_g723))
+        path.write_bytes(caller_scenario(
+            args.expected, g723=args.g723, answer_pcmu=args.callee_g723,
+            opus=args.opus, reinvite=args.reinvite))
         # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
         command = [
             "sipp", f"{args.address}:5060", "-sf", str(path), "-s", args.target,
@@ -201,6 +347,7 @@ with tempfile.TemporaryDirectory() as directory:
             "-t", args.transport,
             "-timeout", "15s", "-nostdin", "-audiotolerance", "0.5",
             "-rtpcheck_debug",
+            "-trace_err", "-trace_msg",
         ]
         if args.callee_srtp:
             command += ["-cid_str", srtp_call]
@@ -224,6 +371,8 @@ with tempfile.TemporaryDirectory() as directory:
         else:
             result = subprocess.run(command, timeout=25, cwd=directory)
         if result.returncode != (253 if args.rtp_failure else 0):
+            for log in pathlib.Path(directory).glob("*messages.log"):
+                print(log.read_text()[-8000:])
             for log in pathlib.Path(directory).glob("debugafile"):
                 lines = log.read_text().splitlines()
                 print(f"RTP check: {sum('NODATA' in line for line in lines)} empty reads, "

@@ -189,6 +189,11 @@ pkgs.testers.runNixOSTest (
                   "caller_a phone_a 6000 200 --g723",
                   "caller_a phone_a 6000 200 --callee-g723",
                   "caller_a phone_a 6000 200 --callee-srtp",
+                  "caller_a phone_a 6000 200 --opus",
+                  "caller_a phone_a 6000 200 --reinvite",
+                  "caller_a phone_a 6000 200 --reinvite --callee-srtp",
+                  "caller_a phone_a 6000 200 --opus --reinvite",
+                  "caller_a phone_a 6000 200 --opus --reinvite --callee-srtp",
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
@@ -197,9 +202,9 @@ pkgs.testers.runNixOSTest (
               # Answered and cancelled dialogs. Busy and offline calls divert to FreeSWITCH, which
               # reports them; rejected requests never create a dialog.
               records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT sip_code, answered_at IS NOT NULL, caller, callee FROM telephony.kamailio_cdrs ORDER BY sip_code, caller\"").split()
-              assert records.count("200|t|102|101") == 6, records
+              assert records.count("200|t|102|101") == 11, records
               assert "487|f|102|101" in records, records
-              assert len(records) == 7, records
+              assert len(records) == 12, records
 
           with subtest("an attended transfer's Replaces INVITE reaches the consulted phone in the same business only"):
               client.succeed(calls + "caller_a phone_a 6000 200 --replaces phone_t")
