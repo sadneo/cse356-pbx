@@ -188,6 +188,7 @@ pkgs.testers.runNixOSTest (
     ];
 
     testScript = ''
+      import re
       import shlex
       from datetime import timedelta
 
@@ -304,9 +305,16 @@ pkgs.testers.runNixOSTest (
               server.wait_until_succeeds(f"[ \"$({psql(messages)})\" = new ]", timeout=120)
           with subtest("*98 plays the caller's new message and 3 deletes it"):
               # Capture two seconds of PCMU before the silent caller sends its first digit.
-              client.succeed("timeout 4 tcpdump -ni eth1 -c 100 'udp dst port 8000 and (udp[9] & 127) = 0' >/tmp/voicemail-rtp.log 2>&1 &")
-              client.succeed(call.format(caller="${./check-caller.xml}") + "'*98' --no-callee")
-              client.succeed("grep -q '100 packets captured' /tmp/voicemail-rtp.log")
+              client.succeed("tcpdump -ni eth1 'udp dst port 8000 and (udp[9] & 127) = 0' >/tmp/voicemail-rtp.log 2>&1 & echo $! >/tmp/voicemail-rtp.pid")
+              try:
+                  client.wait_until_succeeds("grep -q 'listening on eth1' /tmp/voicemail-rtp.log", timeout=10)
+                  client.succeed(call.format(caller="${./check-caller.xml}") + "'*98' --no-callee")
+              finally:
+                  client.execute("grep -q 'packets captured' /tmp/voicemail-rtp.log || kill -INT $(cat /tmp/voicemail-rtp.pid) 2>/dev/null")
+                  capture = client.succeed("cat /tmp/voicemail-rtp.log")
+                  print(capture)
+              packets = re.search(r"(\d+) packets captured", capture)
+              assert packets and int(packets[1]) >= 100, capture
               idle()
               accounting = "SELECT caller || '|' || direction || '|' || extension_id::text FROM calls_media.call_legs WHERE callee = '*98' ORDER BY started_at DESC LIMIT 1"
               server.wait_until_succeeds(f"[ \"$({psql(accounting)})\" = '102|internal|{mailbox}' ]")

@@ -78,6 +78,8 @@
   ]]></send>
   <!-- A silent phone sends no RTP; prompts must still play at their normal cadence. -->
   <pause milliseconds="4000"/>
+  <!-- End the capture before any digit can advance playback. -->
+  <nop><action><exec command="kill -INT $(cat /tmp/voicemail-rtp.pid)"/></action></nop>
   <!-- Send SIP INFO even though SDP also advertises RTP DTMF, as the web phone does. -->
   <send retrans="500"><![CDATA[
     INFO [next_url] SIP/2.0
