@@ -80,7 +80,7 @@ function Subscriptions() {
                       : productLabels[item.product],
               },
               {
-                title: "Price",
+                title: "Current period regular price",
                 key: "price",
                 render: (_, item: Subscription) =>
                   item.quantity > 1
@@ -122,8 +122,9 @@ function Subscriptions() {
             ]}
           />
           <Typography.Text type="secondary">
-            Stopping renewal keeps the item until its current period ends and is not refunded. Items
-            other than the base plan renew only while the base plan renews.
+            Renewals use the regular prices effective when each period starts. Stopping renewal
+            keeps the item until its current period ends and is not refunded. Items other than the
+            base plan renew only while the base plan renews.
           </Typography.Text>
           <PurchaseForm items={subscriptions.data?.items ?? []} />
         </>

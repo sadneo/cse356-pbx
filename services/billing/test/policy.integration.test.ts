@@ -133,6 +133,100 @@ test.each([
   },
 );
 
+test("renewals and forecasts use boundary prices while issued invoices keep their amounts", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const subscriptions = subscriptionService(db, collection);
+  const live = await currentPrices(db);
+  const increased = {
+    ...live.regularPrices,
+    plan: { ...live.regularPrices.plan, price: "9.99" },
+    extension: "2.49",
+    localNumber: "2.99",
+    tollFreeNumber: "3.49",
+    internationalCalling: "3",
+    callRecording: "2.49",
+  };
+  try {
+    for (const product of [
+      "extension",
+      "call_recording",
+      "international_calling",
+      "local_number",
+      "toll_free_number",
+    ] as const) {
+      const number = product === "local_number" || product === "toll_free_number";
+      const result = await subscriptions.purchase({
+        businessId,
+        requestId: randomUUID(),
+        product,
+        quantity: product === "extension" ? 2 : 1,
+        resourceRef: number ? "+18005550999" : null,
+      });
+      if (number)
+        await subscriptions.activateNumber(businessId, result.subscription.id, "+18005550999");
+    }
+    const original = await subscriptions.list(businessId);
+    const originals = await Promise.all(
+      original.items.map((item) => collection.get(businessId, item.invoiceId)),
+    );
+    const boundary = new Date(original.items[0]!.periodEnd);
+    await savePrices(db, live.version, increased, "test", true, [
+      { days: [1, 2, 3, 4, 5, 6, 7], start: "00:00", end: "24:00" },
+    ]);
+    await sql`UPDATE billing.price_lists SET created_at = ${boundary.toISOString()} WHERE version = ${live.version + 1}`;
+    await savePrices(db, live.version + 1, live.regularPrices, "test");
+    await sql`UPDATE billing.price_lists SET created_at = ${boundary.toISOString()}::timestamptz + interval '500 microseconds' WHERE version = ${live.version + 2}`;
+    expect((await subscriptions.list(businessId)).items.map((item) => item.unitPrice)).toEqual(
+      original.items.map((item) => item.unitPrice),
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(boundary.getTime() + 120_000));
+    const forecast = await revenueForecast(db, 14);
+    const projected = forecast.days.filter((day) => day.recurringCents !== "0");
+    expect(projected.map((day) => day.recurringCents)).toEqual(["2694", "2323"]);
+    const [account] =
+      await sql`SELECT payment_method_id FROM billing.accounts WHERE business_id = ${businessId}`;
+    stripe.declinedMethods.add(account!.payment_method_id);
+    for (const [index, prices] of [increased, live.regularPrices].entries()) {
+      if (index > 0) {
+        const [next] =
+          await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+        vi.setSystemTime(new Date(next!.next_billing_at));
+      }
+      await cycleService(db, collection).recover();
+      const renewed = await subscriptions.list(businessId);
+      const invoice = await collection.get(businessId, renewed.items[0]!.invoiceId);
+      expect(invoice.invoice).toMatchObject({
+        amountCents: projected[index]!.expectedChargeCents,
+        status: index === 0 ? "open" : "paid",
+      });
+      for (const item of renewed.items) {
+        const price = subscriptionPrice(prices, item.product);
+        expect(item.unitPrice).toBe(price);
+        expect(invoice.items.find((line) => line.sourceRef === item.id)?.amountCents).toBe(
+          new Decimal(price).times(String(item.quantity)).times("100").toString(),
+        );
+      }
+      stripe.declinedMethods.clear();
+      const paid = await collection.collect(businessId, invoice.invoice.id);
+      expect(paid.invoice).toMatchObject({
+        amountCents: invoice.invoice.amountCents,
+        status: "paid",
+      });
+      expect(
+        paid.attempts.every((attempt) => attempt.amountCents === paid.invoice.amountCents),
+      ).toBe(true);
+    }
+    for (const invoice of originals)
+      expect(await collection.get(businessId, invoice.invoice.id)).toEqual(invoice);
+  } finally {
+    vi.useRealTimers();
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
 test("sale calls consume included minutes and stay free across the sale's end", async () => {
   const db = drizzle(sql);
   const live = await currentPrices(db);
@@ -1341,7 +1435,14 @@ test("forecast matches future invoices and excludes canceled or unfulfilled prod
 test("forecast carries small balances until an actual invoice can be charged", async () => {
   const db = drizzle(sql);
   const collection = invoiceService(db);
-  await sql`UPDATE billing.subscription_items SET unit_price = 0.20, included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
+  const live = await currentPrices(db);
+  await savePrices(
+    db,
+    live.version,
+    { ...live.regularPrices, plan: { ...live.regularPrices.plan, price: "0.20" } },
+    "test",
+  );
+  await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
   await collection.create({
     businessId,
     requestId: randomUUID(),
@@ -1379,6 +1480,8 @@ test("forecast carries small balances until an actual invoice can be charged", a
     });
   } finally {
     vi.useRealTimers();
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
   }
 });
 

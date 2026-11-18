@@ -1185,7 +1185,7 @@ export const catalogSchema = baseCatalogSchema.extend({
     .extend({ regularPrices: priceListSchema })
     .optional()
     .describe(
-      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
+      "Scheduled first-period discount. Renewals use regular prices effective at each period start. Calls starting in a sale window are free.",
     ),
 });
 
@@ -1464,7 +1464,7 @@ export const subscriptionSchema = z
     id: id.describe("Subscription item and original purchase identifier."),
     product: z.enum(subscriptionProducts).describe("Purchased recurring product."),
     quantity: z.int().positive().describe("Purchased units."),
-    unitPrice: usd("Price per unit per seven-day period, fixed at purchase."),
+    unitPrice: usd("Regular price per unit for the current period, updated at each renewal."),
     resourceRef: text.describe("Referenced number, purchase ID, or singleton product."),
     status: z
       .enum(["pending_payment", "active", "cancel_scheduled", "ended"])

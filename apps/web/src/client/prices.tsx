@@ -19,7 +19,8 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
         <FlashSaleNotice catalog={catalog} />
         <Typography.Text type="secondary">
           Recurring prices are per 7-day billing period and prorated when bought mid-period. Calls
-          are billed after each period: at least 30 seconds, then per started 6 seconds.
+          are billed after each period: at least 30 seconds, then per started 6 seconds. Renewals
+          use the regular prices effective when each period starts.
         </Typography.Text>
         <Descriptions
           column={1}
