@@ -134,7 +134,7 @@ let
             sipEdge = {
               enable = true;
               nodes = lib.genAttrs [ "cluster-1" "cluster-4" ] (node: nodes.${node}.config.services.k3s.nodeIP);
-              # The OpenStack port "kube-vip-ingress" reserves this address; the floating IP
+              # The OpenStack port "vip-ingress" reserves this address; the floating IP
               # points at it, and every host port lists it as an allowed address pair.
               virtualAddress = "10.0.0.100";
               interface = "ens3";

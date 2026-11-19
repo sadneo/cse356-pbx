@@ -192,6 +192,8 @@ in
         80
         443
       ];
+      # HTTP/3
+      allowedUDPPorts = [ 443 ];
     };
 
     services.pbx.platform.helmCharts.cloudnative-pg = {
