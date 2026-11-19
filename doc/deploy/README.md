@@ -1,8 +1,8 @@
 # Deployment
 
 Run these commands from the repository root. The platform runs the application services, their
-PostgreSQL, RabbitMQ, and Garage dependencies, and a fixed-host SIP edge (Kamailio, RTPEngine, and
-FreeSWITCH).
+PostgreSQL, RabbitMQ, and Garage dependencies, a replicated SIP edge (Kamailio and RTPEngine), and
+FreeSWITCH.
 
 ## Setup
 
@@ -70,8 +70,8 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. Kamailio and RTPEngine images are built and preloaded on their selected fixed host;
-it is separate from the application release catalog. Local application images are also preloaded
+GHCR digests. Kamailio and RTPEngine images are built and preloaded on the edge nodes, and the
+FreeSWITCH image on its node; they are separate from the application release catalog. Local application images are also preloaded
 in offline VM tests.
 
 Changing only the node configuration does not update registry-backed applications; promote a
@@ -128,7 +128,7 @@ log mainly errors, so an empty log is not itself a failure. CrashLoopBackOff ret
 fix the logged cause rather than deleting stateful resources. Initial migrations may retry while
 dependencies start.
 
-Kamailio and RTPEngine use `imagePullPolicy: Never` and wait for k3s to import their local image
+Kamailio, RTPEngine, and FreeSWITCH use `imagePullPolicy: Never` and wait for k3s to import their local image
 archives. Cold imports on the course volumes can exceed the deployment progress deadline. Check
 `journalctl -u k3s` for import completion and `k3s crictl images` for the expected image tags before
 diagnosing `ErrImageNeverPull` as a missing image. Retry rollout verification after imports finish.
@@ -177,17 +177,25 @@ credentials.
 
 ## SIP activation and manual registration
 
-Kamailio is pinned to the floating-IP owner configured in `flake/nixos/default.nix`. Only that host
-opens UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall. Permit the same public ports in the
-OpenStack security group when activating the edge, along with the RTPEngine media range
-(`mediaPorts` in [sip-edge.nix](../../flake/nixos/platform/sip-edge.nix), UDP 20000-29999 by default).
-Keep database, Kubernetes, FreeSWITCH, and RTPEngine control ports private.
+The SIP edge runs on the nodes in `sipEdge.nodes` (`flake/nixos/default.nix`); FreeSWITCH runs on
+`sipEdge.freeswitchNode`. keepalived on the edge nodes holds the virtual address
+(`sipEdge.virtualAddress`) that the floating IP points at, so web and SIP traffic reach whichever
+edge node is active. Edge nodes open UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall.
+Permit the same public ports in the OpenStack security group of every edge node's port, along with
+the RTPEngine media range (`mediaPorts` in [sip-edge.nix](../../flake/nixos/platform/sip-edge.nix),
+UDP 20000-29999 by default). Keep database, Kubernetes, FreeSWITCH, DMQ (UDP 5090), and RTPEngine
+control ports private.
 
-The host-networked SIP edge reaches PostgreSQL through an explicit network-policy allowance.
-`sipEdge.privateAddress` and `sipEdge.extraSourceAddresses` identify its permitted IPv4 sources.
-On the SIP host, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
+The edge rolls one node at a time; the restarting node gives up the virtual address and copies
+registrations and dialogs from its peer when it returns, so new calls and registrations continue.
+Calls in progress through the restarting node drop. To see which node is active, run
+`ip -br -4 addr show ens3` on each edge node.
+
+The host-networked edge and FreeSWITCH reach PostgreSQL and the services through an explicit
+network-policy allowance. `sipEdge.nodes` and `sipEdge.extraSourceAddresses` identify their
+permitted IPv4 sources. On an edge node, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
 checking connectivity. Keep the configured extra addresses aligned with the host's Flannel address
-if the node or its PodCIDR allocation changes.
+if a node or its PodCIDR allocation changes.
 
 Provision the SIP edge Secrets (Kamailio database and FreeSWITCH event socket) only when their
 credential file and Kubernetes Secrets are absent:
@@ -203,15 +211,17 @@ This refuses to overwrite the file. Back it up securely, like the application se
 Outbound PSTN calls need the `pbx-pstn` Secret; the edge handles internal calls without it. With
 `PSTN_US_USERNAME`, `PSTN_US_PASSWORD`, `PSTN_INTL_USERNAME`, and `PSTN_INTL_PASSWORD` (from Course
 Services) in the environment, `pnpm --silent secrets:generate --pstn` prints its manifest. Apply it
-to the `pbx` namespace without saving it in Git or the Nix store, then restart `kamailio-1`.
+to the `pbx` namespace without saving it in Git or the Nix store, then restart the edge
+(`kubectl rollout restart daemonset/sip-edge -n pbx`).
 
 After release promotion and an explicitly authorized deployment:
 
 ```sh
 ssh cluster-1 'k3s kubectl rollout status deployment/telephony -n pbx --timeout=5m'
-ssh cluster-1 'k3s kubectl rollout status deployment/kamailio-1 -n pbx --timeout=5m'
+ssh cluster-1 'k3s kubectl rollout status daemonset/sip-edge -n pbx --timeout=5m'
+ssh cluster-1 'k3s kubectl rollout status deployment/freeswitch -n pbx --timeout=5m'
 ssh cluster-1 'k3s kubectl logs -n pbx deployment/telephony -c configure-kamailio --tail=30'
-ssh cluster-1 'k3s kubectl logs -n pbx deployment/kamailio-1 -c kamailio --tail=30'
+ssh cluster-1 'k3s kubectl logs -n pbx daemonset/sip-edge -c kamailio --tail=30'
 ```
 
 Create an extension through the website/API and keep its creation-only SIP password securely. Wait
@@ -224,14 +234,14 @@ For the first deployment, verify public registration, two-way audio, hold/resume
 side, and relay cleanup with controlled internal calls. Local VM coverage does not establish public
 SIP/RTP reachability through the cloud firewall and NAT.
 
-Kamailio reads the existing certificate Secret at startup. After certificate renewal, restart only
-its deployment to load the updated certificate:
+Kamailio reads the existing certificate Secret at startup. After certificate renewal, restart the
+edge to load the updated certificate:
 
 ```sh
-ssh cluster-1 'k3s kubectl rollout restart deployment/kamailio-1 -n pbx'
+ssh cluster-1 'k3s kubectl rollout restart daemonset/sip-edge -n pbx'
 ```
 
-This interrupts SIP connections and requires client reconnect/re-registration. See
+TCP, TLS, and WSS clients reconnect to the replacement; UDP registrations carry over. See
 [the telephony design](../telephony/DESIGN.md) for protocol coverage and remaining work.
 
 ## First-time secrets only

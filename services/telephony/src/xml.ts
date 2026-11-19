@@ -80,8 +80,8 @@ export function directoryXml(
   });
 }
 
-// FreeSWITCH reaches extensions back through Kamailio's loopback listener.
-const kamailio = "127.0.0.1:5060";
+// FreeSWITCH places extension legs through Kamailio; both values are FreeSWITCH globals (vars.xml).
+const kamailio = "${pbx_kamailio}";
 // Bounds transfer chains such as ring groups whose no-answer numbers point at each other.
 const maxHops = 20;
 // Plays when a menu has no uploaded greeting.
@@ -305,7 +305,8 @@ function route(call: CallContext, target: DialTarget): Action[] {
     forwarded: boolean,
   ) =>
     // Kamailio files PSTN legs under the session and the calling extension.
-    `{sip_h_X-PBX-Business=${call.businessId},sip_h_X-PBX-Session=\${pbx_session_id}${
+    "{sip_h_X-PBX-Trunk=${pbx_trunk_token}," +
+    `sip_h_X-PBX-Business=${call.businessId},sip_h_X-PBX-Session=\${pbx_session_id}${
       call.extension ? `,sip_h_X-PBX-Extension=${call.extension.id}` : ""
     }${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
     members

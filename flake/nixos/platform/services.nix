@@ -78,7 +78,7 @@ let
     kind = "Deployment";
     metadata = { inherit name namespace; };
     spec = {
-      replicas = 1;
+      replicas = platform.replicas.${name} or 1;
       selector.matchLabels.app = name;
       template = {
         metadata.labels.app = name;
@@ -201,6 +201,7 @@ let
     lib.recursiveUpdate base {
       metadata.name = name;
       spec = {
+        replicas = 1;
         strategy.type = "Recreate";
         selector.matchLabels.app = name;
         template = {
@@ -212,6 +213,17 @@ let
         };
       };
     };
+
+  # Node drains during one-node-at-a-time deploys keep one replica serving.
+  disruptionBudget = name: {
+    apiVersion = "policy/v1";
+    kind = "PodDisruptionBudget";
+    metadata = { inherit name namespace; };
+    spec = {
+      minAvailable = 1;
+      selector.matchLabels.app = name;
+    };
+  };
 
   route = path: name: {
     inherit path;
@@ -275,6 +287,7 @@ in
       (deployment name)
       (service name)
     ]) names
+    ++ map disruptionBudget (builtins.filter (name: platform.replicas.${name} or 1 > 1) names)
     ++ [ billingWorker ];
   };
 }

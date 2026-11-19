@@ -193,12 +193,15 @@ async function purchaseSignupPlan(token: string) {
   expect(response.status).toBe(200);
   const setup = (await response.json()) as PublicApiOutputs["setupIntents"]["create"];
   stripe.confirm(setup.setupIntentId);
-  const payment = await request(
-    "billing",
-    `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
-    { token, data: {} },
-  );
-  expect(await payment.json()).toMatchObject({ status: "active" });
+  // The worker can claim the payment first; reconcile the same setup until it settles.
+  await eventually(async () => {
+    const payment = await request(
+      "billing",
+      `/api/v1/billing/setup-intents/${setup.setupIntentId}/complete`,
+      { token, data: {} },
+    );
+    expect(await payment.json()).toMatchObject({ status: "active" });
+  });
 }
 
 async function upload(path: string, token: string, bytes = wav(), type = "audio/wav") {
@@ -631,8 +634,8 @@ describe("deployed workspace slice", () => {
       "Caller-Context": business,
       "Caller-Destination-Number": `feature_${groupId}`,
     });
-    expect(ringing).toContain("sofia/internal/101@127.0.0.1:5060,");
-    expect(ringing).toContain("sofia/internal/102@127.0.0.1:5060");
+    expect(ringing).toContain("sofia/internal/101@${pbx_kamailio},");
+    expect(ringing).toContain("sofia/internal/102@${pbx_kamailio}");
     expect(
       await dialplan({
         "Caller-Context": business,
@@ -3043,7 +3046,7 @@ describe("deployed workspace slice", () => {
         }),
       })
     ).text();
-    expect(xml).toContain("sofia/internal/+12125550199@127.0.0.1:5060");
+    expect(xml).toContain("sofia/internal/+12125550199@${pbx_kamailio}");
 
     // Menus can repeat themselves; ring groups take an overall timeout.
     const menu = await post("/api/v1/call-features", {

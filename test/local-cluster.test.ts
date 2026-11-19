@@ -409,7 +409,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
       console.info(new Date().toISOString(), "Transfers passed; checking relay cleanup");
       expect(
         await remote(
-          "echo 'list numsessions' | k3s kubectl exec -i -n pbx deployment/kamailio-1 " +
+          "echo 'list numsessions' | k3s kubectl exec -i -n pbx daemonset/sip-edge " +
             "-c rtpengine -- nc -N 127.0.0.1 9900",
           5000,
         ),
@@ -446,7 +446,7 @@ describe.skipIf(process.env.PBX_CLUSTER_E2E !== "1")("persistent local cluster",
         await remote("k3s kubectl logs -n pbx deployment/pbx --tail=100", 10_000).catch(String),
       );
       console.error(
-        await remote("k3s kubectl logs -n pbx deployment/kamailio-1 -c kamailio --tail=80").catch(
+        await remote("k3s kubectl logs -n pbx daemonset/sip-edge -c kamailio --tail=80").catch(
           String,
         ),
       );

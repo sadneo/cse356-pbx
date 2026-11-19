@@ -14,6 +14,8 @@ fi
 : "${KAM_SIP_IP:?KAM_SIP_IP is required}"
 : "${KAM_PUBLIC_IP:?KAM_PUBLIC_IP is required}"
 : "${KAM_DID_IP:?KAM_DID_IP is required}"
+: "${KAM_FREESWITCH_IP:?KAM_FREESWITCH_IP is required}"
+: "${KAM_TRUNK_TOKEN:?KAM_TRUNK_TOKEN is required}"
 : "${TELEPHONY_URL:?TELEPHONY_URL is required}"
 : "${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}"
 : "${PSTN_US_HOST:?PSTN_US_HOST is required}"
@@ -22,8 +24,10 @@ fi
 export PSTN_US_USERNAME="${PSTN_US_USERNAME-}" PSTN_US_PASSWORD="${PSTN_US_PASSWORD-}"
 export PSTN_INTL_USERNAME="${PSTN_INTL_USERNAME-}" PSTN_INTL_PASSWORD="${PSTN_INTL_PASSWORD-}"
 
+export KAM_NODE_IP="${KAM_NODE_IP:-$KAM_SIP_IP}"
+
 # Values become native Kamailio preprocessor definitions, rather than shell templates.
-for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_DID_IP; do
+for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_DID_IP KAM_FREESWITCH_IP KAM_NODE_IP; do
   if [[ ! ${!name} =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "$name must be an IPv4 address" >&2
     exit 1
@@ -33,6 +37,10 @@ if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https:
   echo "SIP_REALM and PUBLIC_ORIGIN must be a hostname and an HTTPS origin" >&2
   exit 1
 fi
+export KAM_FREESWITCH_URI="sip:${KAM_FREESWITCH_IP}:5080"
+# A single node is its own DMQ peer.
+export KAM_DMQ_SERVER="sip:${KAM_NODE_IP}:5090"
+export KAM_DMQ_NOTIFY="${KAM_DMQ_NOTIFY:-$KAM_DMQ_SERVER}"
 for file in /secrets/tls/tls.crt /secrets/tls/tls.key; do
   if [[ ! -r $file || ! -s $file ]]; then
     echo "A readable TLS certificate and key are required" >&2
