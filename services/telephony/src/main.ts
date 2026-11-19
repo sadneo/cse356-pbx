@@ -172,7 +172,21 @@ async function importKamailioCdrs() {
       .limit(100)
       .for("update", { skipLocked: true });
     for (const row of rows) {
-      const leg = kamailioLeg(row);
+      // A direct call's callee is an extension number of the same business.
+      const direct = !row.vendor && !row.blocked;
+      const [callee] = direct
+        ? await tx
+            .select({ id: sipDirectory.id })
+            .from(sipDirectory)
+            .where(
+              and(
+                eq(sipDirectory.businessId, row.businessId),
+                eq(sipDirectory.number, row.callee),
+                eq(sipDirectory.deleted, false),
+              ),
+            )
+        : [];
+      const leg = kamailioLeg(row, callee?.id ?? null);
       const [receipt] = await tx
         .insert(cdrReceipts)
         .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })

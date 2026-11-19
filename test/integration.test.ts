@@ -2996,6 +2996,44 @@ describe("deployed workspace slice", () => {
     ).toEqual([{ legs: 1 }]);
   });
 
+  test("a direct call between extensions is found by either extension", async () => {
+    const owner = await signupWithPlan("kamailio-extensions@example.test");
+    const businessId = owner.actor.businessId;
+    const ids: Record<string, string> = {};
+    for (const number of ["103", "104"]) {
+      const response = await request("pbx", "/api/v1/extensions", {
+        token: owner.token,
+        method: "POST",
+        data: { number, displayName: `Ext ${number}` },
+      });
+      expect(response.status).toBe(201);
+      ids[number] = ((await response.json()) as PublicApiOutputs["extensions"]["create"]).id;
+    }
+    await eventually(async () =>
+      expect(
+        await sql`SELECT number FROM telephony.sip_directory
+          WHERE business_id = ${businessId} ORDER BY number`,
+      ).toEqual([{ number: "103" }, { number: "104" }]),
+    );
+    await sql`INSERT INTO telephony.kamailio_cdrs
+      (call_id, from_tag, business_id, extension_id, caller, callee, started_at, answered_at,
+       ended_at, sip_code)
+      VALUES (${randomUUID()}, 'tag', ${businessId}, ${ids["104"]!}, '104', '103',
+        '2026-11-12T12:00:00Z', '2026-11-12T12:00:02Z', '2026-11-12T12:00:33Z', 200)`;
+    for (const number of ["103", "104"]) {
+      await eventually(async () => {
+        const result = await json<PublicApiOutputs["calls"]["list"]>(
+          request("calls-media", `/api/v1/calls?extensionId=${ids[number]!}`, {
+            token: owner.token,
+          }),
+        );
+        expect(result.items).toMatchObject([
+          { caller: "104", callee: "103", extensionIds: [ids["104"], ids["103"]] },
+        ]);
+      });
+    }
+  });
+
   test("external destinations, simultaneous numbers, and outbound routing reach telephony", async () => {
     const owner = await signupWithPlan("pstn-outbound@example.test");
     const businessId = owner.actor.businessId;
@@ -4745,6 +4783,7 @@ describe("billing and number lifecycle regression", () => {
       caller: "101",
       callee: "+12015550909",
       extensionId: null,
+      extensionIds: [],
       did: null,
       external: true,
       vendor: "us",

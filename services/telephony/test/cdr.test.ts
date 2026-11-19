@@ -161,6 +161,42 @@ test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
   expect(kamailioLeg({ ...failed, sipCode: 500 }).outcome).toBe("failed");
 });
 
+test("a direct call's leg lists both extensions, so either one finds it", () => {
+  const callee = "22222222-2222-4222-8222-222222222222";
+  const row = {
+    id,
+    businessId: id,
+    extensionId: id,
+    caller: "104",
+    callee: "103",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: null,
+    endedAt: new Date("2026-11-12T12:00:10Z"),
+    sipCode: 487,
+    vendor: null,
+    did: null,
+    sessionId: null,
+    blocked: false,
+  };
+  expect(kamailioLeg(row, callee)).toMatchObject({ extensionId: id, extensionIds: [id, callee] });
+  expect(kamailioLeg(row).extensionIds).toEqual([id]);
+});
+
+test("a FreeSWITCH leg lists the calling, rung, and answering extensions once each", () => {
+  const answered = "22222222-2222-4222-8222-222222222222";
+  const leg = parseFreeSwitchCdr({
+    variables: {
+      ...variables,
+      pbx_direction: "internal",
+      pbx_extension_id: id,
+      pbx_leg_extension_id: answered,
+      pbx_answered_extension_id: answered,
+    },
+  });
+  expect(leg.extensionIds).toEqual([id, answered]);
+  expect(parseFreeSwitchCdr({ variables }).extensionIds).toEqual([]);
+});
+
 test("Kamailio PSTN legs are outgoing external legs, joined to FreeSWITCH's session if any", () => {
   const session = "33333333-3333-4333-8333-333333333333";
   const row = {
