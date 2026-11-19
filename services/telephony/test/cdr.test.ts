@@ -68,6 +68,21 @@ test("a leg placed to an extension names it and its number", () => {
   expect(leg).toMatchObject({ callee: "101", extensionId: id });
 });
 
+test("an incoming caller's leg names the extension that answered it", () => {
+  const answered = "22222222-2222-4222-8222-222222222222";
+  const incoming = { ...variables, pbx_direction: "incoming", pbx_callee: "+16315550100" };
+  expect(
+    parseFreeSwitchCdr({ variables: { ...incoming, pbx_answered_extension_id: answered } })
+      .extensionId,
+  ).toBe(answered);
+  // An internal caller's leg keeps the calling extension.
+  expect(
+    parseFreeSwitchCdr({
+      variables: { ...variables, pbx_extension_id: id, pbx_answered_extension_id: answered },
+    }).extensionId,
+  ).toBe(id);
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),

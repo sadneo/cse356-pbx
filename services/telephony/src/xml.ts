@@ -311,11 +311,18 @@ function route(call: CallContext, target: DialTarget): Action[] {
     }${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
     members
       .map(({ number, seconds, extensionId }) => {
-        // Each leg's call record names whom it rang (see parseFreeSwitchCdr).
+        // Each leg's call record names whom it rang, and an extension that answers is also
+        // named on the calling leg, so an incoming call's record shows who took it (see
+        // parseFreeSwitchCdr). FreeSWITCH expands \${uuid} as the calling leg before bridging.
         const vars = [
           ...(seconds ? [`leg_timeout=${seconds}`] : []),
           `pbx_callee=${/^\d{1,8}$/.test(number) ? number : (dialedE164(number) ?? number)}`,
-          ...(extensionId ? [`pbx_leg_extension_id=${extensionId}`] : []),
+          ...(extensionId
+            ? [
+                `pbx_leg_extension_id=${extensionId}`,
+                `api_on_answer=uuid_setvar \${uuid} pbx_answered_extension_id ${extensionId}`,
+              ]
+            : []),
         ];
         return `[${vars.join(",")}]sofia/internal/${number}@${kamailio}`;
       })
