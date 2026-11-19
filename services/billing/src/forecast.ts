@@ -3,8 +3,6 @@ import { Temporal } from "temporal-polyfill";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodDates } from "./period.ts";
 import { renewingSubscriptions } from "./subscriptions.ts";
-import { subscriptionPrice } from "./catalog.ts";
-import { pricesAt } from "./prices.ts";
 import {
   accounts,
   currentSubscriptions,
@@ -38,7 +36,6 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
       const subscriptions = await currentSubscriptions(tx).where(
         isNull(subscriptionItems.retiredAt),
       );
-      const boundaryPrices = new Map<number, Awaited<ReturnType<typeof pricesAt>>>();
       const balances = await tx
         .select({
           businessId: invoices.businessId,
@@ -74,20 +71,12 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
         let pendingUsage = unbilled.get(account.businessId) ?? [];
         let first = true;
         while (boundary < end) {
-          const timestamp = boundary.getTime();
-          if (!boundaryPrices.has(timestamp))
-            boundaryPrices.set(timestamp, await pricesAt(tx, boundary));
-          const prices = boundaryPrices.get(timestamp)!.regularPrices;
           const renewing = renewingSubscriptions(
             items.filter((row) => row.subscription_items.periodEnd <= boundary),
           );
           const recurring = renewing.reduce(
             (total, item) =>
-              total.plus(
-                new Decimal(subscriptionPrice(prices, item.product))
-                  .times(String(item.quantity))
-                  .times("100"),
-              ),
+              total.plus(new Decimal(item.unitPrice).times(String(item.quantity)).times("100")),
             new Decimal("0"),
           );
           const knownUsage = pendingUsage

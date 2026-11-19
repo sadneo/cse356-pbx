@@ -38,10 +38,9 @@ export function SaleSchedule({
           </Typography.Text>
         </Flex>
         <Typography.Paragraph>
-          All times use America/New_York. Purchases are free for their first billing period.
-          Renewals use the regular prices effective when each period starts. Free US calls use
-          included minutes first. Split overnight sales at midnight using 24:00 as the first
-          window's end.
+          All times use America/New_York. Purchases are free for their first billing period and
+          renew at their saved regular prices. Free US calls use included minutes first. Split
+          overnight sales at midnight using 24:00 as the first window's end.
         </Typography.Paragraph>
         {windows.map((window, index) => (
           <Flex key={index} gap="small" align="center" wrap>
