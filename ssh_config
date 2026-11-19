@@ -1,5 +1,5 @@
 Host cluster-1
-	HostName 130.245.136.47
+	HostName 130.245.136.193
 
 Host cluster-2
 	HostName 10.0.2.229
