@@ -244,7 +244,7 @@ in
         name = "traefik";
         namespace = "kube-system";
       };
-      spec.valuesContent = builtins.toJSON {
+      spec.values = {
         deployment.replicas = 2;
         podDisruptionBudget = {
           enabled = true;
