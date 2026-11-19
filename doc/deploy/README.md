@@ -145,7 +145,7 @@ a `HelmChartConfig` and compresses text responses with a `compress` middleware o
 Browsers switch to HTTP/3 after the first response's `Alt-Svc` header. To check both:
 
 ```sh
-curl -sI --compressed https://<host>/ | grep -iE 'alt-svc|content-encoding'
+curl -s -o /dev/null -D - --compressed https://<host>/ | grep -iE 'alt-svc|content-encoding'
 curl -sI --http3-only https://<host>/
 ```
 
