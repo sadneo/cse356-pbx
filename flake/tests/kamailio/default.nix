@@ -58,6 +58,7 @@ pkgs.testers.runNixOSTest (
     nodes.client.networking.firewall.allowedUDPPorts = [
       8100
       6006
+      6008
     ];
 
     testScript = ''
@@ -246,6 +247,45 @@ pkgs.testers.runNixOSTest (
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
               server.succeed("podman stop --time 30 kamailio-peer")
 
+          # Edge nodes in production share one address that keepalived moves; each has its own node
+          # address for DMQ and its dialog ids.
+          shared = "192.168.1.30"
+
+          def edge(name, node, mode="2"):
+              server.succeed(f"install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio-{name} /run/test-spool-{name}")
+              server.succeed(
+                  f"podman run -d --name kamailio-{name} --network host --read-only "
+                  "--cap-drop ALL --security-opt no-new-privileges "
+                  f"-v /run/test-kamailio-{name}:/run/kamailio -v /run/test-spool-{name}:/var/spool/pbx "
+                  "-v /run/test-tls:/secrets/tls:ro " + database +
+                  "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test -e KAM_DID_IPS=192.0.2.1 "
+                  f"-e KAM_SIP_IP={shared} -e KAM_PUBLIC_IP={shared} -e KAM_NODE_IP={node} "
+                  f"-e KAM_DIALOG_DB_MODE={mode} ${image.imageRef}"
+              )
+              server.wait_for_open_port(5060, addr=shared, timeout=timedelta(seconds=60))
+
+          with subtest("a peer edge node takes over a call in progress after the first node fails"):
+              for address in [shared, "192.168.1.21", "192.168.1.22"]:
+                  server.succeed(f"ip addr add {address}/24 dev eth1")
+              edge("a", "192.168.1.21")
+              # The callee holds the answered call once the second node has taken the address.
+              client.succeed(
+                  "(python3 ${./calls/run.py} 192.168.1.30 ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
+                  "caller_b phone_f 6008 200 --target 106 --reinvite --takeover-pause 25; echo $? > /tmp/takeover.rc) "
+                  "> /tmp/takeover.log 2>&1 &"
+              )
+              # Delayed mode stores the answered dialog within db_update_period.
+              server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc 'SELECT count(*) FROM kamailio.dialog WHERE state = 4')\" = 1", timeout=30)
+              server.succeed("podman kill --signal KILL kamailio-a")
+              edge("b", "192.168.1.22")
+              client.wait_until_succeeds("test -e /tmp/takeover.rc", timeout=60)
+              assert client.succeed("cat /tmp/takeover.rc").strip() == "0", client.succeed("cat /tmp/takeover.log")
+              record = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT caller, callee, sip_code, answered_at IS NOT NULL FROM telephony.kamailio_cdrs WHERE callee = '106'\"").strip()
+              assert record == "102|106|200|t", record
+              server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc 'SELECT count(*) FROM kamailio.dialog')\" = 0", timeout=10)
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              server.succeed("podman stop --time 30 kamailio-b")
+
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")
               try:
@@ -270,6 +310,9 @@ pkgs.testers.runNixOSTest (
       except Exception:
           print(server.execute("podman logs kamailio"))
           print(server.execute("podman logs kamailio-peer"))
+          for name in ["a", "b"]:
+              print(server.execute(f"podman logs kamailio-{name}"))
+          print(client.execute("cat /tmp/takeover.log"))
           print(server.execute("podman logs rtpengine"))
           print(server.execute("ss -lntup"))
           raise
