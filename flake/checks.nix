@@ -22,13 +22,10 @@
           }).config;
         disabled = platform { };
         enabled = platform {
-          monitoringNode = "node-m";
+          monitoring.enable = true;
           tlsSecretName = "pbx-tls";
         };
         inherit (enabled.services.pbx.platform.helmCharts.monitoring) values;
-        pinned = {
-          "kubernetes.io/hostname" = "node-m";
-        };
       in
       assert !(disabled.services.pbx.platform.helmCharts ? monitoring);
       assert enabled.services.k3s.autoDeployCharts ? monitoring;
@@ -45,14 +42,9 @@
         ];
       assert values.grafana.ingress.hosts == [ "pbx.local" ];
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
-      assert lib.all (selector: selector == pinned) [
-        values.grafana.nodeSelector
-        values.vmsingle.spec.nodeSelector
-        values.vmagent.spec.nodeSelector
-        values.kube-state-metrics.nodeSelector
-        values.victoria-metrics-operator.nodeSelector
-        values.syncJob.nodeSelector
-      ];
+      assert values.grafana.persistence.storageClassName == "csi-cinder-sc-delete";
+      assert values.vmsingle.spec.storage.storageClassName == "csi-cinder-sc-delete";
+      assert !(values.grafana ? nodeSelector) && !(values.vmsingle.spec ? nodeSelector);
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
       let

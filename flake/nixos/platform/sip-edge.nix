@@ -68,6 +68,7 @@ let
   freeswitchAddress = cfg.nodes.${cfg.freeswitchNode};
   edgeAddresses = builtins.attrValues cfg.nodes;
   replicated = builtins.length edgeAddresses > 1;
+  keepalivedPeers = lib.remove cfg.nodes.${nodeName} edgeAddresses;
   virtualAddress = if cfg.virtualAddress == null then lib.head edgeAddresses else cfg.virtualAddress;
   secretEnv = name: secret: key: {
     inherit name;
@@ -117,39 +118,23 @@ let
   };
   # Edge nodes replicate registrations and dialogs to each other over DMQ on this port.
   dmqPort = 5090;
+  port = name: containerPort: protocol: { inherit name containerPort protocol; };
   ports = [
-    {
-      name = "sip-udp";
-      containerPort = 5060;
-      protocol = "UDP";
-    }
-    {
-      name = "sip-tcp";
-      containerPort = 5060;
-      protocol = "TCP";
-    }
-    {
-      name = "sips";
-      containerPort = 5061;
-      protocol = "TCP";
-    }
-    {
-      name = "wss";
-      containerPort = 8443;
-      protocol = "TCP";
-    }
-    {
-      name = "dmq";
-      containerPort = dmqPort;
-      protocol = "UDP";
-    }
+    (port "sip-udp" 5060 "UDP")
+    (port "sip-tcp" 5060 "TCP")
+    (port "sips" 5061 "TCP")
+    (port "wss" 8443 "TCP")
+    (port "dmq" dmqPort "UDP")
   ];
-  # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
+
   allowFrom =
     sources: port:
     lib.concatMapStrings (
-      source: "iptables -A nixos-fw -p udp -s ${source} --dport ${port} -j nixos-fw-accept\n"
+      src: "iptables -A nixos-fw -p udp -s ${src} --dport ${port} -j nixos-fw-accept\n"
     ) sources;
+  allowVrrpFrom = lib.concatMapStrings (
+    src: "iptables -A nixos-fw -p vrrp -s ${src} -j nixos-fw-accept\n"
+  );
 in
 {
   options.services.pbx.platform.sipEdge = {
@@ -214,7 +199,7 @@ in
         from = 20000;
         to = 29999;
       };
-      description = "Public UDP port range RTPEngine relays media on; the cloud firewall must allow it.";
+      description = "Public UDP port range RTPEngine relays media on.";
     };
     image = lib.mkOption {
       type = lib.types.package;
@@ -258,10 +243,14 @@ in
         5061
         8443
       ];
+
       # Kamailio signals from the virtual address; RTPEngine reaches FreeSWITCH from node addresses.
+      # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
       extraCommands =
         lib.optionalString edge (
-          allowFrom [ freeswitchAddress ] "5070" + allowFrom edgeAddresses (toString dmqPort)
+          allowFrom [ freeswitchAddress ] "5070"
+          + allowFrom edgeAddresses (toString dmqPort)
+          + lib.optionalString replicated (allowVrrpFrom keepalivedPeers)
         )
         + lib.optionalString freeswitchHost (
           allowFrom (edgeAddresses ++ [ virtualAddress ]) "5080" + allowFrom edgeAddresses "16384:19999"
@@ -270,7 +259,9 @@ in
 
     services.keepalived = lib.mkIf (edge && replicated) {
       enable = true;
-      openFirewall = true;
+      # The module's own rule is removed on every firewall reload, and iptables fails the whole
+      # reload when no such rule exists yet. allowVrrpFrom opens the protocol to the peers instead.
+      openFirewall = false;
       vrrpScripts.sip_edge = {
         # Kamailio's health listener and RTPEngine's CLI port.
         script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
@@ -287,7 +278,7 @@ in
         virtualRouterId = 56;
         priority = 100;
         unicastSrcIp = cfg.nodes.${nodeName};
-        unicastPeers = lib.remove cfg.nodes.${nodeName} edgeAddresses;
+        unicastPeers = keepalivedPeers;
         virtualIps = [ { addr = "${virtualAddress}/32"; } ];
         trackScripts = [ "sip_edge" ];
       };
@@ -389,7 +380,7 @@ in
                             valueFrom.fieldRef.fieldPath = "status.hostIP";
                           }
                         ]
-                        ++ lib.mapAttrsToList (name: value: { inherit name value; }) {
+                        ++ lib.mapAttrsToList (lib.nameValuePair) {
                           KAM_SIP_IP = virtualAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IP = cfg.didAddress;
@@ -512,7 +503,7 @@ in
                       image = freeswitch.imageRef;
                       imagePullPolicy = "Never";
                       env =
-                        lib.mapAttrsToList (name: value: { inherit name value; }) {
+                        lib.mapAttrsToList (lib.nameValuePair) {
                           SIP_REALM = platform.sipRealm;
                           FS_SIP_IP = freeswitchAddress;
                           FS_SIP_PORT = "5080";

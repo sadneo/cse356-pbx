@@ -9,11 +9,9 @@
 }:
 let
   platform = config.services.pbx.platform;
-  node = platform.monitoringNode;
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" platform.publicOrigin);
-  nodeSelector."kubernetes.io/hostname" = node;
-  # Pinned to one node anyway, so its local disk is enough.
-  storageClassName = "local-path";
+  # Network volumes let the pods reschedule onto any node.
+  storageClassName = "csi-cinder-sc-delete";
 
   scrape = kind: name: spec: {
     apiVersion = "operator.victoriametrics.com/v1beta1";
@@ -25,13 +23,9 @@ let
   };
 in
 {
-  options.services.pbx.platform.monitoringNode = lib.mkOption {
-    type = lib.types.nullOr lib.types.str;
-    default = null;
-    description = "k3s node name that runs Grafana and VictoriaMetrics; null disables monitoring.";
-  };
+  options.services.pbx.platform.monitoring.enable = lib.mkEnableOption "Grafana and VictoriaMetrics";
 
-  config = lib.mkIf (node != null) {
+  config = lib.mkIf platform.monitoring.enable {
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
     # Restrict this port to cluster peers in the upstream security group.
     networking.firewall.allowedTCPPorts = [ 9100 ];
@@ -44,7 +38,6 @@ in
       targetNamespace = "pbx";
       values = {
         victoria-metrics-operator = {
-          inherit nodeSelector;
           # The internal-ingress NetworkPolicy keeps the API server from reaching the webhook.
           admissionWebhooks.enabled = false;
         };
@@ -59,19 +52,16 @@ in
         kubeControllerManager.enabled = false;
 
         vmsingle.spec = {
-          inherit nodeSelector;
           retentionPeriod = "14d";
           storage = {
             inherit storageClassName;
             resources.requests.storage = "10Gi";
           };
         };
-        vmagent.spec = { inherit nodeSelector; };
-        kube-state-metrics = { inherit nodeSelector; };
-        syncJob = { inherit nodeSelector; };
 
         grafana = {
-          inherit nodeSelector;
+          # The volume is ReadWriteOnce, so the old pod must release it before the new one starts.
+          deploymentStrategy.type = "Recreate";
           persistence = {
             enabled = true;
             inherit storageClassName;

@@ -310,5 +310,6 @@ installs it on joining nodes.
 
 The floating IP/DNS and OpenStack security groups must already be configured. Only expose the
 intended public ports; restrict control-plane, etcd, kubelet, and Flannel access to cluster peers.
-PostgreSQL and RabbitMQ use `local-path`; Garage uses dedicated local volumes. Backup/restore and
+PostgreSQL, Grafana, and VictoriaMetrics use Cinder volumes and can reschedule across nodes; RabbitMQ uses
+`local-path`; Garage uses dedicated local volumes. Backup/restore and
 node-loss recovery require separate verification.

@@ -122,7 +122,7 @@ let
             postgresInstances = 3;
             rabbitmqReplicas = 3;
             inherit garageNodes;
-            monitoringNode = "cluster-4";
+            monitoring.enable = true;
             # Only Garage nodes have the extra volume; the mount blocks boot without it.
             garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
             cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
