@@ -666,6 +666,8 @@ test("flash sale signup verifies a card without a charge and keeps regular renew
 });
 
 test("policy publishes the recording entitlement while a paid add-on period is current", async () => {
+  // The policy and the fixture rows below use the real clock, so the plan must be current too.
+  now = new Date();
   const policy = billingPolicyService(drizzle(sql));
   expect(await billing.complete(businessId, await verified())).toEqual({ status: "active" });
   const published = async () =>
