@@ -158,7 +158,7 @@ test("extension legs go back through Kamailio with trusted business context", ()
   const xml = dialplanXml({ ...base, forwarded: true }, { extension });
   expect(actions(xml)).toContain(
     "bridge {sip_h_X-PBX-Trunk=${pbx_trunk_token}," +
-      `sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Session=\${pbx_session_id},sip_h_X-PBX-Forwarded=1}[pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@\${pbx_kamailio}`,
+      `sip_h_X-PBX-Business=${businessId},sip_h_X-PBX-Session=\${pbx_session_id},sip_h_X-PBX-Forwarded=1}[pbx_callee=101,pbx_leg_extension_id=${extensionId},api_on_answer=uuid_setvar \${uuid} pbx_answered_extension_id ${extensionId}]sofia/internal/101@\${pbx_kamailio}`,
   );
 });
 
@@ -227,7 +227,7 @@ test("ring groups ring members in parallel or in order, then take the no-answer 
   const simultaneous = actions(dialplanXml({ ...base, destination: "200" }, group("simultaneous")));
   // Each member's leg records whom it rang; 102 is not an enabled extension.
   expect(simultaneous.find((a) => a.startsWith("bridge"))).toContain(
-    `[leg_timeout=10,pbx_callee=101,pbx_leg_extension_id=${extensionId}]sofia/internal/101@\${pbx_kamailio},[leg_timeout=15,pbx_callee=102]sofia/internal/102@`,
+    `[leg_timeout=10,pbx_callee=101,pbx_leg_extension_id=${extensionId},api_on_answer=uuid_setvar \${uuid} pbx_answered_extension_id ${extensionId}]sofia/internal/101@\${pbx_kamailio},[leg_timeout=15,pbx_callee=102]sofia/internal/102@`,
   );
   expect(simultaneous.at(-1)).toBe(`transfer 300 XML business_${businessId}`);
   const sequential = actions(dialplanXml({ ...base, destination: "200" }, group("sequential")));

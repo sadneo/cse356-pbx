@@ -163,6 +163,10 @@ export const callLegs = callsMedia.table(
     caller: text("caller").notNull(),
     callee: text("callee").notNull(),
     extensionId: uuid("extension_id"),
+    extensionIds: uuid("extension_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
     did: text("did"),
     external: boolean("external").notNull(),
     vendor: text("vendor"),
@@ -185,5 +189,6 @@ export const callLegs = callsMedia.table(
     index("legs_session_idx").on(table.businessId, table.sessionId),
     index("legs_caller_search_idx").using("gin", table.caller.op("gin_trgm_ops")),
     index("legs_callee_search_idx").using("gin", table.callee.op("gin_trgm_ops")),
+    index("legs_extensions_idx").using("gin", table.extensionIds),
   ],
 );

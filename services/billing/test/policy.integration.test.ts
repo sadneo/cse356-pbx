@@ -331,6 +331,7 @@ async function insertUsageLeg(incoming = false, answeredSeconds = 30, did = "+18
     caller: "+12015550100",
     callee: "+12015550101",
     extensionId: null,
+    extensionIds: [],
     did: incoming ? did : null,
     external: !incoming,
     vendor: incoming ? null : ("us" as const),

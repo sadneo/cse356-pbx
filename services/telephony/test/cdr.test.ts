@@ -68,6 +68,21 @@ test("a leg placed to an extension names it and its number", () => {
   expect(leg).toMatchObject({ callee: "101", extensionId: id });
 });
 
+test("an incoming caller's leg names the extension that answered it", () => {
+  const answered = "22222222-2222-4222-8222-222222222222";
+  const incoming = { ...variables, pbx_direction: "incoming", pbx_callee: "+16315550100" };
+  expect(
+    parseFreeSwitchCdr({ variables: { ...incoming, pbx_answered_extension_id: answered } })
+      .extensionId,
+  ).toBe(answered);
+  // An internal caller's leg keeps the calling extension.
+  expect(
+    parseFreeSwitchCdr({
+      variables: { ...variables, pbx_extension_id: id, pbx_answered_extension_id: answered },
+    }).extensionId,
+  ).toBe(id);
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),
@@ -144,6 +159,42 @@ test("Kamailio dialogs become internal legs with SIP-code outcomes", () => {
   });
   expect(kamailioLeg({ ...failed, sipCode: 487 }).outcome).toBe("no_answer");
   expect(kamailioLeg({ ...failed, sipCode: 500 }).outcome).toBe("failed");
+});
+
+test("a direct call's leg lists both extensions, so either one finds it", () => {
+  const callee = "22222222-2222-4222-8222-222222222222";
+  const row = {
+    id,
+    businessId: id,
+    extensionId: id,
+    caller: "104",
+    callee: "103",
+    startedAt: new Date("2026-11-12T12:00:00Z"),
+    answeredAt: null,
+    endedAt: new Date("2026-11-12T12:00:10Z"),
+    sipCode: 487,
+    vendor: null,
+    did: null,
+    sessionId: null,
+    blocked: false,
+  };
+  expect(kamailioLeg(row, callee)).toMatchObject({ extensionId: id, extensionIds: [id, callee] });
+  expect(kamailioLeg(row).extensionIds).toEqual([id]);
+});
+
+test("a FreeSWITCH leg lists the calling, rung, and answering extensions once each", () => {
+  const answered = "22222222-2222-4222-8222-222222222222";
+  const leg = parseFreeSwitchCdr({
+    variables: {
+      ...variables,
+      pbx_direction: "internal",
+      pbx_extension_id: id,
+      pbx_leg_extension_id: answered,
+      pbx_answered_extension_id: answered,
+    },
+  });
+  expect(leg.extensionIds).toEqual([id, answered]);
+  expect(parseFreeSwitchCdr({ variables }).extensionIds).toEqual([]);
 });
 
 test("Kamailio PSTN legs are outgoing external legs, joined to FreeSWITCH's session if any", () => {

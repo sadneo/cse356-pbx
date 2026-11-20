@@ -80,8 +80,12 @@ resource limits, Secret mounts, and host firewall ports.
   in the same transaction. Each leg FreeSWITCH places names the number it dials and, for an
   extension, the extension, so ring group and forwarding legs record whom they rang. Kamailio names
   the authenticated extension on every call it hands to FreeSWITCH, so a phone's feature calls
-  record the calling extension too. An unanswered caller's leg takes the outcome of its bridge
-  rather than its own normal hangup.
+  record the calling extension too. An extension that answers is also named on the calling leg,
+  so an incoming call records who took it. Each leg lists every extension it involves (calling,
+  rung, answering), and call history searches by extension against that list. Kamailio records
+  only the calling extension of a direct call; Telephony adds the callee by looking up the dialed
+  number in its SIP directory on import. An unanswered caller's leg takes the outcome of its
+  bridge rather than its own normal hangup.
 
 ## Feature calls
 

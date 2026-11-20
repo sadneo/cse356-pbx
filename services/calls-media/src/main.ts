@@ -1,5 +1,17 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql as expression } from "drizzle-orm";
+import {
+  and,
+  arrayContains,
+  asc,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNull,
+  lte,
+  or,
+  sql as expression,
+} from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callLegSchema, callsApi, id } from "@pbx/contracts/api";
 import { database, type Transaction } from "@pbx/runtime/database";
@@ -124,7 +136,8 @@ const router = base.router({
       }
       if (input.direction) filters.push(eq(callLegs.direction, input.direction));
       if (input.outcome) filters.push(eq(callLegs.outcome, input.outcome));
-      if (input.extensionId) filters.push(eq(callLegs.extensionId, input.extensionId));
+      if (input.extensionId)
+        filters.push(arrayContains(callLegs.extensionIds, [input.extensionId]));
       if (input.from) filters.push(gte(callLegs.startedAt, new Date(input.from)));
       if (input.to) filters.push(lte(callLegs.startedAt, new Date(input.to)));
       if (input.cursor) {

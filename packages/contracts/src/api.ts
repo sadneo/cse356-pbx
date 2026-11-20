@@ -702,6 +702,13 @@ export const callLegSchema = z
       .describe(
         "The extension this leg rang, or for other legs the calling extension; null when neither is known.",
       ),
+    extensionIds: z
+      .array(id)
+      .max(10)
+      .default([])
+      .describe(
+        "Every extension on this leg: the calling extension, the extension it rang, and the extension that answered it. Searching by extension matches any of them.",
+      ),
     did: z
       .string()
       .nullable()
@@ -1009,7 +1016,9 @@ export const callsApi = {
             .describe("Literal full or partial caller/callee number."),
           direction: callLegSchema.shape.direction.optional(),
           outcome: callLegSchema.shape.outcome.optional(),
-          extensionId: id.optional().describe("Filter by extension identifier."),
+          extensionId: id
+            .optional()
+            .describe("Filter by an extension that called, was rung, or answered."),
           from: z.iso.datetime().optional().describe("Inclusive call start lower bound."),
           to: z.iso.datetime().optional().describe("Inclusive call start upper bound."),
         }),
