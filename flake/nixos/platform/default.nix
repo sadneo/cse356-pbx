@@ -19,6 +19,7 @@ in
     ./helm-charts.nix
     ./infrastructure.nix
     ./k3s.nix
+    ./monitoring.nix
     ./node-local-dns.nix
     ./services.nix
     ./sip-edge.nix

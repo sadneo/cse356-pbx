@@ -6,6 +6,54 @@
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
+    checks.monitoring =
+      let
+        platform =
+          settings:
+          (inputs.nixpkgs.lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
+            modules = [
+              self.nixosModules.default
+              {
+                nixpkgs.pkgs = pkgs;
+                services.pbx.platform = settings;
+              }
+            ];
+          }).config;
+        disabled = platform { };
+        enabled = platform {
+          monitoringNode = "node-m";
+          tlsSecretName = "pbx-tls";
+        };
+        inherit (enabled.services.pbx.platform.helmCharts.monitoring) values;
+        pinned = {
+          "kubernetes.io/hostname" = "node-m";
+        };
+      in
+      assert !(disabled.services.pbx.platform.helmCharts ? monitoring);
+      assert enabled.services.k3s.autoDeployCharts ? monitoring;
+      # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
+      assert !(builtins.elem 9100 disabled.networking.firewall.allowedTCPPorts);
+      assert builtins.elem 9100 enabled.networking.firewall.allowedTCPPorts;
+      assert values.grafana.ingress.path == "/grafana";
+      assert
+        values.grafana.ingress.tls == [
+          {
+            hosts = [ "pbx.local" ];
+            secretName = "pbx-tls";
+          }
+        ];
+      assert values.grafana.ingress.hosts == [ "pbx.local" ];
+      assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
+      assert lib.all (selector: selector == pinned) [
+        values.grafana.nodeSelector
+        values.vmsingle.spec.nodeSelector
+        values.vmagent.spec.nodeSelector
+        values.kube-state-metrics.nodeSelector
+        values.victoria-metrics-operator.nodeSelector
+        values.syncJob.nodeSelector
+      ];
+      pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);
