@@ -116,6 +116,7 @@ let
             postgresInstances = 3;
             rabbitmqReplicas = 3;
             inherit garageNodes;
+            monitoringNode = "cluster-4";
             # Only Garage nodes have the extra volume; the mount blocks boot without it.
             garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
             publicOrigin = "https://${publicHostname}";
