@@ -19,7 +19,9 @@
                 services.pbx.platform = settings;
               }
             ];
-          }).config.services.k3s.autoDeployCharts;
+          }).config;
+        disabled = platform { };
+        enabled = platform { monitoringNode = "node-m"; };
         # The k3s module replaces chart values with a generated manifest, so check them directly.
         values = import ./nixos/platform/monitoring.nix {
           inherit lib;
@@ -33,8 +35,11 @@
           "kubernetes.io/hostname" = "node-m";
         };
       in
-      assert !(platform { } ? monitoring);
-      assert platform { monitoringNode = "node-m"; } ? monitoring;
+      assert !(disabled.services.k3s.autoDeployCharts ? monitoring);
+      assert enabled.services.k3s.autoDeployCharts ? monitoring;
+      # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
+      assert !(builtins.elem 9100 disabled.networking.firewall.allowedTCPPorts);
+      assert builtins.elem 9100 enabled.networking.firewall.allowedTCPPorts;
       assert values.grafana.ingress.path == "/grafana";
       assert
         values.grafana.ingress.tls == [
