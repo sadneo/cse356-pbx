@@ -42,9 +42,14 @@ in
           admissionWebhooks.enabled = false;
         };
 
-        defaultRules.enabled = false;
+        # The bundled Kubernetes and node dashboards query series that only the default recording
+        # rules produce, and vmalert evaluates them. The rule sources also carry alerting rules;
+        # with no Alertmanager, their alerts go to the blackhole notifier.
         alertmanager.enabled = false;
-        vmalert.enabled = false;
+        vmalert = {
+          enabled = true;
+          spec.extraArgs."notifier.blackhole" = "true";
+        };
 
         # k3s runs these inside its own process, so there are no pods to discover.
         kubeEtcd.enabled = false;
@@ -103,11 +108,19 @@ in
             selector.matchLabels."cnpg.io/cluster" = "postgres";
             podMetricsEndpoints = [ { port = "metrics"; } ];
           })
+          # The CloudNativePG dashboard's operator panels read the operator's own metrics.
+          (scrape "VMPodScrape" "cnpg-operator" {
+            namespaceSelector.matchNames = [ "cnpg-system" ];
+            selector.matchLabels."app.kubernetes.io/name" = "cloudnative-pg";
+            podMetricsEndpoints = [ { port = "metrics"; } ];
+          })
           (scrape "VMServiceScrape" "rabbitmq" {
             selector.matchLabels."app.kubernetes.io/name" = "rabbitmq";
             endpoints = [ { port = "prometheus"; } ];
           })
           (scrape "VMPodScrape" "garage" {
+            # The upstream dashboard filters on job="garage"; the default job name is "pbx/garage".
+            jobLabel = "app";
             selector.matchLabels.app = "garage";
             podMetricsEndpoints = [
               {

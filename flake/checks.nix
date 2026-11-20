@@ -45,6 +45,9 @@
       assert values.grafana.persistence.storageClassName == "csi-cinder-sc-delete";
       assert values.vmsingle.spec.storage.storageClassName == "csi-cinder-sc-delete";
       assert !(values.grafana ? nodeSelector) && !(values.vmsingle.spec ? nodeSelector);
+      # The bundled dashboards need the recording rules, and vmalert must render without Alertmanager.
+      assert values.vmalert.enabled && values.vmalert.spec.extraArgs."notifier.blackhole" == "true";
+      assert !(values ? defaultRules) || values.defaultRules.enabled;
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
       let
