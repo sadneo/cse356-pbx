@@ -9,8 +9,6 @@ in
     allowedTCPPorts = [
       10250
     ]
-    # node-exporter, scraped by the monitoring node.
-    ++ lib.optional (config.services.pbx.platform.monitoringNode != null) 9100
     ++ lib.optionals server [
       2379
       2380

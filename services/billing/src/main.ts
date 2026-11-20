@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { implement } from "@orpc/server";
-import { billingApi, billingRpc } from "@pbx/contracts/api";
-import { actor, identityClient } from "@pbx/runtime/auth";
+import { billingApi, billingRpc, operatorBillingApi } from "@pbx/contracts/api";
+import { actor, identityClient, pbxClient, requireOperator } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
@@ -13,16 +13,21 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
-import { catalogView, pricing, rateDecks } from "./catalog.ts";
+import { catalogView, rateDecks } from "./catalog.ts";
+import { fetchCompetitors } from "./competitors.ts";
+import { currentPrices, priceListView, savePrices } from "./prices.ts";
+import { revenueForecast } from "./forecast.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
-import { subscriptionService } from "./subscriptions.ts";
+import { cancelSubscriptions, subscriptionService } from "./subscriptions.ts";
 import { compensationService } from "./compensations.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
 import { scanRunner, type BillingScan } from "./scans.ts";
+import { logger } from "@pbx/runtime/log";
+import { inbox, usageLegs } from "./schema.ts";
 
 // The worker (one replica) runs the scheduled scans; API replicas run none.
 const worker = process.argv.includes("--worker");
@@ -45,11 +50,17 @@ const billingInvoices = invoiceService(db, (businessId, id) => billing.complete(
 const subscriptions = subscriptionService(db, billingInvoices);
 const compensate = compensationService(db);
 const usage = usageService(db);
-const cycles = cycleService(db, billingInvoices);
+const cycles = cycleService(
+  db,
+  billingInvoices,
+  async (businessId) => (await pbxClient().departureStatus({ businessId })).departed,
+);
 const policy = billingPolicyService(db);
 function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
   const tick = () =>
-    runScan(name, work).catch(() => console.error("Billing scheduled scan failed", name));
+    runScan(name, work).catch((error: unknown) =>
+      logger.error({ err: error, scan: name }, "Billing scheduled scan failed"),
+    );
   setInterval(() => {
     void tick();
   }, interval).unref();
@@ -61,19 +72,26 @@ if (worker) {
   schedule("usage", 1_000, usage.recover);
   schedule("onboarding", 15_000, () => billing.resume());
 }
-const catalog = catalogView(pricing, rateDecks);
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
-await consume(sql, "billing", connection, "billing.legs", async (tx, c) => {
-  const [leg] = await tx`INSERT INTO billing.usage_legs
-    (business_id, session_id, source, source_leg_id, direction, caller, callee, did, external, vendor,
-     started_at, answered_at, ended_at, answered_seconds, outcome, payload)
-    VALUES (${c.businessId}, ${c.sessionId}, ${c.source}, ${c.sourceLegId}, ${c.direction}, ${c.caller}, ${c.callee},
-      ${c.did}, ${c.external}, ${c.vendor}, ${c.startedAt}, ${c.answeredAt}, ${c.endedAt}, ${c.answeredSeconds}, ${c.outcome}, ${JSON.stringify(c)}::jsonb)
-    ON CONFLICT (source, source_leg_id) DO NOTHING
-    RETURNING id`;
+await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
+  if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
+    await cancelSubscriptions(tx, c.businessId);
+});
+await consume(db, inbox, connection, "billing.legs", async (tx, c) => {
+  const [leg] = await tx
+    .insert(usageLegs)
+    .values({
+      ...c,
+      startedAt: new Date(c.startedAt),
+      answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
+      endedAt: new Date(c.endedAt),
+      payload: c,
+    })
+    .onConflictDoNothing({ target: [usageLegs.source, usageLegs.sourceLegId] })
+    .returning({ id: usageLegs.id });
   // Rate right away after commit; a leg left pending by an error or busy account goes to the scan.
-  return leg ? () => usage.rate(leg.id as string, "2s") : undefined;
+  return leg ? () => usage.rate(leg.id, "2s") : undefined;
 });
 
 const implementer = implement(billingApi).$context<RequestContext>();
@@ -132,7 +150,15 @@ const router = implementer.router({
       ),
   },
 
-  catalog: base.catalog.handler(() => catalog),
+  catalog: base.catalog.handler(async () => {
+    const live = await currentPrices(db);
+    return {
+      ...catalogView(live.prices, rateDecks),
+      ...(live.flashSale.enabled
+        ? { flashSale: { ...live.flashSale, regularPrices: live.regularPrices } }
+        : {}),
+    };
+  }),
   account: base.account
     .use(authenticated)
     .handler(({ context }) => billing.account(context.actor.businessId)),
@@ -143,6 +169,36 @@ const router = implementer.router({
     complete: base.setupIntents.complete
       .use(adminOnly)
       .handler(({ context, input }) => billing.complete(context.actor.businessId, input.id)),
+  },
+});
+
+const operatorImplementer = implement(operatorBillingApi).$context<RequestContext>();
+const operator = operatorImplementer
+  .use(databaseErrors)
+  .use(({ context, next }) => requireOperator(context.headers).then(() => next()));
+const operatorRouter = operatorImplementer.router({
+  operatorBilling: {
+    prices: {
+      get: operator.operatorBilling.prices.get.handler(async () =>
+        priceListView(await currentPrices(db)),
+      ),
+      update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
+        priceListView(
+          await savePrices(
+            db,
+            input.expectedVersion,
+            input.prices,
+            "operator",
+            input.flashSaleEnabled,
+            input.flashSaleWindows,
+          ),
+        ),
+      ),
+    },
+    competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),
+    forecast: operator.operatorBilling.forecast.handler(({ input }) =>
+      revenueForecast(db, input.days),
+    ),
   },
 });
 
@@ -187,5 +243,6 @@ const internalRouter = internal
 
 const app = createApp(sql);
 mountApi(app, router);
+mountApi(app, operatorRouter);
 mountApi(app, internalRouter, "rpc");
 listen(app);

@@ -5,50 +5,15 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1794365704790,
+      "when": 1794578144234,
       "tag": "0000_initial",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1794385633344,
-      "tag": "0001_numeric_amounts",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1794529575850,
-      "tag": "0002_tenant_sessions",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1794530680826,
-      "tag": "0003_audio_assets",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1794531290747,
-      "tag": "0004_call_recordings",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1794531961645,
-      "tag": "0005_voicemail",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1794578144234,
-      "tag": "0006_voicemail_hard_delete",
+      "when": 1795124363540,
+      "tag": "0001_leg_extension_ids",
       "breakpoints": true
     }
   ]

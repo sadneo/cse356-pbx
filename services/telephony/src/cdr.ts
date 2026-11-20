@@ -88,9 +88,13 @@ export function parseKamailioSpool(text: string) {
 /**
  * A direct extension-to-extension call, a PSTN leg (one with a vendor), or a blocked PSTN call
  * that never reached a vendor and is not billed. The row id identifies the leg, and the session
- * too unless FreeSWITCH placed the leg within its own session.
+ * too unless FreeSWITCH placed the leg within its own session. `calleeExtensionId` is the
+ * extension a direct call rang; Kamailio records only the calling one.
  */
-export function kamailioLeg(row: KamailioCdr): CallLegEnded {
+export function kamailioLeg(
+  row: KamailioCdr,
+  calleeExtensionId: string | null = null,
+): CallLegEnded {
   return callLegSchema.parse({
     source: "kamailio",
     sourceLegId: row.id,
@@ -100,6 +104,7 @@ export function kamailioLeg(row: KamailioCdr): CallLegEnded {
     caller: row.caller,
     callee: row.callee,
     extensionId: row.extensionId,
+    extensionIds: distinct([row.extensionId, calleeExtensionId]),
     did: row.did,
     external: row.vendor !== null,
     vendor: row.vendor,
@@ -121,6 +126,11 @@ export function kamailioLeg(row: KamailioCdr): CallLegEnded {
   });
 }
 
+/** The distinct non-empty strings among `values`, in order. */
+function distinct(values: unknown[]): string[] {
+  return [...new Set(values.filter((v): v is string => typeof v === "string" && v !== ""))];
+}
+
 export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded {
   const v = input.variables as Record<string, unknown> | undefined;
   if (!v || typeof v !== "object" || Array.isArray(v))
@@ -128,7 +138,8 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const callId = id.safeParse(v.uuid);
   if (!callId.success) throw new ORPCError("BAD_REQUEST", { message: "Invalid call UUID" });
   const answeredAt = epoch(v.answer_epoch, false);
-  const cause = v.hangup_cause;
+  // An unanswered caller's leg ends normally once its bridge fails; the bridge's result says why.
+  const cause = (!answeredAt && v.originate_disposition) || v.hangup_cause;
   const direction = v.pbx_direction;
   if (!["incoming", "outgoing", "internal"].includes(direction as string))
     throw new ORPCError("BAD_REQUEST", { message: "Missing call direction" });
@@ -154,7 +165,15 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     direction: direction as CallLegEnded["direction"],
     caller: v.pbx_caller ?? v.sip_from_user ?? "unknown",
     callee: v.pbx_callee ?? v.destination_number ?? v.sip_req_user ?? "unknown",
-    extensionId: v.pbx_extension_id ?? null,
+    // A leg FreeSWITCH placed to an extension names it; others carry the calling extension, or
+    // for incoming calls the extension that answered.
+    extensionId:
+      v.pbx_leg_extension_id ?? v.pbx_extension_id ?? v.pbx_answered_extension_id ?? null,
+    extensionIds: distinct([
+      v.pbx_extension_id,
+      v.pbx_leg_extension_id,
+      v.pbx_answered_extension_id,
+    ]),
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
     external,
     vendor,
@@ -177,6 +196,10 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
                   "USER_NOT_REGISTERED",
                   "ALLOTTED_TIMEOUT",
                   "SUBSCRIBER_ABSENT",
+                  // Rang until the caller gave up, another phone answered, or it was picked up.
+                  "ORIGINATOR_CANCEL",
+                  "LOSE_RACE",
+                  "PICKED_OFF",
                 ].includes(cause as string)
               ? "no_answer"
               : "failed",

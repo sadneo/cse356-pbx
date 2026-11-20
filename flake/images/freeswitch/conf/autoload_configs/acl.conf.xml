@@ -1,12 +1,8 @@
 <configuration name="acl.conf" description="Network Lists">
   <network-lists>
-    <!--
-         These ACL's are automatically created on startup.
-
-         rfc1918.auto  - RFC1918 Space
-         nat.auto      - RFC1918 Excluding your local lan.
-         localnet.auto - ACL for your local lan.
-         loopback.auto - ACL for your local lan.
-    -->
+    <!-- Calls from Kamailio skip digest authentication; everyone else authenticates. -->
+    <list name="kamailio" default="deny">
+      <node type="allow" cidr="$${fs_kamailio_ip}/32"/>
+    </list>
   </network-lists>
 </configuration>

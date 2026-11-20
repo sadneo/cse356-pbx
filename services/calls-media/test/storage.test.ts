@@ -14,7 +14,7 @@ test("missing storage settings are lazy and fail audio with a redacted 503", asy
   const store = objectStore();
   for (const operation of [
     () => store.get("test"),
-    () => store.put("test", new Uint8Array()),
+    () => store.put("test", new Blob([]).stream()),
     () => store.remove("test"),
   ])
     await expect(operation()).rejects.toMatchObject({

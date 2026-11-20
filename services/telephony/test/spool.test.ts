@@ -1,15 +1,22 @@
-import { mkdtemp, mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { drainSpool } from "../src/spool.ts";
+import { drainSpool, spoolUpload } from "../src/spool.ts";
 
-async function spool(files: Record<string, number>) {
+// A RIFF header whose length FreeSWITCH has set (or, unfinished, left at 0), then the name.
+const wav = (name: string, finished = true) => {
+  const header = Buffer.from("RIFF\0\0\0\0");
+  header.writeUInt32LE(finished ? name.length : 0, 4);
+  return Buffer.concat([header, Buffer.from(name)]);
+};
+async function spool(files: Record<string, number>, unfinished: string[] = []) {
   const dir = await mkdtemp(join(tmpdir(), "spool-"));
   await mkdir(join(dir, "recordings"));
   for (const [name, ageMs] of Object.entries(files)) {
     const path = join(dir, "recordings", `${name}.wav`);
-    await writeFile(path, name);
+    await writeFile(path, wav(name, !unfinished.includes(name)));
     const at = new Date(Date.now() - ageMs);
     await utimes(path, at, at);
   }
@@ -23,14 +30,28 @@ test("accepted uploads leave the spool, retryable ones stay, and rejected ones m
   const dir = await spool({ ok: minute, again: minute, busy: minute, bad: minute, fresh: 1_000 });
   const statuses: Record<string, number> = { ok: 201, again: 200, busy: 503, bad: 409 };
   const sent: string[] = [];
-  await drainSpool(dir, async (route, query, body) => {
+  await drainSpool(dir, async (route, query, path) => {
     sent.push(`${route}?${query}`);
-    expect(body.toString()).toBe(query);
+    expect((await readFile(path)).subarray(8).toString()).toBe(query);
     return statuses[query]!;
   });
   expect(sent).not.toContain("recordings?fresh");
   expect(await ls(dir, "recordings")).toEqual(["busy.wav", "fresh.wav"]);
   expect(await ls(dir, "failed/recordings")).toEqual(["bad.wav"]);
+});
+
+test("recordings wait until FreeSWITCH finishes them, however long media pauses", async () => {
+  const dir = await spool({ paused: 10 * 60_000, abandoned: 25 * 60 * 60_000 }, [
+    "paused",
+    "abandoned",
+  ]);
+  const sent: string[] = [];
+  await drainSpool(dir, async (_route, query) => {
+    sent.push(query);
+    return 400;
+  });
+  expect(sent).toEqual(["abandoned"]);
+  expect(await ls(dir, "recordings")).toEqual(["paused.wav"]);
 });
 
 test("undelivered CDRs are replayed and leave the spool once Telephony accepts them", async () => {
@@ -69,10 +90,42 @@ test("Kamailio's newest call record file stays until Kamailio rotates past it", 
     await utimes(path, old, old);
   }
   const sent: string[] = [];
-  await drainSpool(dir, async (route, _query, body) => {
-    sent.push(`${route}:${body.toString().trim()}`);
+  await drainSpool(dir, async (route, _query, path) => {
+    sent.push(`${route}:${(await readFile(path, "utf8")).trim()}`);
     return 202;
   });
   expect(sent).toEqual(["kamailio-cdr:1700000000", "kamailio-cdr:1700000060"]);
   expect(await ls(dir, "kamailio-cdr")).toEqual(["cdr_1700000120.jsonl"]);
+});
+
+test("uploads stream the file with its length, and an early rejection still reports its status", async () => {
+  const received: string[] = [];
+  const server = createServer((req, res) => {
+    if (req.url!.includes("big")) {
+      // Node's server discards the unread body after an early response, as calls-media's does.
+      res.writeHead(413).end();
+      return;
+    }
+    let bytes = 0;
+    req.on("data", (chunk: Buffer) => (bytes += chunk.length));
+    req.on("end", () => {
+      received.push(`${req.url} ${req.headers["content-length"]} ${bytes}`);
+      res.writeHead(201).end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  const upload = spoolUpload(`http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`, "token");
+  const dir = await mkdtemp(join(tmpdir(), "upload-"));
+  const ok = join(dir, "ok.wav"),
+    big = join(dir, "big.wav");
+  await writeFile(ok, Buffer.alloc(1_000_000));
+  await writeFile(big, Buffer.alloc(8_000_000));
+  try {
+    expect(await upload("recordings", "id=ok", ok, 1_000_000)).toBe(201);
+    expect(received).toEqual(["/internal/recordings?id=ok 1000000 1000000"]);
+    expect(await upload("recordings", "id=big", big, 8_000_000)).toBe(413);
+  } finally {
+    server.close();
+  }
 });

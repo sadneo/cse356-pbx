@@ -21,21 +21,16 @@
             ];
           }).config;
         disabled = platform { };
-        enabled = platform { monitoringNode = "node-m"; };
-        # The k3s module replaces chart values with a generated manifest, so check them directly.
-        values = import ./nixos/platform/monitoring.nix {
-          inherit lib;
-          node = "node-m";
-          publicHost = "pbx.local";
-          publicOrigin = "https://pbx.local";
+        enabled = platform {
+          monitoringNode = "node-m";
           tlsSecretName = "pbx-tls";
-          storageClass = "local-path";
         };
+        inherit (enabled.services.pbx.platform.helmCharts.monitoring) values;
         pinned = {
           "kubernetes.io/hostname" = "node-m";
         };
       in
-      assert !(disabled.services.k3s.autoDeployCharts ? monitoring);
+      assert !(disabled.services.pbx.platform.helmCharts ? monitoring);
       assert enabled.services.k3s.autoDeployCharts ? monitoring;
       # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
       assert !(builtins.elem 9100 disabled.networking.firewall.allowedTCPPorts);
@@ -49,6 +44,7 @@
           }
         ];
       assert values.grafana.ingress.hosts == [ "pbx.local" ];
+      assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
       assert lib.all (selector: selector == pinned) [
         values.grafana.nodeSelector
         values.vmsingle.spec.nodeSelector

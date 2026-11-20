@@ -1,1 +1,0 @@
-ALTER TABLE "billing"."payment_attempts" ADD COLUMN "authentication_requested_at" timestamp with time zone;

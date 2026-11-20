@@ -3,18 +3,6 @@
 Owns the phone numbers (DIDs) a business buys from the course DID provider, a DIDWW API v3 clone.
 Served at `/api/v1/numbers`.
 
-## Status
-
-| Feature                           | State       |
-| --------------------------------- | ----------- |
-| Search available numbers          | Implemented |
-| List the business's numbers       | Implemented |
-| Purchase and durable order status | Implemented |
-| Order recovery and compensation   | Implemented |
-| Release and scheduled release     | Implemented |
-| Assign an existing inbound trunk  | Implemented |
-| Number snapshot events            | Implemented |
-
 ## API
 
 Search and number lists require a session. Purchases and order status require an administrator.
@@ -158,18 +146,8 @@ Lifecycle attributes and semantics follow the [DIDWW Update DID API](https://doc
 `scripts/secrets.ts` requires `DIDWW_API_KEY` (the api-key from the Course Services tab) when
 generating cluster secrets.
 
-## Local development
-
-Set `DIDWW_API_KEY` in `.env` before `pnpm dev:init`. The local cluster uses the production
-PostgreSQL role/schema declarations and keeps its state across restarts. See the root README for
-startup and certificate trust instructions.
+## Development
 
 Never place orders or release numbers against the course provider from tests or scripts: every
-number is charged to the team's provider balance every 7 days.
-
-## Tests
-
-- Unit: `services/provisioning/test/didww.test.ts`, against a fake DIDWW.
-- Integration: `test/integration.test.ts` runs a fake DIDWW and payment gateway. It covers payment
-  gating, duplicate requests, unsupported inventory, trunk validation, routing retries, and unknown
-  submission outcomes. It never calls the course provider.
+number is charged to the team's provider balance every 7 days. `src/didww.ts` is tested against a
+fake DIDWW, and the integration suite runs fake DIDWW and payment gateway servers.

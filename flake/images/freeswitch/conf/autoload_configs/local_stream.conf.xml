@@ -1,0 +1,3 @@
+<configuration name="local_stream.conf" description="Hold music">
+  <directory name="moh" path="$${fs_music_dir}" />
+</configuration>

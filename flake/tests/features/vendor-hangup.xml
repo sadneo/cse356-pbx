@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A PSTN vendor that answers, then hangs up through [vendor_bye] from another port. -->
+<scenario name="PSTN vendor that hangs up">
+  <recv request="INVITE" rrs="true" timeout="10000">
+    <action>
+      <ereg regexp=".*" search_in="hdr" header="From:" assign_to="1"/>
+      <ereg regexp=".*" search_in="hdr" header="To:" assign_to="2"/>
+      <ereg regexp=".*" search_in="hdr" header="Contact:" assign_to="3"/>
+      <ereg regexp=".*" search_in="hdr" header="Record-Route:" assign_to="4"/>
+    </action>
+  </recv>
+  <send retrans="500"><![CDATA[
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:];tag=vendor-[call_number]
+    [last_Call-ID:]
+    [last_CSeq:]
+    [last_Record-Route:]
+    Contact: <sip:vendor@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=vendor 1 1 IN IP4 [local_ip]
+    s=PSTN call
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 0
+    a=rtpmap:0 PCMU/8000
+    a=sendrecv
+  ]]></send>
+  <recv request="ACK" timeout="5000">
+    <action>
+      <exec command="python3 [vendor_bye] [remote_ip] '[call_id]' '[$1]' '[$2];tag=vendor-[call_number]' '[$3]' '[$4]'"/>
+    </action>
+  </recv>
+  <!-- Keeps echoing the caller's audio until [vendor_bye] hangs up. -->
+  <pause milliseconds="6000"/>
+  <Reference variables="1,2,3,4"/>
+</scenario>

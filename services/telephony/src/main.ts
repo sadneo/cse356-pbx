@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, eq, gt, isNull, ne, or, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
@@ -19,6 +19,7 @@ import {
   callerBlocklists,
   callFeatures,
   cdrReceipts,
+  inbox,
   kamailioCdrs,
   numberRoutes,
   numbers,
@@ -40,6 +41,7 @@ import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
 import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
 import { authorizeExternalLeg, callerE164, routeOutbound } from "./policy.ts";
+import { logger } from "@pbx/runtime/log";
 
 // The SIP edge runs this beside FreeSWITCH; it needs no database.
 if (process.argv.includes("--upload-spool")) {
@@ -50,7 +52,7 @@ if (process.argv.includes("--upload-spool")) {
   );
   for (;;) {
     await drainSpool(spoolDir, upload).catch((error: unknown) =>
-      console.error("Spool upload pass failed", error),
+      logger.error({ err: error }, "Spool upload pass failed"),
     );
     await new Promise((resolve) => setTimeout(resolve, 10_000));
   }
@@ -75,54 +77,89 @@ if (process.argv.includes("--configure-kamailio")) {
   process.exit(0);
 }
 const { channel, connection } = await broker();
-await consume(sql, "telephony", connection, "telephony.billing", async (tx, b) => {
-  await tx`INSERT INTO telephony.billing_accounts (business_id, status, past_due_at, recording, international, timezone, revision)
-    VALUES (${b.businessId}, ${b.status}, ${b.pastDueAt}, ${b.recording}, ${b.international}, ${b.timezone}, ${b.revision})
-    ON CONFLICT (business_id) DO UPDATE SET status = EXCLUDED.status, past_due_at = EXCLUDED.past_due_at,
-      recording = EXCLUDED.recording, international = EXCLUDED.international, timezone = EXCLUDED.timezone,
-      revision = EXCLUDED.revision
-    WHERE telephony.billing_accounts.revision < EXCLUDED.revision`;
+// Projections take full snapshots, not deltas: a newer revision can safely supersede an older one.
+await consume(db, inbox, connection, "telephony.billing", async (tx, { businessId, ...b }) => {
+  const fields = { ...b, pastDueAt: b.pastDueAt === null ? null : new Date(b.pastDueAt) };
+  await tx
+    .insert(billingAccounts)
+    .values({ businessId, ...fields })
+    .onConflictDoUpdate({
+      target: billingAccounts.businessId,
+      set: fields,
+      setWhere: lt(billingAccounts.revision, b.revision),
+    });
 });
-await consume(sql, "telephony", connection, "telephony.extensions", async (tx, e) => {
-  // Full snapshots, not deltas: a newer revision can safely supersede an older one.
-  await tx`INSERT INTO telephony.sip_directory (id, business_id, assigned_user_id, number, display_name, sip_username, sip_ha1, enabled,
-      forward_always, forward_busy, forward_no_answer, simultaneous_numbers, deleted, revision)
-    VALUES (${e.id}, ${e.businessId}, ${e.assignedUserId}, ${e.number}, ${e.displayName}, ${e.sipUsername}, ${e.sipHa1}, ${e.enabled},
-      ${e.forwardAlways}, ${e.forwardBusy}, ${e.forwardNoAnswer}, ${e.simultaneousNumbers}, ${e.deleted}, ${e.revision})
-    ON CONFLICT (id) DO UPDATE SET assigned_user_id = EXCLUDED.assigned_user_id, number = EXCLUDED.number,
-      display_name = EXCLUDED.display_name, sip_username = EXCLUDED.sip_username, sip_ha1 = EXCLUDED.sip_ha1,
-      enabled = EXCLUDED.enabled, forward_always = EXCLUDED.forward_always, forward_busy = EXCLUDED.forward_busy,
-      forward_no_answer = EXCLUDED.forward_no_answer, simultaneous_numbers = EXCLUDED.simultaneous_numbers,
-      deleted = EXCLUDED.deleted, revision = EXCLUDED.revision
-    WHERE telephony.sip_directory.revision < EXCLUDED.revision AND telephony.sip_directory.business_id = EXCLUDED.business_id`;
+await consume(db, inbox, connection, "telephony.extensions", async (tx, { id, ...e }) => {
+  const { businessId, ...fields } = e;
+  await tx
+    .insert(sipDirectory)
+    .values({ id, ...e })
+    .onConflictDoUpdate({
+      target: sipDirectory.id,
+      set: fields,
+      setWhere: and(
+        lt(sipDirectory.revision, e.revision),
+        eq(sipDirectory.businessId, businessId),
+      )!,
+    });
 });
-await consume(sql, "telephony", connection, "telephony.call_features", async (tx, f) => {
-  await tx`INSERT INTO telephony.call_features (id, business_id, name, config, revision, deleted)
-    VALUES (${f.id}, ${f.businessId}, ${f.name}, ${JSON.stringify(f.config)}::jsonb, ${f.revision}, ${f.deleted})
-    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, config = EXCLUDED.config,
-      revision = EXCLUDED.revision, deleted = EXCLUDED.deleted
-    WHERE telephony.call_features.revision < EXCLUDED.revision AND telephony.call_features.business_id = EXCLUDED.business_id`;
+await consume(db, inbox, connection, "telephony.call_features", async (tx, { id, ...f }) => {
+  const { businessId, ...fields } = f;
+  await tx
+    .insert(callFeatures)
+    .values({ id, ...f })
+    .onConflictDoUpdate({
+      target: callFeatures.id,
+      set: fields,
+      setWhere: and(
+        lt(callFeatures.revision, f.revision),
+        eq(callFeatures.businessId, businessId),
+      )!,
+    });
 });
-await consume(sql, "telephony", connection, "telephony.numbers", async (tx, n) => {
-  await tx`INSERT INTO telephony.numbers (id, business_id, e164, status, release_at, revision)
-    VALUES (${n.id}, ${n.businessId}, ${n.number}, ${n.status}, ${n.releaseAt}, ${n.revision})
-    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, e164 = EXCLUDED.e164,
-      status = EXCLUDED.status, release_at = EXCLUDED.release_at, revision = EXCLUDED.revision
-    WHERE telephony.numbers.revision < EXCLUDED.revision`;
+await consume(db, inbox, connection, "telephony.numbers", async (tx, n) => {
+  const fields = {
+    businessId: n.businessId,
+    e164: n.number,
+    status: n.status,
+    releaseAt: n.releaseAt === null ? null : new Date(n.releaseAt),
+    revision: n.revision,
+  };
+  await tx
+    .insert(numbers)
+    .values({ id: n.id, ...fields })
+    .onConflictDoUpdate({
+      target: numbers.id,
+      set: fields,
+      setWhere: lt(numbers.revision, n.revision),
+    });
 });
-await consume(sql, "telephony", connection, "telephony.caller_blocklists", async (tx, l) => {
-  await tx`INSERT INTO telephony.caller_blocklists (business_id, numbers, revision)
-    VALUES (${l.businessId}, ${l.numbers}, ${l.revision})
-    ON CONFLICT (business_id) DO UPDATE SET numbers = EXCLUDED.numbers, revision = EXCLUDED.revision
-    WHERE telephony.caller_blocklists.revision < EXCLUDED.revision`;
-});
-await consume(sql, "telephony", connection, "telephony.number_routes", async (tx, r) => {
-  // A resold number's route changes business; PBX checked ownership before publishing.
-  await tx`INSERT INTO telephony.number_routes (id, business_id, destination, revision)
-    VALUES (${r.id}, ${r.businessId}, ${r.destination}, ${r.revision})
-    ON CONFLICT (id) DO UPDATE SET business_id = EXCLUDED.business_id, destination = EXCLUDED.destination,
-      revision = EXCLUDED.revision
-    WHERE telephony.number_routes.revision < EXCLUDED.revision`;
+await consume(
+  db,
+  inbox,
+  connection,
+  "telephony.caller_blocklists",
+  async (tx, { businessId, ...l }) => {
+    await tx
+      .insert(callerBlocklists)
+      .values({ businessId, ...l })
+      .onConflictDoUpdate({
+        target: callerBlocklists.businessId,
+        set: l,
+        setWhere: lt(callerBlocklists.revision, l.revision),
+      });
+  },
+);
+// A resold number's route changes business; PBX checked ownership before publishing.
+await consume(db, inbox, connection, "telephony.number_routes", async (tx, { id, ...r }) => {
+  await tx
+    .insert(numberRoutes)
+    .values({ id, ...r })
+    .onConflictDoUpdate({
+      target: numberRoutes.id,
+      set: r,
+      setWhere: lt(numberRoutes.revision, r.revision),
+    });
 });
 startOutbox(sql, "telephony", channel);
 
@@ -135,7 +172,21 @@ async function importKamailioCdrs() {
       .limit(100)
       .for("update", { skipLocked: true });
     for (const row of rows) {
-      const leg = kamailioLeg(row);
+      // A direct call's callee is an extension number of the same business.
+      const direct = !row.vendor && !row.blocked;
+      const [callee] = direct
+        ? await tx
+            .select({ id: sipDirectory.id })
+            .from(sipDirectory)
+            .where(
+              and(
+                eq(sipDirectory.businessId, row.businessId),
+                eq(sipDirectory.number, row.callee),
+                eq(sipDirectory.deleted, false),
+              ),
+            )
+        : [];
+      const leg = kamailioLeg(row, callee?.id ?? null);
       const [receipt] = await tx
         .insert(cdrReceipts)
         .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })
@@ -151,7 +202,7 @@ setInterval(() => {
   if (importing) return;
   importing = true;
   importKamailioCdrs()
-    .catch((error: unknown) => console.error("Kamailio call record import failed", error))
+    .catch((error: unknown) => logger.error({ err: error }, "Kamailio call record import failed"))
     .finally(() => {
       importing = false;
     });
@@ -203,7 +254,7 @@ async function numberRoute(number: string) {
 }
 
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
-// FreeSWITCH accepts unauthenticated calls only from Kamailio's loopback address. Calls from the
+// FreeSWITCH accepts unauthenticated calls only from Kamailio (the `kamailio` ACL). Calls from the
 // DID provider carry no business; their E.164 destination identifies it.
 async function dialplan(input: Record<string, unknown>, origin: string): Promise<string> {
   const request = dialplanRequest.parse(input);
@@ -251,9 +302,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
         )
     )[0];
-  // The extension dialing an external number, which Kamailio identifies.
+  // Kamailio identifies the authenticated extension on every feature call.
   const calling =
-    isPublic && match?.[6]
+    isPublic && uuidPattern.test(request["variable_sip_h_X-PBX-Extension"])
       ? await extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
       : undefined;
   if (isPublic && match?.[6] && !calling) return notFound;
@@ -279,7 +330,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     recording: account?.recording ?? false,
     // Until Billing republishes an older account, its schedules use UTC.
     timezone: account?.timezone ?? "UTC",
-    caller: encodeURIComponent(request["Caller-Caller-ID-Number"].slice(0, 16)),
+    caller: encodeURIComponent(
+      (calling?.number ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
+    ),
     extension: calling ? { id: calling.id, number: calling.number } : null,
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),
@@ -325,7 +378,23 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           eq(callFeatures.id, featureId),
         ),
       );
-    if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")) target = { feature };
+    if (feature?.config.kind === "ring_group" && prefix === "feature") {
+      const members = feature.config.members.map((member) => member.number);
+      const rows = members.length
+        ? await db
+            .select({ id: sipDirectory.id, number: sipDirectory.number })
+            .from(sipDirectory)
+            .where(
+              and(
+                eq(sipDirectory.businessId, businessId),
+                eq(sipDirectory.enabled, true),
+                inArray(sipDirectory.number, members),
+              ),
+            )
+        : [];
+      target = { feature, extensionIds: Object.fromEntries(rows.map((r) => [r.number, r.id])) };
+    } else if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu"))
+      target = { feature };
   }
   return dialplanXml(call, target);
 }

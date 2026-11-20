@@ -3,9 +3,11 @@
   <recv request="INVITE" rrs="true" timeout="10000">
     <action>
       <ereg regexp="Proxy-Authorization:|X-PBX-" search_in="msg" check_it_inverse="true" assign_to="1"/>
+      <!-- This callee supports only PCMU; the edge must offer it whatever the caller supports. -->
+      <ereg regexp="a=rtpmap:[0-9]+ PCMU/8000" search_in="msg" check_it="true" assign_to="2"/>
     </action>
   </recv>
-  <Reference variables="1"/>
+  <Reference variables="1,2"/>
   <send retrans="500"><![CDATA[
     SIP/2.0 200 OK
     [last_Via:]

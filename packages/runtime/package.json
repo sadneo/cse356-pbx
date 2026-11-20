@@ -6,7 +6,8 @@
     "./http": "./src/http.ts",
     "./auth": "./src/auth.ts",
     "./database": "./src/database.ts",
-    "./messaging": "./src/messaging.ts"
+    "./messaging": "./src/messaging.ts",
+    "./log": "./src/log.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.6",
@@ -19,6 +20,8 @@
     "amqplib": "2.3.1",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.17",
+    "lru-cache": "11.5.3",
+    "pino": "10.4.0",
     "postgres": "4.1.0",
     "zod": "4.6.7"
   }

@@ -1,13 +1,10 @@
 import { and, asc, eq, gt, isNull, lte } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { Temporal } from "temporal-polyfill";
-import {
-  type PurchaseSubscriptionInput,
-  type SubscriptionProduct,
-  type SubscriptionView,
-} from "@pbx/contracts/api";
+import { type PurchaseSubscriptionInput, type SubscriptionView } from "@pbx/contracts/api";
 import { Decimal } from "./decimal.ts";
-import { numberProduct, pricing, subscriptionCatalog } from "./catalog.ts";
+import { numberProduct, subscriptionDescriptions, subscriptionPrice } from "./catalog.ts";
+import { currentPrices } from "./prices.ts";
 import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { coveredBy, settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
@@ -24,6 +21,32 @@ import {
 
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
+
+export async function cancelSubscriptions(tx: Transaction, businessId: string) {
+  await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
+  await tx
+    .update(subscriptionItems)
+    .set({ renew: false })
+    .where(and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt)));
+}
+
+export function renewingSubscriptions(
+  rows: { subscription_items: Item; invoices: { status: string } }[],
+) {
+  const planRenews = rows.some(
+    ({ subscription_items: item, invoices: invoice }) =>
+      item.product === "plan" && item.renew && coveredBy(invoice.status),
+  );
+  return rows
+    .filter(
+      ({ subscription_items: item, invoices: invoice }) =>
+        planRenews &&
+        item.renew &&
+        coveredBy(invoice.status) &&
+        (!numberProduct(item.product) || item.numberFulfilledAt !== null),
+    )
+    .map((row) => row.subscription_items);
+}
 
 async function planRenews(reader: Database | Transaction, businessId: string) {
   const [plan] = await reader
@@ -75,7 +98,7 @@ export async function subscriptionEntitlements(
 }
 
 export function subscriptionQuote(
-  product: SubscriptionProduct,
+  unitPrice: string,
   quantity: number,
   signedUpAt: string,
   timezone: string,
@@ -83,7 +106,6 @@ export function subscriptionQuote(
 ) {
   const from = Temporal.Instant.from(at);
   const period = periodContaining(Temporal.Instant.from(signedUpAt), timezone, from);
-  const unitPrice = subscriptionCatalog[product].price;
   return {
     unitPrice,
     amountCents: proratedCents(
@@ -229,8 +251,9 @@ export function subscriptionService(
         )
       )
         throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+      const { prices, regularPrices } = await currentPrices(tx, at);
       const quote = subscriptionQuote(
-        input.product,
+        subscriptionPrice(prices, input.product),
         input.quantity,
         account.signedUpAt.toISOString(),
         account.timezone,
@@ -244,7 +267,7 @@ export function subscriptionService(
         requestId: input.requestId,
         items: [
           {
-            description: `${subscriptionCatalog[input.product].description} (${input.quantity}) through ${quote.periodEnd.toISOString()}`,
+            description: `${subscriptionDescriptions[input.product]} (${input.quantity}) through ${quote.periodEnd.toISOString()}`,
             amountCents: quote.amountCents,
             sourceRef: input.requestId,
           },
@@ -256,13 +279,13 @@ export function subscriptionService(
         product: input.product,
         resourceRef,
         quantity: input.quantity,
-        unitPrice: quote.unitPrice,
+        unitPrice: subscriptionPrice(regularPrices, input.product),
         initialInvoiceId: input.requestId,
         effectiveAt: at,
         periodStart: quote.periodStart,
         periodEnd: quote.periodEnd,
-        includedExtensions: input.product === "plan" ? pricing.plan.includedExtensions : null,
-        includedUsMinutes: input.product === "plan" ? pricing.plan.includedUsMinutes : null,
+        includedExtensions: input.product === "plan" ? prices.plan.includedExtensions : null,
+        includedUsMinutes: input.product === "plan" ? prices.plan.includedUsMinutes : null,
       });
       await tx.insert(subscriptionPeriods).values({
         subscriptionId: input.requestId,

@@ -12,7 +12,13 @@ kamailio.overrideAttrs (old: {
     url = "https://www.kamailio.org/pub/kamailio/6.1.5/src/kamailio-6.1.5_src.tar.gz";
     hash = "sha256-RE8MoD7DWBoZ9aYW2LNd3NOrNHGWfJSmonQu57QfrCw=";
   };
-  patches = (old.patches or [ ]) ++ [ ./file-out-destroy.patch ];
+  patches = (old.patches or [ ]) ++ [
+    ./file-out-destroy.patch
+    # Upstream 6.1 fixes after 6.1.5: tm released a transaction still awaiting its first relay
+    # when a retransmission of the request ended its script, so slow routing lost the call.
+    ./tm-orphan-skip-replied.patch
+    ./tm-orphan-skip-retransmission.patch
+  ];
   modules = [
     "sl"
     "tm"

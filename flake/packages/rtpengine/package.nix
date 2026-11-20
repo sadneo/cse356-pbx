@@ -2,32 +2,36 @@
   lib,
   stdenv,
   fetchFromGitHub,
-  pkg-config,
-  perl,
-  gperf,
-  glib,
-  json-glib,
+
+  bcg729,
   curl,
-  openssl,
-  libevent,
-  pcre2,
-  libwebsockets,
-  zlib,
-  ncurses,
-  libopus,
-  libjwt,
+  ffmpeg-headless,
+  glib,
+  gperf,
   hiredis,
-  libpcap,
+  json-glib,
+  libevent,
+  libjwt,
   libmysqlclient,
+  libopus,
+  libpcap,
+  libwebsockets,
+  ncurses,
+  openssl,
+  pcre2,
+  perl,
+  pkg-config,
+  spandsp3,
+  zlib,
 }:
 
-stdenv.mkDerivation rec {
+stdenv.mkDerivation (finalAttrs: {
   pname = "rtpengine";
   version = "26.3.1.3";
   src = fetchFromGitHub {
     owner = "sipwise";
     repo = "rtpengine";
-    tag = "mr${version}";
+    tag = "mr${finalAttrs.version}";
     hash = "sha256-7F36KPcF8D9EdoWIAYH8pvxmkdQNYmwOiONOXq9pGKk=";
   };
   nativeBuildInputs = [
@@ -50,18 +54,25 @@ stdenv.mkDerivation rec {
     hiredis
     libpcap
     libmysqlclient
+    ffmpeg-headless
+    spandsp3
+    bcg729
   ];
+  # G.723.1 compares format parameters literally, so an answer's annexa=no misses the offered
+  # G723 and transcoding drops the audio. Annex A only toggles silence suppression.
+  patches = [ ./g723-format-params.patch ];
   postPatch = "patchShebangs utils";
-  # shortcut: userspace forwarding with matching codecs; add transcoding/kernel support when tested.
+  # shortcut: userspace forwarding; add kernel forwarding when tested.
   makeFlags = [
-    "with_transcoding=no"
     "without_nftables=yes"
-    "RTPENGINE_VERSION=${version}"
+    "RTPENGINE_VERSION=${finalAttrs.version}"
   ];
   enableParallelBuilding = true;
   buildPhase = ''
     runHook preBuild
     make -C daemon -j$NIX_BUILD_CORES "''${makeFlags[@]}" rtpengine
+    # Without bcg729 the build silently falls back to decode-only G.729.
+    grep -q HAVE_BCG729 config.mk
     runHook postBuild
   '';
   installPhase = ''
@@ -76,4 +87,4 @@ stdenv.mkDerivation rec {
     platforms = lib.platforms.linux;
     mainProgram = "rtpengine";
   };
-}
+})

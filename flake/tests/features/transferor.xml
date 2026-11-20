@@ -45,13 +45,17 @@
     Content-Length: 0
 
   ]]></send>
-  <recv response="202" timeout="5000"/>
+  <!-- REFER's response and its NOTIFY can arrive in either order over UDP. -->
+  <!-- A late response must preserve NOTIFY's headers and the current scenario step. -->
+  <recv response="202" optional="global" advance_state="false" timeout="5000">
+    <action><assign assign_to="accepted" value="1"/></action>
+  </recv>
   <recv request="NOTIFY" timeout="5000">
     <action>
       <ereg regexp="SIP/2.0 200" search_in="body" check_it="true" assign_to="done"/>
     </action>
   </recv>
-  <send><![CDATA[
+  <send next="released" test="accepted"><![CDATA[
     SIP/2.0 200 OK
     [last_Via:]
     [last_From:]
@@ -61,6 +65,8 @@
     Content-Length: 0
 
   ]]></send>
+  <recv response="202" timeout="5000"/>
+  <label id="released"/>
   <recv request="BYE" timeout="10000"/>
   <send><![CDATA[
     SIP/2.0 200 OK

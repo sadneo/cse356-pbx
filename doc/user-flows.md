@@ -4,7 +4,6 @@
 - Login checks are left out. Calls from logged-in users also check the session with identity and, for
   most services, check with billing that the account is paid. Unpaid accounts get HTTP 402.
 - **(admin)** marks flows that need an admin.
-- **(WIP)** marks flows where the backend exists but the phone-system side does not call it yet.
 
 Creating an account does not call billing. The billing account is created when the user starts card
 setup.
@@ -40,6 +39,8 @@ setup.
 - **(admin)** User can pay an open invoice by hand. `billing -> Stripe`
 - **(admin)** User can list or view invoices, see usage totals, and list charged call legs. `billing`
 - Anyone can view the price list. `billing`
+- Operator can compare our prices and costs with other groups' prices and change the live price
+  list. `identity <- billing -> other groups`
 - User can check whether the account is active or past due. `billing`
 
 ## Billing: scheduled
@@ -47,7 +48,7 @@ setup.
 - At each period end (7 days, account time zone), the user is charged for all services: the next
   period's recurring items plus the last period's calls, itemized.
   - Path: `billing (close the period, create the invoice) -> Stripe`
-  - Failed charges retry every 15 minutes.
+  - Declined charges retry on a growing schedule for two weeks (`services/billing/src/cycles.ts`).
 - Unpaid 24 hours after the period ends: account goes past due and outgoing calls are blocked.
   `billing ~> telephony`
 - Calls get priced. `telephony ~> billing (rate: included minutes, then per minute) ~> calls-media (cost/charge added to call history)`
@@ -71,6 +72,12 @@ setup.
   - Path: `pbx -> identity (check the assigned user is in the business) ~> telephony (SIP directory) + calls-media (voicemail box)`
 - User can list extensions. `pbx`
 - User can check that an extension has reached the phone system. `telephony`
+- **(admin)** User can delete an extension; whatever routed to it is cleared. `pbx ~> telephony + calls-media`
+- **(admin)** User can create, update, or delete ring groups, IVR menus, and business hours.
+  `pbx ~> telephony`
+- **(admin)** User can route a phone number to an extension, voicemail box, or feature.
+  `pbx -> provisioning (check ownership) ~> telephony`
+- **(admin)** User can edit the blocked-caller list. `pbx ~> telephony`
 - User opens the softphone.
   - `pbx` (SIP credentials for their own extension)
   - Then: `browser -> Kamailio (register over WebSocket; checks the password against telephony's database view)`
@@ -79,19 +86,23 @@ setup.
 
 - Phone registers. `desk phone -> Kamailio -> telephony's database view`
 - Call between two extensions in the same business. `phone -> Kamailio -> RTPEngine -> phone`
-- **(WIP)** Feature or outside call. `phone -> Kamailio -> FreeSWITCH -> telephony (call plan; blocked if past due)`
-- **(WIP)** Before each outside call leg: `FreeSWITCH -> telephony (allowed?)`
-- Call ends. `FreeSWITCH -> telephony (call record) ~> calls-media (history) + billing (pricing)`
+- Incoming call to a phone number. `DID provider -> Kamailio -> FreeSWITCH -> telephony (route, blocklist)`
+- Feature call (forwarding, ring group, IVR, business hours, voicemail, recording).
+  `phone -> Kamailio -> FreeSWITCH -> telephony (dialplan step)`
+- Outside call. `phone -> Kamailio -> FreeSWITCH -> Kamailio -> telephony (vendor, caller ID; refused if past due or international without the add-on) -> PSTN vendor`
+- Transfer. `phone -> Kamailio (REFER, Replaces) -> phone or FreeSWITCH`
+- Call ends. `Kamailio or FreeSWITCH -> telephony (call record) ~> calls-media (history) + billing (pricing)`
 - User can search call history or open one call (recordings shown to admins only). `calls-media`
 
 ## Media
 
 - User can upload, list, play or delete greetings. `calls-media -> Garage (object storage)`
 - **(admin)** User can list, play or delete recordings. `calls-media -> Garage`
-- **(WIP)** Recording is stored. `FreeSWITCH -> calls-media -> Garage`
+- Recording is stored. `FreeSWITCH -> spool -> telephony uploader -> calls-media -> Garage`
 - User can list or update voicemail boxes, list messages, and play, save or delete them.
   `calls-media (-> Garage)`
-- **(WIP)** Caller leaves voicemail, or a user dials `*98`. `FreeSWITCH -> calls-media -> Garage`
+- Caller leaves voicemail. `FreeSWITCH -> spool -> telephony uploader -> calls-media -> Garage`
+- User dials `*98`. `FreeSWITCH -> telephony (httapi) -> calls-media`
 
 ## Support
 
