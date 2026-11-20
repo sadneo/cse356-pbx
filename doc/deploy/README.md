@@ -260,6 +260,29 @@ ssh cluster-1 'k3s kubectl rollout restart daemonset/sip-edge -n pbx'
 TCP, TLS, and WSS clients reconnect to the replacement; UDP registrations carry over. See
 [the telephony design](../telephony/DESIGN.md) for protocol coverage and remaining work.
 
+## Operator password
+
+From the repository root, configure or update the operator password:
+
+```sh
+pnpm operator:set-password root@<cluster1-ip>
+```
+
+The command prompts twice with input hidden, generates the password hash, and updates only the
+`pbx-operator` Secret in `/var/lib/pbx-platform/secrets.yaml` over SSH. Other credentials are
+preserved. It applies that Secret, restarts Identity, waits for rollout, and prints the HTTPS
+login URL. Log in with username `operator`. Updating the hash invalidates existing operator sessions;
+the restart can briefly interrupt authentication requests. Back up the updated manifest securely.
+
+Requires local Bash, the repository's Node.js/pnpm environment, and root SSH access to cluster-1.
+The remote host needs Bash, `flock`, standard coreutils, and `k3s`. The secrets file must already
+exist as a regular file containing Kubernetes Secrets or Lists of Secrets. The command refuses
+malformed manifests, duplicate Secret definitions, and files changed during the update.
+
+If applying the Secret fails after the file is saved, rerun the command to finish. If rollout
+fails, inspect Identity's deployment and pods. Keep `PUBLIC_ORIGIN` aligned with the HTTPS site;
+HTTP login requests are rejected by the origin check. No GitHub Actions secret is required.
+
 ## First-time secrets only
 
 > [!WARNING]

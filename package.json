@@ -20,7 +20,7 @@
     "test:cluster": "PBX_CLUSTER_E2E=1 vitest run --project integration --reporter=verbose --disableConsoleIntercept test/local-cluster.test.ts",
     "db:generate": "pnpm -r --if-present db:generate",
     "secrets:generate": "tsx scripts/secrets.ts",
-    "operator:hash-password": "tsx -e 'import(\"./packages/runtime/src/auth.ts\").then(m => m.hashPassword(process.argv[1] || process.exit(1))).then(console.log)'"
+    "operator:set-password": "tsx scripts/operator-password.ts"
   },
   "devDependencies": {
     "@testcontainers/postgresql": "12.2.1",
