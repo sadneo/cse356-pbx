@@ -107,7 +107,7 @@ const session = z
   .describe("Successful login and session creation.");
 
 const operation = (
-  method: "GET" | "POST" | "PATCH" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: `/${string}`,
   description: string,
   successStatus = 200,
@@ -697,7 +697,18 @@ export const callLegSchema = z
     callee: text.describe(
       "Called party: E.164 with a leading + (e.g. +16315550100) for an external party, or the business-local extension number (e.g. 101) for an extension.",
     ),
-    extensionId: id.nullable().describe("Related extension, if known."),
+    extensionId: id
+      .nullable()
+      .describe(
+        "The extension this leg rang, or for other legs the calling extension; null when neither is known.",
+      ),
+    extensionIds: z
+      .array(id)
+      .max(10)
+      .default([])
+      .describe(
+        "Every extension on this leg: the calling extension, the extension it rang, and the extension that answered it. Searching by extension matches any of them.",
+      ),
     did: z
       .string()
       .nullable()
@@ -721,7 +732,9 @@ export const callLegSchema = z
       .describe("Actual answered seconds before customer billing increments."),
     outcome: z
       .enum(["answered", "busy", "no_answer", "failed", "blocked"])
-      .describe("Call-leg outcome."),
+      .describe(
+        "Call-leg outcome. A leg that rang until the caller hung up or another phone answered is no_answer.",
+      ),
   })
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
 
@@ -1003,7 +1016,9 @@ export const callsApi = {
             .describe("Literal full or partial caller/callee number."),
           direction: callLegSchema.shape.direction.optional(),
           outcome: callLegSchema.shape.outcome.optional(),
-          extensionId: id.optional().describe("Filter by extension identifier."),
+          extensionId: id
+            .optional()
+            .describe("Filter by an extension that called, was rung, or answered."),
           from: z.iso.datetime().optional().describe("Inclusive call start lower bound."),
           to: z.iso.datetime().optional().describe("Inclusive call start upper bound."),
         }),
@@ -1050,7 +1065,7 @@ export const usdAmount = decimalAmount.describe("Exact decimal amount of US doll
 const usd = (description: string) =>
   usdAmount.describe(`${description} US dollars as a decimal string, e.g. "8.99".`);
 
-export const catalogSchema = z
+const baseCatalogSchema = z
   .object({
     currency: z.literal("USD").describe("Currency of every price."),
     plan: z
@@ -1115,6 +1130,181 @@ export const catalogSchema = z
   .describe(
     "Public price list. Recurring prices are per seven-day billing period starting at midnight on the signup weekday in the account time zone; items bought mid-period are prorated to the period end.",
   );
+
+const editablePrice = z
+  .string()
+  .regex(/^\d{1,4}(\.\d{1,4})?$/)
+  .describe("US dollars as a decimal string with at most four decimal places.");
+
+/** Every price an operator can set; the newest saved list is live. */
+export const priceListSchema = z
+  .object({
+    plan: z
+      .object({
+        price: editablePrice,
+        includedExtensions: z.int().min(1).max(1000),
+        includedUsMinutes: z.int().min(0).max(100_000),
+      })
+      .strict(),
+    extension: editablePrice,
+    localNumber: editablePrice,
+    tollFreeNumber: editablePrice,
+    internationalCalling: editablePrice,
+    callRecording: editablePrice,
+    usage: z
+      .object({
+        usPerMinute: editablePrice,
+        tollFreeInPerMinute: editablePrice,
+        intlMultiplier: editablePrice,
+        intlMinimumPerMinute: editablePrice,
+      })
+      .strict(),
+  })
+  .strict();
+export type PriceList = z.infer<typeof priceListSchema>;
+
+export const saleWindowsSchema = z
+  .array(
+    z
+      .object({
+        days: z.array(z.int().min(1).max(7)).min(1).max(7),
+        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+      })
+      .strict()
+      .refine((window) => window.start < window.end, {
+        message: "End must be later than start; split overnight sales into two windows",
+      }),
+  )
+  .max(28);
+export type SaleWindows = z.infer<typeof saleWindowsSchema>;
+
+const flashSaleSchema = z.object({
+  enabled: z.boolean(),
+  active: z.boolean(),
+  timezone: z.literal("America/New_York"),
+  nextChangeAt: z.iso.datetime().nullable(),
+  windows: saleWindowsSchema.describe(
+    "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
+  ),
+});
+
+export const catalogSchema = baseCatalogSchema.extend({
+  flashSale: flashSaleSchema
+    .extend({ regularPrices: priceListSchema })
+    .optional()
+    .describe(
+      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
+    ),
+});
+
+const priceListView = z.object({
+  version: z.int(),
+  updatedAt: z.iso.datetime(),
+  prices: priceListSchema,
+  effectivePrices: priceListSchema,
+  flashSale: flashSaleSchema,
+  /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
+  costs: z.object({
+    extension: usdAmount,
+    localNumber: usdAmount,
+    tollFreeNumber: usdAmount,
+    internationalCalling: usdAmount,
+    callRecording: usdAmount,
+    usPerMinute: usdAmount,
+    tollFreeInPerMinute: usdAmount,
+    intlMultiplier: usdAmount,
+  }),
+});
+
+const competitorPrice = usdAmount.nullable();
+export const competitorPricesSchema = z.object({
+  plan: z.object({
+    price: competitorPrice,
+    includedExtensions: z.int().nullable(),
+    includedUsMinutes: z.int().nullable(),
+  }),
+  extension: competitorPrice,
+  localNumber: competitorPrice,
+  tollFreeNumber: competitorPrice,
+  internationalCalling: competitorPrice,
+  callRecording: competitorPrice,
+  usPerMinute: competitorPrice,
+  tollFreeInPerMinute: competitorPrice,
+});
+export type CompetitorPrices = z.infer<typeof competitorPricesSchema>;
+
+// Operator-only console endpoints; apps/web/src/main.ts leaves them out of /openapi.json.
+export const operatorBillingApi = {
+  operatorBilling: {
+    prices: {
+      get: operation("GET", "/operator/billing/prices", "Read the live price list.")
+        .input(empty)
+        .output(priceListView),
+      update: operation(
+        "PUT",
+        "/operator/billing/prices",
+        "Save a new live price list. Fails with 409 when expectedVersion is not the live version.",
+      )
+        .input(
+          z
+            .object({
+              expectedVersion: z.int().min(1),
+              prices: priceListSchema,
+              flashSaleEnabled: z.boolean().optional(),
+              flashSaleWindows: saleWindowsSchema.optional(),
+            })
+            .strict(),
+        )
+        .output(priceListView),
+    },
+    forecast: operation(
+      "GET",
+      "/operator/billing/forecast",
+      "Scheduled recurring charges and known unbilled balances, assuming future renewals are paid. Excludes future usage and provider costs.",
+    )
+      .input(z.object({ days: z.coerce.number().int().min(1).max(28).default(14) }))
+      .output(
+        z.object({
+          asOf: z.iso.datetime(),
+          timezone: z.literal("America/New_York"),
+          outstandingCents: centsAmount.describe(
+            "Open invoice balances, excluding collection-blocked invoices. Kept separate from scheduled new charges.",
+          ),
+          days: z.array(
+            z.object({
+              date: z.iso.date(),
+              recurringCents: centsAmount,
+              knownUsageCents: centsAmount,
+              deferredCents: centsAmount,
+              expectedChargeCents: centsAmount.describe(
+                "Whole cents collectible on this day, accounting for the gateway minimum and carried balances.",
+              ),
+            }),
+          ),
+        }),
+      ),
+    competitors: operation(
+      "GET",
+      "/operator/billing/competitors",
+      "Fetch other groups' public prices now.",
+    )
+      .input(empty)
+      .output(
+        z.object({
+          groups: z.array(
+            z.object({
+              group: z.string(),
+              url: z.string(),
+              fetchedAt: z.iso.datetime(),
+              prices: competitorPricesSchema.nullable(),
+              error: z.string().nullable(),
+            }),
+          ),
+        }),
+      ),
+  },
+};
 
 export const invoiceStatuses = [
   "open",
@@ -1318,6 +1508,12 @@ export type SubscriptionView = z.infer<typeof subscriptionSchema>;
 const subscriptionPurchaseResult = z
   .object({ subscription: subscriptionSchema, billing: invoiceDetailSchema })
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
+
+export const pbxRpc = {
+  departureStatus: oc
+    .input(z.object({ businessId: id }))
+    .output(z.object({ departed: z.boolean() })),
+};
 
 export const billingRpc = {
   entitlements: oc.input(z.object({ businessId: id })).output(
@@ -1795,12 +1991,15 @@ export const publicApi = {
   ...telephonyApi,
   ...callsApi,
   ...billingApi,
+  ...operatorBillingApi,
   ...provisioningApi,
 };
 export type PublicApiOutputs = InferContractRouterOutputs<typeof publicApi>;
 
 export const identityRpc = {
   introspect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(actorSchema),
+  /** Fails with UNAUTHORIZED unless the token is a live operator session. */
+  operatorIntrospect: oc.input(z.object({ token: z.string().min(1).max(100) })).output(ok),
   user: oc.input(z.object({ id })).output(actorSchema),
   business: oc.input(z.object({ id })).output(
     z.object({

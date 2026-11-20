@@ -16,44 +16,71 @@ let
     log = "/var/log/freeswitch";
     tmp = "/tmp";
   };
-  # Recordings, voicemail, and undelivered FreeSWITCH and Kamailio call records outlive the pod
-  # until the uploader delivers them.
-  spoolPath = "/var/lib/pbx-sip-edge/spool";
+  # Undelivered call records, recordings, and voicemail outlive the pod until the uploader delivers
+  # them. Kamailio and FreeSWITCH keep separate spools because they can share a node.
+  edgeSpoolPath = "/var/lib/pbx-sip-edge/spool";
+  freeswitchSpoolPath = "/var/lib/pbx-freeswitch/spool";
   spoolMount = {
     name = "spool";
     mountPath = "/var/spool/pbx";
+  };
+  spoolVolume = path: {
+    name = "spool";
+    hostPath = {
+      inherit path;
+      type = "Directory";
+    };
   };
   containerSecurity = {
     allowPrivilegeEscalation = false;
     readOnlyRootFilesystem = true;
     capabilities.drop = [ "ALL" ];
   };
-  local =
-    (
-      if config.services.k3s.nodeName == null then
-        config.networking.hostName
-      else
-        config.services.k3s.nodeName
-    ) == cfg.nodeName;
-  metadata = {
-    name = "kamailio-1";
-    namespace = "pbx";
+  podSpec = {
+    hostNetwork = true;
+    dnsPolicy = "ClusterFirstWithHostNet";
+    # Resolve service FQDNs directly over TCP: a lost UDP query stalls the resolver for 5 seconds,
+    # past FreeSWITCH's dialplan fetch timeout.
+    dnsConfig.options = [
+      {
+        name = "ndots";
+        value = "1";
+      }
+      { name = "use-vc"; }
+    ];
+    automountServiceAccountToken = false;
+    terminationGracePeriodSeconds = 30;
+    securityContext = {
+      runAsNonRoot = true;
+      runAsUser = 1000;
+      runAsGroup = 1000;
+      fsGroup = 1000;
+      seccompProfile.type = "RuntimeDefault";
+    };
   };
+  nodeName =
+    if config.services.k3s.nodeName == null then
+      config.networking.hostName
+    else
+      config.services.k3s.nodeName;
+  edge = cfg.nodes ? ${nodeName};
+  freeswitchHost = cfg.freeswitchNode == nodeName;
+  freeswitchAddress = cfg.nodes.${cfg.freeswitchNode};
+  edgeAddresses = builtins.attrValues cfg.nodes;
+  replicated = builtins.length edgeAddresses > 1;
+  virtualAddress = if cfg.virtualAddress == null then lib.head edgeAddresses else cfg.virtualAddress;
+  secretEnv = name: secret: key: {
+    inherit name;
+    valueFrom.secretKeyRef = {
+      name = secret;
+      inherit key;
+    };
+  };
+  # Kamailio trusts business context from FreeSWITCH only alongside this shared token.
+  trunkToken = name: secretEnv name "pbx-freeswitch" "eventSocketPassword";
   databaseEnv = [
-    {
-      name = "KAM_DATABASE_URL";
-      valueFrom.secretKeyRef = {
-        name = "pbx-kamailio-database";
-        key = "DATABASE_URL";
-      };
-    }
-    {
-      name = "PGPASSWORD";
-      valueFrom.secretKeyRef = {
-        name = "pbx-kamailio-database";
-        key = "password";
-      };
-    }
+    (secretEnv "KAM_DATABASE_URL" "pbx-kamailio-database" "DATABASE_URL")
+    (secretEnv "PGPASSWORD" "pbx-kamailio-database" "password")
   ];
   # Optional so the edge serves internal calls before vendor credentials are provisioned.
   pstnEnv =
@@ -72,6 +99,24 @@ let
         "PSTN_INTL_USERNAME"
         "PSTN_INTL_PASSWORD"
       ];
+  spoolUploader = {
+    name = "spool-uploader";
+    image = platform.imageRefs.telephony;
+    args = [ "--upload-spool" ];
+    envFrom = [ { configMapRef.name = "pbx-config"; } ];
+    env = [ (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token") ];
+    securityContext = containerSecurity;
+    resources = {
+      requests = {
+        cpu = "10m";
+        memory = "48Mi";
+      };
+      limits.memory = "128Mi";
+    };
+    volumeMounts = [ spoolMount ];
+  };
+  # Edge nodes replicate registrations and dialogs to each other over DMQ on this port.
+  dmqPort = 5090;
   ports = [
     {
       name = "sip-udp";
@@ -93,25 +138,46 @@ let
       containerPort = 8443;
       protocol = "TCP";
     }
+    {
+      name = "dmq";
+      containerPort = dmqPort;
+      protocol = "UDP";
+    }
   ];
+  # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
+  allowFrom =
+    sources: port:
+    lib.concatMapStrings (
+      source: "iptables -A nixos-fw -p udp -s ${source} --dport ${port} -j nixos-fw-accept\n"
+    ) sources;
 in
 {
   options.services.pbx.platform.sipEdge = {
-    enable = lib.mkEnableOption "the fixed-host SIP edge";
-    nodeName = lib.mkOption {
-      type = lib.types.str;
-      default = "";
-      description = "Kubernetes node name that owns the SIP listeners and public address.";
+    enable = lib.mkEnableOption "the SIP edge";
+    nodes = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Private IPv4 address of each Kubernetes node that runs Kamailio and RTPEngine, keyed by node name.";
     };
-    privateAddress = lib.mkOption {
+    virtualAddress = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Private IPv4 address the edge listens on; keepalived moves it between edge nodes. Defaults to the address of a single edge node.";
+    };
+    interface = lib.mkOption {
       type = lib.types.str;
       default = "";
-      description = "Host IPv4 address on which Kamailio binds.";
+      description = "Host interface that carries the virtual address on replicated edge nodes.";
+    };
+    freeswitchNode = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "Edge node that runs FreeSWITCH and its spool.";
     };
     extraSourceAddresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "Additional host IPv4 source addresses allowed to reach PostgreSQL, including the Flannel interface address.";
+      description = "Additional host IPv4 source addresses allowed to reach PostgreSQL, including each SIP host's Flannel interface address.";
     };
     publicAddress = lib.mkOption {
       type = lib.types.str;
@@ -143,7 +209,7 @@ in
       # Each relayed call leg holds an RTP/RTCP pair on both sides (4 ports), so this range carries
       # about 2,500 direct calls or 1,250 calls bridged through FreeSWITCH. It stays clear of the
       # k3s NodePort range (30000-32767), the kernel's ephemeral ports (32768+), and FreeSWITCH's
-      # loopback-side range (16384-19999).
+      # range (16384-19999).
       default = {
         from = 20000;
         to = 29999;
@@ -153,7 +219,7 @@ in
     image = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ../../images/kamailio { };
-      description = "Kamailio image, preloaded on the selected host.";
+      description = "Kamailio image, preloaded on the edge nodes.";
     };
     secretsFile = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -165,8 +231,11 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.nodeName != "" && cfg.privateAddress != "" && cfg.publicAddress != "";
-        message = "The SIP edge requires an explicit node name and private/public IPv4 addresses.";
+        assertion =
+          cfg.publicAddress != ""
+          && cfg.nodes ? ${cfg.freeswitchNode}
+          && (replicated -> cfg.virtualAddress != null && cfg.interface != "");
+        message = "The SIP edge requires a public address and a FreeSWITCH edge node; replicated edge nodes also need a virtual address and its interface.";
       }
       {
         assertion = platform.tlsSecretName != null;
@@ -174,24 +243,63 @@ in
       }
     ];
 
-    systemd.tmpfiles.rules = lib.optional local "d ${spoolPath} 0700 1000 1000 -";
+    systemd.tmpfiles.rules =
+      lib.optional edge "d ${edgeSpoolPath} 0700 1000 1000 -"
+      ++ lib.optional freeswitchHost "d ${freeswitchSpoolPath} 0700 1000 1000 -";
 
-    networking.firewall = lib.mkIf local {
-      allowedUDPPorts = [ 5060 ];
-      allowedUDPPortRanges = [ cfg.mediaPorts ];
-      allowedTCPPorts = [
+    # The standby binds the virtual address before keepalived assigns it.
+    boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = lib.mkIf edge 1;
+
+    networking.firewall = {
+      allowedUDPPorts = lib.optional edge 5060;
+      allowedUDPPortRanges = lib.optional edge cfg.mediaPorts;
+      allowedTCPPorts = lib.optionals edge [
         5060
         5061
         8443
       ];
+      # Kamailio signals from the virtual address; RTPEngine reaches FreeSWITCH from node addresses.
+      extraCommands =
+        lib.optionalString edge (
+          allowFrom [ freeswitchAddress ] "5070" + allowFrom edgeAddresses (toString dmqPort)
+        )
+        + lib.optionalString freeswitchHost (
+          allowFrom (edgeAddresses ++ [ virtualAddress ]) "5080" + allowFrom edgeAddresses "16384:19999"
+        );
+    };
+
+    services.keepalived = lib.mkIf (edge && replicated) {
+      enable = true;
+      openFirewall = true;
+      vrrpScripts.sip_edge = {
+        # Kamailio's health listener and RTPEngine's CLI port.
+        script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
+        user = "nobody";
+        interval = 1;
+        fall = 2;
+        rise = 2;
+      };
+      vrrpInstances.sip_edge = {
+        inherit (cfg) interface;
+        # No node takes the address back after recovering, which would interrupt calls again.
+        state = "BACKUP";
+        noPreempt = true;
+        virtualRouterId = 56;
+        priority = 100;
+        unicastSrcIp = cfg.nodes.${nodeName};
+        unicastPeers = lib.remove cfg.nodes.${nodeName} edgeAddresses;
+        virtualIps = [ { addr = "${virtualAddress}/32"; } ];
+        trackScripts = [ "sip_edge" ];
+      };
     };
 
     services.k3s = {
-      images = lib.optionals local [
-        cfg.image
-        media
-        freeswitch
-      ];
+      images =
+        lib.optionals edge [
+          cfg.image
+          media
+        ]
+        ++ lib.optional freeswitchHost freeswitch;
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
       };
@@ -199,28 +307,32 @@ in
         content = [
           {
             apiVersion = "apps/v1";
-            kind = "Deployment";
-            inherit metadata;
+            kind = "DaemonSet";
+            metadata = {
+              name = "sip-edge";
+              namespace = "pbx";
+            };
+            # Rolls one node at a time; keepalived moves the virtual address off the restarting node,
+            # and the replacement copies registrations and dialogs from its peer over DMQ.
             spec = {
-              replicas = 1;
-              # The replacement needs the same host ports as the old process.
-              strategy.type = "Recreate";
-              selector.matchLabels.app = metadata.name;
+              selector.matchLabels.app = "sip-edge";
+              updateStrategy.rollingUpdate.maxUnavailable = 1;
+              # A replacement must have synced from its peer before the next node restarts.
+              minReadySeconds = 10;
               template = {
-                metadata.labels.app = metadata.name;
-                spec = {
-                  nodeSelector."kubernetes.io/hostname" = cfg.nodeName;
-                  hostNetwork = true;
-                  dnsPolicy = "ClusterFirstWithHostNet";
-                  automountServiceAccountToken = false;
-                  terminationGracePeriodSeconds = 30;
-                  securityContext = {
-                    runAsNonRoot = true;
-                    runAsUser = 1000;
-                    runAsGroup = 1000;
-                    fsGroup = 1000;
-                    seccompProfile.type = "RuntimeDefault";
-                  };
+                metadata.labels.app = "sip-edge";
+                spec = podSpec // {
+                  affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+                    {
+                      matchExpressions = [
+                        {
+                          key = "kubernetes.io/hostname";
+                          operator = "In";
+                          values = builtins.attrNames cfg.nodes;
+                        }
+                      ];
+                    }
+                  ];
                   initContainers = [
                     {
                       name = "migrate";
@@ -228,11 +340,7 @@ in
                       imagePullPolicy = "Never";
                       args = [ "--migrate" ];
                       env = databaseEnv;
-                      securityContext = {
-                        allowPrivilegeEscalation = false;
-                        readOnlyRootFilesystem = true;
-                        capabilities.drop = [ "ALL" ];
-                      };
+                      securityContext = containerSecurity;
                     }
                   ];
                   containers = [
@@ -240,17 +348,21 @@ in
                       name = "rtpengine";
                       image = media.imageRef;
                       imagePullPolicy = "Never";
+                      env = [
+                        {
+                          name = "HOST_IP";
+                          valueFrom.fieldRef.fieldPath = "status.hostIP";
+                        }
+                      ];
+                      # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
                       args = media.defaultArgs ++ [
-                        "--interface=${cfg.privateAddress}!${cfg.publicAddress}"
+                        "--interface=pub/${virtualAddress}!${cfg.publicAddress}"
+                        "--interface=priv/$(HOST_IP)"
                         "--port-min=${toString cfg.mediaPorts.from}"
                         "--port-max=${toString cfg.mediaPorts.to}"
                       ];
                       readinessProbe.exec.command = media.readinessCommand;
-                      securityContext = {
-                        allowPrivilegeEscalation = false;
-                        readOnlyRootFilesystem = true;
-                        capabilities.drop = [ "ALL" ];
-                      };
+                      securityContext = containerSecurity;
                       resources = {
                         requests = {
                           cpu = "100m";
@@ -270,28 +382,26 @@ in
                         databaseEnv
                         ++ pstnEnv
                         ++ [
+                          (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token")
+                          (trunkToken "KAM_TRUNK_TOKEN")
                           {
-                            name = "INTERNAL_TOKEN";
-                            valueFrom.secretKeyRef = {
-                              name = "pbx-internal";
-                              key = "token";
-                            };
+                            name = "KAM_NODE_IP";
+                            valueFrom.fieldRef.fieldPath = "status.hostIP";
                           }
                         ]
                         ++ lib.mapAttrsToList (name: value: { inherit name value; }) {
-                          KAM_SIP_IP = cfg.privateAddress;
+                          KAM_SIP_IP = virtualAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IP = cfg.didAddress;
+                          KAM_FREESWITCH_IP = freeswitchAddress;
+                          # Resolves to every edge node, including those still starting.
+                          KAM_DMQ_NOTIFY = "sip:sip-edge-dmq.pbx.svc.cluster.local:${toString dmqPort}";
                           SIP_REALM = platform.sipRealm;
                           PUBLIC_ORIGIN = platform.publicOrigin;
                           PSTN_US_HOST = cfg.pstnUsHost;
                           PSTN_INTL_HOST = cfg.pstnIntlHost;
                         };
-                      securityContext = {
-                        allowPrivilegeEscalation = false;
-                        readOnlyRootFilesystem = true;
-                        capabilities.drop = [ "ALL" ];
-                      };
+                      securityContext = containerSecurity;
                       resources = {
                         requests = {
                           cpu = "50m";
@@ -299,9 +409,10 @@ in
                         };
                         limits.memory = "256Mi";
                       };
-                      readinessProbe.tcpSocket.port = 5060;
+                      # Probes connect to the node address; the virtual address may live on the other node.
+                      readinessProbe.tcpSocket.port = 5065;
                       startupProbe = {
-                        tcpSocket.port = 5060;
+                        tcpSocket.port = 5065;
                         failureThreshold = 30;
                         periodSeconds = 2;
                       };
@@ -318,34 +429,100 @@ in
                         spoolMount
                       ];
                     }
+                    spoolUploader
+                  ];
+                  volumes = [
+                    {
+                      name = "tls";
+                      secret = {
+                        secretName = platform.tlsSecretName;
+                        defaultMode = 288;
+                      };
+                    }
+                    {
+                      name = "run";
+                      emptyDir.medium = "Memory";
+                    }
+                    (spoolVolume edgeSpoolPath)
+                  ];
+                };
+              };
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = {
+              name = "sip-edge";
+              namespace = "pbx";
+            };
+            spec = {
+              clusterIP = "None";
+              selector.app = "sip-edge";
+              ports = map (port: {
+                inherit (port) name protocol;
+                port = port.containerPort;
+                targetPort = port.name;
+              }) ports;
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = {
+              name = "sip-edge-dmq";
+              namespace = "pbx";
+            };
+            spec = {
+              clusterIP = "None";
+              # A starting node must find its peer before either is ready.
+              publishNotReadyAddresses = true;
+              selector.app = "sip-edge";
+              ports = [
+                {
+                  name = "dmq";
+                  protocol = "UDP";
+                  port = dmqPort;
+                  targetPort = "dmq";
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "apps/v1";
+            kind = "Deployment";
+            metadata = {
+              name = "freeswitch";
+              namespace = "pbx";
+            };
+            spec = {
+              replicas = 1;
+              # The replacement needs the same host ports and spool as the old process.
+              strategy.type = "Recreate";
+              selector.matchLabels.app = "freeswitch";
+              template = {
+                metadata.labels.app = "freeswitch";
+                # Pod traffic to the virtual address is masqueraded, which breaks Kamailio's
+                # per-dialog source checks, so FreeSWITCH uses its node's fixed address.
+                spec = podSpec // {
+                  nodeSelector."kubernetes.io/hostname" = cfg.freeswitchNode;
+                  containers = [
                     {
                       name = "freeswitch";
                       image = freeswitch.imageRef;
                       imagePullPolicy = "Never";
-                      # Kamailio hands calls over on loopback; RTPEngine reaches media on the private address.
                       env =
                         lib.mapAttrsToList (name: value: { inherit name value; }) {
                           SIP_REALM = platform.sipRealm;
-                          FS_SIP_IP = "127.0.0.1";
+                          FS_SIP_IP = freeswitchAddress;
                           FS_SIP_PORT = "5080";
-                          FS_RTP_IP = cfg.privateAddress;
+                          FS_KAMAILIO_IP = virtualAddress;
                           FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
                         }
                         ++ [
-                          {
-                            name = "FS_XML_CURL_PASSWORD";
-                            valueFrom.secretKeyRef = {
-                              name = "pbx-internal";
-                              key = "token";
-                            };
-                          }
-                          {
-                            name = "FS_EVENT_SOCKET_PASSWORD";
-                            valueFrom.secretKeyRef = {
-                              name = "pbx-freeswitch";
-                              key = "eventSocketPassword";
-                            };
-                          }
+                          (trunkToken "FS_TRUNK_TOKEN")
+                          (secretEnv "FS_XML_CURL_PASSWORD" "pbx-internal" "token")
+                          (secretEnv "FS_EVENT_SOCKET_PASSWORD" "pbx-freeswitch" "eventSocketPassword")
                         ];
                       securityContext = containerSecurity;
                       resources = {
@@ -369,50 +546,10 @@ in
                         inherit mountPath;
                       }) freeswitchMounts;
                     }
-                    {
-                      name = "spool-uploader";
-                      image = platform.imageRefs.telephony;
-                      args = [ "--upload-spool" ];
-                      envFrom = [ { configMapRef.name = "pbx-config"; } ];
-                      env = [
-                        {
-                          name = "INTERNAL_TOKEN";
-                          valueFrom.secretKeyRef = {
-                            name = "pbx-internal";
-                            key = "token";
-                          };
-                        }
-                      ];
-                      securityContext = containerSecurity;
-                      resources = {
-                        requests = {
-                          cpu = "10m";
-                          memory = "48Mi";
-                        };
-                        limits.memory = "128Mi";
-                      };
-                      volumeMounts = [ spoolMount ];
-                    }
+                    spoolUploader
                   ];
                   volumes = [
-                    {
-                      name = "tls";
-                      secret = {
-                        secretName = platform.tlsSecretName;
-                        defaultMode = 288;
-                      };
-                    }
-                    {
-                      name = "run";
-                      emptyDir.medium = "Memory";
-                    }
-                    {
-                      name = "spool";
-                      hostPath = {
-                        path = spoolPath;
-                        type = "Directory";
-                      };
-                    }
+                    (spoolVolume freeswitchSpoolPath)
                   ]
                   ++ map (name: {
                     name = "freeswitch-${name}";
@@ -420,20 +557,6 @@ in
                   }) (builtins.attrNames freeswitchMounts);
                 };
               };
-            };
-          }
-          {
-            apiVersion = "v1";
-            kind = "Service";
-            inherit metadata;
-            spec = {
-              clusterIP = "None";
-              selector.app = metadata.name;
-              ports = map (port: {
-                inherit (port) name protocol;
-                port = port.containerPort;
-                targetPort = port.name;
-              }) ports;
             };
           }
         ];

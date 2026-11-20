@@ -6,7 +6,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
 import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
-import { pricing } from "./catalog.ts";
+import { currentPrices, pricesByVersion } from "./prices.ts";
 import {
   accounts,
   billingCycles,
@@ -15,14 +15,16 @@ import {
   subscriptionItems,
   subscriptionPeriods,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 type Status = PublicApiOutputs["account"]["status"];
 type Completion = PublicApiOutputs["setupIntents"]["complete"];
 type Account = typeof accounts.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
-const retryError = () =>
+const retryError = (cause?: unknown) =>
   new ORPCError("SERVICE_UNAVAILABLE", {
     message: "Payment state could not be established; retry reconciliation later.",
+    cause,
   });
 const setupIs = (id: string | null) =>
   id === null ? isNull(accounts.setupIntentId) : eq(accounts.setupIntentId, id);
@@ -119,8 +121,8 @@ export class Billing {
       const winner = await this.gateway.getSetup(row.setupIntentId);
       this.checkSetup(winner, row);
       return this.setupResult(winner);
-    } catch {
-      throw retryError();
+    } catch (error) {
+      throw retryError(error);
     }
   }
   private setupResult(setup: Setup) {
@@ -201,6 +203,10 @@ export class Billing {
         .where(and(eq(invoices.id, invoice.id), eq(invoices.status, "open")))
         .returning({ id: invoices.id });
       if (!paid.length) return;
+      if (invoice.priceListVersion === null)
+        throw new Error("Signup invoice has no price list version");
+      // The price list the customer was charged, even if prices changed since.
+      const { prices } = await pricesByVersion(tx, invoice.priceListVersion);
       const deadline = new Date(invoice.periodEnd.getTime() + pastDueGrace);
       const status = this.now() >= deadline ? "past_due" : "active";
       const later = status === "active" ? deadline.toISOString() : null;
@@ -225,13 +231,13 @@ export class Billing {
           product: "plan",
           resourceRef: "plan",
           quantity: 1,
-          unitPrice: pricing.plan.price,
+          unitPrice: prices.plan.price,
           initialInvoiceId: invoice.id,
           effectiveAt: invoice.createdAt,
           periodStart: invoice.periodStart,
           periodEnd: invoice.periodEnd,
-          includedExtensions: pricing.plan.includedExtensions,
-          includedUsMinutes: pricing.plan.includedUsMinutes,
+          includedExtensions: prices.plan.includedExtensions,
+          includedUsMinutes: prices.plan.includedUsMinutes,
         })
         .onConflictDoNothing();
       await tx
@@ -282,7 +288,8 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const total = proratedCents(pricing.plan.price, at, period);
+      const priceList = await currentPrices(tx, new Date(at.epochMilliseconds));
+      const total = proratedCents(priceList.prices.plan.price, at, period);
       const id = randomUUID();
       await tx.insert(invoices).values({
         id,
@@ -297,13 +304,14 @@ export class Billing {
         gatewayCustomerId: row.gatewayCustomerId!,
         setupIntentId: setup.id,
         paymentMethodId,
+        priceListVersion: priceList.version,
       });
       await tx.insert(invoiceLines).values({
         invoiceId: id,
         position: 0,
         description: "Base plan - prorated signup",
         quantity: "1",
-        unitPrice: pricing.plan.price,
+        unitPrice: priceList.prices.plan.price,
         amountCents: total,
       });
       // Null means this setup was applied; retain its ID for reload and stale-path protection.
@@ -361,9 +369,9 @@ export class Billing {
     await this.schedule(row, new Date(this.now().getTime() + 15_000));
     try {
       return await this.advance(row);
-    } catch {
+    } catch (error) {
       await this.schedule(row, new Date(this.now().getTime() + 60_000));
-      throw retryError();
+      throw retryError(error);
     }
   }
   private async advance(row: Account): Promise<Completion> {
@@ -382,6 +390,10 @@ export class Billing {
       await this.freeze(row, setup);
       invoice = await this.open(row.businessId);
       if (!invoice) return { status: (await this.account(row.businessId)).status };
+    }
+    if (invoice.totalCents === 0 && !invoice.paymentIntentId && !invoice.paymentCreateStartedAt) {
+      await this.settle(invoice);
+      return { status: (await this.account(row.businessId)).status };
     }
     let payment: Payment | null = invoice.paymentIntentId
       ? await this.gateway.getPayment(invoice.paymentIntentId)
@@ -546,8 +558,11 @@ export class Billing {
           try {
             if (row.setupIntentId) await this.complete(row.businessId, row.setupIntentId);
             else await this.paidCard(row);
-          } catch {
-            console.error("billing_reconciliation_deferred", { businessId: row.businessId });
+          } catch (error) {
+            logger.error(
+              { err: error, businessId: row.businessId },
+              "billing_reconciliation_deferred",
+            );
           }
         }
       }),

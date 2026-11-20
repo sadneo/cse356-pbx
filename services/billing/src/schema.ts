@@ -15,14 +15,20 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { database } from "@pbx/runtime/database";
+import type { Database, Transaction } from "@pbx/runtime/database";
 import { messagingTables } from "@pbx/runtime/messaging";
+import { defaultSaleWindows } from "./flash-sale.ts";
 
 import type { CallLegEnded } from "@pbx/contracts";
-import { invoiceStatuses, paymentStatuses, subscriptionProducts } from "@pbx/contracts/api";
+import {
+  invoiceStatuses,
+  paymentStatuses,
+  subscriptionProducts,
+  type PriceList,
+  type SaleWindows,
+} from "@pbx/contracts/api";
 
-export type Database = Awaited<ReturnType<typeof database>>["db"];
-export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+export type { Database, Transaction };
 
 const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
@@ -66,6 +72,19 @@ export const accounts = billing.table(
   ],
 );
 
+/** Append-only; the highest version is live. */
+export const priceLists = billing.table("price_lists", {
+  version: integer("version").primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  createdBy: text("created_by").notNull(),
+  prices: jsonb("prices").$type<PriceList>().notNull(),
+  flashSaleEnabled: boolean("flash_sale_enabled").notNull().default(false),
+  flashSaleWindows: jsonb("flash_sale_windows")
+    .$type<SaleWindows>()
+    .notNull()
+    .default(defaultSaleWindows),
+});
+
 export const invoices = billing.table(
   "invoices",
   {
@@ -90,6 +109,8 @@ export const invoices = billing.table(
     paymentIntentId: text("payment_intent_id").unique(),
     paymentCreateStartedAt: timestamp("payment_create_started_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    // Signup invoices only: the price list the plan subscription is created from on payment.
+    priceListVersion: integer("price_list_version").references(() => priceLists.version),
   },
   (table) => [
     uniqueIndex("invoices_signup_unique")

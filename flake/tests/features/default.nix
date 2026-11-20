@@ -177,15 +177,18 @@ pkgs.testers.runNixOSTest (
     nodes.client.environment.systemPackages = [
       pkgs.sipp
       pkgs.python3
+      pkgs.tcpdump
     ];
     # Answering phones' RTP echo ports, and the PSTN vendor's signaling port.
     nodes.client.networking.firewall.allowedUDPPorts = [
       6000
+      8000
       8100
       8200
     ];
 
     testScript = ''
+      import re
       import shlex
       from datetime import timedelta
 
@@ -234,13 +237,14 @@ pkgs.testers.runNixOSTest (
       )
       server.succeed(
           container + "--name rtpengine ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} "
-          "--interface=${serverIP} --port-min=20000 --port-max=20199"
+          "--interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199"
       )
       server.succeed(
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=${providerIP} "
+          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
           "-e PSTN_INTL_HOST=${clientIP}:6001 ${kamailio.imageRef}"
@@ -256,7 +260,8 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           "-v /etc/freeswitch-test-password:/secrets/esl-password:ro "
           "-e FS_EVENT_SOCKET_PASSWORD_FILE=/secrets/esl-password -e FS_XML_CURL_PASSWORD=vm-xml-password "
-          "-e SIP_REALM=pbx.test -e FS_SIP_IP=127.0.0.1 -e FS_SIP_PORT=5080 -e FS_RTP_IP=${serverIP} "
+          "-e SIP_REALM=pbx.test -e FS_SIP_IP=${serverIP} -e FS_SIP_PORT=5080 "
+          "-e FS_KAMAILIO_IP=${serverIP} -e FS_TRUNK_TOKEN=vm-trunk-token "
           "-e FS_XML_CURL_URL=http://127.0.0.1:3000/internal/freeswitch/xml ${freeswitch.imageRef}"
       )
       server.wait_for_open_port(9900, addr="127.0.0.1")
@@ -264,11 +269,9 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
-      with subtest("FreeSWITCH runs unprivileged with only the free G.729 codec"):
+      with subtest("FreeSWITCH runs unprivileged"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
-          server.succeed(cli + "'module_exists mod_bcg729' | grep -qx true")
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
-          server.succeed("podman exec freeswitch ${pkgs.runtimeShell} -c 'test ! -e ${pkgs.freeswitch-custom}/lib/freeswitch/mod/mod_g729.so'")
       # Dialplan steps appear in the container log if a call fails.
       server.succeed(cli + "'fsctl loglevel info'")
       server.succeed(cli + "'load mod_logfile'")
@@ -303,8 +306,20 @@ pkgs.testers.runNixOSTest (
               # The uploader waits for the file to settle before delivering it.
               server.wait_until_succeeds(f"[ \"$({psql(messages)})\" = new ]", timeout=120)
           with subtest("*98 plays the caller's new message and 3 deletes it"):
-              client.succeed(call.format(caller="${./check-caller.xml}") + "'*98' --no-callee")
+              # Capture two seconds of PCMU before the silent caller sends its first digit.
+              client.succeed("tcpdump -ni eth1 'udp dst port 8000 and (udp[9] & 127) = 0' >/tmp/voicemail-rtp.log 2>&1 & echo $! >/tmp/voicemail-rtp.pid")
+              try:
+                  client.wait_until_succeeds("grep -q 'listening on eth1' /tmp/voicemail-rtp.log", timeout=10)
+                  client.succeed(call.format(caller="${./check-caller.xml}") + "'*98' --no-callee")
+              finally:
+                  client.execute("grep -q 'packets captured' /tmp/voicemail-rtp.log || kill -INT $(cat /tmp/voicemail-rtp.pid) 2>/dev/null")
+                  capture = client.succeed("cat /tmp/voicemail-rtp.log")
+                  print(capture)
+              packets = re.search(r"(\d+) packets captured", capture)
+              assert packets and int(packets[1]) >= 100, capture
               idle()
+              accounting = "SELECT caller || '|' || direction || '|' || extension_id::text FROM calls_media.call_legs WHERE callee = '*98' ORDER BY started_at DESC LIMIT 1"
+              server.wait_until_succeeds(f"[ \"$({psql(accounting)})\" = '102|internal|{mailbox}' ]")
               deleted = sql(f"SELECT deleted_at IS NOT NULL AND asset_id IS NULL FROM calls_media.voicemail_messages WHERE mailbox_id = '{mailbox}'")
               assert deleted == "t", deleted
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):
@@ -333,11 +348,35 @@ pkgs.testers.runNixOSTest (
               idle()
               pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true'"
               server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
+              # FreeSWITCH's own leg to the forward target names whom it rang.
+              forward_leg = "SELECT payload->>'outcome' FROM telephony.cdr_receipts WHERE source = 'freeswitch' AND payload->>'callee' = '+12125551234'"
+              server.wait_until_succeeds(f"{psql(forward_leg)} | grep -qx answered", timeout=60)
+              # The vendor leg has no destination URI; a failed media policy would reuse the
+              # transport of whatever message the worker handled before.
+              server.fail("podman logs kamailio 2>&1 | grep -E 'invalid uri|expression evaluation failed'")
           with subtest("an extension's external call goes through FreeSWITCH, so it can be transferred"):
               client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
               idle()
-              dialed = "SELECT payload->>'caller', payload->>'direction' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102'"
-              server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = '102|outgoing' ]", timeout=60)
+              # Kamailio presents the extension number as the caller, so the forwarded call's vendor
+              # leg above and this one both name 102.
+              dialed = "SELECT count(*) FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102' AND payload->>'direction' = 'outgoing'"
+              server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = 2 ]", timeout=60)
+          with subtest("an external call survives FreeSWITCH retransmitting while Kamailio awaits routing"):
+              # Every packet to Telephony waits 600 ms, so Kamailio's routing request outlasts
+              # FreeSWITCH's 500 ms INVITE retransmission; the vendor's challenge must still be answered.
+              server.succeed(
+                  "tc qdisc add dev lo root handle 1: prio && "
+                  "tc qdisc add dev lo parent 1:3 handle 30: netem delay 600ms && "
+                  "tc filter add dev lo parent 1:0 protocol ip prio 3 u32 match ip dport 3000 0xffff flowid 1:3"
+              )
+              try:
+                  client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
+                  idle()
+              finally:
+                  server.succeed("tc qdisc del dev lo root")
+          with subtest("the vendor hangs up from another port than it answered from"):
+              client.succeed(direct + "2125551234 --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
+              idle()
           with subtest("an external call the business may not make is recorded as blocked"):
               # Canada is on the international vendor's deck; the business has no add-on.
               client.execute(direct + "12045550100 --no-callee")

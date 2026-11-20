@@ -1,0 +1,1 @@
+ALTER TABLE "billing"."price_lists" ADD COLUMN "flash_sale_windows" jsonb DEFAULT '[{"days":[1,2,3,4,5,6,7],"start":"03:00","end":"07:00"},{"days":[1,3],"start":"15:30","end":"16:50"}]'::jsonb NOT NULL;

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
-import { coveredBy } from "./account.ts";
+import { cancelSubscriptions } from "./subscriptions.ts";
+import { renewingSubscriptions } from "./subscriptions.ts";
 import type { invoiceService } from "./invoices.ts";
-import { numberProduct, subscriptionCatalog } from "./catalog.ts";
+import { subscriptionDescriptions } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
@@ -18,6 +19,7 @@ import {
   isDue,
   type Database,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 const hour = 3_600_000;
 const retryHours = [1, 3, 12, 24, 72, 168];
@@ -31,7 +33,11 @@ export function nextRetry(invoiceCreatedAt: Date, now: number): Date | null {
   return new Date(Math.min(at, giveUp));
 }
 
-export function cycleService(db: Database, billing: ReturnType<typeof invoiceService>) {
+export function cycleService(
+  db: Database,
+  billing: ReturnType<typeof invoiceService>,
+  hasDeparted: (businessId: string) => Promise<boolean>,
+) {
   async function close(businessId: string) {
     await db.transaction(async (tx) => {
       const [account] = await tx
@@ -58,6 +64,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
         );
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
+      // Check PBX before renewing, including departures from before the event consumer existed.
+      if (await hasDeparted(businessId)) await cancelSubscriptions(tx, businessId);
       const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
       const items = await currentSubscriptions(tx).where(
         and(
@@ -66,22 +74,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
           lte(subscriptionItems.periodEnd, boundary),
         ),
       );
-      const renewPlan = items.some(
-        (row) =>
-          row.subscription_items.product === "plan" &&
-          row.subscription_items.renew &&
-          coveredBy(row.invoices.status),
-      );
-      const renewing = items
-        .filter(
-          (row) =>
-            renewPlan &&
-            row.subscription_items.renew &&
-            (!numberProduct(row.subscription_items.product) ||
-              row.subscription_items.numberFulfilledAt !== null) &&
-            coveredBy(row.invoices.status),
-        )
-        .map((row) => row.subscription_items);
+      const renewing = renewingSubscriptions(items);
       const usage = await tx
         .select()
         .from(usageCharges)
@@ -97,7 +90,7 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       const invoiceId = randomUUID();
       const lines = [
         ...renewing.map((item) => ({
-          description: `${subscriptionCatalog[item.product].description} (${item.quantity}) through ${end.toISOString()}`,
+          description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
           amountCents: new Decimal(item.unitPrice)
             .times(String(item.quantity))
             .times("100")
@@ -190,8 +183,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       if (!claim) continue;
       try {
         await billing.collect(row.businessId, row.invoiceId);
-      } catch {
-        console.error("Scheduled collection failed", row.invoiceId);
+      } catch (error) {
+        logger.error({ err: error, invoiceId: row.invoiceId }, "Scheduled collection failed");
       }
       const [latest] = await db
         .select({
@@ -235,8 +228,8 @@ export function cycleService(db: Database, billing: ReturnType<typeof invoiceSer
       for (const row of due) {
         try {
           await close(row.businessId);
-        } catch {
-          console.error("Billing period close failed", row.businessId);
+        } catch (error) {
+          logger.error({ err: error, businessId: row.businessId }, "Billing period close failed");
         }
       }
       await collectDue();

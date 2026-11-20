@@ -17,32 +17,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            system: x86_64-linux
+          - system: x64
 
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, linux, "${{ matrix.system }}", clanode]
 
     steps:
-      - name: Free disk space
-        run: |
-          df -h
-
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf "/usr/local/share/boost"
-          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
-
-          df -h
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: NixOS/nix-installer-action@62c1943b776c509394b550f3f983adc14e9212d6 # v1.0.0
-
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: pbx
+          skipAddingSubstituter: true
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       - name: Run flake checks
@@ -50,14 +37,12 @@ jobs:
 
   integration:
     name: Application integration tests
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, clanode]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: NixOS/nix-installer-action@62c1943b776c509394b550f3f983adc14e9212d6 # v1.0.0
 
       - name: Run application integration tests
         run: |
@@ -66,9 +51,9 @@ jobs:
 
   publish:
     name: Publish application images
-    # needs: [check, integration]
+    needs: [check, integration]
     if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, clanode]
     permissions:
       contents: read
       packages: write
@@ -77,11 +62,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: NixOS/nix-installer-action@62c1943b776c509394b550f3f983adc14e9212d6 # v1.0.0
-
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: pbx
+          skipAddingSubstituter: true
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
       - name: Authenticate to GHCR
@@ -123,7 +107,7 @@ jobs:
     if: ${{ always() }}
     needs: [check, integration, publish]
 
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, clanode]
 
     steps:
       - name: Exit with error

@@ -1,5 +1,19 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { requiredEnv } from "@pbx/runtime/http";
+import { z } from "zod";
+
+const layoutSchema = z
+  .array(
+    z.object({
+      hostname: z.string().min(1),
+      zone: z.string().min(1),
+      capacityBytes: z.int().positive(),
+    }),
+  )
+  .min(1)
+  .refine((nodes) => new Set(nodes.map((n) => n.hostname)).size === nodes.length, {
+    message: "Duplicate hostname",
+  });
 
 type Role = { id: string; zone: string; capacity: number; tags: string[]; remove?: boolean };
 type Layout = {
@@ -18,28 +32,7 @@ export async function configureStorage(): Promise<void> {
     bucket = requiredEnv("S3_BUCKET");
   if (!/^[A-Za-z0-9_.-]{8,}$/.test(key) || !/^[\x21-\x7e]{16,}$/.test(secret))
     throw new Error("Invalid Garage key configuration");
-  let expected: { hostname: string; zone: string; capacityBytes: number }[];
-  try {
-    expected = JSON.parse(requiredEnv("GARAGE_LAYOUT"));
-    if (
-      !Array.isArray(expected) ||
-      !expected.length ||
-      expected.some(
-        (n) =>
-          !n ||
-          typeof n.hostname !== "string" ||
-          !n.hostname ||
-          typeof n.zone !== "string" ||
-          !n.zone ||
-          !Number.isSafeInteger(n.capacityBytes) ||
-          n.capacityBytes <= 0,
-      ) ||
-      new Set(expected.map((n) => n.hostname)).size !== expected.length
-    )
-      throw new Error();
-  } catch {
-    throw new Error("Invalid GARAGE_LAYOUT");
-  }
+  const expected = layoutSchema.parse(JSON.parse(requiredEnv("GARAGE_LAYOUT")));
   async function request<T>(operation: string, body?: unknown, missing = false): Promise<T | null> {
     for (let attempt = 0; attempt < 4; attempt++) {
       let response: Response;
@@ -50,8 +43,8 @@ export async function configureStorage(): Promise<void> {
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(5000),
         });
-      } catch {
-        if (attempt === 3) throw new Error("Garage admin unavailable");
+      } catch (cause) {
+        if (attempt === 3) throw new Error("Garage admin unavailable", { cause });
         await sleep(2000);
         continue;
       }
@@ -59,8 +52,8 @@ export async function configureStorage(): Promise<void> {
       if (response.ok) {
         try {
           return (await response.json()) as T;
-        } catch {
-          throw new Error("Invalid Garage admin response");
+        } catch (cause) {
+          throw new Error("Invalid Garage admin response", { cause });
         }
       }
       if (response.status < 500 || attempt === 3)

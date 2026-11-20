@@ -1,0 +1,10 @@
+--- a/lib/g723.c
++++ b/lib/g723.c
+@@ -16,6 +16,7 @@
+ 		[DTX_CN] = &dtx_method_cn,
+ 	},
+ 	.fixed_sizes = 1,
++	.format_cmp = format_cmp_ignore,
+ };
+ 
+ __attribute__((constructor))

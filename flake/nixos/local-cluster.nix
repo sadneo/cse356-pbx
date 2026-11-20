@@ -52,8 +52,8 @@ in
     tlsSecretName = "pbx-local-tls";
     sipEdge = {
       enable = true;
-      nodeName = "pbx-local";
-      privateAddress = "10.0.2.15";
+      nodes.pbx-local = "10.0.2.15";
+      freeswitchNode = "pbx-local";
       publicAddress = "127.0.0.1";
       secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
       # Every media port is a separate QEMU forward, so the local VM keeps a small range (50 calls).

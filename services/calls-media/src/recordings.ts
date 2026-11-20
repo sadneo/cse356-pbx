@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import { callsApi, id as uuid, internalRecordingInput } from "@pbx/contracts/api";
@@ -131,15 +130,18 @@ export function registerRecordingRoutes(app: ReturnType<typeof createApp>, deps:
     const parsed = internalRecordingInput.safeParse(c.req.query());
     if (!parsed.success)
       throw new ORPCError("BAD_REQUEST", { message: "Invalid recording metadata" });
-    const input = parsed.data,
-      bytes = new Uint8Array(await c.req.arrayBuffer());
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    const prior = await existing(deps.db, input, sha);
-    if (prior) return c.json({ id: prior.id }, 200);
+    const input = parsed.data;
+    // A retried upload streams again; finish() recognizes it by hash and keeps the first copy.
     const result = await storeAsset(
       deps,
-      { businessId: input.businessId, kind: "recording", name: null, bytes, createdByUserId: null },
-      async (tx, asset) => {
+      {
+        businessId: input.businessId,
+        kind: "recording",
+        name: null,
+        body: c.req.raw.body ?? new Blob([]).stream(),
+        createdByUserId: null,
+      },
+      async (tx, asset, sha) => {
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${`recording:${input.producerRecordingId}`}, 0))`,
         );

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, isNull, lt, sql } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
 import type { Actor, ExtensionSnapshot } from "@pbx/contracts";
@@ -299,16 +298,17 @@ export function registerVoicemailRoutes(app: ReturnType<typeof createApp>, deps:
   app.post("/internal/voicemail-messages", async (c) => {
     requireInternal(c.req.raw.headers);
     const input = parse(internalVoicemailInput, c.req.query());
-    const box = await mailbox(deps.db, input.businessId, input.mailboxId);
-    const bytes = new Uint8Array(await c.req.arrayBuffer()),
-      sha = createHash("sha256").update(bytes).digest("hex");
-    const prior = await existing(deps.db, input, sha);
-    if (prior) return c.json({ id: prior.id }, 200);
-    if (!box.enabled) throw new ORPCError("CONFLICT", { message: "Mailbox is disabled" });
+    await mailbox(deps.db, input.businessId, input.mailboxId);
     const result = await storeAsset(
       deps,
-      { businessId: input.businessId, kind: "voicemail", name: null, bytes, createdByUserId: null },
-      async (tx, assetId) => {
+      {
+        businessId: input.businessId,
+        kind: "voicemail",
+        name: null,
+        body: c.req.raw.body ?? new Blob([]).stream(),
+        createdByUserId: null,
+      },
+      async (tx, assetId, sha) => {
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${`voicemail:${input.producerMessageId}`}, 0))`,
         );

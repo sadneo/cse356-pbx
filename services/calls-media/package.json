@@ -7,11 +7,13 @@
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "3.1168.0",
+    "@aws-sdk/client-s3": "3.1169.0",
+    "@aws-sdk/lib-storage": "3.1169.0",
     "@orpc/server": "1.16.2",
     "@pbx/contracts": "workspace:*",
     "@pbx/runtime": "workspace:*",
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@pbx/build": "workspace:*"

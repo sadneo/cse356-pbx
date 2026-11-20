@@ -9,6 +9,8 @@ import { Billing } from "../src/onboarding.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { cycleService } from "../src/cycles.ts";
 import { invoiceService } from "../src/invoices.ts";
+import { initialPrices } from "../src/catalog.ts";
+import { currentPrices, pricesAt, savePrices } from "../src/prices.ts";
 import type { Customer, Gateway, Method, Payment, PaymentInput, Setup } from "../src/gateway.ts";
 
 // Only the external gateway is replaced: transactions, locks, CAS and invoice math use real Postgres.
@@ -188,7 +190,7 @@ test("a cancelled base plan stops coverage at its period end despite empty renew
   const [ended] =
     await sql`SELECT paid_through FROM billing.accounts WHERE business_id = ${businessId}`;
 
-  await cycleService(db, invoiceService(db)).recover();
+  await cycleService(db, invoiceService(db), async () => false).recover();
   expect(
     await sql`SELECT i.status, i.total_cents::text AS total FROM billing.billing_cycles c JOIN billing.invoices i ON i.id = c.invoice_id WHERE c.business_id = ${businessId}`,
   ).toEqual([{ status: "paid", total: "0" }]);
@@ -598,7 +600,74 @@ test("invoice captures one pricing instant after acquiring its account lock", as
   ]);
 });
 
+test("a price change between signup invoice and payment keeps the charged price list", async () => {
+  const { setup, invoice, payment } = await openPayment();
+  expect(invoice.price_list_version).toBe(1);
+  const changed = structuredClone(initialPrices);
+  changed.plan = { price: "9.99", includedExtensions: 3, includedUsMinutes: 100 };
+  await savePrices(drizzle(sql), 1, changed, "test");
+  try {
+    payment.status = "succeeded";
+    expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+    expect(
+      await sql`SELECT unit_price, included_extensions, included_us_minutes FROM billing.subscription_items`,
+    ).toEqual([{ unit_price: "8.99", included_extensions: 5, included_us_minutes: 250 }]);
+  } finally {
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
+test("operator price saves are versioned, checked, and reject stale or concurrent edits", async () => {
+  const db = drizzle(sql);
+  const cheaper = structuredClone(initialPrices);
+  cheaper.extension = "1.49";
+  try {
+    const before = new Date();
+    await expect(savePrices(db, 2, cheaper, "test")).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      savePrices(db, 1, { ...cheaper, extension: "11.51" }, "test"),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const results = await Promise.allSettled([
+      savePrices(db, 1, cheaper, "test"),
+      savePrices(db, 1, cheaper, "test"),
+    ]);
+    expect(results.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect((await currentPrices(db)).prices.extension).toBe("1.49");
+    expect((await pricesAt(db, before)).version).toBe(1);
+    expect((await pricesAt(db, new Date())).version).toBe(2);
+  } finally {
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
+test("flash sale signup verifies a card without a charge and keeps regular renewal prices", async () => {
+  const db = drizzle(sql);
+  const live = await currentPrices(db);
+  await savePrices(db, live.version, live.regularPrices, "test", true);
+  try {
+    now = new Date("2026-11-18T08:30:00Z");
+    const setup = await billing.setup(businessId);
+    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "pending" });
+    gateway.verify(setup.setupIntentId);
+    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "active" });
+    expect(gateway.creates).toBe(0);
+    expect(
+      await sql`SELECT total_cents, status FROM billing.invoices WHERE business_id = ${businessId}`,
+    ).toEqual([{ total_cents: 0, status: "paid" }]);
+    expect(
+      await sql`SELECT unit_price, included_extensions, included_us_minutes FROM billing.subscription_items WHERE business_id = ${businessId}`,
+    ).toEqual([{ unit_price: "8.99", included_extensions: 5, included_us_minutes: 250 }]);
+    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "active" });
+    expect(gateway.creates).toBe(0);
+  } finally {
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
 test("policy publishes the recording entitlement while a paid add-on period is current", async () => {
+  // The policy and the fixture rows below use the real clock, so the plan must be current too.
+  now = new Date();
   const policy = billingPolicyService(drizzle(sql));
   expect(await billing.complete(businessId, await verified())).toEqual({ status: "active" });
   const published = async () =>

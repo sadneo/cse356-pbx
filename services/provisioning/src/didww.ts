@@ -118,8 +118,8 @@ export function didwwClient({
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal,
-    }).catch(() => {
-      throw new ORPCError("BAD_GATEWAY", { message: "DID provider is unreachable" });
+    }).catch((cause: unknown) => {
+      throw new ORPCError("BAD_GATEWAY", { message: "DID provider is unreachable", cause });
     });
     if (!response.ok) throw new DidwwRequestError(response.status);
     const parsed = schema.safeParse(await response.json().catch(() => undefined));

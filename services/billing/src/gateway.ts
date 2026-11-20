@@ -362,7 +362,10 @@ function collectionGateway(stripe: Stripe) {
         error instanceof z.ZodError ||
         error instanceof GatewayError
       )
-        throw new ORPCError("BAD_GATEWAY", { message: "Payment gateway request failed" });
+        throw new ORPCError("BAD_GATEWAY", {
+          message: "Payment gateway request failed",
+          cause: error,
+        });
       throw error;
     }
   }

@@ -53,7 +53,12 @@ pkgs.testers.runNixOSTest (
       pkgs.sipp
       python
     ];
-    nodes.client.networking.firewall.allowedUDPPorts = [ 8100 ];
+    # phone_t's port also admits the edge node it did not register with. In production both edge
+    # nodes send from one virtual address, so a phone's NAT mapping covers either.
+    nodes.client.networking.firewall.allowedUDPPorts = [
+      8100
+      6006
+    ];
 
     testScript = ''
       from datetime import timedelta
@@ -77,12 +82,14 @@ pkgs.testers.runNixOSTest (
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("${image.stream} | podman load")
       server.succeed("${media.stream} | podman load")
-      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=${serverIP} --port-min=20000 --port-max=20199")
+      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
+      # No FreeSWITCH listens at KAM_FREESWITCH_IP, so diverted calls time out.
       database = (
           "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
           "-e TELEPHONY_URL=http://127.0.0.1:3000 -e INTERNAL_TOKEN=vm-internal-token "
           "-e PSTN_US_HOST=192.0.2.2:5060 -e PSTN_INTL_HOST=192.0.2.3:5060 "
+          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
       )
       for _ in range(2):
           server.succeed(f"podman run --rm --network host {database}${image.imageRef} --migrate")
@@ -146,8 +153,9 @@ pkgs.testers.runNixOSTest (
               client.succeed(register + "unknown vm-phone-password --expected 401")
               client.succeed(register + "phone_a vm-phone-password --aor phone_b --expected 403")
               client.succeed(register + "phone_a vm-phone-password --from-user phone_b --expected 403")
-              contacts = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip()
-              assert contacts == "3", contacts
+              # Contacts reach the database on usrloc's timer.
+              server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\")\" = 3", timeout=90)
+              contacts = "3"
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
 
@@ -161,18 +169,19 @@ pkgs.testers.runNixOSTest (
               assert server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\"").strip() == contacts
               client.succeed(register + "phone_b vm-phone-password")
 
-          with subtest("delayed writes absorb UDP retransmissions and timed-out writes are attempted once"):
-              for delay, expected in [(1.2, 200), (4, 500)]:
-                  server.succeed(f"sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -v delay={delay} -f ${./delayed-registration.sql}")
-                  client.succeed(register + f"phone_b vm-phone-password --expected {expected}")
-                  # DROP waits for any in-flight trigger before counting attempts.
-                  server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'DROP TRIGGER delay_registration ON kamailio.location'")
-                  attempts = server.succeed("sudo -u postgres psql -d pbx -Atc 'SELECT last_value, is_called FROM public.registration_attempts'").strip()
-                  assert attempts == "1|t", attempts
+          with subtest("slow database writes do not delay registrations"):
+              # Longer than db_postgres's timeout, so a synchronous write would fail the REGISTER.
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -v delay=4 -f ${./delayed-registration.sql}")
+              client.succeed(register + "phone_b vm-phone-password --local-port 5099")
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'DROP TRIGGER delay_registration ON kamailio.location'")
               client.succeed(register + "phone_b vm-phone-password")
 
-          with subtest("tenant-local calls answer, reject, cancel, and release media"):
+          with subtest("tenant-local calls answer, reject, cancel, transcode, and release media"):
+              # Stopping writes Kamailio's in-memory contacts out, so the delete leaves none to reload.
+              server.succeed("podman stop kamailio")
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.sip_directory SET enabled=true; DELETE FROM kamailio.location'")
+              server.succeed("podman start kamailio")
+              server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
               calls = "python3 ${./calls/run.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
               for arguments in [
                   "caller_a phone_a 6000 200",
@@ -184,6 +193,14 @@ pkgs.testers.runNixOSTest (
                   "caller_a phone_a 6000 480 --target 102",
                   "caller_a phone_a 6000 403 --from-user phone_b",
                   "caller_a phone_a 6000 200 --transport t1",
+                  "caller_a phone_a 6000 200 --g723",
+                  "caller_a phone_a 6000 200 --callee-g723",
+                  "caller_a phone_a 6000 200 --callee-srtp",
+                  "caller_a phone_a 6000 200 --opus",
+                  "caller_a phone_a 6000 200 --reinvite",
+                  "caller_a phone_a 6000 200 --reinvite --callee-srtp",
+                  "caller_a phone_a 6000 200 --opus --reinvite",
+                  "caller_a phone_a 6000 200 --opus --reinvite --callee-srtp",
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
@@ -192,9 +209,9 @@ pkgs.testers.runNixOSTest (
               # Answered and cancelled dialogs. Busy and offline calls divert to FreeSWITCH, which
               # reports them; rejected requests never create a dialog.
               records = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT sip_code, answered_at IS NOT NULL, caller, callee FROM telephony.kamailio_cdrs ORDER BY sip_code, caller\"").split()
-              assert records.count("200|t|102|101") == 3, records
+              assert records.count("200|t|102|101") == 11, records
               assert "487|f|102|101" in records, records
-              assert len(records) == 4, records
+              assert len(records) == 12, records
 
           with subtest("an attended transfer's Replaces INVITE reaches the consulted phone in the same business only"):
               client.succeed(calls + "caller_a phone_a 6000 200 --replaces phone_t")
@@ -203,6 +220,31 @@ pkgs.testers.runNixOSTest (
               assert transferred == "105|101|200", transferred
               client.succeed(calls + "caller_a phone_a 6000 200 --replaces caller_b --replaces-expected 403")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+          with subtest("edge nodes share registrations over DMQ"):
+              # A second edge node on its own address, sharing the database and relay.
+              peer = "192.168.1.20"
+              server.succeed(f"ip addr add {peer}/24 dev eth1")
+              server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio-peer /run/test-spool-peer")
+              # phone_t has no contacts left by other subtests. Registered on the first node before the
+              # peer starts, so the peer copies it at startup.
+              client.succeed(register + "phone_t vm-phone-password --local-port 6006")
+              server.succeed(
+                  "podman run -d --name kamailio-peer --network host --read-only "
+                  "--cap-drop ALL --security-opt no-new-privileges "
+                  "-v /run/test-kamailio-peer:/run/kamailio -v /run/test-spool-peer:/var/spool/pbx "
+                  "-v /run/test-tls:/secrets/tls:ro " + database +
+                  "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
+                  f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IP=192.0.2.1 "
+                  "-e KAM_DMQ_NOTIFY=sip:${serverIP}:5090 ${image.imageRef}"
+              )
+              server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
+              client.wait_until_succeeds(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered", timeout=60)
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              # Registered on the peer while both run, then called through the first node.
+              client.succeed(calls + f"caller_a phone_t 6006 200 --target 105 --register-address {peer}")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              server.succeed("podman stop --time 30 kamailio-peer")
 
           with subtest("RTP traverses the relay and recovers after media packet loss"):
               server.succeed("iptables -I INPUT -p udp --dport 20000:20199 -j DROP")
@@ -227,6 +269,7 @@ pkgs.testers.runNixOSTest (
               assert server.succeed("podman inspect --format '{{.State.ExitCode}}' kamailio").strip() == "0"
       except Exception:
           print(server.execute("podman logs kamailio"))
+          print(server.execute("podman logs kamailio-peer"))
           print(server.execute("podman logs rtpengine"))
           print(server.execute("ss -lntup"))
           raise

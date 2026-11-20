@@ -22,6 +22,7 @@ parser.add_argument("--no-callee", action="store_true", help="No extension answe
 parser.add_argument("--source", help="Local address the caller sends from")
 parser.add_argument("--ringing", help="Also register phone_a from a second phone running this scenario")
 parser.add_argument("--vendor", help="Answer as the PSTN vendor with this scenario instead of phone_a")
+parser.add_argument("--vendor-bye", help="The vendor hangs up with this script; the caller waits for its BYE")
 parser.add_argument("--transfer", help="phone_a answers with this scenario and transfers to phone_c")
 args = parser.parse_args()
 
@@ -50,6 +51,24 @@ with tempfile.TemporaryDirectory() as directory:
     # for stream files next to the scenario, so both live in the working directory.
     pathlib.Path(directory, "tone.ulaw").write_bytes(bytes([0x00] * 8 + [0x80] * 8) * 1500)
     caller = shutil.copy(args.caller_scenario, directory)
+    if args.vendor_bye:
+        # The caller still streams its audio for 3 seconds, then waits for the vendor's BYE.
+        text = pathlib.Path(caller).read_text()
+        pause = '<pause milliseconds="3000"/>'
+        pathlib.Path(caller).write_text(text[:text.rindex(pause) + len(pause)] + """
+  <recv request="BYE" timeout="10000"/>
+  <send><![CDATA[
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Content-Length: 0
+
+  ]]></send>
+</scenario>
+""")
     try:
         callee = args.callee_scenario
         if args.ringing:
@@ -58,7 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
             # Real phones ring before one is answered, so the other phone's 180 arrives first.
             callee = pathlib.Path(directory, "slow-callee.xml")
             callee.write_text(pathlib.Path(args.callee_scenario).read_text().replace(
-                '<Reference variables="1"/>', '<Reference variables="1"/><pause milliseconds="1000"/>'))
+                '<Reference variables="1,2"/>', '<Reference variables="1,2"/><pause milliseconds="1000"/>'))
         if args.transfer:
             register("phone_a", 6000)
             receivers.append(answer(args.transfer, "phone_a", 6000, 8100, directory))
@@ -67,7 +86,8 @@ with tempfile.TemporaryDirectory() as directory:
         elif args.vendor:
             receivers.append(subprocess.Popen(
                 ["sipp", f"{args.address}:5060", "-sf", args.vendor, "-p", "6000", "-mp", "8100",
-                 "-rtp_echo", "-m", "1", "-timeout", "25s", "-nostdin"],
+                 "-rtp_echo", "-m", "1", "-timeout", "25s", "-nostdin",
+                 *(["-key", "vendor_bye", args.vendor_bye] if args.vendor_bye else [])],
                 cwd=directory,
             ))
         elif not args.no_callee:
@@ -95,6 +115,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert result.returncode == 0, f"Caller scenario failed: {result.returncode}"
         for receiver in receivers:
             assert receiver.wait(timeout=15) == 0, "Callee scenario failed"
+        if args.vendor_bye:
+            assert pathlib.Path(directory, "vendor-bye-passed").exists(), "Vendor BYE failed"
     finally:
         for receiver in receivers:
             if receiver.poll() is None:

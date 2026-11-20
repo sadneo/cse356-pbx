@@ -1,6 +1,5 @@
 import amqp, { type ConfirmChannel, type ChannelModel } from "amqplib";
 import { randomUUID } from "node:crypto";
-import { ZodError } from "zod";
 import { sql as expression } from "drizzle-orm";
 import {
   boolean,
@@ -19,8 +18,9 @@ import {
   type EventPayloads,
   type EventType,
 } from "@pbx/contracts";
-import type { Sql, Transaction } from "./database.ts";
+import type { Database, Sql, Transaction } from "./database.ts";
 import { requiredEnv } from "./http.ts";
+import { logger } from "./log.ts";
 
 export function messagingTables(schema: ReturnType<typeof pgSchema>) {
   return {
@@ -68,11 +68,13 @@ export async function broker() {
     },
     { timeout: 5000 },
   );
-  connection.on("error", () => console.error("broker_connection_failed"));
+  connection.on("error", (error: unknown) =>
+    logger.error({ err: error }, "broker_connection_failed"),
+  );
   connection.on("close", () => process.exit(1));
   const channel = await connection.createConfirmChannel();
-  channel.on("error", () => {
-    console.error("broker_channel_failed");
+  channel.on("error", (error: unknown) => {
+    logger.error({ err: error }, "broker_channel_failed");
     process.exit(1);
   });
   await channel.assertExchange(exchange, "topic", { durable: true });
@@ -135,10 +137,7 @@ export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
           await tx`UPDATE ${tx(`${schema}.outbox`)} SET published = true WHERE id = ${row.id}`;
         });
       } catch (error) {
-        console.error("outbox_publish_failed", {
-          name: error instanceof Error ? error.name : "unknown",
-          code: (error as { code?: string }).code,
-        });
+        logger.error({ err: error }, "outbox_publish_failed");
         process.exit(1);
       }
       if (!found) await new Promise((resolve) => setTimeout(resolve, 200));
@@ -151,8 +150,8 @@ export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
 }
 
 export async function consume<Q extends keyof typeof subscriptions>(
-  sql: Sql,
-  schema: string,
+  db: Database,
+  inbox: ReturnType<typeof messagingTables>["inbox"],
   connection: ChannelModel,
   queue: Q,
   // A returned function runs after the transaction commits and before the ack. Its errors are
@@ -173,12 +172,7 @@ export async function consume<Q extends keyof typeof subscriptions>(
         value = eventSchema.parse(JSON.parse(message.content.toString()));
         if (value.type !== subscriptions[queue]) throw new Error();
       } catch (error) {
-        console.error(
-          "invalid_event",
-          error instanceof ZodError
-            ? error.issues.map(({ path, code }) => ({ path, code }))
-            : { name: error instanceof Error ? error.name : "unknown" },
-        );
+        logger.error({ err: error }, "invalid_event");
         await publish(
           channel,
           `${queue}.failed`,
@@ -188,9 +182,12 @@ export async function consume<Q extends keyof typeof subscriptions>(
         channel.ack(message);
         return;
       }
-      const afterCommit = await sql.begin(async (tx) => {
-        const inserted =
-          await tx`INSERT INTO ${tx(`${schema}.inbox`)} (id) VALUES (${value.id}) ON CONFLICT DO NOTHING RETURNING id`;
+      const afterCommit = await db.transaction(async (tx) => {
+        const inserted = await tx
+          .insert(inbox)
+          .values({ id: value.id })
+          .onConflictDoNothing()
+          .returning({ id: inbox.id });
         return inserted.length
           ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
           : undefined;
@@ -199,20 +196,13 @@ export async function consume<Q extends keyof typeof subscriptions>(
         try {
           await afterCommit();
         } catch (error) {
-          console.error("event_follow_up_failed", {
-            queue,
-            name: error instanceof Error ? error.name : "unknown",
-            code: (error as { code?: string }).code,
-          });
+          logger.error({ err: error, queue }, "event_follow_up_failed");
         }
       }
       channel.ack(message);
     } catch (error) {
       // Leave unacknowledged messages for redelivery after Kubernetes restarts us.
-      console.error("event_consumer_failed", {
-        name: error instanceof Error ? error.name : "unknown",
-        code: (error as { code?: string }).code,
-      });
+      logger.error({ err: error }, "event_consumer_failed");
       process.exit(1);
     }
   });

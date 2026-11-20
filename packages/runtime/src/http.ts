@@ -1,10 +1,12 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { ORPCError, os, type AnyRouter } from "@orpc/server";
+import { onError, ORPCError, os, type AnyRouter } from "@orpc/server";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { RPCHandler } from "@orpc/server/fetch";
+import type { StandardHandlerOptions } from "@orpc/server/standard";
 import { timingSafeEqual } from "node:crypto";
+import { logger } from "./log.ts";
 import type { Sql } from "./database.ts";
 
 export function requiredEnv(name: string): string {
@@ -107,35 +109,26 @@ export function createApp(
       headers.delete("content-length");
       // oRPC file validation compares the exact type, so drop accepted MIME parameters.
       headers.set("content-type", "audio/wav");
-      const reader = c.req.raw.body?.getReader();
-      if (reader) {
-        const chunks: Uint8Array[] = [];
+      const body = c.req.raw.body;
+      if (body) {
         let size = 0;
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.length;
-            if (size > limit) {
-              await reader.cancel();
-              return c.json({ message: "Payload too large" }, 413);
-            }
-            chunks.push(value);
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        const init: RequestInit = {
-          headers,
-          duplex: "half",
-          body: new ReadableStream<Uint8Array>({
-            start(controller) {
-              for (const chunk of chunks) controller.enqueue(chunk);
-              controller.close();
+        // Streams on to the handler; going over the limit errors the body with a 413.
+        const counted = body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              size += chunk.length;
+              if (size > limit)
+                throw new ORPCError("PAYLOAD_TOO_LARGE", { message: "Payload too large" });
+              controller.enqueue(chunk);
             },
           }),
-        };
-        c.req.raw = new Request(c.req.raw, init);
+        );
+        c.req.raw = new Request(c.req.raw, {
+          method: "POST",
+          headers,
+          duplex: "half",
+          body: counted,
+        });
       }
       return await next();
     } finally {
@@ -148,16 +141,28 @@ export function createApp(
     return c.json({ ok: true });
   });
   app.onError((error, c) => {
+    if (error instanceof ORPCError && error.status < 500)
+      return Response.json({ message: error.message }, { status: error.status });
+    logger.error({ err: error }, "request_failed");
     if (error instanceof ORPCError)
       return Response.json({ message: error.message }, { status: error.status });
-    console.error("request_failed", { name: error.name });
     return c.json({ message: "Internal server error" }, 500);
   });
   return app;
 }
 
 export function mountApi(app: Hono, router: AnyRouter, mode: "rest" | "rpc" = "rest") {
-  const handler = mode === "rest" ? new OpenAPIHandler(router) : new RPCHandler(router);
+  // Expected client errors (4xx ORPCError) stay quiet; oRPC answers everything else with a bare 500.
+  const options: StandardHandlerOptions<RequestContext> = {
+    clientInterceptors: [
+      onError((error, { path }) => {
+        if (!(error instanceof ORPCError) || error.status >= 500)
+          logger.error({ err: error, path: path.join(".") }, "procedure_failed");
+      }),
+    ],
+  };
+  const handler =
+    mode === "rest" ? new OpenAPIHandler(router, options) : new RPCHandler(router, options);
   const prefix = mode === "rest" ? "/api/v1" : "/internal/rpc";
   app.use(`${prefix}/*`, async (c, next) => {
     const responseHeaders = new Headers();

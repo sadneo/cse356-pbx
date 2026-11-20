@@ -1,5 +1,8 @@
-{ nodes, callsMediaImage }:
+{ config, lib, ... }:
 let
+  platform = config.services.pbx.platform;
+  nodes = platform.garageNodes;
+  callsMediaImage = platform.imageRefs.calls-media;
   namespace = "pbx";
   metadata = name: { inherit name namespace; };
   labels.app = "garage";
@@ -41,7 +44,7 @@ let
     };
   };
 
-  config = ''
+  garageToml = ''
     metadata_dir = "/var/lib/garage/meta"
     data_dir = "/var/lib/garage/data"
     db_engine = "sqlite"
@@ -133,261 +136,265 @@ let
     };
   };
 in
-[
-  {
-    apiVersion = "storage.k8s.io/v1";
-    kind = "StorageClass";
-    metadata.name = storageClass;
-    provisioner = "kubernetes.io/no-provisioner";
-    volumeBindingMode = "WaitForFirstConsumer";
-  }
-]
-++ builtins.concatLists (
-  builtins.genList (
-    index:
-    map (volume index (builtins.elemAt nodes index)) [
-      "meta"
-      "data"
+{
+  config.services.k3s.manifests."25-pbx-garage" = lib.mkIf platform.deploy {
+    content = [
+      {
+        apiVersion = "storage.k8s.io/v1";
+        kind = "StorageClass";
+        metadata.name = storageClass;
+        provisioner = "kubernetes.io/no-provisioner";
+        volumeBindingMode = "WaitForFirstConsumer";
+      }
     ]
-  ) replicas
-)
-++ [
-  {
-    apiVersion = "v1";
-    kind = "ServiceAccount";
-    metadata = metadata "garage";
-  }
-  # Garage's Kubernetes discovery advertises each node as a GarageNode. Shipping the CRD here
-  # (copied from Garage's script/k8s/crd) avoids the 404 Garage hits when it creates the CRD
-  # and lists it before the API server serves it, which delays peering by a discovery interval.
-  {
-    apiVersion = "apiextensions.k8s.io/v1";
-    kind = "CustomResourceDefinition";
-    metadata.name = "garagenodes.deuxfleurs.fr";
-    spec = {
-      group = "deuxfleurs.fr";
-      names = {
-        kind = "GarageNode";
-        listKind = "GarageNodeList";
-        plural = "garagenodes";
-        singular = "garagenode";
-      };
-      scope = "Namespaced";
-      versions = [
-        {
-          name = "v1";
-          served = true;
-          storage = true;
-          schema.openAPIV3Schema = {
-            type = "object";
-            required = [ "spec" ];
-            properties.spec = {
-              type = "object";
-              required = [
-                "address"
-                "hostname"
-                "port"
-              ];
-              properties = {
-                address = {
-                  type = "string";
-                  format = "ip";
-                };
-                hostname.type = "string";
-                port = {
-                  type = "integer";
-                  format = "uint16";
-                  minimum = 0;
+    ++ builtins.concatLists (
+      builtins.genList (
+        index:
+        map (volume index (builtins.elemAt nodes index)) [
+          "meta"
+          "data"
+        ]
+      ) replicas
+    )
+    ++ [
+      {
+        apiVersion = "v1";
+        kind = "ServiceAccount";
+        metadata = metadata "garage";
+      }
+      # Garage's Kubernetes discovery advertises each node as a GarageNode. Shipping the CRD here
+      # (copied from Garage's script/k8s/crd) avoids the 404 Garage hits when it creates the CRD
+      # and lists it before the API server serves it, which delays peering by a discovery interval.
+      {
+        apiVersion = "apiextensions.k8s.io/v1";
+        kind = "CustomResourceDefinition";
+        metadata.name = "garagenodes.deuxfleurs.fr";
+        spec = {
+          group = "deuxfleurs.fr";
+          names = {
+            kind = "GarageNode";
+            listKind = "GarageNodeList";
+            plural = "garagenodes";
+            singular = "garagenode";
+          };
+          scope = "Namespaced";
+          versions = [
+            {
+              name = "v1";
+              served = true;
+              storage = true;
+              schema.openAPIV3Schema = {
+                type = "object";
+                required = [ "spec" ];
+                properties.spec = {
+                  type = "object";
+                  required = [
+                    "address"
+                    "hostname"
+                    "port"
+                  ];
+                  properties = {
+                    address = {
+                      type = "string";
+                      format = "ip";
+                    };
+                    hostname.type = "string";
+                    port = {
+                      type = "integer";
+                      format = "uint16";
+                      minimum = 0;
+                    };
+                  };
                 };
               };
-            };
-          };
-        }
-      ];
-    };
-  }
-  {
-    apiVersion = "rbac.authorization.k8s.io/v1";
-    kind = "Role";
-    metadata = metadata "garage-discovery";
-    rules = [
+            }
+          ];
+        };
+      }
       {
-        apiGroups = [ "deuxfleurs.fr" ];
-        resources = [ "garagenodes" ];
-        verbs = [
-          "get"
-          "list"
-          "watch"
-          "create"
-          "update"
-          "patch"
-          "delete"
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "Role";
+        metadata = metadata "garage-discovery";
+        rules = [
+          {
+            apiGroups = [ "deuxfleurs.fr" ];
+            resources = [ "garagenodes" ];
+            verbs = [
+              "get"
+              "list"
+              "watch"
+              "create"
+              "update"
+              "patch"
+              "delete"
+            ];
+          }
         ];
       }
-    ];
-  }
-  {
-    apiVersion = "rbac.authorization.k8s.io/v1";
-    kind = "RoleBinding";
-    metadata = metadata "garage-discovery";
-    subjects = [
       {
-        kind = "ServiceAccount";
-        name = "garage";
-        inherit namespace;
-      }
-    ];
-    roleRef = {
-      apiGroup = "rbac.authorization.k8s.io";
-      kind = "Role";
-      name = "garage-discovery";
-    };
-  }
-  {
-    apiVersion = "v1";
-    kind = "ConfigMap";
-    metadata = metadata "garage-config";
-    data."garage.toml" = config;
-  }
-  # Stable per-node DNS, published before readiness because /health fails until the layout exists.
-  {
-    apiVersion = "v1";
-    kind = "Service";
-    metadata = metadata "garage-nodes";
-    spec = {
-      clusterIP = "None";
-      publishNotReadyAddresses = true;
-      selector = labels;
-      ports = [
-        {
-          name = "rpc";
-          port = 3901;
-        }
-        {
-          name = "admin";
-          port = 3903;
-        }
-      ];
-    };
-  }
-  {
-    apiVersion = "v1";
-    kind = "Service";
-    metadata = metadata "garage";
-    spec = {
-      selector = labels;
-      ports = [
-        {
-          name = "s3";
-          port = 3900;
-          targetPort = "s3";
-        }
-      ];
-    };
-  }
-  {
-    apiVersion = "apps/v1";
-    kind = "StatefulSet";
-    metadata = metadata "garage";
-    spec = {
-      inherit replicas;
-      serviceName = "garage-nodes";
-      podManagementPolicy = "Parallel";
-      selector.matchLabels = labels;
-      template = {
-        metadata = {
-          inherit labels;
-          annotations."pbx/config-sha256" = builtins.hashString "sha256" config;
+        apiVersion = "rbac.authorization.k8s.io/v1";
+        kind = "RoleBinding";
+        metadata = metadata "garage-discovery";
+        subjects = [
+          {
+            kind = "ServiceAccount";
+            name = "garage";
+            inherit namespace;
+          }
+        ];
+        roleRef = {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "Role";
+          name = "garage-discovery";
         };
+      }
+      {
+        apiVersion = "v1";
+        kind = "ConfigMap";
+        metadata = metadata "garage-config";
+        data."garage.toml" = garageToml;
+      }
+      # Stable per-node DNS, published before readiness because /health fails until the layout exists.
+      {
+        apiVersion = "v1";
+        kind = "Service";
+        metadata = metadata "garage-nodes";
         spec = {
-          serviceAccountName = "garage";
-          securityContext = podSecurity;
-          # Each node is its own zone, so replicas must land on different servers.
-          affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
+          clusterIP = "None";
+          publishNotReadyAddresses = true;
+          selector = labels;
+          ports = [
             {
-              labelSelector.matchLabels = labels;
-              topologyKey = "kubernetes.io/hostname";
+              name = "rpc";
+              port = 3901;
+            }
+            {
+              name = "admin";
+              port = 3903;
             }
           ];
-          containers = [
+        };
+      }
+      {
+        apiVersion = "v1";
+        kind = "Service";
+        metadata = metadata "garage";
+        spec = {
+          selector = labels;
+          ports = [
             {
-              name = "garage";
-              image = "docker.io/dxflrs/garage:v2.5.0";
-              env = [
-                (secretEnv "GARAGE_RPC_SECRET" "rpcSecret")
-                (secretEnv "GARAGE_ADMIN_TOKEN" "adminToken")
+              name = "s3";
+              port = 3900;
+              targetPort = "s3";
+            }
+          ];
+        };
+      }
+      {
+        apiVersion = "apps/v1";
+        kind = "StatefulSet";
+        metadata = metadata "garage";
+        spec = {
+          inherit replicas;
+          serviceName = "garage-nodes";
+          podManagementPolicy = "Parallel";
+          selector.matchLabels = labels;
+          template = {
+            metadata = {
+              inherit labels;
+              annotations."pbx/config-sha256" = builtins.hashString "sha256" garageToml;
+            };
+            spec = {
+              serviceAccountName = "garage";
+              securityContext = podSecurity;
+              # Each node is its own zone, so replicas must land on different servers.
+              affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
+                {
+                  labelSelector.matchLabels = labels;
+                  topologyKey = "kubernetes.io/hostname";
+                }
               ];
-              ports = [
+              containers = [
                 {
-                  name = "s3";
-                  containerPort = 3900;
-                }
-                {
-                  name = "rpc";
-                  containerPort = 3901;
-                }
-                {
-                  name = "admin";
-                  containerPort = 3903;
+                  name = "garage";
+                  image = "docker.io/dxflrs/garage:v2.5.0";
+                  env = [
+                    (secretEnv "GARAGE_RPC_SECRET" "rpcSecret")
+                    (secretEnv "GARAGE_ADMIN_TOKEN" "adminToken")
+                  ];
+                  ports = [
+                    {
+                      name = "s3";
+                      containerPort = 3900;
+                    }
+                    {
+                      name = "rpc";
+                      containerPort = 3901;
+                    }
+                    {
+                      name = "admin";
+                      containerPort = 3903;
+                    }
+                  ];
+                  volumeMounts = [
+                    {
+                      name = "config";
+                      mountPath = "/etc/garage.toml";
+                      subPath = "garage.toml";
+                    }
+                    {
+                      name = "meta";
+                      mountPath = "/var/lib/garage/meta";
+                    }
+                    {
+                      name = "data";
+                      mountPath = "/var/lib/garage/data";
+                    }
+                  ];
+                  readinessProbe = {
+                    httpGet = {
+                      path = "/health";
+                      port = "admin";
+                    };
+                    periodSeconds = 5;
+                  };
+                  resources = {
+                    requests = {
+                      cpu = "50m";
+                      memory = "64Mi";
+                    };
+                    limits.memory = "256Mi";
+                  };
+                  securityContext = containerSecurity;
                 }
               ];
-              volumeMounts = [
+              volumes = [
                 {
                   name = "config";
-                  mountPath = "/etc/garage.toml";
-                  subPath = "garage.toml";
-                }
-                {
-                  name = "meta";
-                  mountPath = "/var/lib/garage/meta";
-                }
-                {
-                  name = "data";
-                  mountPath = "/var/lib/garage/data";
+                  configMap.name = "garage-config";
                 }
               ];
-              readinessProbe = {
-                httpGet = {
-                  path = "/health";
-                  port = "admin";
-                };
-                periodSeconds = 5;
-              };
-              resources = {
-                requests = {
-                  cpu = "50m";
-                  memory = "64Mi";
-                };
-                limits.memory = "256Mi";
-              };
-              securityContext = containerSecurity;
-            }
-          ];
-          volumes = [
-            {
-              name = "config";
-              configMap.name = "garage-config";
-            }
+            };
+          };
+          volumeClaimTemplates = [
+            (volumeClaim "meta" claimSizes.meta)
+            (volumeClaim "data" claimSizes.data)
           ];
         };
-      };
-      volumeClaimTemplates = [
-        (volumeClaim "meta" claimSizes.meta)
-        (volumeClaim "data" claimSizes.data)
-      ];
-    };
-  }
-  # Job specs are immutable, so a changed spec gets a new name instead of a failed apply.
-  {
-    apiVersion = "batch/v1";
-    kind = "Job";
-    metadata =
-      metadata "garage-configure-${
-        builtins.substring 0 10 (builtins.hashString "sha256" (builtins.toJSON configure))
-      }"
-      // {
-        labels.app = "garage-configure";
-      };
-    spec = configure;
-  }
-]
+      }
+      # Job specs are immutable, so a changed spec gets a new name instead of a failed apply.
+      {
+        apiVersion = "batch/v1";
+        kind = "Job";
+        metadata =
+          metadata "garage-configure-${
+            builtins.substring 0 10 (builtins.hashString "sha256" (builtins.toJSON configure))
+          }"
+          // {
+            labels.app = "garage-configure";
+          };
+        spec = configure;
+      }
+    ];
+  };
+}

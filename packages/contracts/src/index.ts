@@ -64,6 +64,11 @@ export const eventSchema = z
     z.object({ ...envelope, type: z.literal("call.leg.ended"), payload: callLegSchema }),
     z.object({
       ...envelope,
+      type: z.literal("business.departed"),
+      payload: z.object({ businessId: z.uuid() }),
+    }),
+    z.object({
+      ...envelope,
       type: z.literal("call_feature.upserted"),
       payload: callFeatureSnapshotSchema,
     }),
@@ -86,6 +91,11 @@ export const eventSchema = z
     }),
   ])
   .superRefine((event, context) => {
+    if (event.type === "business.departed" && event.aggregateId !== event.payload.businessId)
+      context.addIssue({
+        code: "custom",
+        message: "Business departure does not match its envelope",
+      });
     if (
       (event.type === "billing.account.updated" || event.type === "caller_blocklist.upserted") &&
       (event.aggregateId !== event.payload.businessId ||
@@ -135,4 +145,5 @@ export const subscriptions = {
   "calls_media.extensions": "extension.upserted",
   "calls_media.ratings": "call.leg.rated",
   "billing.legs": "call.leg.ended",
+  "billing.departures": "business.departed",
 } as const;

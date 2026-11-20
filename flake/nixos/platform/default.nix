@@ -10,12 +10,17 @@ let
   release = lib.importJSON ../../release.json;
   catalog = lib.importJSON ../../../services/catalog.json;
   coordinator = config.services.k3s.role == "server" && config.services.k3s.serverAddr == "";
-  publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" cfg.publicOrigin);
 in
 {
   imports = [
+    ./cinder-csi.nix
     ./garage-disk.nix
+    ./garage.nix
+    ./helm-charts.nix
+    ./infrastructure.nix
     ./k3s.nix
+    ./node-local-dns.nix
+    ./services.nix
     ./sip-edge.nix
   ];
 
@@ -44,6 +49,12 @@ in
         else
           release.images;
       description = "Application image references, pinned to registry digests for promoted releases.";
+    };
+
+    replicas = lib.mkOption {
+      type = lib.types.attrsOf lib.types.ints.positive;
+      default.telephony = 2;
+      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Each replica adds up to five PostgreSQL connections against max_connections = 100.";
     };
 
     postgresInstances = lib.mkOption {
@@ -78,10 +89,16 @@ in
       description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
-    storageClass = lib.mkOption {
+    postgresStorageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
-      description = "Persistent storage class for PostgreSQL and RabbitMQ.";
+      description = "Storage class for new PostgreSQL volumes; existing instances keep theirs until CloudNativePG recreates them.";
+    };
+
+    rabbitmqStorageClass = lib.mkOption {
+      type = lib.types.str;
+      default = "local-path";
+      description = "Storage class for RabbitMQ volumes; the StatefulSet cannot change it in place.";
     };
 
     secretsFile = lib.mkOption {
@@ -175,21 +192,22 @@ in
         80
         443
       ];
+      # HTTP/3
+      allowedUDPPorts = [ 443 ];
+    };
+
+    services.pbx.platform.helmCharts.cloudnative-pg = {
+      package = pkgs.fetchurl {
+        url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
+        hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
+      };
+      targetNamespace = "cnpg-system";
+      createNamespace = true;
     };
 
     services.k3s = {
       clusterInit = lib.mkDefault coordinator;
       images = lib.optionals cfg.preloadImages (lib.attrValues cfg.images);
-      autoDeployCharts = lib.mkIf cfg.deploy {
-        cloudnative-pg = {
-          package = pkgs.fetchurl {
-            url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
-            hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
-          };
-          targetNamespace = "cnpg-system";
-          createNamespace = true;
-        };
-      };
       manifests = lib.mkIf cfg.deploy {
         "00-pbx-namespace".content = {
           apiVersion = "v1";
@@ -204,16 +222,6 @@ in
         "10-rabbitmq-operator".source = pkgs.fetchurl {
           url = "https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.2/cluster-operator.yml";
           hash = "sha256-WLdL1RV2cSPDujvN0BAW6AhWXJP9pQHrTwVnm/Tcdz8=";
-        };
-        "20-pbx-infrastructure".content = import ./infrastructure.nix {
-          inherit lib;
-          inherit (cfg) postgresInstances rabbitmqReplicas storageClass;
-          sipEdgeEnabled = cfg.sipEdge.enable;
-          sipEdgeAddresses = [ cfg.sipEdge.privateAddress ] ++ cfg.sipEdge.extraSourceAddresses;
-        };
-        "25-pbx-garage".content = import ./garage.nix {
-          nodes = cfg.garageNodes;
-          callsMediaImage = cfg.imageRefs.calls-media;
         };
         "30-pbx-config".content = {
           apiVersion = "v1";
@@ -232,17 +240,13 @@ in
             DIDWW_URL = cfg.didwwUrl;
             DIDWW_TRUNK_ID = cfg.didwwTrunkId;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
+            PBX_URL = "http://pbx.pbx.svc.cluster.local";
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             PROVISIONING_URL = "http://provisioning.pbx.svc.cluster.local";
             CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";
             TELEPHONY_URL = "http://telephony.pbx.svc.cluster.local";
             AMQP_HOST = "rabbitmq.pbx.svc.cluster.local";
           };
-        };
-        "40-pbx-services".content = import ./services.nix {
-          inherit lib publicHost;
-          inherit (cfg) imageRefs tlsSecretName;
-          sipEdgeEnabled = cfg.sipEdge.enable;
         };
       };
     };

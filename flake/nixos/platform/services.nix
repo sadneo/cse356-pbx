@@ -1,11 +1,9 @@
-{
-  lib,
-  imageRefs,
-  publicHost,
-  tlsSecretName ? null,
-  sipEdgeEnabled ? false,
-}:
+{ config, lib, ... }:
 let
+  platform = config.services.pbx.platform;
+  inherit (platform) imageRefs tlsSecretName;
+  sipEdgeEnabled = platform.sipEdge.enable;
+  publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" platform.publicOrigin);
   namespace = "pbx";
 
   catalog = lib.importJSON ../../../services/catalog.json;
@@ -80,12 +78,20 @@ let
     kind = "Deployment";
     metadata = { inherit name namespace; };
     spec = {
-      replicas = 1;
+      replicas = platform.replicas.${name} or 1;
       selector.matchLabels.app = name;
       template = {
         metadata.labels.app = name;
         spec = {
           automountServiceAccountToken = false;
+          # Resolve service FQDNs directly over TCP to avoid UDP DNS stalls.
+          dnsConfig.options = [
+            {
+              name = "ndots";
+              value = "1";
+            }
+            { name = "use-vc"; }
+          ];
           securityContext = {
             runAsNonRoot = true;
             runAsUser = 1000;
@@ -195,6 +201,7 @@ let
     lib.recursiveUpdate base {
       metadata.name = name;
       spec = {
+        replicas = 1;
         strategy.type = "Recreate";
         selector.matchLabels.app = name;
         template = {
@@ -207,6 +214,17 @@ let
       };
     };
 
+  # Node drains during one-node-at-a-time deploys keep one replica serving.
+  disruptionBudget = name: {
+    apiVersion = "policy/v1";
+    kind = "PodDisruptionBudget";
+    metadata = { inherit name namespace; };
+    spec = {
+      minAvailable = 1;
+      selector.matchLabels.app = name;
+    };
+  };
+
   route = path: name: {
     inherit path;
     pathType = "Prefix";
@@ -216,54 +234,118 @@ let
     };
   };
 in
-[
-  {
-    apiVersion = "networking.k8s.io/v1";
-    kind = "Ingress";
-    metadata = {
-      name = "pbx";
-      inherit namespace;
-    };
-    spec = {
-      ingressClassName = "traefik";
-      tls = [
-        (
+{
+  # Overrides values of the Traefik chart bundled with k3s.
+  config.services.k3s.manifests."10-traefik-config" = lib.mkIf platform.deploy {
+    content = {
+      apiVersion = "helm.cattle.io/v1";
+      kind = "HelmChartConfig";
+      metadata = {
+        name = "traefik";
+        namespace = "kube-system";
+      };
+      spec.values = {
+        deployment.replicas = 2;
+        podDisruptionBudget = {
+          enabled = true;
+          maxUnavailable = 1;
+        };
+        affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution = [
           {
-            hosts = [ publicHost ];
+            weight = 100;
+            podAffinityTerm = {
+              labelSelector.matchLabels."app.kubernetes.io/name" = "traefik";
+              topologyKey = "kubernetes.io/hostname";
+            };
           }
-          // (if tlsSecretName == null then { } else { secretName = tlsSecretName; })
-        )
-      ];
-      rules = [
-        {
-          host = publicHost;
-          http.paths = [
-            (route "/api/v1/auth" "identity")
-            (route "/api/v1/users" "identity")
-            (route "/api/v1/support" "identity")
-            (route "/api/v1/operator" "identity")
-            (route "/api/v1/extensions" "pbx")
-            (route "/api/v1/me/softphone" "pbx")
-            (route "/api/v1/call-features" "pbx")
-            (route "/api/v1/number-routes" "pbx")
-            (route "/api/v1/caller-blocklist" "pbx")
-            (route "/api/v1/runtime" "telephony")
-            (route "/api/v1/calls" "calls-media")
-            (route "/api/v1/audio-assets" "calls-media")
-            (route "/api/v1/recordings" "calls-media")
-            (route "/api/v1/mailboxes" "calls-media")
-            (route "/api/v1/voicemail-messages" "calls-media")
-            (route "/api/v1/billing" "billing")
-            (route "/api/v1/numbers" "provisioning")
-            (route "/" "web")
-          ];
-        }
-      ];
+        ];
+        ports.websecure = {
+          # A numeric target resolves for both the TCP and the UDP service port; the chart's
+          # named target only matches the TCP container port.
+          targetPort = 8443;
+          # Alt-Svc must name the public port, not the container port.
+          http3 = {
+            enabled = true;
+            advertisedPort = 443;
+          };
+        };
+      };
     };
-  }
-]
-++ builtins.concatMap (name: [
-  (deployment name)
-  (service name)
-]) names
-++ [ billingWorker ]
+  };
+
+  config.services.k3s.manifests."40-pbx-services" = lib.mkIf platform.deploy {
+    content = [
+      {
+        apiVersion = "traefik.io/v1alpha1";
+        kind = "Middleware";
+        metadata = {
+          name = "compress";
+          inherit namespace;
+        };
+        # Compressing audio and other binary media wastes CPU for no size gain.
+        spec.compress.includedContentTypes = [
+          "text/html"
+          "text/css"
+          "text/javascript"
+          "text/plain"
+          "application/javascript"
+          "application/json"
+          "image/svg+xml"
+        ];
+      }
+      {
+        apiVersion = "networking.k8s.io/v1";
+        kind = "Ingress";
+        metadata = {
+          name = "pbx";
+          inherit namespace;
+          annotations."traefik.ingress.kubernetes.io/router.middlewares" =
+            "${namespace}-compress@kubernetescrd";
+        };
+        spec = {
+          ingressClassName = "traefik";
+          tls = [
+            (
+              {
+                hosts = [ publicHost ];
+              }
+              // (if tlsSecretName == null then { } else { secretName = tlsSecretName; })
+            )
+          ];
+          rules = [
+            {
+              host = publicHost;
+              http.paths = [
+                (route "/api/v1/auth" "identity")
+                (route "/api/v1/users" "identity")
+                (route "/api/v1/support" "identity")
+                (route "/api/v1/operator/billing" "billing")
+                (route "/api/v1/operator" "identity")
+                (route "/api/v1/extensions" "pbx")
+                (route "/api/v1/me/softphone" "pbx")
+                (route "/api/v1/call-features" "pbx")
+                (route "/api/v1/number-routes" "pbx")
+                (route "/api/v1/caller-blocklist" "pbx")
+                (route "/api/v1/runtime" "telephony")
+                (route "/api/v1/calls" "calls-media")
+                (route "/api/v1/audio-assets" "calls-media")
+                (route "/api/v1/recordings" "calls-media")
+                (route "/api/v1/mailboxes" "calls-media")
+                (route "/api/v1/voicemail-messages" "calls-media")
+                (route "/api/v1/billing" "billing")
+                (route "/api/v1/numbers" "provisioning")
+                (route "/" "web")
+              ];
+            }
+          ];
+        };
+      }
+    ]
+    ++ builtins.concatMap (name: [
+      (deployment name)
+      (service name)
+    ]) names
+    ++ map disruptionBudget (builtins.filter (name: platform.replicas.${name} or 1 > 1) names)
+    ++ [ billingWorker ];
+  };
+}
