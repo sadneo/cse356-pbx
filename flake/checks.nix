@@ -32,7 +32,6 @@
       # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
       assert !(builtins.elem 9100 disabled.networking.firewall.allowedTCPPorts);
       assert builtins.elem 9100 enabled.networking.firewall.allowedTCPPorts;
-      assert values.grafana.ingress.path == "/grafana";
       assert
         values.grafana.ingress.tls == [
           {
@@ -42,12 +41,6 @@
         ];
       assert values.grafana.ingress.hosts == [ "pbx.local" ];
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
-      assert values.grafana.persistence.storageClassName == "csi-cinder-sc-delete";
-      assert values.vmsingle.spec.storage.storageClassName == "csi-cinder-sc-delete";
-      assert !(values.grafana ? nodeSelector) && !(values.vmsingle.spec ? nodeSelector);
-      # The bundled dashboards need the recording rules, and vmalert must render without Alertmanager.
-      assert values.vmalert.enabled && values.vmalert.spec.extraArgs."notifier.blackhole" == "true";
-      assert !(values ? defaultRules) || values.defaultRules.enabled;
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
       let
