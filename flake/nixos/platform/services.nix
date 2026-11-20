@@ -235,14 +235,72 @@ let
   };
 in
 {
+  # Overrides values of the Traefik chart bundled with k3s.
+  config.services.k3s.manifests."10-traefik-config" = lib.mkIf platform.deploy {
+    content = {
+      apiVersion = "helm.cattle.io/v1";
+      kind = "HelmChartConfig";
+      metadata = {
+        name = "traefik";
+        namespace = "kube-system";
+      };
+      spec.values = {
+        deployment.replicas = 2;
+        podDisruptionBudget = {
+          enabled = true;
+          maxUnavailable = 1;
+        };
+        affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution = [
+          {
+            weight = 100;
+            podAffinityTerm = {
+              labelSelector.matchLabels."app.kubernetes.io/name" = "traefik";
+              topologyKey = "kubernetes.io/hostname";
+            };
+          }
+        ];
+        ports.websecure = {
+          # A numeric target resolves for both the TCP and the UDP service port; the chart's
+          # named target only matches the TCP container port.
+          targetPort = 8443;
+          # Alt-Svc must name the public port, not the container port.
+          http3 = {
+            enabled = true;
+            advertisedPort = 443;
+          };
+        };
+      };
+    };
+  };
+
   config.services.k3s.manifests."40-pbx-services" = lib.mkIf platform.deploy {
     content = [
+      {
+        apiVersion = "traefik.io/v1alpha1";
+        kind = "Middleware";
+        metadata = {
+          name = "compress";
+          inherit namespace;
+        };
+        # Compressing audio and other binary media wastes CPU for no size gain.
+        spec.compress.includedContentTypes = [
+          "text/html"
+          "text/css"
+          "text/javascript"
+          "text/plain"
+          "application/javascript"
+          "application/json"
+          "image/svg+xml"
+        ];
+      }
       {
         apiVersion = "networking.k8s.io/v1";
         kind = "Ingress";
         metadata = {
           name = "pbx";
           inherit namespace;
+          annotations."traefik.ingress.kubernetes.io/router.middlewares" =
+            "${namespace}-compress@kubernetescrd";
         };
         spec = {
           ingressClassName = "traefik";

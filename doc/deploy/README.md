@@ -133,6 +133,22 @@ archives. Cold imports on the course volumes can exceed the deployment progress 
 `journalctl -u k3s` for import completion and `k3s crictl images` for the expected image tags before
 diagnosing `ErrImageNeverPull` as a missing image. Retry rollout verification after imports finish.
 
+### Ingress
+
+Web traffic follows the floating IP to whichever edge node holds the virtual address. k3s ServiceLB
+listens on ports 80 and 443 of every node and forwards to the Traefik replicas, which may run on
+other nodes. Every node opens TCP 80 and 443 and UDP 443 (HTTP/3) in the NixOS firewall; the
+OpenStack security group of each edge node's port must permit the same ports.
+
+[services.nix](../../flake/nixos/platform/services.nix) overrides the bundled Traefik chart through
+a `HelmChartConfig` and compresses text responses with a `compress` middleware on the `pbx` Ingress.
+Browsers switch to HTTP/3 after the first response's `Alt-Svc` header. To check both:
+
+```sh
+curl -s -o /dev/null -D - --compressed https://<host>/ | grep -iE 'alt-svc|content-encoding'
+curl -sI --http3-only https://<host>/
+```
+
 ### DNS
 
 Every node runs NodeLocal DNSCache ([node-local-dns.nix](../../flake/nixos/platform/node-local-dns.nix)),
