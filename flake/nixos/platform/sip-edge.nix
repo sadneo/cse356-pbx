@@ -357,9 +357,10 @@ in
                       resources = {
                         requests = {
                           cpu = "100m";
-                          memory = "64Mi";
+                          # Transcoded calls hold several MiB of codec state each.
+                          memory = "256Mi";
                         };
-                        limits.memory = "256Mi";
+                        limits.memory = "1Gi";
                       };
                     }
                     {
@@ -519,9 +520,9 @@ in
                       resources = {
                         requests = {
                           cpu = "100m";
-                          memory = "128Mi";
+                          memory = "512Mi";
                         };
-                        limits.memory = "512Mi";
+                        limits.memory = "2Gi";
                       };
                       # Probes skip $(VAR) expansion; the entrypoint already puts bash in the image.
                       readinessProbe.exec.command = [

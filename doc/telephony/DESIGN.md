@@ -54,8 +54,10 @@ resource limits, Secret mounts, and host firewall ports.
 - **Codecs.** RTPEngine transcodes, so a phone may support a single codec. Offers toward a phone or
   vendor add PCMU, PCMA, G.729, G.723.1 (6.3 kbit/s), and Opus as transcodable options; offers
   toward FreeSWITCH are limited to PCMU/PCMA and telephone-event, so FreeSWITCH loads no codec
-  modules and in-band DTMF reaches its IVRs as RFC 4733 events. The flags are `FS_CODECS` and
-  `PEER_CODECS` in [kamailio.cfg](../../flake/images/kamailio/kamailio.cfg). G.723.1 uses FFmpeg's
+  modules and in-band DTMF reaches its IVRs as RFC 4733 events. A G.711 codec the phone offers stays
+  ahead of the added ones, so FreeSWITCH answers with it and that media passes through
+  untranscoded. The flags are `FS_CODECS` and `PEER_CODECS` in
+  [kamailio.cfg](../../flake/images/kamailio/kamailio.cfg). G.723.1 uses FFmpeg's
   encoder and G.729 uses bcg729. [A local patch](../../flake/packages/rtpengine/g723-format-params.patch)
   makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
   phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
