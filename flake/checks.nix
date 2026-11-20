@@ -6,6 +6,53 @@
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
+    checks.monitoring =
+      let
+        platform =
+          settings:
+          (inputs.nixpkgs.lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
+            modules = [
+              self.nixosModules.default
+              {
+                nixpkgs.pkgs = pkgs;
+                services.pbx.platform = settings;
+              }
+            ];
+          }).config.services.k3s.autoDeployCharts;
+        # The k3s module replaces chart values with a generated manifest, so check them directly.
+        values = import ./nixos/platform/monitoring.nix {
+          inherit lib;
+          node = "node-m";
+          publicHost = "pbx.local";
+          publicOrigin = "https://pbx.local";
+          tlsSecretName = "pbx-tls";
+          storageClass = "local-path";
+        };
+        pinned = {
+          "kubernetes.io/hostname" = "node-m";
+        };
+      in
+      assert !(platform { } ? monitoring);
+      assert platform { monitoringNode = "node-m"; } ? monitoring;
+      assert values.grafana.ingress.path == "/grafana";
+      assert
+        values.grafana.ingress.tls == [
+          {
+            hosts = [ "pbx.local" ];
+            secretName = "pbx-tls";
+          }
+        ];
+      assert values.grafana.ingress.hosts == [ "pbx.local" ];
+      assert lib.all (selector: selector == pinned) [
+        values.grafana.nodeSelector
+        values.vmsingle.spec.nodeSelector
+        values.vmagent.spec.nodeSelector
+        values.kube-state-metrics.nodeSelector
+        values.victoria-metrics-operator.nodeSelector
+        values.syncJob.nodeSelector
+      ];
+      pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);

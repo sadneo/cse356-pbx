@@ -78,6 +78,12 @@ in
       description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
+    monitoringNode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "k3s node name that runs Grafana and VictoriaMetrics; null disables monitoring.";
+    };
+
     storageClass = lib.mkOption {
       type = lib.types.str;
       default = "local-path";
@@ -180,16 +186,32 @@ in
     services.k3s = {
       clusterInit = lib.mkDefault coordinator;
       images = lib.optionals cfg.preloadImages (lib.attrValues cfg.images);
-      autoDeployCharts = lib.mkIf cfg.deploy {
-        cloudnative-pg = {
-          package = pkgs.fetchurl {
-            url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
-            hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
+      autoDeployCharts = lib.mkIf cfg.deploy (
+        {
+          cloudnative-pg = {
+            package = pkgs.fetchurl {
+              url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
+              hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
+            };
+            targetNamespace = "cnpg-system";
+            createNamespace = true;
           };
-          targetNamespace = "cnpg-system";
-          createNamespace = true;
-        };
-      };
+        }
+        // lib.optionalAttrs (cfg.monitoringNode != null) {
+          monitoring = {
+            package = pkgs.fetchurl {
+              url = "https://github.com/VictoriaMetrics/helm-charts/releases/download/victoria-metrics-k8s-stack-0.98.1/victoria-metrics-k8s-stack-0.98.1.tgz";
+              hash = "sha256-WKnsSsxAbVH8XMpzMgK/vZrnjf+XJrDP0WXthScn9JU=";
+            };
+            targetNamespace = "pbx";
+            values = import ./monitoring.nix {
+              inherit lib publicHost;
+              inherit (cfg) publicOrigin tlsSecretName storageClass;
+              node = cfg.monitoringNode;
+            };
+          };
+        }
+      );
       manifests = lib.mkIf cfg.deploy {
         "00-pbx-namespace".content = {
           apiVersion = "v1";
