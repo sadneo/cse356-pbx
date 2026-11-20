@@ -77,17 +77,18 @@ setup.
 ## Extensions and softphone
 
 - **(admin)** User can create or update an extension (SIP password is returned only on create).
-  - Path: `pbx -> identity (check the assigned user is in the business) ~> telephony (SIP directory) + calls-media (voicemail box)`
-- User can list extensions. `pbx`
+  - Path: `telephony -> identity (check the assigned user is in the business) -> billing (extension limit, on create) ~> calls-media (voicemail box)`
+- User can list extensions. `telephony`
 - User can check that an extension has reached the phone system. `telephony`
-- **(admin)** User can delete an extension; whatever routed to it is cleared. `pbx ~> telephony + calls-media`
+- **(admin)** User can delete an extension; whatever routed to it is cleared. `telephony ~> calls-media`
+  - Deleting the last one: `telephony ~> billing (cancel renewals) -> telephony (confirm no extensions remain)`
 - **(admin)** User can create, update, or delete ring groups, IVR menus, and business hours.
-  `pbx ~> telephony`
+  `telephony`
 - **(admin)** User can route a phone number to an extension, voicemail box, or feature.
-  `pbx -> provisioning (check ownership) ~> telephony`
-- **(admin)** User can edit the blocked-caller list. `pbx ~> telephony`
+  `telephony -> provisioning (check ownership)`
+- **(admin)** User can edit the blocked-caller list. `telephony`
 - User opens the softphone.
-  - `pbx` (SIP credentials for their own extension)
+  - `telephony` (SIP credentials for their own extension)
   - Then: `browser -> Kamailio (register over WebSocket; checks the password against telephony's database view)`
 
 ## Calls

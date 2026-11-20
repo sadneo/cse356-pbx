@@ -14,7 +14,7 @@ import { logger } from "@pbx/runtime/log";
 export const spoolRoutes = ["recordings", "voicemail-messages", "cdr", "kamailio-cdr"] as const;
 /** FreeSWITCH is still writing files modified more recently than this. */
 const settleMs = 30_000;
-/** Missing mailboxes may still be on their way from PBX; other failures may be outages. */
+/** Missing mailboxes may still be on their way from Telephony; other failures may be outages. */
 const retryMs = 24 * 60 * 60_000;
 
 export type Upload = (route: string, query: string, path: string, size: number) => Promise<number>;

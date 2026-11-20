@@ -4,11 +4,11 @@ import { z } from "zod";
 import { v5 as uuidv5 } from "uuid";
 import type { CallLegEnded } from "@pbx/contracts";
 import { implement, ORPCError } from "@orpc/server";
-import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
+import { callAuthorizationSchema, e164, telephonyRpc } from "@pbx/contracts/api";
 import { database, type Database, type Transaction } from "@pbx/runtime/database";
-import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
+  databaseErrors,
   listen,
   mountApi,
   requiredEnv,
@@ -20,13 +20,14 @@ import {
   billingAccounts,
   callerBlocklists,
   callFeatures,
+  extensions,
   inbox,
   kamailioCdrs,
   numberRoutes,
   numbers,
   outbox,
-  sipDirectory,
 } from "./schema.ts";
+import { configurationRouter, departureStatus } from "./configuration.ts";
 import {
   type CallContext,
   type DialTarget,
@@ -90,34 +91,6 @@ await consume(db, inbox, connection, "telephony.billing", async (tx, { businessI
       setWhere: lt(billingAccounts.revision, b.revision),
     });
 });
-await consume(db, inbox, connection, "telephony.extensions", async (tx, { id, ...e }) => {
-  const { businessId, ...fields } = e;
-  await tx
-    .insert(sipDirectory)
-    .values({ id, ...e })
-    .onConflictDoUpdate({
-      target: sipDirectory.id,
-      set: fields,
-      setWhere: and(
-        lt(sipDirectory.revision, e.revision),
-        eq(sipDirectory.businessId, businessId),
-      )!,
-    });
-});
-await consume(db, inbox, connection, "telephony.call_features", async (tx, { id, ...f }) => {
-  const { businessId, ...fields } = f;
-  await tx
-    .insert(callFeatures)
-    .values({ id, ...f })
-    .onConflictDoUpdate({
-      target: callFeatures.id,
-      set: fields,
-      setWhere: and(
-        lt(callFeatures.revision, f.revision),
-        eq(callFeatures.businessId, businessId),
-      )!,
-    });
-});
 await consume(db, inbox, connection, "telephony.numbers", async (tx, n) => {
   const fields = {
     businessId: n.businessId,
@@ -133,33 +106,6 @@ await consume(db, inbox, connection, "telephony.numbers", async (tx, n) => {
       target: numbers.id,
       set: fields,
       setWhere: lt(numbers.revision, n.revision),
-    });
-});
-await consume(
-  db,
-  inbox,
-  connection,
-  "telephony.caller_blocklists",
-  async (tx, { businessId, ...l }) => {
-    await tx
-      .insert(callerBlocklists)
-      .values({ businessId, ...l })
-      .onConflictDoUpdate({
-        target: callerBlocklists.businessId,
-        set: l,
-        setWhere: lt(callerBlocklists.revision, l.revision),
-      });
-  },
-);
-// A resold number's route changes business; PBX checked ownership before publishing.
-await consume(db, inbox, connection, "telephony.number_routes", async (tx, { id, ...r }) => {
-  await tx
-    .insert(numberRoutes)
-    .values({ id, ...r })
-    .onConflictDoUpdate({
-      target: numberRoutes.id,
-      set: r,
-      setWhere: lt(numberRoutes.revision, r.revision),
     });
 });
 startOutbox(sql, "telephony", channel);
@@ -193,14 +139,10 @@ async function importKamailioCdrs() {
       const direct = !row.vendor && !row.blocked;
       const [callee] = direct
         ? await tx
-            .select({ id: sipDirectory.id })
-            .from(sipDirectory)
+            .select({ id: extensions.id })
+            .from(extensions)
             .where(
-              and(
-                eq(sipDirectory.businessId, row.businessId),
-                eq(sipDirectory.number, row.callee),
-                eq(sipDirectory.deleted, false),
-              ),
+              and(eq(extensions.businessId, row.businessId), eq(extensions.number, row.callee)),
             )
         : [];
       const leg = kamailioLeg(row, callee?.id ?? null);
@@ -309,15 +251,13 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     (
       await db
         .select()
-        .from(sipDirectory)
-        .where(
-          and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
-        )
+        .from(extensions)
+        .where(and(eq(extensions.businessId, businessId), eq(extensions.enabled, true), condition))
     )[0];
   // Kamailio identifies the authenticated extension on every feature call.
   const calling =
     isPublic && uuidPattern.test(request["variable_sip_h_X-PBX-Extension"])
-      ? await extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
+      ? await extensionBy(eq(extensions.id, request["variable_sip_h_X-PBX-Extension"]))
       : undefined;
   if (isPublic && match?.[6] && !calling) return notFound;
   const [account] = await db
@@ -360,14 +300,14 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     target = { external };
   } else if (voicemailCheck) {
     const owner = await extensionBy(
-      eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
+      eq(extensions.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
     );
     if (owner)
       target = {
         voicemail: { mailboxId: owner.id, httapiUrl: `${origin}/internal/freeswitch/voicemail` },
       };
   } else if (mailboxNumber) {
-    const owner = await extensionBy(eq(sipDirectory.number, mailboxNumber));
+    const owner = await extensionBy(eq(extensions.number, mailboxNumber));
     if (owner)
       target = {
         mailbox: {
@@ -377,30 +317,24 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         },
       };
   } else if (number) {
-    const extension = await extensionBy(eq(sipDirectory.number, number));
+    const extension = await extensionBy(eq(extensions.number, number));
     if (extension) target = { extension };
   } else if (featureId) {
     const [feature] = await db
       .select()
       .from(callFeatures)
-      .where(
-        and(
-          eq(callFeatures.businessId, businessId),
-          eq(callFeatures.deleted, false),
-          eq(callFeatures.id, featureId),
-        ),
-      );
+      .where(and(eq(callFeatures.businessId, businessId), eq(callFeatures.id, featureId)));
     if (feature?.config.kind === "ring_group" && prefix === "feature") {
       const members = feature.config.members.map((member) => member.number);
       const rows = members.length
         ? await db
-            .select({ id: sipDirectory.id, number: sipDirectory.number })
-            .from(sipDirectory)
+            .select({ id: extensions.id, number: extensions.number })
+            .from(extensions)
             .where(
               and(
-                eq(sipDirectory.businessId, businessId),
-                eq(sipDirectory.enabled, true),
-                inArray(sipDirectory.number, members),
+                eq(extensions.businessId, businessId),
+                eq(extensions.enabled, true),
+                inArray(extensions.number, members),
               ),
             )
         : [];
@@ -426,8 +360,8 @@ async function deniedBusinessCall(input: Record<string, unknown>): Promise<strin
     typeof username === "string"
       ? await db
           .select()
-          .from(sipDirectory)
-          .where(and(eq(sipDirectory.sipUsername, username), eq(sipDirectory.enabled, true)))
+          .from(extensions)
+          .where(and(eq(extensions.sipUsername, username), eq(extensions.enabled, true)))
       : [];
   if (!extension || context !== `business_${extension.businessId}`)
     return deniedDialplanXml(context);
@@ -440,28 +374,24 @@ async function deniedBusinessCall(input: Record<string, unknown>): Promise<strin
     : deniedDialplanXml(context);
 }
 
-const base = implement(telephonyApi).$context<RequestContext>();
-const router = base.router({
-  runtime: {
-    extension: base.runtime.extension.handler(async ({ input, context }) => {
-      const who = await paidActor(context.headers);
-      const [extension] = await db
-        .select({
-          id: sipDirectory.id,
-          revision: sipDirectory.revision,
-          enabled: sipDirectory.enabled,
-        })
-        .from(sipDirectory)
-        .where(and(eq(sipDirectory.id, input.id), eq(sipDirectory.businessId, who.businessId)));
-      if (!extension)
-        throw new ORPCError("NOT_FOUND", { message: "Extension has not reached the runtime" });
-      return extension;
-    }),
-  },
-});
-
 const app = createApp(sql);
-mountApi(app, router);
+mountApi(app, configurationRouter(db));
+const internal = implement(telephonyRpc).$context<RequestContext>();
+mountApi(
+  app,
+  internal
+    .use(databaseErrors)
+    .use(({ context, next }) => {
+      requireInternal(context.headers);
+      return next();
+    })
+    .router({
+      departureStatus: internal.departureStatus.handler(({ input }) =>
+        departureStatus(db, input.businessId),
+      ),
+    }),
+  "rpc",
+);
 app.post("/internal/calls/authorize", async (c) => {
   requireInternal(c.req.raw.headers);
   const parsed = callAuthorizationSchema.safeParse(await c.req.json().catch(() => null));
@@ -512,8 +442,8 @@ app.post("/internal/freeswitch/xml", async (c) => {
   ) {
     const [extension] = await db
       .select()
-      .from(sipDirectory)
-      .where(and(eq(sipDirectory.sipUsername, input.user), eq(sipDirectory.enabled, true)));
+      .from(extensions)
+      .where(and(eq(extensions.sipUsername, input.user), eq(extensions.enabled, true)));
     if (extension) xml = directoryXml(extension, requiredEnv("SIP_REALM"));
   } else if (input.section === "dialplan") {
     xml = (await deniedBusinessCall(input)) ?? (await dialplan(input, new URL(c.req.url).origin));

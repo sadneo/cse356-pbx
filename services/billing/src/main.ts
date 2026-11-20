@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { implement } from "@orpc/server";
 import { billingApi, billingRpc, operatorBillingApi } from "@pbx/contracts/api";
-import { actor, identityClient, pbxClient, requireOperator } from "@pbx/runtime/auth";
+import { actor, identityClient, telephonyClient, requireOperator } from "@pbx/runtime/auth";
 import { database } from "@pbx/runtime/database";
 import {
   createApp,
@@ -53,11 +53,11 @@ const usage = usageService(db);
 const cycles = cycleService(
   db,
   billingInvoices,
-  async (businessId) => (await pbxClient().departureStatus({ businessId })).departed,
+  async (businessId) => (await telephonyClient().departureStatus({ businessId })).departed,
 );
 const policy = billingPolicyService(db);
 const credit = creditService(db, billingInvoices, (businessId) =>
-  pbxClient().departureStatus({ businessId }),
+  telephonyClient().departureStatus({ businessId }),
 );
 // SCAN_INTERVAL_MS replaces every scan period; integration tests set it to avoid waiting on ticks.
 const scanInterval = z.coerce
@@ -91,7 +91,7 @@ if (worker) {
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
 await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
-  if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
+  if ((await telephonyClient().departureStatus({ businessId: c.businessId })).departed)
     await cancelSubscriptions(tx, c.businessId);
 });
 await consumeBatch(db, connection, "billing.legs", async (tx, legs) => {

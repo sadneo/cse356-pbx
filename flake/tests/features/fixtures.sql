@@ -1,5 +1,5 @@
--- Disposable projection fixtures for one business; the tables come from Telephony's migrations.
-INSERT INTO telephony.sip_directory
+-- Disposable configuration fixtures for one business; the tables come from Telephony's migrations.
+INSERT INTO telephony.extensions
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, forward_busy,
      forward_no_answer, revision)
 VALUES
@@ -17,7 +17,7 @@ VALUES
      NULL, '101', 1);
 -- Features have no number; these extensions forward every call to the ring group or an external
 -- number.
-INSERT INTO telephony.sip_directory
+INSERT INTO telephony.extensions
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, forward_always, revision)
 VALUES
     ('00000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000001',

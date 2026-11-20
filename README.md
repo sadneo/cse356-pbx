@@ -45,8 +45,7 @@ checks in `nix flake check`, which require KVM and run on x86_64.
 | ------------------------ | ------------------------------------------------------------------------ |
 | `apps/web/`              | REST-backed website, SIP.js softphone, static hosting, generated OpenAPI |
 | `services/identity/`     | Businesses, users, sessions, support tickets                             |
-| `services/pbx/`          | Extensions, call features, number routes, blocklists, SIP credentials    |
-| `services/telephony/`    | Call-time projections, FreeSWITCH XML, call authorization, accounting    |
+| `services/telephony/`    | Call configuration, FreeSWITCH XML, call authorization, accounting       |
 | `services/calls-media/`  | Call history, recordings, voicemail, greetings                           |
 | `services/billing/`      | Prices, rating, subscriptions, invoices, payment collection              |
 | `services/provisioning/` | Phone number search, purchase, renewal, release                          |
@@ -70,15 +69,17 @@ runner.
 ## Design decisions
 
 - **Service ownership.** Each service owns its schema, migrations, and database role; other
-  services hold its IDs only as references. PBX owns customer configuration and publishes full
-  snapshots, which Telephony and Calls/media project locally so calls keep working while PBX,
-  Provisioning, or Billing are down. Cross-service reads otherwise go through explicit internal RPCs.
+  services hold its IDs only as references. Telephony owns call configuration (extensions, call
+  features, number routes, blocklists) and reads it directly at call time. It publishes extension
+  snapshots for Calls/media's voicemail boxes, and keeps local copies of Provisioning's numbers and
+  Billing's account policy so calls keep working while those services are down. Cross-service reads
+  otherwise go through explicit internal RPCs.
 - **Messaging.** `packages/runtime/src/messaging.ts` delivers events through a transactional outbox
   and inbox over RabbitMQ, at least once. Consumers deduplicate by event ID and ignore snapshots
   older than the revision they hold, so superseded snapshots can be skipped safely.
 - **Tenancy and SIP.** All businesses share one immutable SIP realm with globally unique SIP
   usernames; short extension numbers resolve inside the caller's business
-  ([addenda](doc/requirements/AGENTS.md)). Phones and browsers use standard SIP digest. PBX returns
+  ([addenda](doc/requirements/AGENTS.md)). Phones and browsers use standard SIP digest. Telephony returns
   the plaintext SIP password only when it creates an extension and keeps the HA1. The softphone
   receives HA1 only for the session user's own enabled extension. HA1 is password-equivalent: keep
   it out of logs, listings, browser storage, and query caches, and treat broker access (which

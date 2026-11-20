@@ -156,11 +156,11 @@ pkgs.testers.runNixOSTest (
               # Contacts reach the database on usrloc's timer.
               server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\")\" = 3", timeout=90)
               contacts = "3"
-              server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
+              server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.extensions'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
 
           with subtest("disable changes apply before another registration can be accepted"):
-              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
+              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.extensions SET enabled=false WHERE sip_username='phone_a'\"")
               client.succeed(register + "phone_a vm-phone-password --expected 401")
 
           with subtest("process replacement retains committed contact storage"):
@@ -179,7 +179,7 @@ pkgs.testers.runNixOSTest (
           with subtest("tenant-local calls answer, reject, cancel, transcode, and release media"):
               # Stopping writes Kamailio's in-memory contacts out, so the delete leaves none to reload.
               server.succeed("podman stop kamailio")
-              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.sip_directory SET enabled=true; DELETE FROM kamailio.location'")
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'UPDATE telephony.extensions SET enabled=true; DELETE FROM kamailio.location'")
               server.succeed("podman start kamailio")
               server.wait_for_open_port(5060, addr="${serverIP}", timeout=timedelta(seconds=60))
               calls = "python3 ${./calls/run.py} ${serverIP} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} "
@@ -256,7 +256,7 @@ pkgs.testers.runNixOSTest (
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 
           with subtest("disabled destinations and failed media service reject new calls"):
-              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
+              server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.extensions SET enabled=false WHERE sip_username='phone_a'\"")
               client.succeed(calls + "caller_a phone_a 6000 404")
               server.succeed("podman stop rtpengine")
               client.succeed(calls + "caller_b phone_b 6002 503")

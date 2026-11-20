@@ -568,10 +568,6 @@ export const callFeatureSchema = z
     "Ring group, IVR menu, or business hours, reached from phone numbers and other destinations by its id.",
   );
 
-export const callFeatureSnapshotSchema = callFeatureSchema.extend({
-  deleted: z.boolean().describe("Whether this snapshot removes the feature."),
-});
-
 export const numberRouteSchema = z
   .object({
     id: id.describe("Phone number identifier from Provisioning."),
@@ -591,7 +587,7 @@ export const callerBlocklistSchema = z
   })
   .describe("The business's blocked callers.");
 
-export const pbxApi = {
+export const telephonyApi = {
   callerBlocklist: {
     get: operation("GET", "/caller-blocklist", "Get the business's blocked callers.")
       .input(empty)
@@ -733,9 +729,6 @@ export const pbxApi = {
   )
     .input(empty)
     .output(softphoneSchema),
-};
-
-export const telephonyApi = {
   runtime: {
     extension: operation(
       "GET",
@@ -1561,7 +1554,7 @@ const subscriptionPurchaseResult = z
   .object({ subscription: subscriptionSchema, billing: invoiceDetailSchema })
   .describe("Purchase state and its invoice; check invoice status before fulfilling a purchase.");
 
-export const pbxRpc = {
+export const telephonyRpc = {
   departureStatus: oc
     .input(z.object({ businessId: id }))
     .output(z.object({ departed: z.boolean(), extensions: z.int().nonnegative() })),
@@ -2040,7 +2033,6 @@ export const provisioningApi = {
 export const publicApi = {
   ...identityApi,
   ...operatorApi,
-  ...pbxApi,
   ...telephonyApi,
   ...callsApi,
   ...billingApi,

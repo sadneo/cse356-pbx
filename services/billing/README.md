@@ -18,7 +18,7 @@ Billing requires `STRIPE_API_URL`, `STRIPE_PUBLIC_KEY`, and `STRIPE_SECRET_KEY` 
 secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; public values come from
 the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options.
 
-`PBX_URL` supplies PBX's internal service URL. Billing checks its authenticated `departureStatus`
+`TELEPHONY_URL` supplies Telephony's internal service URL. Billing checks its authenticated `departureStatus`
 RPC before renewing subscriptions. A failed lookup leaves the period open for a later scan. The same
 RPC returns the business's extension count, which sizes prepaid top-ups.
 
@@ -163,7 +163,7 @@ no invoiced equivalent. The top-up must be within the $25 ceiling, at least the 
 minimum, and above `topUpBelow`.
 
 - An account's top-up is `topUpPer10Extensions` times its extensions / 10, rounded up and at least
-  once, with fractional cents rounded down (`topUpCents` in `src/credit.ts`). Extensions are PBX's
+  once, with fractional cents rounded down (`topUpCents` in `src/credit.ts`). Extensions are Telephony's
   current count, disabled ones included.
 - The signup invoice adds one top-up to the prorated plan; no extensions exist before signup is
   paid.
@@ -223,13 +223,13 @@ Current subscriptions can stop renewal while their invoice is unpaid; the existi
 payable. Resuming renewal requires current accepted coverage.
 
 Deleting a business's last extension cancels renewal for every subscription, including its plan,
-add-ons, extension capacity, and phone numbers. PBX publishes `business.departed` through its
+add-ons, extension capacity, and phone numbers. Telephony publishes `business.departed` through its
 transactional outbox; Billing consumes it on `billing.departures` and confirms that the business
 still has no extensions before cancelling. Paid coverage continues through period end. Creating
 extensions again leaves renewal settings unchanged; resuming subscriptions requires an explicit action.
 
-The period-close check also recognizes businesses with no extensions and an extension-deletion
-history in PBX's outbox. Businesses that have never created extensions retain their renewal settings.
+The period-close check also recognizes businesses with no extensions that have deleted one
+(Telephony's `departures` table). Businesses that have never created extensions retain their renewal settings.
 Disabled extensions count as remaining extensions.
 
 Renewal requires the ending subscription period's invoice to be paid, deferred, or carried forward.
@@ -247,7 +247,7 @@ scan delay, bounded by the account's 24-hour grace interval. Scheduled cancellat
 until period end. Unpaid items stop renewing at the next boundary. Missing coverage returns zero
 capacity and disabled add-ons.
 
-PBX checks `extensionLimit` when creating extensions. Telephony receives the add-on flags in
+Telephony checks `extensionLimit` when creating extensions. Telephony receives the add-on flags in
 Billing's account snapshot and checks them per call. The RPC computes access at request time;
 consumers must not keep its result.
 
@@ -328,7 +328,7 @@ waiting for the next scheduled retry.
 
 ## Past-due policy and recovery
 
-PBX serializes extension creation per business and checks Billing's `extensionLimit` before
+Telephony serializes extension creation per business and checks Billing's `extensionLimit` before
 inserting. Enabled and disabled extensions count toward the limit. Add-on policy events and the
 entitlements RPC share the same coverage calculation, including deferred balances and renewal grace.
 

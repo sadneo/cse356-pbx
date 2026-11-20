@@ -4,11 +4,6 @@
     "package": "identity",
     "databaseRole": "pbx_identity"
   },
-  "pbx": {
-    "path": "services/pbx",
-    "package": "configuration",
-    "databaseRole": "pbx_configuration"
-  },
   "telephony": {
     "path": "services/telephony",
     "package": "telephony",

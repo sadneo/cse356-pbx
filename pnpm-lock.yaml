@@ -441,25 +441,6 @@ importers:
         specifier: workspace:*
         version: link:../../packages/build
 
-  services/pbx:
-    dependencies:
-      '@orpc/server':
-        specifier: 1.16.2
-        version: 1.16.2
-      '@pbx/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
-      '@pbx/runtime':
-        specifier: workspace:*
-        version: link:../../packages/runtime
-      drizzle-orm:
-        specifier: 0.45.4
-        version: 0.45.4(patch_hash=79b2a7dbb0fdc6e54f3dbdd373c2d5c0449999f416128a40f40f1c6f1191db6b)(postgres@4.1.0)
-    devDependencies:
-      '@pbx/build':
-        specifier: workspace:*
-        version: link:../../packages/build
-
   services/provisioning:
     dependencies:
       '@orpc/server':

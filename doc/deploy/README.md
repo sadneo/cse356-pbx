@@ -116,14 +116,14 @@ curl --fail https://cattle-not-pets.cse356.compas.cs.stonybrook.edu/openapi.json
 Inspect current application logs, the previous crashed container, or migrations:
 
 ```sh
-ssh cluster-2 'k3s kubectl logs -n pbx deployment/pbx -c pbx --timestamps --tail=100 -f'
-ssh cluster-2 'k3s kubectl logs -n pbx deployment/pbx -c pbx --previous --timestamps'
-ssh cluster-2 'k3s kubectl logs -n pbx deployment/pbx -c migrate --tail=100'
+ssh cluster-2 'k3s kubectl logs -n pbx deployment/telephony -c telephony --timestamps --tail=100 -f'
+ssh cluster-2 'k3s kubectl logs -n pbx deployment/telephony -c telephony --previous --timestamps'
+ssh cluster-2 'k3s kubectl logs -n pbx deployment/telephony -c migrate --tail=100'
 ssh cluster-2 'k3s kubectl get events -n pbx --sort-by=.metadata.creationTimestamp'
 ssh cluster-1 'journalctl -u k3s --no-pager -n 100'
 ```
 
-Replace `pbx` after `deployment/` and `-c` with the application name as needed. Billing's scheduled
+Replace `telephony` after `deployment/` and `-c` with the application name as needed. Billing's scheduled
 scans run in `deployment/billing-worker` (container `billing`). Services currently
 log mainly errors, so an empty log is not itself a failure. CrashLoopBackOff retries the container;
 fix the logged cause rather than deleting stateful resources. Initial migrations may retry while

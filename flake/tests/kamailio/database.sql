@@ -1,5 +1,5 @@
 -- Disposable fixtures; the tables and grants come from Telephony's migrations.
-INSERT INTO telephony.sip_directory
+INSERT INTO telephony.extensions
     (id, business_id, number, display_name, sip_username, sip_ha1, enabled, revision)
 VALUES
     ('00000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001',

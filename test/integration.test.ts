@@ -76,7 +76,7 @@ afterEach(async ({ task }) => {
     console.error(logs.join(""));
     if (sql)
       console.error(
-        await sql`SELECT 'pbx' AS module, published, count(*)::int FROM pbx.outbox GROUP BY published UNION ALL SELECT 'telephony', published, count(*)::int FROM telephony.outbox GROUP BY published`,
+        await sql`SELECT published, count(*)::int FROM telephony.outbox GROUP BY published`,
       );
   }
 });
@@ -379,7 +379,7 @@ admin_token = "${garageToken}"
       INTERNAL_TOKEN: internalToken,
       IDENTITY_URL: required(urls, "identity"),
       BILLING_URL: required(urls, "billing"),
-      PBX_URL: required(urls, "pbx"),
+      TELEPHONY_URL: required(urls, "telephony"),
       PROVISIONING_URL: required(urls, "provisioning"),
       CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
@@ -435,7 +435,7 @@ admin_token = "${garageToken}"
         : /^\/api\/v1\/(extensions|call-features|number-routes|caller-blocklist|me\/softphone)(?:\/|\?|$)/.test(
               path,
             )
-          ? "pbx"
+          ? "telephony"
           : /^\/api\/v1\/(calls|audio-assets|recordings|mailboxes|voicemail-messages)(?:\/|\?|$)/.test(
                 path,
               )
@@ -498,13 +498,13 @@ describe("deployed workspace slice", () => {
     const owner = await signupWithPlan("call-features@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
-      request("pbx", path, { token: owner.token, method, data });
+      request("telephony", path, { token: owner.token, method, data });
     for (const number of ["101", "102"])
       expect(
         await status(post("/api/v1/extensions", { number, displayName: `Ext ${number}` })),
       ).toBe(201);
     const extensions = await json<PublicApiOutputs["extensions"]["list"]>(
-      request("pbx", "/api/v1/extensions", { token: owner.token }),
+      request("telephony", "/api/v1/extensions", { token: owner.token }),
     );
     const ext101 = extensions.find((extension) => extension.number === "101")!;
 
@@ -599,7 +599,7 @@ describe("deployed workspace slice", () => {
     }
     await eventually(async () =>
       expect(
-        await sql`SELECT forward_no_answer, forward_busy FROM telephony.sip_directory WHERE id = ${ext101.id}`,
+        await sql`SELECT forward_no_answer, forward_busy FROM telephony.extensions WHERE id = ${ext101.id}`,
       ).toEqual([{ forward_no_answer: groupId, forward_busy: menuId }]),
     );
 
@@ -696,7 +696,7 @@ describe("deployed workspace slice", () => {
     expect(await status(setRoute(numberId, randomUUID()))).toBe(400);
     expect(await status(setRoute(numberId, menuId))).toBe(200);
     expect(
-      await json(request("pbx", "/api/v1/number-routes", { token: owner.token })),
+      await json(request("telephony", "/api/v1/number-routes", { token: owner.token })),
     ).toMatchObject([{ id: numberId, destination: menuId }]);
     const answered = await eventually(async () => {
       const xml = await dialplan(incoming);
@@ -725,7 +725,7 @@ describe("deployed workspace slice", () => {
       ),
     ).toBe(200);
     expect(
-      await json(request("pbx", "/api/v1/caller-blocklist", { token: owner.token })),
+      await json(request("telephony", "/api/v1/caller-blocklist", { token: owner.token })),
     ).toMatchObject({ businessId, numbers: ["+15555550123"], revision: 1 });
     const fromBlocked = { ...incoming, "Caller-Caller-ID-Number": "15555550123" };
     await eventually(async () =>
@@ -793,14 +793,14 @@ describe("deployed workspace slice", () => {
     // Deleting a feature clears the forwarding and menu digit that routed to it.
     expect(await status(post(`/api/v1/call-features/${groupId}`, {}, "DELETE"))).toBe(200);
     const afterDelete = await json<PublicApiOutputs["extensions"]["list"]>(
-      request("pbx", "/api/v1/extensions", { token: owner.token }),
+      request("telephony", "/api/v1/extensions", { token: owner.token }),
     );
     expect(afterDelete.find((extension) => extension.id === ext101.id)).toMatchObject({
       forwardNoAnswer: null,
       forwardBusy: menuId,
     });
     const menus = await json<PublicApiOutputs["callFeatures"]["list"]>(
-      request("pbx", "/api/v1/call-features", { token: owner.token }),
+      request("telephony", "/api/v1/call-features", { token: owner.token }),
     );
     expect(menus.find((feature) => feature.id === menuId)?.config).toMatchObject({
       entries: { "2": submenuId },
@@ -813,20 +813,6 @@ describe("deployed workspace slice", () => {
         }),
       ).toContain("not found"),
     );
-    // An older snapshot delivered after the deletion must not recreate the feature.
-    const replayId = randomUUID();
-    await sql`INSERT INTO pbx.outbox (id, type, aggregate_id, aggregate_version, payload)
-      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
-      FROM pbx.outbox WHERE aggregate_id = ${groupId} AND aggregate_version = 1 LIMIT 1`;
-    await eventually(async () =>
-      expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
-    );
-    expect(
-      await dialplan({
-        "Caller-Context": business,
-        "Caller-Destination-Number": `feature_${groupId}`,
-      }),
-    ).toContain("not found");
   });
 
   test("FreeSWITCH plays stored greetings and runs voicemail through Telephony", async () => {
@@ -856,12 +842,12 @@ describe("deployed workspace slice", () => {
     expect(uploaded.status).toBe(201);
     const { id: greetingId } = (await uploaded.json()) as { id: string };
     const extension = await json<{ id: string; sipUsername: string }>(
-      request("pbx", "/api/v1/extensions", {
+      request("telephony", "/api/v1/extensions", {
         token: owner.token,
         data: { number: "101", displayName: "Front desk" },
       }),
     );
-    const menu = await request("pbx", "/api/v1/call-features", {
+    const menu = await request("telephony", "/api/v1/call-features", {
       token: owner.token,
       data: {
         name: "Main menu",
@@ -916,7 +902,13 @@ describe("deployed workspace slice", () => {
     );
     expect(deposit).toContain("caller=%2B1%20555");
 
-    // *98 opens the caller's own mailbox and walks it through the httapi conversation.
+    // *98 opens the caller's own mailbox and walks it through the httapi conversation. The mailbox
+    // reaches Calls/media through the extension event.
+    await eventually(async () =>
+      expect(
+        await sql`SELECT id FROM calls_media.voicemail_mailboxes WHERE id = ${extension.id}`,
+      ).toHaveLength(1),
+    );
     const message = await producerUpload(
       `/internal/voicemail-messages?businessId=${businessId}&mailboxId=${extension.id}&producerMessageId=${randomUUID()}&caller=102&receivedAt=2026-11-12T12:00:00Z`,
     );
@@ -1014,7 +1006,7 @@ describe("deployed workspace slice", () => {
   test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
     const a = await signupWithPlan("vm-replay@example.test");
     const ext = await json<{ id: string; revision: number }>(
-      request("pbx", "/api/v1/extensions", {
+      request("telephony", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Replay" },
       }),
@@ -1022,14 +1014,14 @@ describe("deployed workspace slice", () => {
     let snapshot: unknown;
     await eventually(async () => {
       const [row] =
-        await sql`SELECT payload, published FROM pbx.outbox WHERE aggregate_id = ${ext.id}`;
+        await sql`SELECT payload, published FROM telephony.outbox WHERE aggregate_id = ${ext.id}`;
       expect(row?.published).toBe(true);
       snapshot = row!.payload;
       expect(
         await sql`SELECT revision, assigned_user_id FROM calls_media.voicemail_mailboxes WHERE id = ${ext.id}`,
       ).toMatchObject([{ revision: ext.revision, assigned_user_id: null }]);
     });
-    await request("pbx", `/api/v1/extensions/${ext.id}`, {
+    await request("telephony", `/api/v1/extensions/${ext.id}`, {
       token: a.token,
       method: "PATCH",
       data: { assignedUserId: a.actor.userId },
@@ -1104,7 +1096,7 @@ describe("deployed workspace slice", () => {
     const owner = members[0]!,
       stranger = members[1]!;
     const extension = await json<{ id: string }>(
-      request("pbx", "/api/v1/extensions", {
+      request("telephony", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Mailbox", assignedUserId: owner.actor.userId },
       }),
@@ -1287,7 +1279,7 @@ describe("deployed workspace slice", () => {
   test("voicemail paging traverses tied timestamps in both directions and rejects disabled deposits", async () => {
     const a = await signupWithPlan("vm-paging@example.test");
     const { id: mailbox } = await json<{ id: string }>(
-      request("pbx", "/api/v1/extensions", {
+      request("telephony", "/api/v1/extensions", {
         token: a.token,
         data: { number: "101", displayName: "Paged" },
       }),
@@ -1326,7 +1318,7 @@ describe("deployed workspace slice", () => {
       lists.push(ids);
     }
     expect(lists[0]).toEqual(lists[1]!.toReversed());
-    await request("pbx", `/api/v1/extensions/${mailbox}`, {
+    await request("telephony", `/api/v1/extensions/${mailbox}`, {
       token: a.token,
       method: "PATCH",
       data: { enabled: false },
@@ -1806,7 +1798,7 @@ describe("deployed workspace slice", () => {
   });
   test("restricts the SIP database adapter to enabled projected credentials", async () => {
     const owner = await signupWithPlan("sip-adapter@example.test");
-    const response = await request("pbx", "/api/v1/extensions", {
+    const response = await request("telephony", "/api/v1/extensions", {
       token: owner.token,
       data: { number: "101", displayName: "SIP adapter test" },
     });
@@ -1825,7 +1817,7 @@ describe("deployed workspace slice", () => {
           sipHa1(extension.sipUsername, "sip.example.test", extension.sipPassword),
         );
       });
-      await expect(adapter`SELECT * FROM telephony.sip_directory`).rejects.toMatchObject({
+      await expect(adapter`SELECT * FROM telephony.extensions`).rejects.toMatchObject({
         code: "42501",
       });
       await expect(adapter`DELETE FROM telephony.kamailio_subscriber`).rejects.toMatchObject({
@@ -1833,7 +1825,7 @@ describe("deployed workspace slice", () => {
       });
       expect(
         await status(
-          request("pbx", `/api/v1/extensions/${extension.id}`, {
+          request("telephony", `/api/v1/extensions/${extension.id}`, {
             method: "PATCH",
             token: owner.token,
             data: { enabled: false },
@@ -2148,7 +2140,7 @@ describe("deployed workspace slice", () => {
       ),
     ).toMatchObject({ businessId: customer.actor.businessId, role: "admin", readOnly: true });
     expect(await status(request("identity", "/api/v1/support/tickets", { token: view }))).toBe(200);
-    expect(await status(request("pbx", "/api/v1/extensions", { token: view }))).toBe(200);
+    expect(await status(request("telephony", "/api/v1/extensions", { token: view }))).toBe(200);
     expect(
       await status(
         request("identity", "/api/v1/support/tickets", {
@@ -2157,7 +2149,7 @@ describe("deployed workspace slice", () => {
         }),
       ),
     ).toBe(403);
-    expect(await status(request("pbx", "/api/v1/me/softphone", { token: view }))).toBe(403);
+    expect(await status(request("telephony", "/api/v1/me/softphone", { token: view }))).toBe(403);
     expect(
       await status(request("identity", "/api/v1/auth/logout", { token: view, data: {} })),
     ).toBe(200);
@@ -2429,7 +2421,7 @@ describe("deployed workspace slice", () => {
     const owner = await signupWithPlan("browser-hours@example.test");
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: owner.token,
           data: { number: "101", displayName: "Front desk" },
         }),
@@ -2468,7 +2460,7 @@ describe("deployed workspace slice", () => {
       await page.getByRole("button", { name: "Save", exact: true }).click();
       await page.getByRole("cell", { name: "Business hours", exact: true }).waitFor();
       const features = await json<PublicApiOutputs["callFeatures"]["list"]>(
-        request("pbx", "/api/v1/call-features", { token: owner.token }),
+        request("telephony", "/api/v1/call-features", { token: owner.token }),
       );
       expect(features.map((feature) => feature.config)).toEqual([
         {
@@ -2493,7 +2485,7 @@ describe("deployed workspace slice", () => {
           async () =>
             (
               await json<PublicApiOutputs["callerBlocklist"]["get"]>(
-                request("pbx", "/api/v1/caller-blocklist", { token: owner.token }),
+                request("telephony", "/api/v1/caller-blocklist", { token: owner.token }),
               )
             ).numbers,
         )
@@ -2605,7 +2597,7 @@ describe("deployed workspace slice", () => {
     const admin = await signupWithPlan(email);
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: admin.token,
           data: {
             number: "401",
@@ -2707,7 +2699,7 @@ describe("deployed workspace slice", () => {
     await signupWithPlan("browser-second@example.test");
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: first.token,
           data: { number: "501", displayName: "First business only" },
         }),
@@ -2748,7 +2740,7 @@ describe("deployed workspace slice", () => {
     });
     expect(loginResponse.status).toBe(200);
     const login = (await loginResponse.json()) as PublicApiOutputs["auth"]["login"];
-    const created = await request("pbx", "/api/v1/extensions", {
+    const created = await request("telephony", "/api/v1/extensions", {
       token: admin.token,
       data: { number: "101", displayName: "Member <phone>", assignedUserId: member.id },
     });
@@ -2757,21 +2749,25 @@ describe("deployed workspace slice", () => {
     expect(extension.sipPassword).toBeTruthy();
     expect(extension).not.toHaveProperty("sipHa1");
     const listing = await json<PublicApiOutputs["extensions"]["list"]>(
-      request("pbx", "/api/v1/extensions", { token: admin.token }),
+      request("telephony", "/api/v1/extensions", { token: admin.token }),
     );
     expect(listing).toHaveLength(1);
     expect(listing[0]).not.toHaveProperty("sipPassword");
     expect(listing[0]).not.toHaveProperty("sipHa1");
-    const bootstrapResponse = await request("pbx", "/api/v1/me/softphone", { token: login.token });
+    const bootstrapResponse = await request("telephony", "/api/v1/me/softphone", {
+      token: login.token,
+    });
     expect(bootstrapResponse.headers.get("cache-control")).toBe("no-store");
     const bootstrap = (await bootstrapResponse.json()) as PublicApiOutputs["softphone"];
     expect(bootstrap.authorizationHa1).toBe(
       sipHa1(extension.sipUsername, extension.realm, extension.sipPassword),
     );
-    expect(await status(request("pbx", "/api/v1/me/softphone", { token: admin.token }))).toBe(404);
+    expect(await status(request("telephony", "/api/v1/me/softphone", { token: admin.token }))).toBe(
+      404,
+    );
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: login.token,
           data: { number: "102", displayName: "Denied" },
         }),
@@ -2779,7 +2775,7 @@ describe("deployed workspace slice", () => {
     ).toBe(403);
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: other.token,
           data: { number: "101", displayName: "Denied assignment", assignedUserId: member.id },
         }),
@@ -2787,13 +2783,15 @@ describe("deployed workspace slice", () => {
     ).toBe(400);
     expect(
       await status(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: admin.token,
           data: { number: "102", displayName: "Duplicate assignment", assignedUserId: member.id },
         }),
       ),
     ).toBe(409);
-    expect(await json(request("pbx", "/api/v1/extensions", { token: other.token }))).toEqual([]);
+    expect(await json(request("telephony", "/api/v1/extensions", { token: other.token }))).toEqual(
+      [],
+    );
 
     await eventually(async () => {
       const response = await request("telephony", `/api/v1/runtime/extensions/${extension.id}`, {
@@ -2824,24 +2822,16 @@ describe("deployed workspace slice", () => {
     expect(await status(xmlRequest(basic("freeswitch", "wrong-password")))).toBe(401);
     expect(await status(xmlRequest(basic("other", internalToken)))).toBe(401);
     expect(await status(request("telephony", "/internal/freeswitch/xml", { data: {} }))).toBe(401);
-    const disabled = await request("pbx", `/api/v1/extensions/${extension.id}`, {
+    const disabled = await request("telephony", `/api/v1/extensions/${extension.id}`, {
       method: "PATCH",
       token: admin.token,
       data: { enabled: false },
     });
     expect(disabled.status).toBe(200);
     await eventually(async () => expect(await (await xmlRequest()).text()).toContain("not found"));
-    expect(await status(request("pbx", "/api/v1/me/softphone", { token: login.token }))).toBe(404);
-
-    // Replay an older snapshot with a fresh event ID: it must not re-enable the extension.
-    const replayId = randomUUID();
-    await sql`INSERT INTO pbx.outbox (id, type, aggregate_id, aggregate_version, payload)
-      SELECT ${replayId}, type, aggregate_id, aggregate_version, payload
-      FROM pbx.outbox WHERE aggregate_id = ${extension.id} AND aggregate_version = 1 LIMIT 1`;
-    await eventually(async () =>
-      expect((await sql`SELECT id FROM telephony.inbox WHERE id = ${replayId}`).length).toBe(1),
+    expect(await status(request("telephony", "/api/v1/me/softphone", { token: login.token }))).toBe(
+      404,
     );
-    expect(await (await xmlRequest()).text()).toContain("not found");
 
     const cookie = `pbx_session=${login.token}`;
     expect(await status(request("identity", "/api/v1/auth/me", { headers: { cookie } }))).toBe(200);
@@ -3160,7 +3150,7 @@ describe("deployed workspace slice", () => {
     const businessId = owner.actor.businessId;
     const ids: Record<string, string> = {};
     for (const number of ["103", "104"]) {
-      const response = await request("pbx", "/api/v1/extensions", {
+      const response = await request("telephony", "/api/v1/extensions", {
         token: owner.token,
         method: "POST",
         data: { number, displayName: `Ext ${number}` },
@@ -3168,12 +3158,6 @@ describe("deployed workspace slice", () => {
       expect(response.status).toBe(201);
       ids[number] = ((await response.json()) as PublicApiOutputs["extensions"]["create"]).id;
     }
-    await eventually(async () =>
-      expect(
-        await sql`SELECT number FROM telephony.sip_directory
-          WHERE business_id = ${businessId} ORDER BY number`,
-      ).toEqual([{ number: "103" }, { number: "104" }]),
-    );
     await sql`INSERT INTO telephony.kamailio_cdrs
       (call_id, from_tag, business_id, extension_id, caller, callee, started_at, answered_at,
        ended_at, sip_code)
@@ -3197,7 +3181,7 @@ describe("deployed workspace slice", () => {
     const owner = await signupWithPlan("pstn-outbound@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
-      request("pbx", path, { token: owner.token, method, data });
+      request("telephony", path, { token: owner.token, method, data });
     const created: Record<string, string> = {};
     for (const number of ["101", "102"]) {
       const response = await post("/api/v1/extensions", { number, displayName: `Ext ${number}` });
@@ -3277,7 +3261,7 @@ describe("deployed workspace slice", () => {
       });
       return `${response.status} ${await response.text()}`;
     };
-    // Billing's policy reaches telephony through the broker, after signup returns.
+    // Billing's policy reaches Telephony through the broker, after signup returns.
     await eventually(async () =>
       expect(await outbound("2125550199")).toBe("403 no_caller_id;+12125550199"),
     );
@@ -3312,7 +3296,7 @@ describe("deployed workspace slice", () => {
     const owner = await signupWithPlan("extension-delete@example.test");
     const businessId = owner.actor.businessId;
     const post = (path: string, data: unknown, method = "POST") =>
-      request("pbx", path, { token: owner.token, method, data });
+      request("telephony", path, { token: owner.token, method, data });
     const create = async (number: string) => {
       const response = await post("/api/v1/extensions", { number, displayName: `Ext ${number}` });
       expect(response.status).toBe(201);
@@ -3337,7 +3321,7 @@ describe("deployed workspace slice", () => {
     expect(await status(post(`/api/v1/extensions/${second}`, {}, "DELETE"))).toBe(200);
     // Forwarding to it is cleared, and the group loses its only member and its action.
     const features = await json<PublicApiOutputs["callFeatures"]["list"]>(
-      request("pbx", "/api/v1/call-features", { token: owner.token }),
+      request("telephony", "/api/v1/call-features", { token: owner.token }),
     );
     expect(features.find((feature) => feature.id === groupId)?.config).toMatchObject({
       members: [],
@@ -3345,22 +3329,16 @@ describe("deployed workspace slice", () => {
     });
     expect(await status(post(`/api/v1/extensions/${second}`, {}, "DELETE"))).toBe(404);
     const listed = await json<PublicApiOutputs["extensions"]["list"]>(
-      request("pbx", "/api/v1/extensions", { token: owner.token }),
+      request("telephony", "/api/v1/extensions", { token: owner.token }),
     );
     expect(listed.map((extension) => [extension.number, extension.forwardBusy])).toEqual([
       ["101", null],
     ]);
     // The number is free again, and the deleted extension no longer authenticates.
     const replacement = await create("102");
-    await eventually(async () =>
-      expect(
-        await sql`SELECT id, enabled, deleted FROM telephony.sip_directory
-          WHERE business_id = ${businessId} AND number = '102' ORDER BY deleted`,
-      ).toEqual([
-        { id: replacement, enabled: true, deleted: false },
-        { id: second, enabled: false, deleted: true },
-      ]),
-    );
+    expect(
+      await sql`SELECT id FROM telephony.extensions WHERE business_id = ${businessId} AND number = '102'`,
+    ).toEqual([{ id: replacement }]);
   });
 
   test("deleting the last extension cancels every subscription through the durable outbox", async () => {
@@ -3373,7 +3351,7 @@ describe("deployed workspace slice", () => {
     const ids: string[] = [];
     for (const number of ["101", "102"]) {
       const extension = await json<PublicApiOutputs["extensions"]["create"]>(
-        request("pbx", "/api/v1/extensions", {
+        request("telephony", "/api/v1/extensions", {
           token: owner.token,
           data: { number, displayName: number },
         }),
@@ -3382,15 +3360,21 @@ describe("deployed workspace slice", () => {
     }
     expect(
       await status(
-        request("pbx", `/api/v1/extensions/${ids[0]}`, { token: owner.token, method: "DELETE" }),
+        request("telephony", `/api/v1/extensions/${ids[0]}`, {
+          token: owner.token,
+          method: "DELETE",
+        }),
       ),
     ).toBe(200);
     expect(
-      await sql`SELECT count(*)::int AS n FROM pbx.outbox WHERE type = 'business.departed' AND aggregate_id = ${businessId}`,
+      await sql`SELECT count(*)::int AS n FROM telephony.outbox WHERE type = 'business.departed' AND aggregate_id = ${businessId}`,
     ).toEqual([{ n: 0 }]);
     expect(
       await status(
-        request("pbx", `/api/v1/extensions/${ids[1]}`, { token: owner.token, method: "DELETE" }),
+        request("telephony", `/api/v1/extensions/${ids[1]}`, {
+          token: owner.token,
+          method: "DELETE",
+        }),
       ),
     ).toBe(200);
     await eventually(async () =>
@@ -3496,9 +3480,9 @@ describe("deployed workspace slice", () => {
     for (const [service, path, data] of [
       ["identity", "/api/v1/users", undefined],
       ["identity", "/api/v1/users", member],
-      ["pbx", "/api/v1/extensions", undefined],
-      ["pbx", "/api/v1/extensions", { number: "101", displayName: "Blocked" }],
-      ["pbx", "/api/v1/me/softphone", undefined],
+      ["telephony", "/api/v1/extensions", undefined],
+      ["telephony", "/api/v1/extensions", { number: "101", displayName: "Blocked" }],
+      ["telephony", "/api/v1/me/softphone", undefined],
       ["telephony", `/api/v1/runtime/extensions/${randomUUID()}`, undefined],
       ["calls-media", "/api/v1/calls", undefined],
     ] as const)
@@ -3510,7 +3494,7 @@ describe("deployed workspace slice", () => {
     expect(await json(request("billing", "/api/v1/billing/account", { token }))).toMatchObject({
       status: "past_due",
     });
-    expect(await status(request("pbx", "/api/v1/extensions", { token }))).toBe(200);
+    expect(await status(request("telephony", "/api/v1/extensions", { token }))).toBe(200);
   });
 
   test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
@@ -3537,7 +3521,7 @@ describe("deployed workspace slice", () => {
         await expect(client`CREATE TABLE public.forbidden (id int)`).rejects.toMatchObject({
           code: "42501",
         });
-        const other = name === "identity" ? "pbx.extensions" : "identity.users";
+        const other = name === "identity" ? "telephony.extensions" : "identity.users";
         await expect(client.unsafe(`SELECT * FROM ${other}`)).rejects.toMatchObject({
           code: "42501",
         });
@@ -3781,7 +3765,7 @@ describe("billing and number lifecycle regression", () => {
       ),
     ).toBe(200);
     const create = (number: string) =>
-      request("pbx", "/api/v1/extensions", {
+      request("telephony", "/api/v1/extensions", {
         token: admin.token,
         data: { number, displayName: `Extension ${number}` },
       });
@@ -3791,9 +3775,9 @@ describe("billing and number lifecycle regression", () => {
     expect(responses.filter((r) => r.status === 201)).toHaveLength(5);
     expect(responses.filter((r) => r.status === 409)).toHaveLength(1);
     const list = await json<PublicApiOutputs["extensions"]["list"]>(
-      request("pbx", "/api/v1/extensions", { token: admin.token }),
+      request("telephony", "/api/v1/extensions", { token: admin.token }),
     );
-    await request("pbx", `/api/v1/extensions/${list[0]!.id}`, {
+    await request("telephony", `/api/v1/extensions/${list[0]!.id}`, {
       token: admin.token,
       method: "PATCH",
       data: { enabled: false },
@@ -5234,7 +5218,7 @@ describe("billing policy recovery regression", () => {
     const admin = await signupWithPlan("billing-policy@example.test");
     const businessId = admin.actor.businessId;
     await registerTestCard(admin.token);
-    const created = await request("pbx", "/api/v1/extensions", {
+    const created = await request("telephony", "/api/v1/extensions", {
       token: admin.token,
       data: { number: "101", displayName: "Billing policy phone" },
     });

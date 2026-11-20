@@ -20,7 +20,7 @@ Call records
               -> calls_media.ratings   Calls/media: stores the leg if missing, sets cost/charge
 
 Mailboxes
-  PBX "extension.upserted" -> calls_media.extensions -> one voicemail mailbox per extension
+  Telephony "extension.upserted" -> calls_media.extensions -> one voicemail mailbox per extension
 
 Audio
   FreeSWITCH record / voicemail -> spool on the SIP host -> Telephony's spool uploader
@@ -51,7 +51,7 @@ Exact columns, constraints, and indexes are in `src/schema.ts`.
 - **Recordings and voicemail messages** reference session IDs as plain values, so audio can arrive
   before its call record. Deleting either clears the asset and keeps the row as a tombstone
   (`deleted_at`), so a retried producer upload cannot recreate it.
-- **Mailboxes** are a projection of PBX extensions: assigned user, enabled flag, optional
+- **Mailboxes** are a projection of Telephony's extensions: assigned user, enabled flag, optional
   greeting, and the last applied revision.
 - **Voicemail folder and heard state are independent.** A message is in `new` or `saved`, and
   separately heard or unheard, because the `*98` phone menu changes them separately. Playing a

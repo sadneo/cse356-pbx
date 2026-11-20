@@ -1,4 +1,4 @@
-import type { CallFeatureSnapshot, ExtensionSnapshot } from "@pbx/contracts";
+import type { CallFeatureConfig, ExtensionSnapshot } from "@pbx/contracts";
 import { create } from "xmlbuilder2";
 import { dialedE164 } from "./policy.ts";
 
@@ -108,7 +108,7 @@ export function counted(count: number): string[] {
   return [digit(String(count - ones)), ...(ones ? [digit(String(ones))] : [])];
 }
 
-type Schedule = Extract<CallFeatureSnapshot["config"], { kind: "schedule" }>;
+type Schedule = Extract<CallFeatureConfig, { kind: "schedule" }>;
 
 /** Whether `now`, read on the business's local clock, falls in one of the open intervals. */
 export function isOpen(hours: Schedule["hours"], now: Date, timeZone: string): boolean {
@@ -131,7 +131,7 @@ export function isOpen(hours: Schedule["hours"], now: Date, timeZone: string): b
 }
 
 /** `bridge`: FreeSWITCH bridges the call itself, to record it or to ring external numbers too. */
-type RingGroup = Extract<CallFeatureSnapshot["config"], { kind: "ring_group" }>;
+type RingGroup = Extract<CallFeatureConfig, { kind: "ring_group" }>;
 
 /** Members and their ring times, cut so the whole group rings for at most `timeout` seconds. */
 export function ringing(
@@ -212,7 +212,7 @@ export type DialTarget =
   | { external: string }
   /** `extensionIds` maps a ring group's member numbers to their enabled extensions. */
   | {
-      feature: { id: string; config: CallFeatureSnapshot["config"] };
+      feature: { id: string; config: CallFeatureConfig };
       extensionIds?: Record<string, string>;
     }
   | { mailbox: { id: string; number: string; greeting: boolean } }

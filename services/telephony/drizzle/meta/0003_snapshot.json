@@ -1,12 +1,69 @@
 {
-  "id": "a339a490-0c68-4a5d-9b37-515fabda55f8",
-  "prevId": "00000000-0000-0000-0000-000000000000",
+  "id": "7cd96ab7-0db6-407b-a91a-741b0c95c40d",
+  "prevId": "c53de3be-b636-4dc1-a95f-75a88764bd32",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "pbx.call_features": {
+    "telephony.billing_accounts": {
+      "name": "billing_accounts",
+      "schema": "telephony",
+      "columns": {
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "past_due_at": {
+          "name": "past_due_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recording": {
+          "name": "recording",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "international": {
+          "name": "international",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "telephony.call_features": {
       "name": "call_features",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "id": {
           "name": "id",
@@ -65,9 +122,9 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "pbx.caller_blocklists": {
+    "telephony.caller_blocklists": {
       "name": "caller_blocklists",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "business_id": {
           "name": "business_id",
@@ -96,9 +153,28 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "pbx.extensions": {
+    "telephony.departures": {
+      "name": "departures",
+      "schema": "telephony",
+      "columns": {
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "telephony.extensions": {
       "name": "extensions",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "id": {
           "name": "id",
@@ -198,6 +274,44 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "extensions_kamailio_username_idx": {
+          "name": "extensions_kamailio_username_idx",
+          "columns": [
+            {
+              "expression": "(\"sip_username\"::varchar(64))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"telephony\".\"extensions\".\"enabled\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "extensions_kamailio_dial_idx": {
+          "name": "extensions_kamailio_dial_idx",
+          "columns": [
+            {
+              "expression": "(\"business_id\"::varchar(36))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(\"number\"::varchar(8))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"telephony\".\"extensions\".\"enabled\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -223,9 +337,9 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "pbx.inbox": {
+    "telephony.inbox": {
       "name": "inbox",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "id": {
           "name": "id",
@@ -249,9 +363,117 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "pbx.number_routes": {
+    "telephony.kamailio_cdrs": {
+      "name": "kamailio_cdrs",
+      "schema": "telephony",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "generated": {
+            "as": "overlay(overlay(md5(length(call_id)::text || ':' || call_id || from_tag) placing '3' from 13) placing '8' from 17)::uuid",
+            "type": "stored"
+          }
+        },
+        "call_id": {
+          "name": "call_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "from_tag": {
+          "name": "from_tag",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "extension_id": {
+          "name": "extension_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "caller": {
+          "name": "caller",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "callee": {
+          "name": "callee",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sip_code": {
+          "name": "sip_code",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "vendor": {
+          "name": "vendor",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "did": {
+          "name": "did",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "blocked": {
+          "name": "blocked",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "telephony.number_routes": {
       "name": "number_routes",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "id": {
           "name": "id",
@@ -303,9 +525,74 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "pbx.outbox": {
+    "telephony.numbers": {
+      "name": "numbers",
+      "schema": "telephony",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "business_id": {
+          "name": "business_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "e164": {
+          "name": "e164",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "release_at": {
+          "name": "release_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "numbers_e164_idx": {
+          "name": "numbers_e164_idx",
+          "columns": [
+            {
+              "expression": "e164",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "telephony.outbox": {
       "name": "outbox",
-      "schema": "pbx",
+      "schema": "telephony",
       "columns": {
         "id": {
           "name": "id",
@@ -370,7 +657,7 @@
             }
           ],
           "isUnique": false,
-          "where": "not \"pbx\".\"outbox\".\"published\"",
+          "where": "not \"telephony\".\"outbox\".\"published\"",
           "concurrently": false,
           "method": "btree",
           "with": {}

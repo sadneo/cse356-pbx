@@ -124,22 +124,14 @@ const pruneInterval = 60 * 1000;
 // A publisher sends this many outbox rows per transaction and waits for their confirms together.
 const publishBatch = 100;
 
-/** `keepPublished` keeps published rows for a module that reads its own event history. */
-export function startOutbox(
-  sql: Sql,
-  schema: string,
-  channel: ConfirmChannel,
-  { keepPublished = false } = {},
-) {
+export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
   let stopped = false;
-  if (!keepPublished) {
-    const prune = () =>
-      sql`DELETE FROM ${sql(`${schema}.outbox`)} WHERE published AND occurred_at < now() - ${outboxRetention}::interval`.catch(
-        (error: unknown) => logger.error({ err: error, schema }, "outbox_prune_failed"),
-      );
-    void prune();
-    setInterval(() => void prune(), pruneInterval).unref();
-  }
+  const prune = () =>
+    sql`DELETE FROM ${sql(`${schema}.outbox`)} WHERE published AND occurred_at < now() - ${outboxRetention}::interval`.catch(
+      (error: unknown) => logger.error({ err: error, schema }, "outbox_prune_failed"),
+    );
+  void prune();
+  setInterval(() => void prune(), pruneInterval).unref();
   const loop = async () => {
     while (!stopped) {
       let found = 0;

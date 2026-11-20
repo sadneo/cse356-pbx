@@ -18,7 +18,7 @@ x-service: &service
     PUBLIC_ORIGIN: http://localhost:5173
     IDENTITY_URL: http://identity:3000
     BILLING_URL: http://billing:3000
-    PBX_URL: http://pbx:3000
+    TELEPHONY_URL: http://telephony:3000
     CALLS_MEDIA_URL: http://calls-media:3000
     INTERNAL_TOKEN: pbx-local-dev
     AMQP_URL: amqp://pbx:pbx-local-dev@rabbitmq
@@ -85,20 +85,12 @@ services:
       DATABASE_URL: postgresql://pbx_identity:pbx-local-dev@postgres/pbx
       OPERATOR_PASSWORD_HASH: ${OPERATOR_PASSWORD_HASH:-}
 
-  pbx:
-    <<: *service
-    working_dir: /workspace/services/pbx
-    environment:
-      <<: *env
-      DATABASE_URL: postgresql://pbx_configuration:pbx-local-dev@postgres/pbx
-
   telephony:
     <<: *service
     working_dir: /workspace/services/telephony
     environment:
       <<: *env
       DATABASE_URL: postgresql://pbx_telephony:pbx-local-dev@postgres/pbx
-      TELEPHONY_URL: http://telephony:3000
 
   calls-media:
     <<: *service

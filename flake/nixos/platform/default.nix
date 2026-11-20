@@ -238,7 +238,6 @@ in
             DIDWW_URL = cfg.didwwUrl;
             DIDWW_TRUNK_ID = cfg.didwwTrunkId;
             BILLING_URL = "http://billing.pbx.svc.cluster.local";
-            PBX_URL = "http://pbx.pbx.svc.cluster.local";
             IDENTITY_URL = "http://identity.pbx.svc.cluster.local";
             PROVISIONING_URL = "http://provisioning.pbx.svc.cluster.local";
             CALLS_MEDIA_URL = "http://calls-media.pbx.svc.cluster.local";

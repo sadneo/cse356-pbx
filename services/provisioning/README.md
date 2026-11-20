@@ -31,7 +31,7 @@ The deployment ConfigMap provides the service URL.
 
 - `ownedNumber({ businessId, numberId })` confirms that an unreleased number belongs to the
   authenticated business and returns `{ numberId, businessId, number, status }`. Unknown, released,
-  and other-business numbers return `NOT_FOUND`. PBX calls it, with `businessId` from its
+  and other-business numbers return `NOT_FOUND`. Telephony calls it, with `businessId` from its
   authenticated actor, before saving a number's route.
 
 ## Events
@@ -94,8 +94,8 @@ from `pending` reserves submission before `POST /orders`. The purchase UUID is s
 as `external_reference_id`. An uncertain response stays `submitting` without blindly repeating
 the provider POST. A stored provider order ID permits status polling on repeated purchase requests.
 Completed orders become owned numbers only after the exact DID is verified and assigned to the
-configured trunk. Routing retries reuse the existing provider order. PBX destination configuration
-is owned by PBX.
+configured trunk. Routing retries reuse the existing provider order. Telephony owns where a number's
+incoming calls go.
 
 A background worker resumes unfinished orders after process restarts. Unknown submissions are
 looked up by their exact external reference; one matching order is adopted. The worker never

@@ -1,9 +1,7 @@
 import { z } from "zod";
 import {
   type actorSchema,
-  callFeatureSnapshotSchema,
-  callerBlocklistSchema,
-  numberRouteSchema,
+  type callFeatureConfigSchema,
   numberSnapshotSchema,
   callLegSchema,
   extensionSnapshotSchema,
@@ -12,8 +10,7 @@ import {
 export type Actor = z.infer<typeof actorSchema>;
 export type Role = Actor["role"];
 export type ExtensionSnapshot = z.infer<typeof extensionSnapshotSchema>;
-export type CallFeatureSnapshot = z.infer<typeof callFeatureSnapshotSchema>;
-export type NumberRouteSnapshot = z.infer<typeof numberRouteSchema>;
+export type CallFeatureConfig = z.infer<typeof callFeatureConfigSchema>;
 export type NumberSnapshot = z.infer<typeof numberSnapshotSchema>;
 export type CallLegEnded = z.infer<typeof callLegSchema>;
 
@@ -67,22 +64,7 @@ export const eventSchema = z
       type: z.literal("business.departed"),
       payload: z.object({ businessId: z.uuid() }),
     }),
-    z.object({
-      ...envelope,
-      type: z.literal("call_feature.upserted"),
-      payload: callFeatureSnapshotSchema,
-    }),
-    z.object({
-      ...envelope,
-      type: z.literal("number_route.upserted"),
-      payload: numberRouteSchema,
-    }),
     z.object({ ...envelope, type: z.literal("number.upserted"), payload: numberSnapshotSchema }),
-    z.object({
-      ...envelope,
-      type: z.literal("caller_blocklist.upserted"),
-      payload: callerBlocklistSchema,
-    }),
     z.object({ ...envelope, type: z.literal("call.leg.rated"), payload: callLegRatedSchema }),
     z.object({
       ...envelope,
@@ -97,7 +79,7 @@ export const eventSchema = z
         message: "Business departure does not match its envelope",
       });
     if (
-      (event.type === "billing.account.updated" || event.type === "caller_blocklist.upserted") &&
+      event.type === "billing.account.updated" &&
       (event.aggregateId !== event.payload.businessId ||
         event.aggregateVersion !== event.payload.revision)
     )
@@ -106,10 +88,7 @@ export const eventSchema = z
         message: "Business snapshot does not match its envelope",
       });
     if (
-      (event.type === "extension.upserted" ||
-        event.type === "call_feature.upserted" ||
-        event.type === "number_route.upserted" ||
-        event.type === "number.upserted") &&
+      (event.type === "extension.upserted" || event.type === "number.upserted") &&
       (event.aggregateId !== event.payload.id || event.aggregateVersion !== event.payload.revision)
     ) {
       context.addIssue({
@@ -135,11 +114,7 @@ export type EventPayloads = {
 
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
-  "telephony.extensions": "extension.upserted",
-  "telephony.call_features": "call_feature.upserted",
-  "telephony.number_routes": "number_route.upserted",
   "telephony.numbers": "number.upserted",
-  "telephony.caller_blocklists": "caller_blocklist.upserted",
   "telephony.billing": "billing.account.updated",
   "calls_media.legs": "call.leg.ended",
   "calls_media.extensions": "extension.upserted",

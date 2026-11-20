@@ -5,7 +5,7 @@ import { RPCLink } from "@orpc/client/fetch";
 import { LRUCache } from "lru-cache";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
-import type { billingRpc, identityRpc, pbxRpc, provisioningRpc } from "@pbx/contracts/api";
+import type { billingRpc, identityRpc, provisioningRpc, telephonyRpc } from "@pbx/contracts/api";
 import { equalSecrets, OPERATOR_SESSION_COOKIE, requiredEnv, sessionToken } from "./http.ts";
 
 export {
@@ -61,7 +61,8 @@ export const identityClient = (): ContractRouterClient<typeof identityRpc> =>
   internalClient("IDENTITY_URL");
 export const billingClient = (): ContractRouterClient<typeof billingRpc> =>
   internalClient("BILLING_URL", 30_000);
-export const pbxClient = (): ContractRouterClient<typeof pbxRpc> => internalClient("PBX_URL");
+export const telephonyClient = (): ContractRouterClient<typeof telephonyRpc> =>
+  internalClient("TELEPHONY_URL");
 export const provisioningClient = (): ContractRouterClient<typeof provisioningRpc> =>
   internalClient("PROVISIONING_URL");
 

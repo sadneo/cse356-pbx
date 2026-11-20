@@ -6,11 +6,11 @@ import {
   pgSchema,
   text,
   timestamp,
-  uniqueIndex,
+  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { CallFeatureSnapshot, NumberSnapshot } from "@pbx/contracts";
+import type { CallFeatureConfig, NumberSnapshot } from "@pbx/contracts";
 import { messagingTables } from "@pbx/runtime/messaging";
 
 const telephony = pgSchema("telephony");
@@ -26,7 +26,7 @@ export const billingAccounts = telephony.table("billing_accounts", {
   revision: integer("revision").notNull(),
 });
 
-// Consumer-owned projection of PBX's caller blocklists.
+// One row per business once it first saves a list.
 export const callerBlocklists = telephony.table("caller_blocklists", {
   businessId: uuid("business_id").primaryKey(),
   numbers: text("numbers").array().notNull(),
@@ -61,52 +61,53 @@ export const kamailioCdrs = telephony.table("kamailio_cdrs", {
   blocked: boolean("blocked").notNull().default(false),
 });
 
-// Consumer-owned projection: never import the PBX module's tables.
-export const sipDirectory = telephony.table(
-  "sip_directory",
+export const extensions = telephony.table(
+  "extensions",
   {
-    id: uuid("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     businessId: uuid("business_id").notNull(),
-    assignedUserId: uuid("assigned_user_id"),
+    assignedUserId: uuid("assigned_user_id").unique(),
     number: text("number").notNull(),
     displayName: text("display_name").notNull(),
     sipUsername: text("sip_username").notNull().unique(),
     sipHa1: text("sip_ha1").notNull(),
-    enabled: boolean("enabled").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
     forwardAlways: text("forward_always"),
     forwardBusy: text("forward_busy"),
     forwardNoAnswer: text("forward_no_answer"),
     simultaneousNumbers: text("simultaneous_numbers").array().notNull().default([]),
-    // Tombstones keep the deletion revision; their number is free for a new extension.
-    deleted: boolean("deleted").notNull().default(false),
-    revision: integer("revision").notNull(),
+    revision: integer("revision").notNull().default(1),
   },
   (table) => [
-    uniqueIndex("directory_business_number_unique")
-      .on(table.businessId, table.number)
-      .where(sql`NOT ${table.deleted}`),
-    index("directory_business_idx").on(table.businessId),
+    unique("extension_business_number_unique").on(table.businessId, table.number),
+    index("extensions_business_idx").on(table.businessId),
     // Kamailio filters its adapter views (0000_initial.sql) by their varchar columns. These indexes
     // repeat those casts, so a REGISTER or call lookup is an index scan.
-    index("directory_kamailio_username_idx")
+    index("extensions_kamailio_username_idx")
       .on(sql`(${table.sipUsername}::varchar(64))`)
       .where(sql`${table.enabled}`),
-    index("directory_kamailio_dial_idx")
+    index("extensions_kamailio_dial_idx")
       .on(sql`(${table.businessId}::varchar(36))`, sql`(${table.number}::varchar(8))`)
       .where(sql`${table.enabled}`),
   ],
 );
 
-// Consumer-owned projection of PBX ring groups and IVR menus.
-export const callFeatures = telephony.table("call_features", {
-  id: uuid("id").primaryKey(),
-  businessId: uuid("business_id").notNull(),
-  name: text("name").notNull(),
-  config: jsonb("config").$type<CallFeatureSnapshot["config"]>().notNull(),
-  revision: integer("revision").notNull(),
-  // Tombstones keep the deletion revision so older snapshots cannot recreate the feature.
-  deleted: boolean("deleted").notNull().default(false),
+// Businesses that deleted an extension; one with none left has departed.
+export const departures = telephony.table("departures", {
+  businessId: uuid("business_id").primaryKey(),
 });
+
+export const callFeatures = telephony.table(
+  "call_features",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    businessId: uuid("business_id").notNull(),
+    name: text("name").notNull(),
+    config: jsonb("config").$type<CallFeatureConfig>().notNull(),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [index("call_features_business_idx").on(table.businessId)],
+);
 
 // Consumer-owned projection of Provisioning's phone numbers; incoming calls resolve their DID here.
 export const numbers = telephony.table(
@@ -122,10 +123,14 @@ export const numbers = telephony.table(
   (table) => [index("numbers_e164_idx").on(table.e164)],
 );
 
-// Consumer-owned projection of PBX number routes, keyed by Provisioning's number id.
-export const numberRoutes = telephony.table("number_routes", {
-  id: uuid("id").primaryKey(),
-  businessId: uuid("business_id").notNull(),
-  destination: text("destination"),
-  revision: integer("revision").notNull(),
-});
+// Keyed by Provisioning's number id; ownership is checked there when a route is set.
+export const numberRoutes = telephony.table(
+  "number_routes",
+  {
+    id: uuid("id").primaryKey(),
+    businessId: uuid("business_id").notNull(),
+    destination: text("destination"),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [index("number_routes_business_idx").on(table.businessId)],
+);

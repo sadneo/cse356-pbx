@@ -64,7 +64,7 @@ export function cycleService(
         );
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
-      // Check PBX before renewing, including departures from before the event consumer existed.
+      // Check Telephony before renewing, including departures from before the event consumer existed.
       if (await hasDeparted(businessId)) await cancelSubscriptions(tx, businessId);
       const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
       const items = await currentSubscriptions(tx).where(

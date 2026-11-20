@@ -8,10 +8,11 @@
   outbound PSTN calls, plus accounting for its own legs. Device and carrier signaling still passes
   through Kamailio.
 - **RTPEngine:** media anchoring and WebRTC/RTP interworking.
-- **Telephony** (`services/telephony`): consumer-owned projections of PBX, Provisioning, and Billing
-  data; FreeSWITCH XML rendering; call authorization; and the accounting adapters that turn call
-  records into durable `call.leg.ended` events. PBX owns customer configuration, Calls/media owns
-  history and audio, and Billing owns financial policy and rating.
+- **Telephony** (`services/telephony`): customer call configuration (extensions, call features,
+  number routes, blocklists) and its API; local copies of Provisioning's numbers and Billing's
+  account policy; FreeSWITCH XML rendering; call authorization; and the accounting adapters that
+  turn call records into durable `call.leg.ended` events. Calls/media owns history and audio, and
+  Billing owns financial policy and rating.
 
 All businesses share one SIP realm with globally unique SIP usernames. The business comes from the
 authenticated directory entry, and short numbers resolve inside it. Same-business calls go directly
