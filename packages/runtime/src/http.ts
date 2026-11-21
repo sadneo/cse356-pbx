@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { parse as parseCookie } from "hono/utils/cookie";
 import { onError, ORPCError, os, type AnyRouter } from "@orpc/server";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { RPCHandler } from "@orpc/server/fetch";
@@ -20,6 +21,25 @@ export function equalSecrets(a: string, b: string): boolean {
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
 }
+
+export const SESSION_COOKIE = "pbx_session";
+export const OPERATOR_SESSION_COOKIE = "pbx_operator_session";
+/**
+ * Marks customer session tokens issued for an operator's read-only view of a business. The dot is
+ * outside the base64url alphabet, so a regular token never starts with it, and the session is
+ * looked up by the hash of the whole token, so the prefix cannot be removed or added.
+ */
+export const VIEW_TOKEN_PREFIX = "view.";
+
+export function sessionToken(headers: Headers, cookie = SESSION_COOKIE): string {
+  const authorization = headers.get("authorization");
+  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
+  return parseCookie(headers.get("cookie") ?? "", cookie)[cookie] ?? "";
+}
+
+const safeMethods = ["GET", "HEAD", "OPTIONS"];
+// Logging in or out replaces the session, and operator routes use the operator session.
+const viewExempt = /^\/api\/v1\/(?:auth|operator)\//;
 
 export interface RequestContext {
   headers: Headers;
@@ -59,16 +79,18 @@ export function createApp(
     c.header("cache-control", "no-store");
     const origin = c.req.header("origin");
     if (
-      origin &&
-      !["GET", "HEAD", "OPTIONS"].includes(c.req.method) &&
-      origin !== requiredEnv("PUBLIC_ORIGIN")
+      !safeMethods.includes(c.req.method) &&
+      !viewExempt.test(c.req.path) &&
+      sessionToken(c.req.raw.headers).startsWith(VIEW_TOKEN_PREFIX)
     ) {
+      return c.json({ message: "Read-only view: changes are disabled" }, 403);
+    }
+    if (origin && !safeMethods.includes(c.req.method) && origin !== requiredEnv("PUBLIC_ORIGIN")) {
       return c.json({ message: "Invalid origin" }, 403);
     }
     const upload = c.req.method === "POST" && Object.hasOwn(uploads, c.req.path);
     const type = c.req.header("content-type")?.split(";")[0]?.trim();
-    const jsonMutation =
-      c.req.path.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+    const jsonMutation = c.req.path.startsWith("/api/") && !safeMethods.includes(c.req.method);
     // audio/wav forces a CORS preflight; cross-site HTML forms cannot send it.
     if (
       (jsonMutation || upload) &&

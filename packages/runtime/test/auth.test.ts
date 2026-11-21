@@ -39,7 +39,7 @@ test("session and payment checks are reused briefly, but failures and pending pa
   vi.stubEnv("BILLING_URL", "http://billing");
   vi.stubEnv("INTERNAL_TOKEN", "internal");
   const businessId = "00000000-0000-4000-8000-000000000001";
-  const actor = { userId: businessId, businessId, role: "admin", name: "Ada" };
+  const actor = { userId: businessId, businessId, role: "admin", name: "Ada", readOnly: false };
   const replies = { identity: [401, 200, 200], billing: ["pending", "active", "active"] };
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (request: Request) => {

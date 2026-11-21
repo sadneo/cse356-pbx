@@ -8,7 +8,7 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { Button, Col, Layout, Menu, Row } from "antd";
+import { Alert, Button, Col, Layout, Menu, Row } from "antd";
 import { clearSession, orpc, unauthorized } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { Softphone } from "../softphone.tsx";
@@ -49,7 +49,8 @@ function Authenticated() {
       onSuccess: async () => {
         await clearSession();
         router.clearCache();
-        await navigate({ to: "/login", replace: true });
+        // Ending a read-only view returns to the operator console, whose session is separate.
+        await navigate({ to: actor.readOnly ? "/operator/businesses" : "/login", replace: true });
       },
     }),
   );
@@ -96,12 +97,19 @@ function Authenticated() {
           {actor.name} ({actor.role})
         </span>
         <Button disabled={logout.isPending} onClick={() => logout.mutate({})}>
-          Log out
+          {actor.readOnly ? "Exit view" : "Log out"}
         </Button>
       </Layout.Header>
       <Layout.Content className="content">
+        {actor.readOnly && (
+          <Alert
+            type="warning"
+            showIcon
+            title="Read-only operator view. Changes are disabled; exit the view to return to the operator console."
+          />
+        )}
         <ErrorNotice error={logout.error} />
-        {pending ? (
+        {pending || actor.readOnly ? (
           <Outlet />
         ) : (
           <Row gutter={[24, 24]}>

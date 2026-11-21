@@ -4,6 +4,7 @@ import { Button, Flex, Select, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { orpc, queryClient } from "./api.ts";
 import { ErrorNotice } from "./components.tsx";
+import { ViewAccountButton } from "./operator.tsx";
 
 type Status = "all" | "open" | "closed";
 type Ticket = PublicApiOutputs["support"]["tickets"]["list"]["items"][number];
@@ -48,7 +49,18 @@ export function TicketList({ operator = false }: { operator?: boolean }) {
           expandedRowRender: (row) => <TicketDetail id={row.id} operator={operator} />,
         }}
         columns={[
-          ...(operator ? [{ title: "Business", dataIndex: "businessName" }] : []),
+          ...(operator
+            ? [
+                { title: "Business", dataIndex: "businessName" },
+                {
+                  title: "Account",
+                  key: "account",
+                  render: (_: unknown, row: Ticket) => (
+                    <ViewAccountButton businessId={row.businessId} />
+                  ),
+                },
+              ]
+            : []),
           { title: "Subject", dataIndex: "subject" },
           { title: "Opened by", dataIndex: ["openedBy", "name"] },
           {

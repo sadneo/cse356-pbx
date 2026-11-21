@@ -322,6 +322,9 @@ const router = implementer.router({
   },
   softphone: base.softphone.use(authenticated).handler(async ({ context }) => {
     const who = context.actor;
+    // SIP credentials would let a read-only viewer place calls as the business.
+    if (who.readOnly)
+      throw new ORPCError("FORBIDDEN", { message: "Read-only view: softphone is disabled" });
     const [extension] = await db
       .select()
       .from(extensions)

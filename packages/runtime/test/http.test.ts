@@ -319,3 +319,25 @@ test("database errors are logged without bound query parameters or row values", 
   expect(logged).not.toContain("hunter2");
   expect(logged).not.toContain("a@b.c");
 });
+
+test("read-only view sessions can read and log out but cannot change anything", async () => {
+  const app = fixture();
+  app.get("/api/v1/other", (c) => c.json({ ok: true }));
+  app.post("/api/v1/auth/logout", (c) => c.json({ ok: true }));
+  const send = (method: string, url: string, authorization: string) =>
+    app.request(url, {
+      method,
+      headers: { authorization, "content-type": "application/json" },
+      body: method === "GET" ? null : "{}",
+    });
+  expect((await send("GET", "/api/v1/other", "Bearer view.token")).status).toBe(200);
+  expect((await send("POST", "/api/v1/other", "Bearer view.token")).status).toBe(403);
+  expect((await send("POST", "/api/v1/auth/logout", "Bearer view.token")).status).toBe(200);
+  expect((await send("POST", "/api/v1/other", "Bearer regular")).status).toBe(200);
+  const upload = await app.request(path, {
+    method: "POST",
+    headers: { cookie: "pbx_session=view.token", "content-type": "audio/wav" },
+    body: new Uint8Array(8),
+  });
+  expect(upload.status).toBe(403);
+});
