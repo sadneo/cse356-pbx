@@ -13,6 +13,7 @@ import {
   sessionToken,
   tokenHash,
   SESSION_COOKIE,
+  VIEW_TOKEN_PREFIX,
 } from "@pbx/runtime/auth";
 import {
   createApp,
@@ -49,6 +50,7 @@ const publicUser = (user: typeof users.$inferSelect): Actor => ({
   businessId: user.businessId,
   role: user.role,
   name: user.name,
+  readOnly: false,
 });
 const member = (user: typeof users.$inferSelect) => ({
   id: user.id,
@@ -70,7 +72,7 @@ async function authenticate(token: string): Promise<Actor> {
       ),
     );
   if (!row) throw new ORPCError("UNAUTHORIZED", { message: "Login required" });
-  return publicUser(row.user);
+  return { ...publicUser(row.user), readOnly: token.startsWith(VIEW_TOKEN_PREFIX) };
 }
 
 function cookie(context: RequestContext, token: string, maxAge: number) {

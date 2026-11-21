@@ -2035,6 +2035,70 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("operators can find any business and open a read-only view of it", async () => {
+    const customer = await signup("operator-view@example.test");
+    await signup("operator-view-unpaid@example.test", false);
+    await json(
+      request("identity", "/api/v1/support/tickets", {
+        token: customer.token,
+        data: { subject: "Viewed issue", description: "Operator should see this" },
+      }),
+    );
+    expect(
+      await status(request("identity", "/api/v1/operator/businesses", { token: customer.token })),
+    ).toBe(401);
+    let response: Response;
+    await eventually(async () => {
+      response = await request("identity", "/api/v1/operator/auth/login", {
+        data: { username: "operator", password: operatorPassword },
+      });
+      expect(response.status).toBe(200);
+    });
+    const operator = ((await response!.json()) as { token: string }).token;
+    const found = await json<PublicApiOutputs["operator"]["businesses"]["list"]>(
+      request("identity", "/api/v1/operator/businesses?q=OPERATOR-VIEW", { token: operator }),
+    );
+    expect(found.total).toBe(2);
+    expect(found.items.map((item) => [item.adminEmail, item.billingStatus])).toEqual([
+      ["operator-view-unpaid@example.test", "pending"],
+      ["operator-view@example.test", "active"],
+    ]);
+    expect(found.items[1]).toMatchObject({
+      id: customer.actor.businessId,
+      users: 1,
+      openTickets: 1,
+    });
+
+    const viewResponse = await request(
+      "identity",
+      `/api/v1/operator/businesses/${customer.actor.businessId}/view`,
+      { token: operator, method: "POST", headers: { "content-type": "application/json" } },
+    );
+    expect(viewResponse.status).toBe(200);
+    expect(viewResponse.headers.get("set-cookie")).toMatch(/^pbx_session=view\./);
+    const view = ((await viewResponse.json()) as { token: string }).token;
+    expect(
+      await json<PublicApiOutputs["auth"]["me"]>(
+        request("identity", "/api/v1/auth/me", { token: view }),
+      ),
+    ).toMatchObject({ businessId: customer.actor.businessId, role: "admin", readOnly: true });
+    expect(await status(request("identity", "/api/v1/support/tickets", { token: view }))).toBe(200);
+    expect(await status(request("pbx", "/api/v1/extensions", { token: view }))).toBe(200);
+    expect(
+      await status(
+        request("identity", "/api/v1/support/tickets", {
+          token: view,
+          data: { subject: "Blocked", description: "Read-only views cannot write" },
+        }),
+      ),
+    ).toBe(403);
+    expect(await status(request("pbx", "/api/v1/me/softphone", { token: view }))).toBe(403);
+    expect(
+      await status(request("identity", "/api/v1/auth/logout", { token: view, data: {} })),
+    ).toBe(200);
+    expect(await status(request("identity", "/api/v1/auth/me", { token: view }))).toBe(401);
+  });
+
   test("only operator sessions can read and change live prices, outside the published API", async () => {
     const path = `${origin}/api/v1/operator/billing/prices`;
     const customer = await signup("operator-prices@example.test", false);

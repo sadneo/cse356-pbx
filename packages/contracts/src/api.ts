@@ -83,6 +83,11 @@ export const actorSchema = z
     businessId: id.describe("The user's sole business identifier."),
     role: z.enum(["admin", "member"]).describe("Business administrator or member."),
     name: text.describe("User display name."),
+    readOnly: z
+      .boolean()
+      .describe(
+        "Whether this is an operator's read-only view of the business. Changes return HTTP 403.",
+      ),
   })
   .describe("Authenticated website identity.");
 
@@ -285,6 +290,70 @@ export const operatorApi = {
           .input(z.object({ id }).strict())
           .output(ticketDetail),
       },
+    },
+    businesses: {
+      list: operation(
+        "GET",
+        "/operator/businesses",
+        "List every business, newest first. Search matches the business name or any user's email. Operator session required.",
+      )
+        .input(
+          z
+            .object({
+              q: z
+                .string()
+                .trim()
+                .max(200)
+                .default("")
+                .describe("Case-insensitive text in the business name or a user's email."),
+              limit: z.coerce
+                .number()
+                .int()
+                .min(1)
+                .max(100)
+                .default(20)
+                .describe("Page size, from 1 to 100."),
+              offset: z.coerce.number().int().min(0).default(0).describe("Rows to skip."),
+            })
+            .strict(),
+        )
+        .output(
+          z.object({
+            items: z.array(
+              z
+                .object({
+                  id,
+                  name: z.string().describe("Business display name."),
+                  createdAt: z.iso.datetime().describe("When the business signed up, in UTC."),
+                  adminEmail: z
+                    .string()
+                    .nullable()
+                    .describe("Email of an enabled administrator, or null if none."),
+                  users: z.int().nonnegative().describe("Enabled users in the business."),
+                  openTickets: z.int().nonnegative().describe("Open support tickets."),
+                  billingStatus: z
+                    .enum(["pending", "active", "past_due"])
+                    .nullable()
+                    .describe("Billing account status, or null when Billing did not answer."),
+                })
+                .describe("Business summary."),
+            ),
+            total: z.int().nonnegative().describe("Businesses matching the search."),
+          }),
+        ),
+      view: operation(
+        "POST",
+        "/operator/businesses/{id}/view",
+        "Start a one-hour read-only view of the business as one of its administrators. Sets the customer session cookie; changes made with it return HTTP 403, and logging out ends the view. Operator session required.",
+      )
+        .input(z.object({ id }).strict())
+        .output(
+          z.object({
+            token: z
+              .string()
+              .describe("Read-only session token; also set in the HttpOnly session cookie."),
+          }),
+        ),
     },
   },
 };

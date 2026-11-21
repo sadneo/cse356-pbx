@@ -13,6 +13,13 @@ setup.
 - User can create an account (business + admin user). `identity`
 - User can log in or log out. `identity`
 - Operator can log in or log out. `identity` (the deployment must set `OPERATOR_PASSWORD_HASH`)
+- Operator can search all businesses by name or user email. `identity -> billing (account status)`
+- Operator can open a read-only view of a business from the business list or a support ticket. `identity`
+  - It is a one-hour customer session as one of the business's admins, so every page works and
+    recordings and voicemail play.
+  - Every service rejects changes from it with HTTP 403 (`createApp` in
+    `packages/runtime/src/http.ts`), and `pbx` withholds softphone credentials. Logging out ends
+    the view and returns to the operator console.
 - **(admin)** Admin can list users or add a member. `identity`
 
 ## Billing: onboarding and cards

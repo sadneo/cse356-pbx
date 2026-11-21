@@ -6,8 +6,14 @@ import { LRUCache } from "lru-cache";
 import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
 import type { billingRpc, identityRpc, pbxRpc, provisioningRpc } from "@pbx/contracts/api";
-import { parse as parseCookie } from "hono/utils/cookie";
-import { equalSecrets, requiredEnv } from "./http.ts";
+import { equalSecrets, OPERATOR_SESSION_COOKIE, requiredEnv, sessionToken } from "./http.ts";
+
+export {
+  OPERATOR_SESSION_COOKIE,
+  SESSION_COOKIE,
+  sessionToken,
+  VIEW_TOKEN_PREFIX,
+} from "./http.ts";
 
 const derive = promisify(argon2);
 const parameters = { memory: 65536, passes: 3, parallelism: 1, tagLength: 32 };
@@ -42,15 +48,6 @@ export const tokenHash = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 export const sipHa1 = (username: string, realm: string, password: string): string =>
   createHash("md5").update(`${username}:${realm}:${password}`).digest("hex");
-
-export const SESSION_COOKIE = "pbx_session";
-export const OPERATOR_SESSION_COOKIE = "pbx_operator_session";
-
-export function sessionToken(headers: Headers, cookie = SESSION_COOKIE): string {
-  const authorization = headers.get("authorization");
-  if (authorization?.startsWith("Bearer ")) return authorization.slice(7);
-  return parseCookie(headers.get("cookie") ?? "", cookie)[cookie] ?? "";
-}
 
 /** Checks the operator session with Identity on every call. */
 export async function requireOperator(headers: Headers): Promise<void> {

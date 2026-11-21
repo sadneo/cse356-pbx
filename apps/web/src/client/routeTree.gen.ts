@@ -22,6 +22,7 @@ import { Route as AuthenticatedMembersRouteImport } from "./routes/_authenticate
 import { Route as AuthenticatedNumbersRouteImport } from "./routes/_authenticated.numbers";
 import { Route as AuthenticatedSupportRouteImport } from "./routes/_authenticated.support";
 import { Route as AuthenticatedVoicemailRouteImport } from "./routes/_authenticated.voicemail";
+import { Route as OperatorBusinessesRouteImport } from "./routes/operator.businesses";
 import { Route as OperatorPricingRouteImport } from "./routes/operator.pricing";
 import { Route as OperatorSupportRouteImport } from "./routes/operator.support";
 import { Route as AuthenticatedBillingInvoicesRouteImport } from "./routes/_authenticated.billing_.invoices";
@@ -96,6 +97,11 @@ const AuthenticatedVoicemailRoute = AuthenticatedVoicemailRouteImport.update({
   path: "/voicemail",
   getParentRoute: () => AuthenticatedRoute,
 } as any);
+const OperatorBusinessesRoute = OperatorBusinessesRouteImport.update({
+  id: "/operator/businesses",
+  path: "/operator/businesses",
+  getParentRoute: () => rootRouteImport,
+} as any);
 const OperatorPricingRoute = OperatorPricingRouteImport.update({
   id: "/operator/pricing",
   path: "/operator/pricing",
@@ -155,6 +161,7 @@ export interface FileRoutesByFullPath {
   "/numbers": typeof AuthenticatedNumbersRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
+  "/operator/businesses": typeof OperatorBusinessesRoute;
   "/operator/pricing": typeof OperatorPricingRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/billing/invoices": typeof AuthenticatedBillingInvoicesRoute;
@@ -176,6 +183,7 @@ export interface FileRoutesByTo {
   "/numbers": typeof AuthenticatedNumbersRoute;
   "/support": typeof AuthenticatedSupportRoute;
   "/voicemail": typeof AuthenticatedVoicemailRoute;
+  "/operator/businesses": typeof OperatorBusinessesRoute;
   "/operator/pricing": typeof OperatorPricingRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/": typeof AuthenticatedIndexRoute;
@@ -200,6 +208,7 @@ export interface FileRoutesById {
   "/_authenticated/numbers": typeof AuthenticatedNumbersRoute;
   "/_authenticated/support": typeof AuthenticatedSupportRoute;
   "/_authenticated/voicemail": typeof AuthenticatedVoicemailRoute;
+  "/operator/businesses": typeof OperatorBusinessesRoute;
   "/operator/pricing": typeof OperatorPricingRoute;
   "/operator/support": typeof OperatorSupportRoute;
   "/_authenticated/": typeof AuthenticatedIndexRoute;
@@ -225,6 +234,7 @@ export interface FileRouteTypes {
     | "/numbers"
     | "/support"
     | "/voicemail"
+    | "/operator/businesses"
     | "/operator/pricing"
     | "/operator/support"
     | "/billing/invoices"
@@ -246,6 +256,7 @@ export interface FileRouteTypes {
     | "/numbers"
     | "/support"
     | "/voicemail"
+    | "/operator/businesses"
     | "/operator/pricing"
     | "/operator/support"
     | "/"
@@ -269,6 +280,7 @@ export interface FileRouteTypes {
     | "/_authenticated/numbers"
     | "/_authenticated/support"
     | "/_authenticated/voicemail"
+    | "/operator/businesses"
     | "/operator/pricing"
     | "/operator/support"
     | "/_authenticated/"
@@ -285,6 +297,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute;
   PricingRoute: typeof PricingRoute;
   SignupRoute: typeof SignupRoute;
+  OperatorBusinessesRoute: typeof OperatorBusinessesRoute;
   OperatorPricingRoute: typeof OperatorPricingRoute;
   OperatorSupportRoute: typeof OperatorSupportRoute;
 }
@@ -381,6 +394,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/voicemail";
       preLoaderRoute: typeof AuthenticatedVoicemailRouteImport;
       parentRoute: typeof AuthenticatedRoute;
+    };
+    "/operator/businesses": {
+      id: "/operator/businesses";
+      path: "/operator/businesses";
+      fullPath: "/operator/businesses";
+      preLoaderRoute: typeof OperatorBusinessesRouteImport;
+      parentRoute: typeof rootRouteImport;
     };
     "/operator/pricing": {
       id: "/operator/pricing";
@@ -487,6 +507,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   PricingRoute: PricingRoute,
   SignupRoute: SignupRoute,
+  OperatorBusinessesRoute: OperatorBusinessesRoute,
   OperatorPricingRoute: OperatorPricingRoute,
   OperatorSupportRoute: OperatorSupportRoute,
 };
