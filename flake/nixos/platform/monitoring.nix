@@ -1,12 +1,11 @@
-# VictoriaMetrics and Grafana from the victoria-metrics-k8s-stack chart. It installs into the pbx
-# namespace so Grafana's Ingress can use the site's TLS Secret and the internal-ingress
-# NetworkPolicy already lets the scraper reach every pod.
+# VictoriaMetrics and Grafana from the victoria-metrics-k8s-stack chart.
 {
   config,
   lib,
   pkgs,
   ...
 }:
+
 let
   platform = config.services.pbx.platform;
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" platform.publicOrigin);
@@ -27,14 +26,10 @@ in
 
   config = lib.mkIf platform.monitoring.enable {
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
-    # Restrict this port to cluster peers in the upstream security group.
     networking.firewall.allowedTCPPorts = [ 9100 ];
 
     services.pbx.platform.helmCharts.monitoring = {
-      package = pkgs.fetchurl {
-        url = "https://github.com/VictoriaMetrics/helm-charts/releases/download/victoria-metrics-k8s-stack-0.98.1/victoria-metrics-k8s-stack-0.98.1.tgz";
-        hash = "sha256-WKnsSsxAbVH8XMpzMgK/vZrnjf+XJrDP0WXthScn9JU=";
-      };
+      package = (pkgs.callPackages ../../packages/charts { }).victoria-metrics-k8s-stack;
       targetNamespace = "pbx";
       values = {
         victoria-metrics-operator = {
@@ -108,7 +103,6 @@ in
             selector.matchLabels."cnpg.io/cluster" = "postgres";
             podMetricsEndpoints = [ { port = "metrics"; } ];
           })
-          # The CloudNativePG dashboard's operator panels read the operator's own metrics.
           (scrape "VMPodScrape" "cnpg-operator" {
             namespaceSelector.matchNames = [ "cnpg-system" ];
             selector.matchLabels."app.kubernetes.io/name" = "cloudnative-pg";

@@ -198,10 +198,7 @@ in
     };
 
     services.pbx.platform.helmCharts.cloudnative-pg = {
-      package = pkgs.fetchurl {
-        url = "https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz";
-        hash = "sha256-tT05kf6EvPOHZ+dwLK54ZmJlQnoSeib/8WirQgfSsd8=";
-      };
+      package = (pkgs.callPackages ../../packages/charts { }).cloudnative-pg;
       targetNamespace = "cnpg-system";
       createNamespace = true;
     };

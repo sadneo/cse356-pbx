@@ -4,13 +4,10 @@
   pkgs,
   ...
 }:
+
 let
   platform = config.services.pbx.platform;
   secretsFile = platform.cinderCsiSecretsFile;
-  chart = pkgs.fetchurl {
-    url = "https://github.com/kubernetes/cloud-provider-openstack/releases/download/openstack-cinder-csi-2.37.1/openstack-cinder-csi-2.37.1.tgz";
-    hash = "sha256-ShdvtbUCTYz2CSJez1olYkr7AmwBq5wFhG+OmYc23Lo=";
-  };
 in
 {
   options.services.pbx.platform.cinderCsiSecretsFile = lib.mkOption {
@@ -23,7 +20,7 @@ in
     services.k3s.manifests."03-cinder-csi-secret" = lib.mkIf platform.deploy { source = secretsFile; };
     # Provides the csi-cinder-sc-delete and csi-cinder-sc-retain storage classes.
     services.pbx.platform.helmCharts.openstack-cinder-csi = {
-      package = chart;
+      package = (pkgs.callPackages ../../packages/charts { }).openstack-cinder-csi;
       targetNamespace = "kube-system";
       values = {
         secret = {
