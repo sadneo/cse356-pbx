@@ -1,21 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Alert, Button, Descriptions, Steps, Typography } from "antd";
+import { Alert, Descriptions, Steps, Typography } from "antd";
 import { useEffect } from "react";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { orpc } from "../api.ts";
 import { ErrorNotice, Page } from "../components.tsx";
 import { date } from "../money.ts";
-import { payInvoice } from "../billing.ts";
 
 export const Route = createFileRoute("/_authenticated/numbers_/orders_/$id")({
   component: NumberOrder,
 });
 
 type Status = PublicApiOutputs["numbers"]["orders"]["get"]["status"];
-const finished: Status[] = ["active", "compensated", "needs_review"];
-const steps: Status[] = ["pending_payment", "submitting", "processing", "routing", "active"];
-const stepTitles = ["Payment", "Ordering", "Provider setup", "Connecting", "Ready"];
+const finished: Status[] = ["active", "provider_failed", "needs_review"];
+const steps: Status[] = ["submitting", "processing", "routing", "active"];
+const stepTitles = ["Ordering", "Provider setup", "Connecting", "Ready"];
 
 function NumberOrder() {
   const { actor } = Route.useRouteContext();
@@ -31,21 +30,11 @@ function NumberOrder() {
         : 3_000,
   });
   const status = order.data?.status;
-  const invoiceId = order.data?.billingInvoiceId;
-  const payment = useMutation({
-    mutationFn: async (id: string) => {
-      await payInvoice(id);
-    },
-    onSuccess: async () => {
-      await order.refetch();
-      await queryClient.invalidateQueries({ queryKey: orpc.invoices.key() });
-    },
-  });
   useEffect(() => {
     if (status && finished.includes(status))
       void queryClient.invalidateQueries({ queryKey: orpc.numbers.list.key() });
   }, [status, queryClient]);
-  const current = status ? steps.indexOf(status) : 0;
+  const current = status ? steps.indexOf(status === "pending" ? "submitting" : status) : 0;
   return (
     <Page>
       <Typography.Title level={2}>Number purchase</Typography.Title>
@@ -54,7 +43,7 @@ function NumberOrder() {
         <Typography.Text>Only a business administrator can view number purchases.</Typography.Text>
       ) : (
         <>
-          <ErrorNotice error={order.error ?? payment.error} />
+          <ErrorNotice error={order.error} />
           {order.data && (
             <>
               <Descriptions
@@ -72,7 +61,7 @@ function NumberOrder() {
                     ? [
                         {
                           key: "coverage",
-                          label: "Paid through",
+                          label: "Covered through",
                           children: date(order.data.coverageEnd),
                         },
                       ]
@@ -103,15 +92,6 @@ function NumberOrder() {
                 />
               )}
               <OrderMessage order={order.data} />
-              {status === "pending_payment" && invoiceId && (
-                <Button
-                  type="primary"
-                  loading={payment.isPending}
-                  onClick={() => payment.mutate(invoiceId)}
-                >
-                  Complete payment
-                </Button>
-              )}
             </>
           )}
         </>
@@ -122,14 +102,7 @@ function NumberOrder() {
 
 function OrderMessage({ order }: { order: PublicApiOutputs["numbers"]["orders"]["get"] }) {
   switch (order.status) {
-    case "pending_payment":
-      return (
-        <Alert
-          type="warning"
-          showIcon
-          title="Waiting for payment. Complete payment below to authenticate your card or retry. If your card was declined, update it on the Billing page first."
-        />
-      );
+    case "pending":
     case "submitting":
     case "processing":
     case "routing":
@@ -146,7 +119,12 @@ function OrderMessage({ order }: { order: PublicApiOutputs["numbers"]["orders"][
           type="success"
           showIcon
           title={`${order.number} is ready.`}
-          description={<Link to="/numbers">Go to phone numbers</Link>}
+          description={
+            <>
+              <Link to="/numbers">Go to phone numbers</Link>. If the payment did not go through, pay
+              the invoice above to keep the number past this period.
+            </>
+          }
         />
       );
     case "provider_failed":
@@ -154,15 +132,7 @@ function OrderMessage({ order }: { order: PublicApiOutputs["numbers"]["orders"][
         <Alert
           type="warning"
           showIcon
-          title="The provider could not complete this number. Your payment is being refunded."
-        />
-      );
-    case "compensated":
-      return (
-        <Alert
-          type="info"
-          showIcon
-          title="This number could not be set up. Your payment was refunded or credited."
+          title="The provider could not complete this number. You were not charged."
         />
       );
     case "needs_review":

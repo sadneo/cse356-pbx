@@ -11,7 +11,6 @@ import { Billing } from "../src/onboarding.ts";
 import { createGateway } from "../src/gateway.ts";
 import { invoiceService } from "../src/invoices.ts";
 import { cancelSubscriptions, subscriptionService } from "../src/subscriptions.ts";
-import { compensationService } from "../src/compensations.ts";
 import { cycleService as createCycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { usageService } from "../src/usage.ts";
@@ -292,26 +291,6 @@ test("a newly expired deadline is published once", async () => {
   expect(await sql`SELECT status, revision FROM billing.accounts`).toEqual([first]);
 });
 
-test("number compensation durably schedules policy recovery", async () => {
-  const id = randomUUID();
-  const db = drizzle(sql);
-  await subscriptionService(db, invoiceService(db)).purchase({
-    businessId,
-    requestId: id,
-    product: "local_number",
-    quantity: 1,
-    resourceRef: "+16315550999",
-  });
-  await billingPolicyService(db).recover();
-  expect(await compensationService(db)(businessId, id)).toEqual({ status: "completed" });
-  expect(await sql`SELECT policy_published FROM billing.accounts`).toEqual([
-    { policy_published: false },
-  ]);
-  await billingPolicyService(db).recover();
-  expect(await sql`SELECT status, policy_published FROM billing.accounts`).toEqual([
-    { status: "active", policy_published: true },
-  ]);
-});
 async function shiftPeriod(days: number) {
   await sql`UPDATE billing.accounts SET signed_up_at = signed_up_at - ${days} * interval '1 day', next_billing_at = next_billing_at - ${days} * interval '1 day', paid_through = paid_through - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
   await sql`UPDATE billing.subscription_items SET effective_at = effective_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
@@ -377,43 +356,6 @@ test("undoing a plan cancellation keeps phone numbers renewing", async () => {
   expect(
     await sql`SELECT renew, retired_at FROM billing.subscription_items WHERE id = ${numberId}`,
   ).toEqual([{ renew: true, retired_at: null }]);
-});
-
-test("a blocked renewal does not prevent replacing an expired plan", async () => {
-  const db = drizzle(sql);
-  const collection = invoiceService(db);
-  const subscriptions = subscriptionService(db, collection);
-  const [plan] =
-    await sql`SELECT id FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
-  await subscriptions.update(businessId, plan!.id, false);
-  await shiftPeriod(9);
-  await cycleService(db, collection).recover();
-  const requestId = randomUUID();
-  await collection.create({
-    businessId,
-    requestId,
-    kind: "renewal",
-    periodStart: new Date().toISOString(),
-    items: [{ description: "Renewal awaiting compensation", amountCents: "100", sourceRef: null }],
-  });
-  await sql`UPDATE billing.invoices SET collection_blocked = true WHERE id = ${requestId}`;
-  await billingPolicyService(db).refresh(businessId);
-  expect(
-    (await sql`SELECT status FROM billing.accounts WHERE business_id = ${businessId}`)[0]!.status,
-  ).toBe("past_due");
-  expect((await collection.collect(businessId, requestId)).attempts).toHaveLength(0);
-  const result = await subscriptions.purchase({
-    businessId,
-    requestId: randomUUID(),
-    product: "plan",
-    quantity: 1,
-    resourceRef: null,
-  });
-  expect(result.subscription.status).toBe("active");
-  expect((await collection.get(businessId, requestId)).invoice).toMatchObject({
-    status: "open",
-    collectionBlocked: true,
-  });
 });
 
 test.each(["paid", "unpaid"] as const)(
@@ -1008,7 +950,28 @@ test.each(["extension", "local_number"] as const)(
   },
 );
 
-test("purchase recovery leaves pending number payments to provisioning", async () => {
+test("a purchase check matches purchase eligibility without recording anything", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const input = {
+    businessId,
+    requestId: randomUUID(),
+    product: "local_number" as const,
+    quantity: 1,
+    resourceRef: "+16315550999",
+  };
+  const invoices = await sql`SELECT id FROM billing.invoices`;
+  await subscriptions.check(input);
+  const [plan] =
+    await sql`SELECT id FROM billing.subscription_items WHERE product = 'plan' AND business_id = ${businessId}`;
+  await subscriptions.update(businessId, plan!.id, false);
+  await expect(subscriptions.check(input)).rejects.toThrow(
+    "An active renewing base plan is required",
+  );
+  expect(await sql`SELECT id FROM billing.invoices`).toEqual(invoices);
+});
+
+test("purchase recovery settles a processing number payment", async () => {
   const db = drizzle(sql);
   const requestId = randomUUID();
   const [account] = await sql`SELECT payment_method_id FROM billing.accounts`;
@@ -1024,12 +987,8 @@ test("purchase recovery leaves pending number payments to provisioning", async (
     const intent = [...stripe.payments.values()].find((p) => p.metadata.invoice_id === requestId)!;
     intent.status = "succeeded";
     intent.amount_received = intent.amount;
-    await cycleService(db, invoiceService(db)).recover();
-    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("open");
-    expect(
-      (await subscriptionService(db, invoiceService(db)).resume(businessId, requestId)).billing
-        .invoice.status,
-    ).toBe("paid");
+    await invoiceService(db).recoverPurchases();
+    expect((await invoiceService(db).get(businessId, requestId)).invoice.status).toBe("paid");
   } finally {
     stripe.processingMethods.clear();
   }

@@ -99,8 +99,6 @@ export const invoices = billing.table(
     totalCents: integer("total_cents").notNull(),
     requestHash: text("request_hash"),
     exactAmountCents: numeric("exact_amount_cents").notNull().default("0"),
-    creditedAmountCents: numeric("credited_amount_cents").notNull().default("0"),
-    collectionBlocked: boolean("collection_blocked").notNull().default(false),
     carriedToInvoiceId: uuid("carried_to_invoice_id"),
     status: invoiceStatus("status").notNull(),
     gatewayCustomerId: text("gateway_customer_id").notNull(),
@@ -184,24 +182,6 @@ export const paymentAttempts = billing.table(
 );
 
 export const subscriptionProduct = billing.enum("subscription_product", subscriptionProducts);
-export const compensationStatus = billing.enum("compensation_status", [
-  "pending",
-  "completed",
-  "needs_review",
-]);
-export const compensations = billing.table("compensations", {
-  purchaseId: uuid("purchase_id").primaryKey(),
-  businessId: uuid("business_id")
-    .notNull()
-    .references(() => accounts.businessId),
-  invoiceId: uuid("invoice_id").references(() => invoices.id),
-  amountCents: numeric("amount_cents").notNull().default("0"),
-  status: compensationStatus("status").notNull().default("pending"),
-  refundId: text("refund_id").unique(),
-  refundRequestedAt: timestamp("refund_requested_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  completedAt: timestamp("completed_at", { withTimezone: true }),
-});
 export const subscriptionItems = billing.table(
   "subscription_items",
   {

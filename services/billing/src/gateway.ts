@@ -307,15 +307,6 @@ const collectedPayment = z.object({
   amount_received: gatewayCents,
   client_secret: z.string().min(1).nullable().optional(),
 });
-const refundResult = z.object({
-  id: text,
-  payment_intent: reference,
-  amount: gatewayCents,
-  currency: z.literal("usd"),
-  status: text,
-  metadata,
-});
-
 export function matchesPayment(
   intent: { id: string; customer: string; amount: number },
   expected: { id: string | null; customer: string; amount: string },
@@ -416,34 +407,8 @@ function collectionGateway(stripe: Stripe) {
           await stripe.paymentIntents.cancel(
             id,
             {},
-            { idempotencyKey: `compensation:${operationId}:cancel` },
+            { idempotencyKey: `payment:${operationId}:cancel` },
           ),
-        ),
-      ),
-    createRefund: (id: string, purchaseId: string, amountCents: string) =>
-      request(async () =>
-        refundResult.parse(
-          await stripe.refunds.create(
-            {
-              payment_intent: id,
-              amount: new Decimal(amountCents).toNumber(),
-              metadata: { purchaseId },
-            },
-            { idempotencyKey: `compensation:${purchaseId}:refund` },
-          ),
-        ),
-      ),
-    findRefund: (id: string, purchaseId: string) =>
-      request(() =>
-        find(
-          (cursor) =>
-            stripe.refunds.list({
-              payment_intent: id,
-              limit: 100,
-              ...(cursor ? { starting_after: cursor } : {}),
-            }),
-          (value) => refundResult.parse(value),
-          (value) => value.metadata.purchaseId === purchaseId,
         ),
       ),
   };

@@ -30,13 +30,7 @@ export function billingPolicyService(db: Database) {
         .select({ boundary: billingCycles.periodStart })
         .from(billingCycles)
         .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-        .where(
-          and(
-            eq(billingCycles.businessId, businessId),
-            eq(invoices.status, "open"),
-            eq(invoices.collectionBlocked, false),
-          ),
-        )
+        .where(and(eq(billingCycles.businessId, businessId), eq(invoices.status, "open")))
         .orderBy(asc(billingCycles.periodStart))
         .limit(1);
       const [coverage] = await tx

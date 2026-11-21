@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import {
-  publicSubscriptionProducts,
-  type CreateInvoiceInput,
-  type PublicApiOutputs,
-} from "@pbx/contracts/api";
+import { type CreateInvoiceInput, type PublicApiOutputs } from "@pbx/contracts/api";
 import { requiredEnv } from "@pbx/runtime/http";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodDates } from "./period.ts";
@@ -41,8 +37,6 @@ function view(row: typeof invoices.$inferSelect) {
     amountCents: String(row.totalCents),
     periodStart: row.periodStart.toISOString(),
     periodEnd: row.periodEnd.toISOString(),
-    creditedAmountCents: row.creditedAmountCents,
-    collectionBlocked: row.collectionBlocked,
     issuedAt: row.createdAt.toISOString(),
     paidAt: row.paidAt?.toISOString() ?? null,
     carriedToInvoiceId: row.carriedToInvoiceId,
@@ -119,22 +113,14 @@ export function invoiceService(
         ? await tx
             .select()
             .from(invoices)
-            .where(
-              and(
-                eq(invoices.businessId, input.businessId),
-                eq(invoices.status, "deferred"),
-                eq(invoices.collectionBlocked, false),
-              ),
-            )
+            .where(and(eq(invoices.businessId, input.businessId), eq(invoices.status, "deferred")))
             .orderBy(asc(invoices.createdAt), asc(invoices.id))
         : [];
     const items = [
       ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
       ...deferred.map((invoice) => ({
         description: `Balance from invoice ${invoice.id}`,
-        amountCents: new Decimal(invoice.exactAmountCents)
-          .minus(invoice.creditedAmountCents)
-          .toString(),
+        amountCents: invoice.exactAmountCents,
         sourceRef: null,
         sourceInvoiceId: invoice.id,
       })),
@@ -223,7 +209,7 @@ export function invoiceService(
         .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
         .for("update");
       if (!invoice) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
-      if (invoice.status !== "open" || invoice.collectionBlocked) return null;
+      if (invoice.status !== "open") return null;
       const [purchase] = await tx
         .select({ periodEnd: subscriptionItems.periodEnd })
         .from(subscriptionItems)
@@ -247,9 +233,7 @@ export function invoiceService(
         .values({
           invoiceId,
           sequence: (latest?.sequence ?? 0) + 1,
-          amountCents: new Decimal(String(invoice.totalCents))
-            .minus(invoice.creditedAmountCents)
-            .toString(),
+          amountCents: String(invoice.totalCents),
           customerId: account.gatewayCustomerId,
           paymentMethodId: account.paymentMethodId,
         })
@@ -299,17 +283,7 @@ export function invoiceService(
     if (intent.status === "requires_confirmation") {
       if (claim.expiresAt && claim.expiresAt.getTime() <= Date.now())
         throw new ORPCError("CONFLICT", { message: "Purchase coverage period has expired" });
-      const confirmed = await db.transaction(async (tx) => {
-        const [current] = await tx
-          .select()
-          .from(invoices)
-          .where(eq(invoices.id, invoiceId))
-          .for("update");
-        if (!current || current.collectionBlocked || current.status !== "open") return null;
-        return provider().confirmPaymentIntent(paymentIntentId, attempt.id);
-      });
-      if (!confirmed) return get(businessId, invoiceId);
-      intent = confirmed;
+      intent = await provider().confirmPaymentIntent(paymentIntentId, attempt.id);
       verify();
     }
     const status =
@@ -328,7 +302,7 @@ export function invoiceService(
         message: "Payment received amount does not match invoice",
       });
     await db.transaction(async (tx) => {
-      // Match compensation's account-before-invoice lock order.
+      // Lock the account before the invoice, as finalize does.
       if (status === "succeeded")
         await tx.select().from(accounts).where(eq(accounts.businessId, businessId)).for("update");
       await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
@@ -361,7 +335,6 @@ export function invoiceService(
     if (
       authenticate &&
       result.invoice.status === "open" &&
-      !result.invoice.collectionBlocked &&
       result.attempts[0]?.id === attempt.id &&
       result.attempts[0].status === "requires_action"
     ) {
@@ -403,7 +376,6 @@ export function invoiceService(
         .select({ businessId: invoices.businessId, invoiceId: invoices.id })
         .from(paymentAttempts)
         .innerJoin(invoices, eq(invoices.id, paymentAttempts.invoiceId))
-        .innerJoin(subscriptionItems, eq(subscriptionItems.initialInvoiceId, invoices.id))
         .where(
           and(
             or(
@@ -418,8 +390,6 @@ export function invoiceService(
             ),
             eq(invoices.kind, "purchase"),
             eq(invoices.status, "open"),
-            eq(invoices.collectionBlocked, false),
-            inArray(subscriptionItems.product, publicSubscriptionProducts),
           ),
         )
         .orderBy(asc(paymentAttempts.createdAt));

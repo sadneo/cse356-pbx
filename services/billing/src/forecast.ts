@@ -39,10 +39,10 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
       const balances = await tx
         .select({
           businessId: invoices.businessId,
-          amount: sql<string>`sum(${invoices.exactAmountCents} - ${invoices.creditedAmountCents})::text`,
+          amount: sql<string>`sum(${invoices.exactAmountCents})::text`,
         })
         .from(invoices)
-        .where(and(eq(invoices.status, "deferred"), eq(invoices.collectionBlocked, false)))
+        .where(eq(invoices.status, "deferred"))
         .groupBy(invoices.businessId);
       const usage = (
         await tx
@@ -56,10 +56,10 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
       ).map(rated);
       const [open] = await tx
         .select({
-          amount: sql<string>`coalesce(sum(${invoices.totalCents} - ${invoices.creditedAmountCents}), 0)::text`,
+          amount: sql<string>`coalesce(sum(${invoices.totalCents}), 0)::text`,
         })
         .from(invoices)
-        .where(and(eq(invoices.status, "open"), eq(invoices.collectionBlocked, false)));
+        .where(eq(invoices.status, "open"));
       const byBusiness = Map.groupBy(subscriptions, (row) => row.subscription_items.businessId);
       const unbilled = Map.groupBy(usage, (row) => row.businessId);
       const deferred = new Map(balances.map((row) => [row.businessId, row.amount]));

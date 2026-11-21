@@ -65,9 +65,10 @@ setup.
 - User can search available numbers. `provisioning -> DIDWW`
 - User can list their numbers. `provisioning`
 - **(admin)** User can buy a number.
-  - Charged right away, prorated.
-  - Path: `provisioning -> DIDWW (check offer, trunk) -> billing (subscription) -> Stripe -> DIDWW (place order) -> DIDWW (route to our trunk) -> billing (mark subscription active)`
-  - If the provider fails: `provisioning -> billing (refund/credit)`
+  - Charged once the number is routed, prorated from then. A declined card leaves the number active
+    with an open invoice.
+  - Path: `provisioning -> DIDWW (check offer, trunk) -> billing (check eligibility) -> DIDWW (place order) -> DIDWW (route to our trunk) -> billing (subscription) -> Stripe -> billing (mark subscription active)`
+  - If the provider fails: the order ends with no charge.
 - **(admin)** User can check an order's status. `provisioning (-> DIDWW for orders still in progress)`
 - **(admin)** User can release a number. `provisioning -> billing (stop renewal)`
   - At period end: `provisioning -> billing -> DIDWW (unroute, cancel renewal)`

@@ -178,13 +178,7 @@ export function cycleService(
       })
       .from(billingCycles)
       .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-      .where(
-        and(
-          eq(invoices.status, "open"),
-          eq(invoices.collectionBlocked, false),
-          isDue(billingCycles.nextAttemptAt),
-        ),
-      )
+      .where(and(eq(invoices.status, "open"), isDue(billingCycles.nextAttemptAt)))
       .orderBy(asc(billingCycles.nextAttemptAt))
       .limit(100);
     for (const row of payable) {

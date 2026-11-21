@@ -73,15 +73,6 @@ function InvoiceDetail() {
                   ...(invoice.paidAt
                     ? [{ key: "paid", label: "Paid", children: dateTime(invoice.paidAt) }]
                     : []),
-                  ...(invoice.creditedAmountCents !== "0"
-                    ? [
-                        {
-                          key: "credited",
-                          label: "Credited",
-                          children: usd(invoice.creditedAmountCents),
-                        },
-                      ]
-                    : []),
                 ]}
               />
               {invoice.status === "deferred" && (
@@ -103,14 +94,7 @@ function InvoiceDetail() {
                   }
                 />
               )}
-              {invoice.collectionBlocked && (
-                <Alert
-                  type="info"
-                  showIcon
-                  title="Payment is paused while a failed phone number purchase is refunded."
-                />
-              )}
-              {invoice.status === "open" && !invoice.collectionBlocked && (
+              {invoice.status === "open" && (
                 <>
                   {latest?.status === "requires_action" && (
                     <Alert
