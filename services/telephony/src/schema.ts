@@ -90,6 +90,7 @@ export const sipDirectory = telephony.table(
   ],
 );
 
+// Unused: kept until no running release writes it, then dropped.
 export const cdrReceipts = telephony.table(
   "cdr_receipts",
   {

@@ -238,7 +238,8 @@ export function usageService(db: Database) {
         );
       await tx
         .update(usageLegs)
-        .set({ ratingStatus: "rated", ratingError: null })
+        // The rated event carries the leg; the columns keep what reports read.
+        .set({ ratingStatus: "rated", ratingError: null, payload: null })
         .where(eq(usageLegs.id, id));
       await tx.insert(outbox).values(
         event("call.leg.rated", leg.sessionId, 1, {

@@ -1,6 +1,6 @@
 import amqp, { type ConfirmChannel, type ChannelModel } from "amqplib";
 import { randomUUID } from "node:crypto";
-import { sql as expression } from "drizzle-orm";
+import { lt, sql as expression } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -114,8 +114,28 @@ async function publish(
   });
 }
 
-export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
+// Published outbox rows only serve debugging after this long; consumers dedupe redeliveries by
+// event id within the inbox retention, and by their own natural keys after that.
+const outboxRetention = "1 day";
+const inboxRetention = "7 days";
+const pruneInterval = 60 * 60 * 1000;
+
+/** `keepPublished` keeps published rows for a module that reads its own event history. */
+export function startOutbox(
+  sql: Sql,
+  schema: string,
+  channel: ConfirmChannel,
+  { keepPublished = false } = {},
+) {
   let stopped = false;
+  if (!keepPublished) {
+    const prune = () =>
+      sql`DELETE FROM ${sql(`${schema}.outbox`)} WHERE published AND occurred_at < now() - ${outboxRetention}::interval`.catch(
+        (error: unknown) => logger.error({ err: error, schema }, "outbox_prune_failed"),
+      );
+    void prune();
+    setInterval(() => void prune(), pruneInterval).unref();
+  }
   const loop = async () => {
     while (!stopped) {
       let found = false;
@@ -149,6 +169,20 @@ export function startOutbox(sql: Sql, schema: string, channel: ConfirmChannel) {
   };
 }
 
+const prunedInboxes = new WeakSet<object>();
+
+function pruneInbox(db: Database, inbox: ReturnType<typeof messagingTables>["inbox"]) {
+  if (prunedInboxes.has(inbox)) return;
+  prunedInboxes.add(inbox);
+  const prune = () =>
+    db
+      .delete(inbox)
+      .where(lt(inbox.receivedAt, expression`now() - ${inboxRetention}::interval`))
+      .catch((error: unknown) => logger.error({ err: error }, "inbox_prune_failed"));
+  void prune();
+  setInterval(() => void prune(), pruneInterval).unref();
+}
+
 export async function consume<Q extends keyof typeof subscriptions>(
   db: Database,
   inbox: ReturnType<typeof messagingTables>["inbox"],
@@ -161,6 +195,7 @@ export async function consume<Q extends keyof typeof subscriptions>(
     payload: EventPayloads[(typeof subscriptions)[Q]],
   ) => Promise<void | (() => Promise<void>)>,
 ) {
+  pruneInbox(db, inbox);
   const channel = await connection.createConfirmChannel();
   channel.on("error", () => process.exit(1));
   await channel.prefetch(1);
