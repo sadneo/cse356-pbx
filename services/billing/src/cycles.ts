@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { cancelSubscriptions } from "./subscriptions.ts";
@@ -101,7 +101,6 @@ export function cycleService(
         sourceRef: item.id,
       }));
       const usageLines = {
-        count: usage?.count ?? 0,
         exactAmountCents: usage?.cents ?? "0",
         insert: (invoice: string, first: number) =>
           tx.execute(sql`
@@ -136,7 +135,7 @@ export function cycleService(
           businessId,
           requestId: invoiceId,
           items:
-            lines.length || usageLines.count
+            lines.length || usage?.count
               ? lines
               : [
                   {
@@ -170,19 +169,8 @@ export function cycleService(
       await tx
         .update(usageCharges)
         .set({ invoiceId })
-        .where(
-          and(
-            eq(usageCharges.businessId, businessId),
-            isNull(usageCharges.invoiceId),
-            inArray(
-              usageCharges.id,
-              tx
-                .select({ id: usageLegs.id })
-                .from(usageLegs)
-                .where(and(eq(usageLegs.businessId, businessId), lt(usageLegs.endedAt, boundary))),
-            ),
-          ),
-        );
+        .from(usageLegs)
+        .where(and(eq(usageLegs.id, usageCharges.id), unbilled));
       await tx
         .update(accounts)
         .set({ nextBillingAt: end })

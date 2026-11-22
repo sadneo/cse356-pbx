@@ -24,12 +24,11 @@ import { settledAccount } from "./account.ts";
 import { logger } from "@pbx/runtime/log";
 
 /**
- * Invoice lines written by the caller in SQL, so an invoice can itemize any number of rows
- * without loading them. `insert` must write exactly `count` lines from `firstPosition` whose
- * amounts sum to `exactAmountCents`.
+ * Invoice lines the caller writes in SQL, so an invoice can itemize any number of rows without
+ * loading them. `insert` appends lines from `firstPosition` whose amounts sum to
+ * `exactAmountCents`.
  */
 export type GeneratedLines = {
-  count: number;
   exactAmountCents: string;
   insert: (invoiceId: string, firstPosition: number) => Promise<unknown>;
 };
@@ -112,9 +111,7 @@ export function invoiceService(
 
   async function finalize(tx: Transaction, input: CreateInvoiceInput, generated?: GeneratedLines) {
     const hash = createHash("sha256")
-      .update(
-        JSON.stringify(generated ? [input, generated.count, generated.exactAmountCents] : input),
-      )
+      .update(JSON.stringify(generated ? [input, generated.exactAmountCents] : input))
       .digest("hex");
     const [stored] = await tx
       .select()
@@ -143,20 +140,19 @@ export function invoiceService(
             )
             .orderBy(asc(invoices.createdAt), asc(invoices.id))
         : [];
-    const listed = input.items.map((item) => ({
-      ...item,
-      sourceInvoiceId: null as string | null,
-    }));
-    const balances = deferred.map((invoice) => ({
-      description: `Balance from invoice ${invoice.id}`,
-      amountCents: new Decimal(invoice.exactAmountCents)
-        .minus(invoice.creditedAmountCents)
-        .toString(),
-      sourceRef: null,
-      sourceInvoiceId: invoice.id,
-    }));
+    const items = [
+      ...input.items.map((item) => ({ ...item, sourceInvoiceId: null as string | null })),
+      ...deferred.map((invoice) => ({
+        description: `Balance from invoice ${invoice.id}`,
+        amountCents: new Decimal(invoice.exactAmountCents)
+          .minus(invoice.creditedAmountCents)
+          .toString(),
+        sourceRef: null,
+        sourceInvoiceId: invoice.id,
+      })),
+    ];
     const totals = invoiceTotal([
-      ...[...listed, ...balances].map((item) => item.amountCents),
+      ...items.map((item) => item.amountCents),
       ...(generated ? [generated.exactAmountCents] : []),
     ]);
     const zero = new Decimal(totals.exactAmountCents).eq("0");
@@ -178,18 +174,16 @@ export function invoiceService(
       status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
       paidAt: zero ? new Date() : null,
     });
-    // Listed items come first, then generated lines, then carried-forward balances.
-    const balanceStart = listed.length + (generated?.count ?? 0);
-    const rows = [...listed, ...balances].map((item, index) => ({
+    const rows = items.map((item, position) => ({
       ...item,
       invoiceId: input.requestId,
-      position: index < listed.length ? index : balanceStart + index - listed.length,
+      position,
       quantity: "1",
       unitPrice: new Decimal(item.amountCents).div("100").toString(),
     }));
     for (let offset = 0; offset < rows.length; offset += 500)
       await tx.insert(invoiceLines).values(rows.slice(offset, offset + 500));
-    await generated?.insert(input.requestId, listed.length);
+    await generated?.insert(input.requestId, items.length);
     if (deferred.length)
       await tx
         .update(invoices)

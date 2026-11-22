@@ -629,7 +629,7 @@ test("inline rating gives up on a locked account and leaves the leg for the scan
   ]);
 });
 
-test("a renewal lists recurring items, then each call in end order, then carried balances", async () => {
+test("a renewal itemizes each call in end order after its other lines", async () => {
   const db = drizzle(sql);
   const collection = invoiceService(db);
   const deferredId = randomUUID();
@@ -661,12 +661,11 @@ test("a renewal lists recurring items, then each call in end order, then carried
   const lines = await sql`
     SELECT position, source_ref, source_invoice_id, description, unit_price, amount_cents
     FROM billing.invoice_lines WHERE invoice_id = ${cycle!.invoice_id} ORDER BY position`;
-  const recurring = lines.length - calls.length - 1;
-  expect(recurring).toBeGreaterThan(0);
+  const first = lines.length - calls.length;
   expect(lines.map((line) => line.position)).toEqual(lines.map((_, index) => index));
-  expect(lines.slice(recurring, -1)).toEqual(
+  expect(lines.slice(first)).toEqual(
     calls.map((call, index) => ({
-      position: recurring + index,
+      position: first + index,
       source_ref: call.id,
       source_invoice_id: null,
       description: `Call ${call.session_id}, leg ${call.source_leg_id}, ${call.callee}, ended ${new Date(call.ended_at).toISOString()}: ${call.billable_seconds}s, ${call.included_seconds}s included`,
@@ -674,7 +673,9 @@ test("a renewal lists recurring items, then each call in end order, then carried
       amount_cents: call.charge_cents,
     })),
   );
-  expect(lines.at(-1)).toMatchObject({ source_invoice_id: deferredId, amount_cents: "10" });
+  expect(lines.slice(0, first)).toContainEqual(
+    expect.objectContaining({ source_invoice_id: deferredId, amount_cents: "10" }),
+  );
   expect(
     await sql`
       SELECT i.exact_amount_cents = sum(l.amount_cents) AS balanced
