@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, lt, or, sql, type AnyColumn } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type AnyColumn } from "drizzle-orm";
 import type { PgDatabase } from "drizzle-orm/pg-core";
 import type { PostgresJsQueryResultHKT } from "drizzle-orm/postgres-js";
 import { implement, ORPCError } from "@orpc/server";
@@ -328,12 +328,52 @@ export async function sweepAssets(deps: Deps) {
     }
   }
 }
+const expiryBatch = 100;
+/** Deletes call recordings 7 days after they start; voicemail stays until a user deletes it. */
+export async function expireRecordings(deps: Deps): Promise<number> {
+  return deps.db.transaction(async (tx) => {
+    const expired = await tx
+      .select({ id: callRecordings.id, assetId: callRecordings.assetId })
+      .from(callRecordings)
+      .where(
+        and(
+          isNull(callRecordings.deletedAt),
+          lt(callRecordings.startedAt, sql`now() - interval '7 days'`),
+        ),
+      )
+      .orderBy(asc(callRecordings.startedAt))
+      .limit(expiryBatch)
+      .for("update", { skipLocked: true });
+    if (!expired.length) return 0;
+    await tx
+      .update(callRecordings)
+      .set({ assetId: null, deletedAt: sql`now()` })
+      .where(
+        inArray(
+          callRecordings.id,
+          expired.map((r) => r.id),
+        ),
+      );
+    // recordings_live_asset guarantees an asset while deleted_at is null; sweepAssets removes it.
+    await tx
+      .update(audioAssets)
+      .set({ status: "deleted", updatedAt: sql`now()` })
+      .where(
+        inArray(
+          audioAssets.id,
+          expired.map((r) => r.assetId!),
+        ),
+      );
+    return expired.length;
+  });
+}
 export function startSweep(deps: Deps) {
   let running = false;
   const run = async () => {
     if (running) return;
     running = true;
     try {
+      while ((await expireRecordings(deps)) === expiryBatch);
       await sweepAssets(deps);
     } catch (error) {
       logger.error({ err: error }, "audio_cleanup_failed");

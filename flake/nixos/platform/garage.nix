@@ -51,6 +51,7 @@ let
     replication_factor = ${toString replicas}
     rpc_bind_addr = "[::]:3901"
     block_ram_buffer_max = "64MiB"
+    compression_level = 6
 
     [kubernetes_discovery]
     namespace = "${namespace}"
