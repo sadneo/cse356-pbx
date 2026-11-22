@@ -3012,7 +3012,7 @@ describe("deployed workspace slice", () => {
       chargeCents: "6.6",
     });
     expect(
-      await sql`SELECT count(*)::int AS count FROM telephony.cdr_receipts WHERE source_leg_id IN ${sql([...legs])}`,
+      await sql`SELECT count(*)::int AS count FROM telephony.outbox WHERE payload->>'sourceLegId' IN ${sql([...legs])}`,
     ).toMatchObject([{ count: 2 }]);
     // Billing receives the same accounting independently and keeps each external leg once.
     await eventually(async () => {
@@ -3084,9 +3084,28 @@ describe("deployed workspace slice", () => {
       ),
     );
     expect(
-      await sql`SELECT count(*)::int AS legs FROM telephony.cdr_receipts r
-        WHERE r.source = 'kamailio' AND r.payload->>'businessId' = ${admin.actor.businessId}`,
+      await sql`SELECT count(*)::int AS legs FROM telephony.outbox
+        WHERE payload->>'source' = 'kamailio' AND payload->>'businessId' = ${admin.actor.businessId}`,
     ).toEqual([{ legs: 1 }]);
+  });
+
+  test("published events and processed event ids are pruned after their retention", async () => {
+    const outbox = { stale: randomUUID(), recent: randomUUID() };
+    const inbox = { stale: randomUUID(), recent: randomUUID() };
+    await sql`INSERT INTO telephony.outbox (id, type, aggregate_id, aggregate_version, payload, occurred_at, published)
+      VALUES (${outbox.stale}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '2 days', true),
+        (${outbox.recent}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '1 hour', true)`;
+    await sql`INSERT INTO telephony.inbox (id, received_at)
+      VALUES (${inbox.stale}, now() - interval '8 days'), (${inbox.recent}, now() - interval '6 days')`;
+    await restartService("telephony");
+    await eventually(async () => {
+      expect(
+        await sql`SELECT id FROM telephony.outbox WHERE id IN (${outbox.stale}, ${outbox.recent})`,
+      ).toEqual([{ id: outbox.recent }]);
+      expect(
+        await sql`SELECT id FROM telephony.inbox WHERE id IN (${inbox.stale}, ${inbox.recent})`,
+      ).toEqual([{ id: inbox.recent }]);
+    });
   });
 
   test("a direct call between extensions is found by either extension", async () => {
@@ -4942,8 +4961,9 @@ describe("billing and number lifecycle regression", () => {
     await publish(free);
     await eventually(async () => {
       const [row] =
-        await sql`SELECT rating_status FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`;
-      expect(row?.rating_status).toBe("rated");
+        await sql`SELECT rating_status, payload FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`;
+      // A rated leg drops its copy of the event; the rated event carries it on.
+      expect(row).toEqual({ rating_status: "rated", payload: null });
     });
     const rows =
       await sql`SELECT charge_cents FROM calls_media.call_legs WHERE source_leg_id = ${free.sourceLegId}`;

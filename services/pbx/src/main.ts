@@ -27,7 +27,8 @@ import { departureStatus } from "./departure.ts";
 
 const { sql, db } = await database("pbx", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const { channel } = await broker();
-startOutbox(sql, "pbx", channel);
+// departure.ts reads past extension deletions from the outbox.
+startOutbox(sql, "pbx", channel, { keepPublished: true });
 const realm = requiredEnv("SIP_REALM");
 const publicExtension = ({ sipHa1: _secret, ...row }: typeof extensions.$inferSelect) => row;
 

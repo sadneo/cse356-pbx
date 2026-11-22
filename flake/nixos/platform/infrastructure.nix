@@ -66,6 +66,11 @@ in
           postgresql.parameters = {
             shared_buffers = "128MB";
             max_connections = "100";
+            # Most WAL is full-page images, which compress well.
+            wal_compression = "lz4";
+            # Replicas stream through replication slots, which hold the WAL they still need;
+            # this extra margin only serves a replica without a slot.
+            wal_keep_size = "128MB";
           };
           bootstrap.initdb = {
             database = "pbx";

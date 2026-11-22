@@ -75,8 +75,19 @@ export function cycleService(
         ),
       );
       const renewing = renewingSubscriptions(items);
+      // Invoice lines need only these columns; a full row with the CDR payload exhausts the
+      // worker's memory for businesses with tens of thousands of legs.
       const usage = await tx
-        .select()
+        .select({
+          id: usageCharges.id,
+          chargeCents: usageCharges.chargeCents,
+          billableSeconds: usageCharges.billableSeconds,
+          includedSeconds: usageCharges.includedSeconds,
+          sessionId: usageLegs.sessionId,
+          sourceLegId: usageLegs.sourceLegId,
+          callee: usageLegs.callee,
+          endedAt: usageLegs.endedAt,
+        })
         .from(usageCharges)
         .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
         .where(
@@ -97,8 +108,8 @@ export function cycleService(
             .toString(),
           sourceRef: item.id,
         })),
-        ...usage.map(({ usage_charges: charge, usage_legs: leg }) => ({
-          description: `Call ${leg.sessionId}, leg ${leg.sourceLegId}, ${leg.callee}, ended ${leg.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included`,
+        ...usage.map((charge) => ({
+          description: `Call ${charge.sessionId}, leg ${charge.sourceLegId}, ${charge.callee}, ended ${charge.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included`,
           amountCents: charge.chargeCents,
           sourceRef: charge.id,
         })),
@@ -145,7 +156,7 @@ export function cycleService(
           .where(
             inArray(
               usageCharges.id,
-              usage.slice(offset, offset + 500).map((row) => row.usage_charges.id),
+              usage.slice(offset, offset + 500).map((row) => row.id),
             ),
           );
       await tx

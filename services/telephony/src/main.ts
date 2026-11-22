@@ -1,9 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { and, asc, eq, gt, inArray, isNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import { v5 as uuidv5 } from "uuid";
+import type { CallLegEnded } from "@pbx/contracts";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
-import { database } from "@pbx/runtime/database";
+import { database, type Database, type Transaction } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
@@ -18,7 +20,6 @@ import {
   billingAccounts,
   callerBlocklists,
   callFeatures,
-  cdrReceipts,
   inbox,
   kamailioCdrs,
   numberRoutes,
@@ -163,7 +164,23 @@ await consume(db, inbox, connection, "telephony.number_routes", async (tx, { id,
 });
 startOutbox(sql, "telephony", channel);
 
-// Kamailio writes direct-call records to a table; turn them into the same receipts and events.
+// A leg's event id derives from its source identity, so a CDR delivered twice (a FreeSWITCH retry,
+// or Kamailio's database and spool) publishes once while its outbox row is kept, and consumers'
+// inboxes and source-identity keys drop later copies.
+const legNamespace = "a4a75e7d-4fb5-4929-b982-a0d36802624b";
+async function storeLeg(tx: Database | Transaction, leg: CallLegEnded) {
+  const stored = await tx
+    .insert(outbox)
+    .values({
+      ...event("call.leg.ended", leg.sessionId, 1, leg),
+      id: uuidv5(`${leg.source}:${leg.sourceLegId}`, legNamespace),
+    })
+    .onConflictDoNothing()
+    .returning({ id: outbox.id });
+  return stored.length > 0;
+}
+
+// Kamailio writes direct-call records to a table; turn them into the same events.
 async function importKamailioCdrs() {
   await db.transaction(async (tx) => {
     const rows = await tx
@@ -187,12 +204,7 @@ async function importKamailioCdrs() {
             )
         : [];
       const leg = kamailioLeg(row, callee?.id ?? null);
-      const [receipt] = await tx
-        .insert(cdrReceipts)
-        .values({ source: leg.source, sourceLegId: leg.sourceLegId, payload: leg })
-        .onConflictDoNothing()
-        .returning();
-      if (receipt) await tx.insert(outbox).values(event("call.leg.ended", leg.sessionId, 1, leg));
+      await storeLeg(tx, leg);
       await tx.delete(kamailioCdrs).where(eq(kamailioCdrs.id, row.id));
     }
   });
@@ -564,16 +576,6 @@ app.post("/internal/freeswitch/cdr", async (c) => {
   if (variables && !variables.pbx_business_id && variables["sip_h_X-FS-Refer-For"])
     return c.json({ stored: false }, 202);
   const parsed = parseFreeSwitchCdr(input);
-  const stored = await db.transaction(async (tx) => {
-    const [receipt] = await tx
-      .insert(cdrReceipts)
-      .values({ source: parsed.source, sourceLegId: parsed.sourceLegId, payload: parsed })
-      .onConflictDoNothing()
-      .returning();
-    if (!receipt) return false;
-    await tx.insert(outbox).values(event("call.leg.ended", parsed.sessionId, 1, parsed));
-    return true;
-  });
-  return c.json({ stored }, 202);
+  return c.json({ stored: await storeLeg(db, parsed) }, 202);
 });
 listen(app);
