@@ -6,7 +6,6 @@ import {
   pgSchema,
   text,
   timestamp,
-  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -88,18 +87,6 @@ export const sipDirectory = telephony.table(
       .where(sql`NOT ${table.deleted}`),
     index("directory_business_idx").on(table.businessId),
   ],
-);
-
-// Unused: kept until no running release writes it, then dropped.
-export const cdrReceipts = telephony.table(
-  "cdr_receipts",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    source: text("source").notNull(),
-    sourceLegId: text("source_leg_id").notNull(),
-    payload: jsonb("payload").notNull(),
-  },
-  (table) => [unique("cdr_source_leg_unique").on(table.source, table.sourceLegId)],
 );
 
 // Consumer-owned projection of PBX ring groups and IVR menus.
