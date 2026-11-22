@@ -1,9 +1,6 @@
-import { and, eq, gt } from "drizzle-orm";
-import { extensionSnapshotSchema } from "@pbx/contracts/api";
+import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "@pbx/runtime/database";
 import { extensions, outbox } from "./schema.ts";
-
-const deletionSchema = extensionSnapshotSchema.pick({ businessId: true, deleted: true });
 
 export async function departureStatus(db: Database, businessId: string) {
   const [remaining] = await db
@@ -12,15 +9,17 @@ export async function departureStatus(db: Database, businessId: string) {
     .where(eq(extensions.businessId, businessId))
     .limit(1);
   if (remaining) return { departed: false };
-  // Historical deletions distinguish departures from signups that have no extensions yet.
-  const changes = await db
-    .select({ payload: outbox.payload })
+  // A past extension deletion tells a departure apart from a signup with no extensions yet.
+  const [deletion] = await db
+    .select({ id: outbox.id })
     .from(outbox)
-    .where(and(eq(outbox.type, "extension.upserted"), gt(outbox.aggregateVersion, 1)));
-  return {
-    departed: changes.some(({ payload }) => {
-      const snapshot = deletionSchema.safeParse(payload);
-      return snapshot.success && snapshot.data.businessId === businessId && snapshot.data.deleted;
-    }),
-  };
+    .where(
+      and(
+        eq(outbox.type, "extension.upserted"),
+        sql`${outbox.payload} ->> 'businessId' = ${businessId}`,
+        sql`${outbox.payload} ->> 'deleted' = 'true'`,
+      ),
+    )
+    .limit(1);
+  return { departed: Boolean(deletion) };
 }
