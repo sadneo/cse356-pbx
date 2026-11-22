@@ -397,9 +397,10 @@ in
                       resources = {
                         requests = {
                           cpu = "50m";
-                          memory = "96Mi";
+                          memory = "192Mi";
                         };
-                        limits.memory = "256Mi";
+                        # Above Kamailio's 128 MiB shared memory plus its per-process memory.
+                        limits.memory = "384Mi";
                       };
                       # Probes connect to the node address; the virtual address may live on the other node.
                       readinessProbe.tcpSocket.port = 5065;
