@@ -37,7 +37,19 @@ const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 // Each argon2 hash takes 64 MiB (packages/runtime/src/auth.ts); the identity pod is capped at
 // 384Mi (flake/nixos/platform/services.nix). Two at once stays well clear of an OOM kill of the
 // only replica. Scale by adding replicas, not this number. Logins wait for a slot, not fail.
-const passwordWork = hashingGate(2, 100, 5000);
+const maxHashWaitMs = 5000;
+const passwordWork = hashingGate(2, 100, maxHashWaitMs);
+
+// Runs hashing through the gate and, when it sheds, tells the client how long to back off.
+async function hashing<T>(work: () => Promise<T>, context: RequestContext): Promise<T> {
+  try {
+    return await passwordWork(work, context.signal);
+  } catch (error) {
+    if (error instanceof ORPCError && error.code === "TOO_MANY_REQUESTS")
+      context.responseHeaders.set("retry-after", String(Math.ceil(maxHashWaitMs / 1000)));
+    throw error;
+  }
+}
 
 const publicUser = (user: typeof users.$inferSelect): Actor => ({
   userId: user.id,
@@ -109,7 +121,7 @@ const adminOnly = implementer.middleware(async ({ context, next }) => {
 const router = implementer.router({
   auth: {
     signup: base.auth.signup.handler(async ({ input, context }) => {
-      const passwordHash = await passwordWork(() => hashPassword(input.password), context.signal);
+      const passwordHash = await hashing(() => hashPassword(input.password), context);
       const user = await db.transaction(async (tx) => {
         const [business] = await tx
           .insert(businesses)
@@ -138,10 +150,7 @@ const router = implementer.router({
         .where(and(eq(users.email, input.email), isNull(users.disabledAt)));
       if (
         !user ||
-        !(await passwordWork(
-          () => verifyPassword(input.password, user.passwordHash),
-          context.signal,
-        ))
+        !(await hashing(() => verifyPassword(input.password, user.passwordHash), context))
       )
         throw new ORPCError("UNAUTHORIZED", { message: "Invalid email or password" });
       return login(context, user);
@@ -162,7 +171,7 @@ const router = implementer.router({
       ).map(member);
     }),
     create: base.users.create.use(adminOnly).handler(async ({ input, context }) => {
-      const passwordHash = await passwordWork(() => hashPassword(input.password), context.signal);
+      const passwordHash = await hashing(() => hashPassword(input.password), context);
       const [user] = await db
         .insert(users)
         .values({

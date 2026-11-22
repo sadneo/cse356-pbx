@@ -1961,6 +1961,20 @@ describe("deployed workspace slice", () => {
     expect(attempts.every((code) => code === 200)).toBe(true);
   });
 
+  test("a login flood sheds with 429 and a Retry-After hint", async () => {
+    await signup("login-flood@example.test");
+    const responses = await Promise.all(
+      Array.from({ length: 150 }, () =>
+        request("identity", "/api/v1/auth/login", {
+          data: { email: "login-flood@example.test", password: "a-secure-test-password" },
+        }),
+      ),
+    );
+    const shed = responses.find((response) => response.status === 429);
+    expect(shed, "expected some logins to shed under the flood").toBeDefined();
+    expect(shed!.headers.get("retry-after")).toBe("5");
+  });
+
   test("operator sessions expose all businesses without granting customer privileges", async () => {
     const path = "/api/v1/operator";
     const customer = await signup("operator-customer@example.test", false);
