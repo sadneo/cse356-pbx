@@ -44,6 +44,8 @@ const viewExempt = /^\/api\/v1\/(?:auth|operator)\//;
 export interface RequestContext {
   headers: Headers;
   responseHeaders: Headers;
+  // Aborts when the client disconnects; lets a handler drop abandoned work.
+  signal: AbortSignal;
 }
 
 // FreeSWITCH modules (xml_curl, json_cdr, httapi) can only send Basic credentials.
@@ -190,7 +192,11 @@ export function mountApi(app: Hono, router: AnyRouter, mode: "rest" | "rpc" = "r
     const responseHeaders = new Headers();
     const { matched, response } = await handler.handle(c.req.raw, {
       prefix,
-      context: { headers: c.req.raw.headers, responseHeaders } satisfies RequestContext,
+      context: {
+        headers: c.req.raw.headers,
+        responseHeaders,
+        signal: c.req.raw.signal,
+      } satisfies RequestContext,
     });
     if (!matched) return next();
     const headers = new Headers(response.headers);
