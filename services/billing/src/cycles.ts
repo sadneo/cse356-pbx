@@ -100,31 +100,34 @@ export function cycleService(
           .toString(),
         sourceRef: item.id,
       }));
+      const callOrder = sql`row_number() OVER (ORDER BY ${usageLegs.endedAt}, ${usageCharges.id})`;
       const usageLines = {
         exactAmountCents: usage?.cents ?? "0",
         insert: (invoice: string, first: number) =>
-          tx.execute(sql`
-            INSERT INTO ${invoiceLines}
-              (invoice_id, position, source_ref, description, quantity, unit_price, amount_cents)
-            SELECT
-              ${invoice}::uuid,
-              ${first}::int - 1 + row_number() OVER (ORDER BY ${usageLegs.endedAt}, ${usageCharges.id}),
-              ${usageCharges.id}::text,
-              format(
-                'Call %s, leg %s, %s, ended %s: %ss, %ss included',
-                ${usageLegs.sessionId},
-                ${usageLegs.sourceLegId},
-                ${usageLegs.callee},
-                to_char(${usageLegs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                ${usageCharges.billableSeconds},
-                ${usageCharges.includedSeconds}
-              ),
-              1,
-              trim_scale(${usageCharges.chargeCents} / 100),
-              ${usageCharges.chargeCents}
-            FROM ${usageCharges}
-            INNER JOIN ${usageLegs} ON ${usageLegs.id} = ${usageCharges.id}
-            WHERE ${unbilled}`),
+          tx.insert(invoiceLines).select(
+            tx
+              .select({
+                invoiceId: sql`${invoice}::uuid`.as("invoice_id"),
+                position: sql`${first - 1}::int + ${callOrder}`.as("position"),
+                sourceRef: sql`${usageCharges.id}::text`.as("source_ref"),
+                sourceInvoiceId: sql`null::uuid`.as("source_invoice_id"),
+                description: sql`format(
+                  'Call %s, leg %s, %s, ended %s: %ss, %ss included',
+                  ${usageLegs.sessionId},
+                  ${usageLegs.sourceLegId},
+                  ${usageLegs.callee},
+                  to_char(${usageLegs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                  ${usageCharges.billableSeconds},
+                  ${usageCharges.includedSeconds}
+                )`.as("description"),
+                quantity: sql`1`.as("quantity"),
+                unitPrice: sql`trim_scale(${usageCharges.chargeCents} / 100)`.as("unit_price"),
+                amountCents: usageCharges.chargeCents,
+              })
+              .from(usageCharges)
+              .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
+              .where(unbilled),
+          ),
       };
       await billing.finalize(
         tx,
