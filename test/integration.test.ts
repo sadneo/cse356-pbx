@@ -1946,6 +1946,21 @@ describe("deployed workspace slice", () => {
     ).toBe(400);
   });
 
+  test("concurrent customer logins queue instead of being rejected", async () => {
+    await signup("login-storm@example.test");
+    const attempts = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        status(
+          request("identity", "/api/v1/auth/login", {
+            data: { email: "login-storm@example.test", password: "a-secure-test-password" },
+          }),
+        ),
+      ),
+    );
+    expect(attempts).not.toContain(429);
+    expect(attempts.every((code) => code === 200)).toBe(true);
+  });
+
   test("operator sessions expose all businesses without granting customer privileges", async () => {
     const path = "/api/v1/operator";
     const customer = await signup("operator-customer@example.test", false);
