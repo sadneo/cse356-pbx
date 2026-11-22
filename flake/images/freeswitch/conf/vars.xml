@@ -16,5 +16,8 @@
   <X-PRE-PROCESS cmd="env-set" data="fs_xml_curl_password=$FS_XML_CURL_PASSWORD"/>
   <X-PRE-PROCESS cmd="env-set" data="fs_event_socket_password=$FS_EVENT_SOCKET_PASSWORD"/>
   <X-PRE-PROCESS cmd="set" data="global_codec_prefs=PCMU,PCMA"/>
+  <!-- Channels read unset variables from globals, so every leg hangs up after 2 minutes without
+       inbound RTP, which ends calls whose BYE never arrived. A held leg gets 10x as long. -->
+  <X-PRE-PROCESS cmd="set" data="media_timeout=120000"/>
   <X-PRE-PROCESS cmd="env-set" data="internal_sip_port=$FS_SIP_PORT"/>
 </include>
