@@ -131,6 +131,7 @@ test("first steps export accounting variables and record only for recording busi
   const plain = actions(dialplanXml({ ...first, recording: false }, { extension }));
   expect(plain).toContain("export pbx_session_id=${uuid}");
   expect(plain).toContain(`export pbx_business_id=${businessId}`);
+  expect(plain).toContain("sched_hangup +21600 ALLOTTED_TIMEOUT");
   const starts = (list: string[]) => list.find((a) => a.includes("record_session"));
   expect(starts(plain)).toBeUndefined();
   const recorded = actions(dialplanXml({ ...first, recording: true }, { extension }));
@@ -142,7 +143,11 @@ test("first steps export accounting variables and record only for recording busi
   expect(name.replace(/\$\{\w+\}/g, menuId).length).toBeLessThan(255);
   // Later steps on the same channel neither reset the session nor start a second recording.
   const later = actions(dialplanXml({ ...base, recording: true }, { extension }));
-  expect(later.some((a) => a.includes("record_session") || a.startsWith("export"))).toBe(false);
+  expect(
+    later.some(
+      (a) => a.includes("record_session") || a.startsWith("export") || a.startsWith("sched_hangup"),
+    ),
+  ).toBe(false);
 });
 
 test("bridged calls ring in FreeSWITCH and divert on the bridge outcome", () => {

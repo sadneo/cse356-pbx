@@ -91,6 +91,8 @@ const tone = "tone_stream://%(250,100,440,480);loops=2";
 // left out.
 export const spoolDir = "/var/spool/pbx";
 const noAnswerSeconds = 20;
+// Ends calls whose BYE was lost while media still flows (see media_timeout in vars.xml).
+const maxCallSeconds = 6 * 60 * 60;
 const maxMessageSeconds = 180;
 
 // FreeSWITCH has no language configuration for `say`, so numbers play from the stock digit prompts.
@@ -262,6 +264,7 @@ function firstStep(call: CallContext, external: boolean): Action[] {
     // A REFER transfers the other party into the business's dialplan.
     action("export", `force_transfer_context=business_${call.businessId}`),
     action("set", `pbx_callee=${call.destination}`),
+    action("sched_hangup", `+${maxCallSeconds} ALLOTTED_TIMEOUT`),
     action("set", "record_sample_rate=8000"),
     ...(call.recording
       ? [
