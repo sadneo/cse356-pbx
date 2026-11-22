@@ -110,7 +110,7 @@ let
     resources = {
       requests = {
         cpu = "10m";
-        memory = "48Mi";
+        memory = "64Mi";
       };
       limits.memory = "128Mi";
     };
@@ -356,7 +356,8 @@ in
                       securityContext = containerSecurity;
                       resources = {
                         requests = {
-                          cpu = "100m";
+                          # Media relaying uses 0.75-1.4 cores per busy edge.
+                          cpu = "1000m";
                           # Transcoded calls hold several MiB of codec state each.
                           memory = "256Mi";
                         };
@@ -520,7 +521,7 @@ in
                       securityContext = containerSecurity;
                       resources = {
                         requests = {
-                          cpu = "100m";
+                          cpu = "500m";
                           memory = "512Mi";
                         };
                         limits.memory = "2Gi";

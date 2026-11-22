@@ -139,7 +139,7 @@ let
               resources = {
                 requests = {
                   cpu = "50m";
-                  memory = "96Mi";
+                  memory = "128Mi";
                 };
                 limits.memory =
                   if

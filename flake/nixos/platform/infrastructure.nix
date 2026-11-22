@@ -18,14 +18,6 @@ let
   );
   roles = applicationRoles // lib.optionalAttrs sipEdgeEnabled { kamailio = "pbx_kamailio"; };
 
-  resources = {
-    requests = {
-      cpu = "100m";
-      memory = "256Mi";
-    };
-    limits.memory = "512Mi";
-  };
-
   metadata = name: { inherit name namespace; };
 
   traefikIngress = port: {
@@ -62,7 +54,13 @@ in
             size = "10Gi";
             storageClass = postgresStorageClass;
           };
-          inherit resources;
+          resources = {
+            requests = {
+              cpu = "200m";
+              memory = "384Mi";
+            };
+            limits.memory = "1Gi";
+          };
           postgresql.parameters = {
             shared_buffers = "128MB";
             max_connections = "100";
@@ -117,7 +115,13 @@ in
             storage = "5Gi";
             storageClassName = rabbitmqStorageClass;
           };
-          inherit resources;
+          resources = {
+            requests = {
+              cpu = "100m";
+              memory = "256Mi";
+            };
+            limits.memory = "512Mi";
+          };
           rabbitmq.additionalConfig = ''
             quorum_queue.initial_cluster_size = 3
             quorum_queue.continuous_membership_reconciliation.enabled = true

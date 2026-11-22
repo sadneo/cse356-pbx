@@ -51,7 +51,82 @@ in
         kubeScheduler.enabled = false;
         kubeControllerManager.enabled = false;
 
+        # Lists replace the chart defaults, so this repeats them (victoria-metrics-k8s-stack
+        # values.yaml, kubelet.vmScrape) and adds the control-plane drop.
+        kubelet.vmScrapes.kubelet.spec.metricRelabelConfigs = [
+          {
+            action = "labeldrop";
+            regex = "(uid)";
+          }
+          {
+            action = "labeldrop";
+            regex = "(id|name)";
+          }
+          {
+            action = "drop";
+            source_labels = [ "__name__" ];
+            regex = "(rest_client_request_duration_seconds_bucket|rest_client_request_duration_seconds_sum|rest_client_request_duration_seconds_count)";
+          }
+          {
+            action = "drop";
+            source_labels = [ "__name__" ];
+            # k3s serves the API server, etcd and scheduler metrics from the kubelet's process, so
+            # this scrape repeats everything the apiserver scrape collects.
+            regex = "(apiserver|etcd|scheduler)_.*";
+          }
+        ];
+
+        kubeApiServer.vmScrape.spec.endpoints = [
+          {
+            bearerTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+            port = "https";
+            scheme = "https";
+            tlsConfig = {
+              caFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
+              serverName = "kubernetes";
+            };
+            metricRelabelConfigs = [
+              {
+                action = "drop";
+                source_labels = [ "__name__" ];
+                # Histogram families that no bundled dashboard or rule queries; each is tens of
+                # thousands of series.
+                regex = lib.concatStringsSep "|" [
+                  "etcd_request_duration_seconds_bucket"
+                  "apiserver_request_body_size_bytes_bucket"
+                  "apiserver_watch_list_duration_seconds_bucket"
+                  "apiserver_watch_cache_read_wait_seconds_bucket"
+                  "apiserver_response_sizes_bucket"
+                  "apiserver_watch_events_sizes_bucket"
+                  "scheduler_plugin_execution_duration_seconds_bucket"
+                ];
+              }
+            ];
+          }
+        ];
+
+        vmagent.spec.resources = {
+          requests = {
+            cpu = "100m";
+            memory = "200Mi";
+          };
+          limits = {
+            cpu = "500m";
+            memory = "500Mi";
+          };
+        };
+
         vmsingle.spec = {
+          resources = {
+            requests = {
+              cpu = "200m";
+              memory = "1Gi";
+            };
+            limits = {
+              cpu = "1200m";
+              memory = "2Gi";
+            };
+          };
           retentionPeriod = "14d";
           storage = {
             inherit storageClassName;

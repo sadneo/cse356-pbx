@@ -361,7 +361,7 @@ in
                   resources = {
                     requests = {
                       cpu = "50m";
-                      memory = "64Mi";
+                      memory = "96Mi";
                     };
                     limits.memory = "256Mi";
                   };
