@@ -44,7 +44,7 @@ const viewExempt = /^\/api\/v1\/(?:auth|operator)\//;
 export interface RequestContext {
   headers: Headers;
   responseHeaders: Headers;
-  // Aborts when the client disconnects; lets a handler drop abandoned work.
+  // Aborts when the client disconnects.
   signal: AbortSignal;
 }
 

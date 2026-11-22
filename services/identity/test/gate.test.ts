@@ -8,7 +8,7 @@ const deferred = () => {
 };
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-// Large enough that the wait budget never fires in tests that exercise other behavior.
+// A wait budget that never fires.
 const patient = 10_000;
 
 test("runs up to the concurrency limit at once and queues the rest", async () => {

@@ -4,16 +4,13 @@ import PQueue from "p-queue";
 const tooMany = () => new ORPCError("TOO_MANY_REQUESTS", { message: "Please retry shortly" });
 
 /**
- * Bounds concurrent password hashing. At most `concurrency` run at once and up to `maxQueue` wait
- * for a slot; past that, or once a job has waited `maxWaitMs`, the caller is rejected with 429 so a
- * flood sheds load instead of piling unbounded latency onto everyone. A caller's `signal` (the
- * request's) drops its job when the client disconnects. Only a still-waiting job is dropped; a
- * running argon2 hash finishes, since it completes well within the budget. `concurrency` is bounded
- * by memory, not cores: each argon2 hash holds 64 MiB against the pod's memory limit.
+ * Runs password hashing with at most `concurrency` jobs at once and `maxQueue` waiting. A waiting
+ * job is rejected with 429 after `maxWaitMs` and dropped if `signal` aborts. A running job is never
+ * aborted: p-queue would free its slot while the hash keeps holding its memory.
  */
 export function hashingGate(concurrency: number, maxQueue: number, maxWaitMs: number) {
   const queue = new PQueue({ concurrency });
-  // Running plus waiting; p-queue has no "reject when full", so cap admissions here.
+  // Running plus waiting; p-queue has no queue limit of its own.
   let admitted = 0;
   return function run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);

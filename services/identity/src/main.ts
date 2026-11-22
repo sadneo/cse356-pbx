@@ -34,13 +34,11 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
-// Each argon2 hash takes 64 MiB (packages/runtime/src/auth.ts); the identity pod is capped at
-// 384Mi (flake/nixos/platform/services.nix). Two at once stays well clear of an OOM kill of the
-// only replica. Scale by adding replicas, not this number. Logins wait for a slot, not fail.
+// Each hash uses 64 MiB and the pod limit is 384Mi, so keep this low and scale with replicas.
 const maxHashWaitMs = 5000;
 const passwordWork = hashingGate(2, 100, maxHashWaitMs);
 
-// Runs hashing through the gate and, when it sheds, tells the client how long to back off.
+// Adds Retry-After when the gate sheds.
 async function hashing<T>(work: () => Promise<T>, context: RequestContext): Promise<T> {
   try {
     return await passwordWork(work, context.signal);
