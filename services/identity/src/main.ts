@@ -25,6 +25,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { businesses, sessions, supportTickets, users } from "./schema.ts";
+import { hashingGate } from "./gate.ts";
 import { getTicket, listTickets } from "./support.ts";
 import { operatorRouter, operatorSessionValid } from "./operator.ts";
 
@@ -33,15 +34,18 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
-let hashing = 0;
+// Each hash uses 64 MiB and the pod limit is 384Mi, so keep this low and scale with replicas.
+const maxHashWaitMs = 5000;
+const passwordWork = hashingGate(2, 100, maxHashWaitMs);
 
-async function passwordWork<T>(work: () => Promise<T>): Promise<T> {
-  if (hashing >= 2) throw new ORPCError("TOO_MANY_REQUESTS", { message: "Please retry shortly" });
-  hashing++;
+// Adds Retry-After when the gate sheds.
+async function hashing<T>(work: () => Promise<T>, context: RequestContext): Promise<T> {
   try {
-    return await work();
-  } finally {
-    hashing--;
+    return await passwordWork(work, context.signal);
+  } catch (error) {
+    if (error instanceof ORPCError && error.code === "TOO_MANY_REQUESTS")
+      context.responseHeaders.set("retry-after", String(Math.ceil(maxHashWaitMs / 1000)));
+    throw error;
   }
 }
 
@@ -115,7 +119,7 @@ const adminOnly = implementer.middleware(async ({ context, next }) => {
 const router = implementer.router({
   auth: {
     signup: base.auth.signup.handler(async ({ input, context }) => {
-      const passwordHash = await passwordWork(() => hashPassword(input.password));
+      const passwordHash = await hashing(() => hashPassword(input.password), context);
       const user = await db.transaction(async (tx) => {
         const [business] = await tx
           .insert(businesses)
@@ -142,7 +146,10 @@ const router = implementer.router({
         .select()
         .from(users)
         .where(and(eq(users.email, input.email), isNull(users.disabledAt)));
-      if (!user || !(await passwordWork(() => verifyPassword(input.password, user.passwordHash))))
+      if (
+        !user ||
+        !(await hashing(() => verifyPassword(input.password, user.passwordHash), context))
+      )
         throw new ORPCError("UNAUTHORIZED", { message: "Invalid email or password" });
       return login(context, user);
     }),
@@ -162,7 +169,7 @@ const router = implementer.router({
       ).map(member);
     }),
     create: base.users.create.use(adminOnly).handler(async ({ input, context }) => {
-      const passwordHash = await passwordWork(() => hashPassword(input.password));
+      const passwordHash = await hashing(() => hashPassword(input.password), context);
       const [user] = await db
         .insert(users)
         .values({

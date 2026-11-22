@@ -433,6 +433,9 @@ importers:
       hono:
         specifier: 4.13.17
         version: 4.13.17
+      p-queue:
+        specifier: 10.0.0
+        version: 10.0.0
     devDependencies:
       '@pbx/build':
         specifier: workspace:*
@@ -3056,6 +3059,10 @@ packages:
         optional: true
       vite-plus:
         optional: true
+
+  p-queue@10.0.0:
+    resolution: {integrity: sha512-P2wrCri3bhGLPo3kX7qYVXbo/5GvaVATU0DpO24CbeT53Y4z35t8JUWku04ERpXHUYB5rPMi3TkWE3fmJgx5rA==}
+    engines: {node: '>=22'}
 
   package-json-from-dist@1.0.1:
     resolution: {integrity: sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==}
@@ -6031,6 +6038,8 @@ snapshots:
       '@oxlint/binding-win32-arm64-msvc': 1.92.0
       '@oxlint/binding-win32-ia32-msvc': 1.92.0
       '@oxlint/binding-win32-x64-msvc': 1.92.0
+
+  p-queue@10.0.0: {}
 
   package-json-from-dist@1.0.1: {}
 
