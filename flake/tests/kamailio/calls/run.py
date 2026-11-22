@@ -186,7 +186,12 @@ def callee_scenario():
                         ("check_it", "true"), ("assign_to", "8")]:
         check.setAttribute(name, value)
     initial.getElementsByTagName("action")[0].appendChild(check)
-    root.getElementsByTagName("Reference")[0].setAttribute("variables", "1,2,8")
+    # Phones sharing an address tell their calls apart by the request URI, so it must be the
+    # callee's registered contact rather than the dialed number.
+    append_actions(scenario, initial, f"""
+        <ereg regexp="^INVITE sip:{args.callee}@" search_in="msg" check_it="true" assign_to="6"/>
+    """)
+    root.getElementsByTagName("Reference")[0].setAttribute("variables", "1,2,6,8")
     if args.reinvite:
         append_actions(scenario, initial, """
             <ereg regexp=".*" search_in="hdr" header="From:" assign_to="remote"/>
@@ -260,8 +265,8 @@ def srtp_callee_scenario(register_scenario):
     registered.appendChild(action)
     callee = callee_scenario()
     callee = callee.replace(
-        '<Reference variables="1,2,8"/>',
-        '<Reference variables="1,2,3,8"/>')
+        '<Reference variables="1,2,6,8"/>',
+        '<Reference variables="1,2,3,6,8"/>')
     callee = callee.replace(
         '      <ereg regexp="a=rtpmap:[0-9]+ PCMU/8000"',
         '      <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:([A-Za-z0-9+/=]+)" '
@@ -365,7 +370,7 @@ with tempfile.TemporaryDirectory() as directory:
             takeover_path.write_bytes(caller_scenario(
                 args.replaces_expected, f"{consultation};to-tag=callee-1;from-tag=1"))
             transferee = subprocess.run([
-                "sipp", f"{args.address}:5060", "-sf", str(takeover_path), "-s", args.callee,
+                "sipp", f"{args.address}:5060", "-sf", str(takeover_path), "-s", args.target,
                 "-au", args.replaces, "-ap", "vm-phone-password", "-key", "from_user", args.replaces,
                 "-p", "7004", "-mp", "8004", "-m", "1", "-l", "1", "-timeout", "15s", "-nostdin",
                 *(["-audiotolerance", "0.5"] if args.replaces_expected == "200" else []),

@@ -75,7 +75,8 @@ resource limits, Secret mounts, and host firewall ports.
   call. [Two upstream fixes](../../flake/packages/kamailio/package.nix), applied as patches until a
   6.1 release includes them, keep the transaction.
 - **Transfers.** Kamailio relays REFER and NOTIFY inside dialogs and routes an INVITE with Replaces
-  to the consultation dialog's other party, within the same business.
+  to the consultation dialog's other party, within the same business. The INVITE is addressed to
+  that party's own contact, since phones sharing an address tell their calls apart by request URI.
 - **Accounting.** Kamailio writes one `telephony.kamailio_cdrs` row per finished dialog (spooling
   lines it could not insert); Telephony imports them. FreeSWITCH posts its legs with
   `mod_json_cdr`. Telephony stores each `(source, source_leg_id)` receipt once and publishes the leg

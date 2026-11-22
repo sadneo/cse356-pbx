@@ -36,7 +36,8 @@ manifests.
 Each component is a module that adds its Kubernetes objects to `services.k3s.manifests` on the
 deploy node. Helm charts go in `services.pbx.platform.helmCharts`
 ([helm-charts.nix](../../flake/nixos/platform/helm-charts.nix)), which installs them from the deploy
-node and serves the chart from every server, since k3s' Helm jobs can reach any of them.
+node and serves the chart from every server, since k3s' Helm jobs can reach any of them. The
+packaged charts are in [flake/packages/charts](../../flake/packages/charts/default.nix).
 `nixosConfigurations` contains the named cluster nodes. Tests instantiate the shared module with
 their own settings. To build an OpenStack image, use `just build-image cluster-1`. Deployments
 use Colmena through `deploy-services` and `test-services`.
@@ -153,8 +154,10 @@ curl -sI --http3-only https://<host>/
 
 Every node runs NodeLocal DNSCache ([node-local-dns.nix](../../flake/nixos/platform/node-local-dns.nix)),
 a DaemonSet in `kube-system` that answers on the cluster DNS address (`10.43.0.10`) and forwards
-misses to CoreDNS over TCP. Each node should show both cache addresses on its `nodelocaldns`
-interface:
+misses to CoreDNS over TCP. When the upstream resolver fails, the cache keeps answering from
+expired entries for up to 24 hours and refreshes them in the background. The packaged chart turns
+off SERVFAIL caching, which would otherwise replace those stale answers with errors. Each node
+should show both cache addresses on its `nodelocaldns` interface:
 
 ```sh
 ssh cluster-2 'k3s kubectl get pods -n kube-system -l app.kubernetes.io/name=node-local-dns -o wide'
