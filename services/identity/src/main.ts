@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
@@ -25,6 +26,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { businesses, sessions, supportTickets, users } from "./schema.ts";
+import { hashingGate } from "./gate.ts";
 import { getTicket, listTickets } from "./support.ts";
 import { operatorRouter, operatorSessionValid } from "./operator.ts";
 
@@ -33,17 +35,8 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
-let hashing = 0;
-
-async function passwordWork<T>(work: () => Promise<T>): Promise<T> {
-  if (hashing >= 2) throw new ORPCError("TOO_MANY_REQUESTS", { message: "Please retry shortly" });
-  hashing++;
-  try {
-    return await work();
-  } finally {
-    hashing--;
-  }
-}
+// Legitimate logins wait for a hashing slot instead of failing; only a real flood sheds load.
+const passwordWork = hashingGate(availableParallelism(), 100);
 
 const publicUser = (user: typeof users.$inferSelect): Actor => ({
   userId: user.id,
