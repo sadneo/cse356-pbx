@@ -3,7 +3,8 @@ import { ORPCError } from "@orpc/server";
 /**
  * Bounds concurrent password hashing. At most `concurrency` run at once and up to `maxQueue` wait
  * for a slot; past that a caller is rejected with 429 so a flood sheds load instead of piling
- * unbounded latency onto everyone. argon2 is CPU- and memory-bound, so `concurrency` matches cores.
+ * unbounded latency onto everyone. `concurrency` is bounded by memory, not cores: each argon2 hash
+ * holds 64 MiB against the pod's memory limit, so the caller derives a small fixed number.
  */
 export function hashingGate(concurrency: number, maxQueue: number) {
   let active = 0;

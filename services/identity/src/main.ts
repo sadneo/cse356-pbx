@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { implement, ORPCError } from "@orpc/server";
@@ -35,8 +34,10 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
-// Legitimate logins wait for a hashing slot instead of failing; only a real flood sheds load.
-const passwordWork = hashingGate(availableParallelism(), 100);
+// Each argon2 hash takes 64 MiB (packages/runtime/src/auth.ts); the identity pod is capped at
+// 384Mi (flake/nixos/platform/services.nix). Two at once stays well clear of an OOM kill of the
+// only replica. Scale by adding replicas, not this number. Logins wait for a slot, not fail.
+const passwordWork = hashingGate(2, 100);
 
 const publicUser = (user: typeof users.$inferSelect): Actor => ({
   userId: user.id,
