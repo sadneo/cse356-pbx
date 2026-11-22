@@ -78,3 +78,16 @@ test("a job that waits past the budget sheds with 429", async () => {
   busy.resolve();
   await active;
 });
+
+test("a caller that already aborted never runs", async () => {
+  const run = hashingGate(1, 10, patient);
+  const ran = { did: false };
+  const aborted = AbortSignal.abort();
+  await expect(
+    run(() => {
+      ran.did = true;
+      return Promise.resolve("late");
+    }, aborted),
+  ).rejects.toThrow();
+  expect(ran.did).toBe(false);
+});

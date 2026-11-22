@@ -16,6 +16,7 @@ export function hashingGate(concurrency: number, maxQueue: number, maxWaitMs: nu
   // Running plus waiting; p-queue has no "reject when full", so cap admissions here.
   let admitted = 0;
   return function run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (admitted >= concurrency + maxQueue) return Promise.reject(tooMany());
     admitted++;
     const controller = new AbortController();
