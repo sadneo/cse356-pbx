@@ -323,7 +323,7 @@ pkgs.testers.runNixOSTest (
               deleted = sql(f"SELECT deleted_at IS NOT NULL AND asset_id IS NULL FROM calls_media.voicemail_messages WHERE mailbox_id = '{mailbox}'")
               assert deleted == "t", deleted
           with subtest("FreeSWITCH legs reach Telephony's call accounting"):
-              server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM telephony.cdr_receipts')}) -gt 0 ]", timeout=60)
+              server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM telephony.outbox')}) -gt 0 ]", timeout=60)
           with subtest("a direct call the database misses reaches call accounting through the spool"):
               sql("REVOKE INSERT ON telephony.kamailio_cdrs FROM pbx_kamailio")
               try:
@@ -332,7 +332,7 @@ pkgs.testers.runNixOSTest (
               finally:
                   sql("GRANT INSERT ON telephony.kamailio_cdrs TO pbx_kamailio")
               # Kamailio rotates its spool file within about 70 s; the uploader then waits 30 s.
-              kamailio_legs = "SELECT count(*) FROM telephony.cdr_receipts WHERE source = 'kamailio'"
+              kamailio_legs = "SELECT count(*) FROM telephony.outbox WHERE payload->>'source' = 'kamailio'"
               server.wait_until_succeeds(f"[ $({psql(kamailio_legs)}) -eq 1 ]", timeout=180)
           with subtest("a recording business records an answered extension call"):
               sql(
@@ -346,10 +346,10 @@ pkgs.testers.runNixOSTest (
               # Needs the active billing account from the previous subtest.
               client.succeed(direct + "106 --vendor ${./vendor.xml}")
               idle()
-              pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.cdr_receipts WHERE payload->>'external' = 'true'"
+              pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.outbox WHERE payload->>'external' = 'true'"
               server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
               # FreeSWITCH's own leg to the forward target names whom it rang.
-              forward_leg = "SELECT payload->>'outcome' FROM telephony.cdr_receipts WHERE source = 'freeswitch' AND payload->>'callee' = '+12125551234'"
+              forward_leg = "SELECT payload->>'outcome' FROM telephony.outbox WHERE payload->>'source' = 'freeswitch' AND payload->>'callee' = '+12125551234'"
               server.wait_until_succeeds(f"{psql(forward_leg)} | grep -qx answered", timeout=60)
               # The vendor leg has no destination URI; a failed media policy would reuse the
               # transport of whatever message the worker handled before.
@@ -359,7 +359,7 @@ pkgs.testers.runNixOSTest (
               idle()
               # Kamailio presents the extension number as the caller, so the forwarded call's vendor
               # leg above and this one both name 102.
-              dialed = "SELECT count(*) FROM telephony.cdr_receipts WHERE payload->>'external' = 'true' AND payload->>'caller' = '102' AND payload->>'direction' = 'outgoing'"
+              dialed = "SELECT count(*) FROM telephony.outbox WHERE payload->>'external' = 'true' AND payload->>'caller' = '102' AND payload->>'direction' = 'outgoing'"
               server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = 2 ]", timeout=60)
           with subtest("an external call survives FreeSWITCH retransmitting while Kamailio awaits routing"):
               # Every packet to Telephony waits 600 ms, so Kamailio's routing request outlasts
@@ -381,10 +381,10 @@ pkgs.testers.runNixOSTest (
               # Canada is on the international vendor's deck; the business has no add-on.
               client.execute(direct + "12045550100 --no-callee")
               idle()
-              blocked = "SELECT payload->>'callee', payload->>'external' FROM telephony.cdr_receipts WHERE payload->>'outcome' = 'blocked' AND source = 'kamailio'"
+              blocked = "SELECT payload->>'callee', payload->>'external' FROM telephony.outbox WHERE payload->>'outcome' = 'blocked' AND payload->>'source' = 'kamailio'"
               server.wait_until_succeeds(f"[ \"$({psql(blocked)})\" = '+12045550100|false' ]", timeout=60)
               # FreeSWITCH's leg for the same call is blocked too.
-              caller_leg = "SELECT payload->>'outcome' FROM telephony.cdr_receipts WHERE source = 'freeswitch' AND payload->>'callee' = '12045550100'"
+              caller_leg = "SELECT payload->>'outcome' FROM telephony.outbox WHERE payload->>'source' = 'freeswitch' AND payload->>'callee' = '12045550100'"
               server.wait_until_succeeds(f"{psql(caller_leg)} | grep -qx blocked", timeout=60)
           with subtest("an answered call through FreeSWITCH blind-transfers to another extension"):
               client.succeed(call.format(caller="${./transfer-caller.xml}") + "105 --transfer ${./transferor.xml}")

@@ -22,6 +22,13 @@
       "when": 1794977936197,
       "tag": "0002_mixed_shen",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795316561632,
+      "tag": "0003_clear_rated_leg_payloads",
+      "breakpoints": true
     }
   ]
 }
