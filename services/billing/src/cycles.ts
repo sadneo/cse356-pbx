@@ -9,6 +9,7 @@ import { subscriptionDescriptions } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
+  invoiceLines,
   invoices,
   paymentAttempts,
   subscriptionItems,
@@ -75,61 +76,78 @@ export function cycleService(
         ),
       );
       const renewing = renewingSubscriptions(items);
-      // Invoice lines need only these columns; a full row with the CDR payload exhausts the
-      // worker's memory for businesses with tens of thousands of legs.
-      const usage = await tx
+      // Usage lines are built and inserted in SQL so a busy account's period stays in Postgres.
+      // Rating takes the same account lock, so the charges cannot change until commit.
+      const unbilled = and(
+        eq(usageCharges.businessId, businessId),
+        isNull(usageCharges.invoiceId),
+        lt(usageLegs.endedAt, boundary),
+      );
+      const [usage] = await tx
         .select({
-          id: usageCharges.id,
-          chargeCents: usageCharges.chargeCents,
-          billableSeconds: usageCharges.billableSeconds,
-          includedSeconds: usageCharges.includedSeconds,
-          sessionId: usageLegs.sessionId,
-          sourceLegId: usageLegs.sourceLegId,
-          callee: usageLegs.callee,
-          endedAt: usageLegs.endedAt,
+          count: sql<number>`count(*)::int`,
+          cents: sql<string>`coalesce(sum(${usageCharges.chargeCents}), 0)::text`,
         })
         .from(usageCharges)
         .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
-        .where(
-          and(
-            eq(usageCharges.businessId, businessId),
-            isNull(usageCharges.invoiceId),
-            lt(usageLegs.endedAt, boundary),
-          ),
-        )
-        .orderBy(asc(usageLegs.endedAt), asc(usageCharges.id));
+        .where(unbilled);
       const invoiceId = randomUUID();
-      const lines = [
-        ...renewing.map((item) => ({
-          description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
-          amountCents: new Decimal(item.unitPrice)
-            .times(String(item.quantity))
-            .times("100")
-            .toString(),
-          sourceRef: item.id,
-        })),
-        ...usage.map((charge) => ({
-          description: `Call ${charge.sessionId}, leg ${charge.sourceLegId}, ${charge.callee}, ended ${charge.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included`,
-          amountCents: charge.chargeCents,
-          sourceRef: charge.id,
-        })),
-      ];
-      await billing.finalize(tx, {
-        kind: "renewal",
-        periodStart: boundary.toISOString(),
-        periodEnd: end.toISOString(),
-        businessId,
-        requestId: invoiceId,
-        items: lines.length
-          ? lines
-          : [
-              {
-                description: `No charges through ${boundary.toISOString()}`,
-                amountCents: "0",
-                sourceRef: null,
-              },
-            ],
-      });
+      const lines = renewing.map((item) => ({
+        description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
+        amountCents: new Decimal(item.unitPrice)
+          .times(String(item.quantity))
+          .times("100")
+          .toString(),
+        sourceRef: item.id,
+      }));
+      const usageLines = {
+        count: usage?.count ?? 0,
+        exactAmountCents: usage?.cents ?? "0",
+        insert: (invoice: string, first: number) =>
+          tx.execute(sql`
+            INSERT INTO ${invoiceLines}
+              (invoice_id, position, source_ref, description, quantity, unit_price, amount_cents)
+            SELECT
+              ${invoice}::uuid,
+              ${first}::int - 1 + row_number() OVER (ORDER BY ${usageLegs.endedAt}, ${usageCharges.id}),
+              ${usageCharges.id}::text,
+              format(
+                'Call %s, leg %s, %s, ended %s: %ss, %ss included',
+                ${usageLegs.sessionId},
+                ${usageLegs.sourceLegId},
+                ${usageLegs.callee},
+                to_char(${usageLegs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                ${usageCharges.billableSeconds},
+                ${usageCharges.includedSeconds}
+              ),
+              1,
+              trim_scale(${usageCharges.chargeCents} / 100),
+              ${usageCharges.chargeCents}
+            FROM ${usageCharges}
+            INNER JOIN ${usageLegs} ON ${usageLegs.id} = ${usageCharges.id}
+            WHERE ${unbilled}`),
+      };
+      await billing.finalize(
+        tx,
+        {
+          kind: "renewal",
+          periodStart: boundary.toISOString(),
+          periodEnd: end.toISOString(),
+          businessId,
+          requestId: invoiceId,
+          items:
+            lines.length || usageLines.count
+              ? lines
+              : [
+                  {
+                    description: `No charges through ${boundary.toISOString()}`,
+                    amountCents: "0",
+                    sourceRef: null,
+                  },
+                ],
+        },
+        usageLines,
+      );
       await tx
         .insert(billingCycles)
         .values({ id: invoiceId, businessId, periodStart: boundary, periodEnd: end, invoiceId });
@@ -149,16 +167,22 @@ export function cycleService(
             .set({ retiredAt: boundary, renew: false })
             .where(eq(subscriptionItems.id, item.id));
       }
-      for (let offset = 0; offset < usage.length; offset += 500)
-        await tx
-          .update(usageCharges)
-          .set({ invoiceId })
-          .where(
+      await tx
+        .update(usageCharges)
+        .set({ invoiceId })
+        .where(
+          and(
+            eq(usageCharges.businessId, businessId),
+            isNull(usageCharges.invoiceId),
             inArray(
               usageCharges.id,
-              usage.slice(offset, offset + 500).map((row) => row.id),
+              tx
+                .select({ id: usageLegs.id })
+                .from(usageLegs)
+                .where(and(eq(usageLegs.businessId, businessId), lt(usageLegs.endedAt, boundary))),
             ),
-          );
+          ),
+        );
       await tx
         .update(accounts)
         .set({ nextBillingAt: end })
