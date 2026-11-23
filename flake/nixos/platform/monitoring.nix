@@ -1,4 +1,4 @@
-# VictoriaMetrics and Grafana from the victoria-metrics-k8s-stack chart.
+# VictoriaMetrics, VictoriaLogs, and Grafana from the victoria-metrics-k8s-stack chart.
 {
   config,
   lib,
@@ -22,11 +22,27 @@ let
   };
 in
 {
-  options.services.pbx.platform.monitoring.enable = lib.mkEnableOption "Grafana and VictoriaMetrics";
+  options.services.pbx.platform.monitoring.enable =
+    lib.mkEnableOption "Grafana, VictoriaMetrics, and VictoriaLogs";
 
   config = lib.mkIf platform.monitoring.enable {
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
     networking.firewall.allowedTCPPorts = [ 9100 ];
+
+    # The chart renders extraObjects through tpl, which would consume Grafana's {{label}} legends.
+    services.k3s.manifests."55-pbx-dashboards" = lib.mkIf (platform.deploy && platform.sipEdge.enable) {
+      content = {
+        apiVersion = "v1";
+        kind = "ConfigMap";
+        metadata = {
+          name = "pbx-dashboard-kamailio";
+          namespace = "pbx";
+          # Grafana's dashboard sidecar loads ConfigMaps with this label.
+          labels.grafana_dashboard = "1";
+        };
+        data."kamailio.json" = builtins.toJSON (import ./dashboards/kamailio.nix { inherit lib; });
+      };
+    };
 
     services.pbx.platform.helmCharts.monitoring = {
       package = (pkgs.callPackages ../../packages/charts { }).victoria-metrics-k8s-stack;
@@ -116,6 +132,41 @@ in
           };
         };
 
+        global.versions.logs = "v1.54.0";
+
+        # VictoriaLogs stores every container's stdout and stderr, which vlagent collects from
+        # /var/log/pods on each node.
+        vlsingle = {
+          enabled = true;
+          spec = {
+            retentionPeriod = "14d";
+            resources = {
+              requests = {
+                cpu = "100m";
+                memory = "256Mi";
+              };
+              limits.memory = "1Gi";
+            };
+            storage = {
+              inherit storageClassName;
+              resources.requests.storage = "10Gi";
+            };
+          };
+        };
+        vlagent = {
+          enabled = true;
+          spec = {
+            k8sCollector.enabled = true;
+            resources = {
+              requests = {
+                cpu = "50m";
+                memory = "64Mi";
+              };
+              limits.memory = "256Mi";
+            };
+          };
+        };
+
         vmsingle.spec = {
           resources = {
             requests = {
@@ -135,6 +186,8 @@ in
         };
 
         grafana = {
+          # The VictoriaLogs datasource is a plugin, installed from grafana.com at startup.
+          plugins = [ "victoriametrics-logs-datasource@0.34.0" ];
           # The volume is ReadWriteOnce, so the old pod must release it before the new one starts.
           deploymentStrategy.type = "Recreate";
           persistence = {
@@ -198,6 +251,14 @@ in
               }
             ];
           })
+        ]
+        ++ lib.optional platform.sipEdge.enable (
+          scrape "VMPodScrape" "kamailio" {
+            selector.matchLabels.app = "sip-edge";
+            podMetricsEndpoints = [ { port = "metrics"; } ];
+          }
+        )
+        ++ [
           (scrape "VMPodScrape" "traefik" {
             namespaceSelector.matchNames = [ "kube-system" ];
             selector.matchLabels."app.kubernetes.io/name" = "traefik";
