@@ -13,3 +13,7 @@ deploy-services nodes:
 
 test-services nodes:
     colmena apply test --on '{{ nodes }}' --parallel 1
+
+# Homer's UI at http://localhost:<port>, tunneled over SSH to cluster-1 (the public jump host).
+homer port="8080":
+    ssh -tt -o ExitOnForwardFailure=yes -L {{ port }}:127.0.0.1:{{ port }} cluster-1 k3s kubectl port-forward -n pbx svc/homer {{ port }}:8080
