@@ -71,8 +71,8 @@ async function storeLeg(txDb: Transaction, c: CallLegEnded) {
     })
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
 }
-await consume(db, inbox, connection, "calls_media.legs", (tx, c) => storeLeg(tx, c));
-await consume(db, inbox, connection, "calls_media.ratings", async (tx, c) => {
+await consume(db, null, connection, "calls_media.legs", (tx, c) => storeLeg(tx, c));
+await consume(db, null, connection, "calls_media.ratings", async (tx, c) => {
   await storeLeg(tx, c.leg);
   await tx
     .update(callLegs)
