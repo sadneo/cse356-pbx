@@ -37,6 +37,8 @@ pkgs.testers.runNixOSTest (
       environment.systemPackages = [
         pkgs.openssl
         pkgs.netcat
+        pkgs.curl
+        pkgs.socat
       ];
       services.postgresql = {
         enable = true;
@@ -118,6 +120,8 @@ pkgs.testers.runNixOSTest (
           )
           assert "HTTPS origin" in output, output
 
+      # Stands in for Homer's HEP listener.
+      server.succeed("systemd-run --unit hep-capture socat -u UDP-RECV:9060,bind=127.0.0.1 OPEN:/tmp/hep,creat,append")
       try:
           with subtest("unprivileged read-only edge starts on its fixed address"):
               server.succeed(
@@ -128,7 +132,8 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=192.0.2.1 ${image.imageRef}"
+                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=192.0.2.1 "
+                  "-e KAM_HEP_ADDRESS=127.0.0.1:9060 ${image.imageRef}"
               )
               for port in [5060, 5061, 8443]:
                   server.wait_for_open_port(port, addr="${serverIP}", timeout=timedelta(seconds=60))
@@ -158,6 +163,18 @@ pkgs.testers.runNixOSTest (
               contacts = "3"
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
+
+          with subtest("metrics count accepted registrations"):
+              metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
+              accepted = [line for line in metrics.splitlines() if line.startswith("kamailio_registrar_accepted_regs ")]
+              assert accepted and int(accepted[0].split()[1]) >= 4, metrics
+              assert "kamailio_tmx_active_transactions" in metrics, metrics
+              server.fail("curl -sf http://${serverIP}:9494/")
+
+          with subtest("SIP traffic is mirrored to the HEP capture server"):
+              server.wait_until_succeeds("grep -a -q HEP3 /tmp/hep", timeout=10)
+              server.succeed("grep -a -q 'REGISTER sip:pbx.test' /tmp/hep")
+              server.succeed("grep -a -q 'SIP/2.0 401' /tmp/hep")
 
           with subtest("disable changes apply before another registration can be accepted"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")

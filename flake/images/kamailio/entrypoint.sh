@@ -38,6 +38,15 @@ if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https:
   exit 1
 fi
 export KAM_FREESWITCH_URI="sip:${KAM_FREESWITCH_IP}:5080"
+# Optional Homer capture server, as IPv4:port. siptrace resolves it once at startup.
+if [[ -n ${KAM_HEP_ADDRESS:-} ]]; then
+  if [[ ! $KAM_HEP_ADDRESS =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]{1,5}$ ]]; then
+    echo "KAM_HEP_ADDRESS must be an IPv4 address and port" >&2
+    exit 1
+  fi
+  export KAM_HEP_URI="sip:${KAM_HEP_ADDRESS}"
+  set -- "$@" -A WITH_HEP
+fi
 # A single node is its own DMQ peer.
 export KAM_DMQ_SERVER="sip:${KAM_NODE_IP}:5090"
 export KAM_DMQ_NOTIFY="${KAM_DMQ_NOTIFY:-$KAM_DMQ_SERVER}"
