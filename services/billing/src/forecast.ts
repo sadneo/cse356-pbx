@@ -8,8 +8,8 @@ import {
   currentSubscriptions,
   invoices,
   subscriptionItems,
-  usageCharges,
   usageLegs,
+  rated,
   type Database,
 } from "./schema.ts";
 
@@ -44,15 +44,16 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
         .from(invoices)
         .where(and(eq(invoices.status, "deferred"), eq(invoices.collectionBlocked, false)))
         .groupBy(invoices.businessId);
-      const usage = await tx
-        .select({
-          businessId: usageCharges.businessId,
-          amount: usageCharges.chargeCents,
-          endedAt: usageLegs.endedAt,
-        })
-        .from(usageCharges)
-        .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
-        .where(isNull(usageCharges.invoiceId));
+      const usage = (
+        await tx
+          .select({
+            businessId: usageLegs.businessId,
+            amount: usageLegs.chargeCents,
+            endedAt: usageLegs.endedAt,
+          })
+          .from(usageLegs)
+          .where(and(eq(usageLegs.ratingStatus, "rated"), isNull(usageLegs.invoiceId)))
+      ).map(rated);
       const [open] = await tx
         .select({
           amount: sql<string>`coalesce(sum(${invoices.totalCents} - ${invoices.creditedAmountCents}), 0)::text`,

@@ -29,6 +29,13 @@
       "when": 1795316561632,
       "tag": "0003_clear_rated_leg_payloads",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795458711361,
+      "tag": "0004_merge_usage_charges",
+      "breakpoints": true
     }
   ]
 }

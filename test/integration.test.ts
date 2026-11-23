@@ -4803,7 +4803,7 @@ describe("billing and number lifecycle regression", () => {
       });
       const [totals] =
         await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
-        sum(charge_cents)::text AS cents FROM billing.usage_charges WHERE business_id = ${admin.actor.businessId}`;
+        sum(charge_cents)::text AS cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${admin.actor.businessId}`;
       expect(totals).toMatchObject({ included: 60, charged: 138, cents: "11.12" });
       const [period] =
         await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${admin.actor.businessId}`;
@@ -4934,7 +4934,7 @@ describe("billing and number lifecycle regression", () => {
       expect(pending?.count).toBe(0);
     });
     const [rated] =
-      await sql`SELECT count(*)::int AS count, sum(included_seconds)::int AS included FROM billing.usage_charges WHERE business_id = ${businessId}`;
+      await sql`SELECT count(*)::int AS count, sum(included_seconds)::int AS included FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId}`;
     expect(rated).toMatchObject({ count: 2, included: 120 });
 
     const free = {
@@ -5004,7 +5004,7 @@ describe("billing and number lifecycle regression", () => {
     const first = await send();
     await eventually(async () => {
       const [charge] =
-        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND source_leg_id = ${first}`;
       expect(charge).toMatchObject({ charge_cents: "2", included_seconds: 0 });
     });
     const planId = randomUUID();
@@ -5056,7 +5056,7 @@ describe("billing and number lifecycle regression", () => {
       });
     });
     const [original] =
-      await sql`SELECT charge_cents FROM billing.usage_charges JOIN billing.usage_legs USING (id) WHERE source_leg_id = ${first}`;
+      await sql`SELECT charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND source_leg_id = ${first}`;
     expect(original?.charge_cents).toBe("2");
   });
 
@@ -5098,10 +5098,10 @@ describe("billing and number lifecycle regression", () => {
         await tx`UPDATE billing.accounts SET signed_up_at = ${period.previous_start}, next_billing_at = ${period.boundary} WHERE business_id = ${businessId}`;
         await tx`UPDATE billing.subscription_items SET effective_at = ${period.previous_start}, period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE business_id = ${businessId}`;
         await tx`UPDATE billing.subscription_periods SET period_start = ${period.previous_start}, period_end = ${period.boundary} WHERE subscription_id IN (${planId}, ${canceledId})`;
-        await tx`INSERT INTO billing.usage_legs (id, business_id, session_id, source, source_leg_id, direction, callee, external, vendor, ended_at, answered_seconds, outcome, rating_status)
-          VALUES (${usageId}, ${businessId}, ${randomUUID()}, 'freeswitch', ${usageId}, 'outgoing', '+12015550911', true, 'us', ${period.boundary}::timestamptz - interval '1 second', 31, 'answered', 'rated')`;
-        await tx`INSERT INTO billing.usage_charges (id, business_id, period_start, period_end, kind, billable_seconds, included_seconds, charged_seconds, customer_rate_per_minute, vendor_rate_per_minute, cost_cents, charge_cents)
-          VALUES (${usageId}, ${businessId}, ${period.previous_start}, ${period.boundary}, 'us', 36, 24, 12, '0.02', '0.006', '0.31', '0.4')`;
+        await tx`INSERT INTO billing.usage_legs (id, business_id, session_id, source, source_leg_id, direction, callee, external, vendor, ended_at, answered_seconds, outcome, rating_status,
+            period_start, period_end, kind, billable_seconds, included_seconds, charged_seconds, customer_rate_per_minute, vendor_rate_per_minute, cost_cents, charge_cents, rated_at)
+          VALUES (${usageId}, ${businessId}, ${randomUUID()}, 'freeswitch', ${usageId}, 'outgoing', '+12015550911', true, 'us', ${period.boundary}::timestamptz - interval '1 second', 31, 'answered', 'rated',
+            ${period.previous_start}, ${period.boundary}, 'us', 36, 24, 12, '0.02', '0.006', '0.31', '0.4', now())`;
       });
       await eventually(async () => {
         const rows =
@@ -5143,7 +5143,8 @@ describe("billing and number lifecycle regression", () => {
     expect(
       await sql`SELECT period_start FROM billing.subscription_periods WHERE subscription_id = ${planId}`,
     ).toHaveLength(2);
-    const [linked] = await sql`SELECT invoice_id FROM billing.usage_charges WHERE id = ${usageId}`;
+    const [linked] =
+      await sql`SELECT invoice_id FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${usageId}`;
     expect(linked?.invoice_id).toBe(cycle.invoice_id);
     const subscriptions = await json<PublicApiOutputs["subscriptions"]["list"]>(
       request("billing", "/api/v1/billing/subscriptions", { token: admin.token }),
