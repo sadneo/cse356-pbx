@@ -127,6 +127,7 @@ let
             garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
             cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
             postgresStorageClass = "csi-cinder-sc-delete";
+            rabbitmqStorageClass = "csi-cinder-sc-delete";
             publicOrigin = "https://${publicHostname}";
             sipRealm = publicHostname;
             sipWebSocketUrl = "wss://${publicHostname}:8443";

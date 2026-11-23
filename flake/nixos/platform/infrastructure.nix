@@ -118,10 +118,17 @@ in
           resources = {
             requests = {
               cpu = "100m";
-              memory = "256Mi";
+              memory = "512Mi";
             };
-            limits.memory = "512Mi";
+            limits.memory = "1Gi";
           };
+          # One replica per node: quorum queues need two of three members to survive a node loss.
+          affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
+            {
+              topologyKey = "kubernetes.io/hostname";
+              labelSelector.matchLabels."app.kubernetes.io/name" = "rabbitmq";
+            }
+          ];
           rabbitmq.additionalConfig = ''
             quorum_queue.initial_cluster_size = 3
             quorum_queue.continuous_membership_reconciliation.enabled = true

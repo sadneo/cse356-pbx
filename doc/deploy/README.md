@@ -313,6 +313,8 @@ installs it on joining nodes.
 
 The floating IP/DNS and OpenStack security groups must already be configured. Only expose the
 intended public ports; restrict control-plane, etcd, kubelet, and Flannel access to cluster peers.
-PostgreSQL, Grafana, and VictoriaMetrics use Cinder volumes and can reschedule across nodes; RabbitMQ uses
-`local-path`; Garage uses dedicated local volumes. Backup/restore and
-node-loss recovery require separate verification.
+PostgreSQL, RabbitMQ, Grafana, and VictoriaMetrics use Cinder volumes and can reschedule across
+nodes; Garage uses dedicated local volumes. RabbitMQ runs one replica per node (required pod
+anti-affinity), because quorum queues need two of three members to survive a node loss. Quorum
+queues fsync on every publish and ack, so RabbitMQ needs low-latency storage; the root-disk
+`local-path` class is too slow. Backup/restore and node-loss recovery require separate verification.
