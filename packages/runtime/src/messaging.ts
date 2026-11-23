@@ -119,6 +119,8 @@ async function publish(
 const outboxRetention = "1 day";
 const inboxRetention = "7 days";
 const pruneInterval = 60 * 60 * 1000;
+// A publisher sends this many outbox rows per transaction and waits for their confirms together.
+const publishBatch = 100;
 
 /** `keepPublished` keeps published rows for a module that reads its own event history. */
 export function startOutbox(
@@ -138,23 +140,28 @@ export function startOutbox(
   }
   const loop = async () => {
     while (!stopped) {
-      let found = false;
+      let found = 0;
       try {
         await sql.begin(async (tx) => {
-          const [row] =
-            await tx`SELECT * FROM ${tx(`${schema}.outbox`)} WHERE NOT published ORDER BY occurred_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`;
-          if (!row) return;
-          found = true;
-          await publish(channel, row.type, {
-            id: row.id,
-            type: row.type,
-            contractVersion: 1,
-            aggregateId: row.aggregate_id,
-            aggregateVersion: row.aggregate_version,
-            occurredAt: new Date(row.occurred_at).toISOString(),
-            payload: row.payload,
-          });
-          await tx`UPDATE ${tx(`${schema}.outbox`)} SET published = true WHERE id = ${row.id}`;
+          const rows =
+            await tx`SELECT * FROM ${tx(`${schema}.outbox`)} WHERE NOT published ORDER BY occurred_at, id LIMIT ${publishBatch} FOR UPDATE SKIP LOCKED`;
+          found = rows.length;
+          if (!found) return;
+          // Messages go out in row order; their confirms are awaited together.
+          await Promise.all(
+            rows.map((row) =>
+              publish(channel, row.type, {
+                id: row.id,
+                type: row.type,
+                contractVersion: 1,
+                aggregateId: row.aggregate_id,
+                aggregateVersion: row.aggregate_version,
+                occurredAt: new Date(row.occurred_at).toISOString(),
+                payload: row.payload,
+              }),
+            ),
+          );
+          await tx`UPDATE ${tx(`${schema}.outbox`)} SET published = true WHERE id IN ${tx(rows.map((row) => row.id as string))}`;
         });
       } catch (error) {
         logger.error({ err: error }, "outbox_publish_failed");
