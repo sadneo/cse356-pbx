@@ -78,7 +78,7 @@ await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
   if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
     await cancelSubscriptions(tx, c.businessId);
 });
-await consume(db, inbox, connection, "billing.legs", async (tx, c) => {
+await consume(db, null, connection, "billing.legs", async (tx, c) => {
   const [leg] = await tx
     .insert(usageLegs)
     .values({

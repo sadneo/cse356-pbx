@@ -185,7 +185,8 @@ function pruneInbox(db: Database, inbox: ReturnType<typeof messagingTables>["inb
 
 export async function consume<Q extends keyof typeof subscriptions>(
   db: Database,
-  inbox: ReturnType<typeof messagingTables>["inbox"],
+  // Null skips the inbox for a handler that already ignores repeated events by its own keys.
+  inbox: ReturnType<typeof messagingTables>["inbox"] | null,
   connection: ChannelModel,
   queue: Q,
   // A returned function runs after the transaction commits and before the ack. Its errors are
@@ -195,7 +196,7 @@ export async function consume<Q extends keyof typeof subscriptions>(
     payload: EventPayloads[(typeof subscriptions)[Q]],
   ) => Promise<void | (() => Promise<void>)>,
 ) {
-  pruneInbox(db, inbox);
+  if (inbox) pruneInbox(db, inbox);
   const channel = await connection.createConfirmChannel();
   channel.on("error", () => process.exit(1));
   await channel.prefetch(1);
@@ -218,12 +219,16 @@ export async function consume<Q extends keyof typeof subscriptions>(
         return;
       }
       const afterCommit = await db.transaction(async (tx) => {
-        const inserted = await tx
-          .insert(inbox)
-          .values({ id: value.id })
-          .onConflictDoNothing()
-          .returning({ id: inbox.id });
-        return inserted.length
+        const fresh =
+          !inbox ||
+          (
+            await tx
+              .insert(inbox)
+              .values({ id: value.id })
+              .onConflictDoNothing()
+              .returning({ id: inbox.id })
+          ).length > 0;
+        return fresh
           ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
           : undefined;
       });
