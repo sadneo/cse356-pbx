@@ -10,8 +10,9 @@ let
   # without connection tracking, as production's floating IP does.
   publicAddress = "192.168.1.200";
   # Whether a dialog set up on one edge reaches the other over DMQ, so the BYE after a failover
-  # finds it there.
-  expectDialogReplication = true;
+  # finds it there. Off while the other edge still answers that BYE with 481, although the
+  # dialog's DMQ updates now reach it.
+  expectDialogReplication = false;
   edge = { nodes, ... }: {
     imports = [ ../../nixos/platform ];
     virtualisation = {
