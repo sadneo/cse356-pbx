@@ -25,18 +25,26 @@ let
   proxyConfig = writeText "rtpengine-metrics.cfg" ''
     global
       maxconn 64
+      nbthread 1
 
     defaults
       mode http
+      # One backend connection per request, so nothing a client sends can follow a checked request
+      # into RTPEngine's listener.
+      option http-server-close
       timeout connect 2s
       timeout client 10s
       timeout server 10s
       timeout http-request 5s
 
     frontend metrics
-      bind "''${HOST_IP}:9901"
+      # HTTP/1 only: HTTP/2 bodies need no length header.
+      bind "''${HOST_IP}:9901" proto h1
       acl get method GET
-      acl metrics path /metrics
+      # Origin-form only; a query string is dropped below.
+      acl metrics url /metrics
+      acl metrics url_beg /metrics?
+      acl extra req.ver 2.0
       acl extra req.hdr_cnt(content-length) gt 0
       acl extra req.hdr_cnt(transfer-encoding) gt 0
       acl extra req.hdr_cnt(upgrade) gt 0
@@ -45,6 +53,7 @@ let
       default_backend rtpengine
 
     backend rtpengine
+      http-reuse never
       server rtpengine 127.0.0.1:9910
   '';
   # Forwards only GET /metrics from the node address to RTPEngine's loopback HTTP listener.
