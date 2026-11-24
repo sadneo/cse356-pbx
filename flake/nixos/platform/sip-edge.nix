@@ -171,10 +171,14 @@ in
       default = "";
       description = "Public IPv4 address advertised in SIP signaling.";
     };
-    didAddress = lib.mkOption {
-      type = lib.types.str;
-      default = "130.245.136.142";
-      description = "IPv4 address the DID provider sends incoming calls from; Kamailio accepts them without authentication.";
+    didAddresses = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      # The provider's public address and its address on the private network.
+      default = [
+        "130.245.136.142"
+        "10.0.1.109"
+      ];
+      description = "IPv4 addresses the DID provider sends incoming calls from; Kamailio accepts them without authentication.";
     };
     pstnUsHost = lib.mkOption {
       type = lib.types.str;
@@ -366,7 +370,8 @@ in
                           # Transcoded calls hold several MiB of codec state each.
                           memory = "256Mi";
                         };
-                        limits.memory = "1Gi";
+                        # A busy edge carries ~450 concurrent transcoded calls.
+                        limits.memory = "3Gi";
                       };
                     }
                     {
@@ -390,7 +395,7 @@ in
                         ++ lib.mapAttrsToList (lib.nameValuePair) {
                           KAM_SIP_IP = virtualAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
-                          KAM_DID_IP = cfg.didAddress;
+                          KAM_DID_IPS = lib.concatStringsSep "," cfg.didAddresses;
                           KAM_FREESWITCH_IP = freeswitchAddress;
                           # Resolves to every edge node, including those still starting.
                           KAM_DMQ_NOTIFY = "sip:sip-edge-dmq.pbx.svc.cluster.local:${toString dmqPort}";

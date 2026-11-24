@@ -186,13 +186,6 @@ function PurchaseForm({ items }: { items: Subscription[] }) {
   const owned = new Set(
     items.filter((item) => item.status !== "ended").map((item) => item.product),
   );
-  const sale = catalog.data?.flashSale;
-  const renewal = sale && {
-    plan: sale.regularPrices.plan.price,
-    extension: sale.regularPrices.extension,
-    international_calling: sale.regularPrices.internationalCalling,
-    call_recording: sale.regularPrices.callRecording,
-  };
   const form = useAppForm({
     defaultValues: { product: "extension" as string, quantity: "1" },
     validators: {
@@ -236,7 +229,7 @@ function PurchaseForm({ items }: { items: Subscription[] }) {
                 disabled={!prices}
                 options={products.map((product) => ({
                   value: product,
-                  label: `${productLabels[product]}${prices ? (sale?.active ? ` - $0 this period; then $${renewal![product]} / 7 days` : ` - $${prices[product]} / 7 days`) : ""}${
+                  label: `${productLabels[product]}${prices ? ` - $${prices[product]} / 7 days` : ""}${
                     product !== "extension" && owned.has(product) ? " (already subscribed)" : ""
                   }`,
                 }))}

@@ -1,9 +1,8 @@
 import { desc, eq, lte, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { PriceList, SaleWindows } from "@pbx/contracts/api";
+import type { PriceList } from "@pbx/contracts/api";
 import { ourCosts, priceListProblems } from "./catalog.ts";
 import { priceLists, type Database, type Transaction } from "./schema.ts";
-import { flashSale, salePrices } from "./flash-sale.ts";
 
 type Reader = Database | Transaction;
 type Row = typeof priceLists.$inferSelect;
@@ -14,9 +13,9 @@ function found(row: Row | undefined): Row {
 }
 
 /** The live price list. */
-export async function currentPrices(db: Reader, at = new Date()) {
+export async function currentPrices(db: Reader) {
   const [row] = await db.select().from(priceLists).orderBy(desc(priceLists.version)).limit(1);
-  return effective(found(row), at);
+  return found(row);
 }
 
 /** The price list that was live at `at`. */
@@ -27,7 +26,7 @@ export async function pricesAt(db: Reader, at: Date) {
     .where(lte(priceLists.createdAt, at))
     .orderBy(desc(priceLists.version))
     .limit(1);
-  return effective(found(row), at);
+  return found(row);
 }
 
 export async function pricesByVersion(db: Reader, version: number): Promise<Row> {
@@ -35,22 +34,10 @@ export async function pricesByVersion(db: Reader, version: number): Promise<Row>
   return found(row);
 }
 
-function effective(row: Row, at: Date) {
-  const sale = flashSale(row.flashSaleEnabled, at, row.flashSaleWindows);
-  return {
-    ...row,
-    regularPrices: row.prices,
-    prices: sale.active ? salePrices(row.prices) : row.prices,
-    flashSale: sale,
-  };
-}
-
-export const priceListView = (row: ReturnType<typeof effective>) => ({
+export const priceListView = (row: Row) => ({
   version: row.version,
   updatedAt: row.createdAt.toISOString(),
-  prices: row.regularPrices,
-  effectivePrices: row.prices,
-  flashSale: row.flashSale,
+  prices: row.prices,
   costs: ourCosts(),
 });
 
@@ -60,8 +47,6 @@ export async function savePrices(
   expectedVersion: number,
   prices: PriceList,
   createdBy: string,
-  flashSaleEnabled?: boolean,
-  flashSaleWindows?: SaleWindows,
 ) {
   const problems = priceListProblems(prices);
   if (problems.length) throw new ORPCError("BAD_REQUEST", { message: problems.join("; ") });
@@ -71,6 +56,11 @@ export async function savePrices(
       throw new ORPCError("CONFLICT", {
         message: "Prices changed since they were loaded; reload and try again",
       });
+    // Accounts' remaining credit has no postpaid equivalent to go back to.
+    if (live.prices.prepaid && !prices.prepaid)
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Prepaid usage cannot be switched back to invoiced usage",
+      });
     // Commit-adjacent time keeps created_at in version order for pricesAt.
     const [row] = await tx
       .insert(priceLists)
@@ -79,10 +69,8 @@ export async function savePrices(
         createdAt: sql`clock_timestamp()`,
         createdBy,
         prices,
-        flashSaleEnabled: flashSaleEnabled ?? live.flashSaleEnabled,
-        flashSaleWindows: flashSaleWindows ?? live.flashSaleWindows,
       })
       .returning();
-    return effective(found(row), new Date());
+    return found(row);
   });
 }

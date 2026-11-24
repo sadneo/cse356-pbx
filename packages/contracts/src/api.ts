@@ -808,6 +808,10 @@ export const callLegSchema = z
   .describe("Completed call leg; includes external B-legs rather than discarding them.");
 
 export const centsAmount = decimalAmount.describe("Exact decimal amount of USD cents.");
+const signedCentsAmount = z
+  .string()
+  .regex(/^-?\d+(\.\d+)?$/)
+  .describe("Exact decimal amount of USD cents; may be negative.");
 
 export const callLegItemSchema = callLegSchema.extend({
   id,
@@ -1113,6 +1117,9 @@ export const billingAccountSchema = z
         "Financial status: pending until verified payment, active through the paid period and 24-hour grace, then past_due.",
       ),
     timezone: text.describe("Billing-period timezone copied at account provisioning."),
+    creditBalanceCents: signedCentsAmount.describe(
+      "Prepaid usage credit in USD cents: paid top-ups minus usage deducted as calls end. Negative while usage exceeds paid credit; calls are not refused for it. Always 0 while the price list invoices usage after each period.",
+    ),
   })
   .describe("Billing account financial status. Calling enforcement is managed separately.");
 
@@ -1134,7 +1141,7 @@ export const usdAmount = decimalAmount.describe("Exact decimal amount of US doll
 const usd = (description: string) =>
   usdAmount.describe(`${description} US dollars as a decimal string, e.g. "8.99".`);
 
-const baseCatalogSchema = z
+export const catalogSchema = z
   .object({
     currency: z.literal("USD").describe("Currency of every price."),
     plan: z
@@ -1174,6 +1181,19 @@ const baseCatalogSchema = z
       })
       .describe(
         "Usage prices. Answered time is billed in 30/6 increments: at least 30 seconds, then per started 6 seconds.",
+      ),
+    prepaid: z
+      .object({
+        topUpPer10Extensions: usd(
+          "Prepaid usage credit sold per 10 extensions. An account's top-up is this amount times its extensions divided by 10, rounded up, and at least this amount once.",
+        ),
+        topUpBelow: usd(
+          "The account's top-up is charged automatically when its credit balance drops below this amount; at most one top-up is outstanding at a time.",
+        ),
+      })
+      .nullable()
+      .describe(
+        "Usage billing model for every account. When set, usage is prepaid: the top-up is charged at signup and whenever the balance drops below topUpBelow, calls are deducted from the credit balance as they end, and unused credit carries over. When null, usage is invoiced after each billing period.",
       ),
     destinations: z
       .array(
@@ -1228,51 +1248,19 @@ export const priceListSchema = z
         intlMinimumPerMinute: editablePrice,
       })
       .strict(),
+    /** Present when usage is prepaid; absent when usage is invoiced after each period. */
+    prepaid: z
+      .object({ topUpPer10Extensions: editablePrice, topUpBelow: editablePrice })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PriceList = z.infer<typeof priceListSchema>;
-
-export const saleWindowsSchema = z
-  .array(
-    z
-      .object({
-        days: z.array(z.int().min(1).max(7)).min(1).max(7),
-        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
-        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-      })
-      .strict()
-      .refine((window) => window.start < window.end, {
-        message: "End must be later than start; split overnight sales into two windows",
-      }),
-  )
-  .max(28);
-export type SaleWindows = z.infer<typeof saleWindowsSchema>;
-
-const flashSaleSchema = z.object({
-  enabled: z.boolean(),
-  active: z.boolean(),
-  timezone: z.literal("America/New_York"),
-  nextChangeAt: z.iso.datetime().nullable(),
-  windows: saleWindowsSchema.describe(
-    "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
-  ),
-});
-
-export const catalogSchema = baseCatalogSchema.extend({
-  flashSale: flashSaleSchema
-    .extend({ regularPrices: priceListSchema })
-    .optional()
-    .describe(
-      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
-    ),
-});
 
 const priceListView = z.object({
   version: z.int(),
   updatedAt: z.iso.datetime(),
   prices: priceListSchema,
-  effectivePrices: priceListSchema,
-  flashSale: flashSaleSchema,
   /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
   costs: z.object({
     extension: usdAmount,
@@ -1320,8 +1308,6 @@ export const operatorBillingApi = {
             .object({
               expectedVersion: z.int().min(1),
               prices: priceListSchema,
-              flashSaleEnabled: z.boolean().optional(),
-              flashSaleWindows: saleWindowsSchema.optional(),
             })
             .strict(),
         )
@@ -1394,6 +1380,12 @@ export const invoiceSchema = z
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
     paidAt: z.iso.datetime().nullable().describe("Payment completion time."),
     carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance."),
+    creditCents: centsAmount.describe(
+      "Prepaid usage credit this invoice charges for; added to the credit balance when it is paid.",
+    ),
+    usageDeductedCents: centsAmount.describe(
+      "Usage itemized on this invoice that was deducted from prepaid credit instead of charged.",
+    ),
   })
   .describe("An immutable finalized invoice and its collection state.");
 const invoiceItemSchema = z
@@ -1572,7 +1564,7 @@ const subscriptionPurchaseResult = z
 export const pbxRpc = {
   departureStatus: oc
     .input(z.object({ businessId: id }))
-    .output(z.object({ departed: z.boolean() })),
+    .output(z.object({ departed: z.boolean(), extensions: z.int().nonnegative() })),
 };
 
 export const billingRpc = {
@@ -1688,6 +1680,11 @@ export const billingApi = {
                     invoiceId: id
                       .nullable()
                       .describe("Invoice containing this usage, or null before invoicing."),
+                    prepaid: z
+                      .boolean()
+                      .describe(
+                        "True when the charge was deducted from prepaid credit; its invoice lists it without charging it.",
+                      ),
                   })
                   .describe("An immutable rated call leg."),
               )

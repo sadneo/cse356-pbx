@@ -205,6 +205,7 @@ test("GET missing account is read-only pending", async () => {
     businessId,
     status: "pending",
     timezone: "America/New_York",
+    creditBalanceCents: "0",
   });
   expect(await sql`SELECT * FROM billing.accounts`).toHaveLength(0);
 });
@@ -636,31 +637,6 @@ test("operator price saves are versioned, checked, and reject stale or concurren
     expect((await pricesAt(db, before)).version).toBe(1);
     expect((await pricesAt(db, new Date())).version).toBe(2);
   } finally {
-    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-  }
-});
-
-test("flash sale signup verifies a card without a charge and keeps regular renewal prices", async () => {
-  const db = drizzle(sql);
-  const live = await currentPrices(db);
-  await savePrices(db, live.version, live.regularPrices, "test", true);
-  try {
-    now = new Date("2026-11-18T08:30:00Z");
-    const setup = await billing.setup(businessId);
-    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "pending" });
-    gateway.verify(setup.setupIntentId);
-    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "active" });
-    expect(gateway.creates).toBe(0);
-    expect(
-      await sql`SELECT total_cents, status FROM billing.invoices WHERE business_id = ${businessId}`,
-    ).toEqual([{ total_cents: 0, status: "paid" }]);
-    expect(
-      await sql`SELECT unit_price, included_extensions, included_us_minutes FROM billing.subscription_items WHERE business_id = ${businessId}`,
-    ).toEqual([{ unit_price: "8.99", included_extensions: 5, included_us_minutes: 250 }]);
-    expect(await billing.complete(businessId, setup.setupIntentId)).toEqual({ status: "active" });
-    expect(gateway.creates).toBe(0);
-  } finally {
-    await sql`TRUNCATE billing.accounts CASCADE`;
     await sql`DELETE FROM billing.price_lists WHERE version > 1`;
   }
 });

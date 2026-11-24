@@ -1,7 +1,9 @@
 # CI runner
 
-CI uses a dedicated Ubuntu x86_64 VM on Clanode, with the `runner` user and the Actions runner
-installed at `/home/runner/actions-runner`.
+CI uses a dedicated Ubuntu x86_64 VM on Clanode (8 cores) with the `runner` user. Two Actions
+runners share the VM so independent jobs run concurrently: `pbx-clanode` in
+`/home/runner/actions-runner` and `pbx-clanode-2` in `/home/runner/actions-runner-2`. Both carry the
+`clanode` label.
 
 NixOS VM tests require working nested virtualization and `/dev/kvm` inside the runner VM.
 
@@ -50,7 +52,13 @@ experimental-features = nix-command flakes
 extra-system-features = kvm
 extra-substituters = https://pbx.cachix.org
 extra-trusted-public-keys = pbx.cachix.org-1:AG8JO+FDUzwhG+uBuBFYW+WEBzpDxU0Uy+Dpkw/Hih0=
+max-jobs = 2
+cores = 2
 ```
+
+`max-jobs` and `cores` limit each `nix` invocation separately, not the daemon as a whole. With two
+runners, the worst case is 2 runners x 2 jobs x 2 cores, which matches the VM's 8 cores. Recompute
+these when changing the runner count or VM size.
 
 ```sh
 sudo systemctl restart nix-daemon.service
@@ -69,7 +77,11 @@ sudo systemctl restart nix-daemon.service
 
 This command requires Cachix to be installed in the runner's profile.
 
-## Register the runner
+## Register the runners
+
+Each runner needs its own installation directory and name. The steps below set up `pbx-clanode` in
+`~/actions-runner`; repeat them with `~/actions-runner-2` and `--name pbx-clanode-2` for the second
+runner.
 
 Download the Linux x64 archive from the [official Actions runner release](https://github.com/actions/runner/releases/latest).
 Extract it into `/home/runner/actions-runner` and install its host dependencies:
@@ -107,7 +119,8 @@ sudo ./svc.sh install runner
 ### Service PATH
 
 The runner's `runsvc.sh` loads `PATH` from its installation directory's `.path` file. That saved value
-takes precedence over a systemd `Environment=PATH` override. Set it explicitly after registration:
+takes precedence over a systemd `Environment=PATH` override. `config.sh` rewrites `.path` without
+Nix, so set it explicitly after registering each runner:
 
 ```sh
 cd ~/actions-runner

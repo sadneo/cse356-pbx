@@ -23,6 +23,7 @@ import { invoiceService } from "./invoices.ts";
 import { cancelSubscriptions, subscriptionService } from "./subscriptions.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
+import { creditService } from "./credit.ts";
 import { billingPolicyService } from "./policy.ts";
 import { scanRunner, type BillingScan } from "./scans.ts";
 import { logger } from "@pbx/runtime/log";
@@ -54,6 +55,9 @@ const cycles = cycleService(
   async (businessId) => (await pbxClient().departureStatus({ businessId })).departed,
 );
 const policy = billingPolicyService(db);
+const credit = creditService(db, billingInvoices, (businessId) =>
+  pbxClient().departureStatus({ businessId }),
+);
 function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
   const tick = () =>
     runScan(name, work).catch((error: unknown) =>
@@ -66,7 +70,13 @@ function schedule(name: BillingScan, interval: number, work: () => Promise<void>
 }
 if (worker) {
   schedule("policy", 5_000, policy.recover);
-  schedule("cycles", 5_000, cycles.recover);
+  // Top-ups are issued first so the same tick collects them.
+  schedule("cycles", 5_000, async () => {
+    await credit
+      .recover()
+      .catch((error: unknown) => logger.error({ err: error }, "Prepaid top-up scan failed"));
+    await cycles.recover();
+  });
   schedule("usage", 1_000, usage.recover);
   schedule("onboarding", 15_000, () => billing.resume());
 }
@@ -164,12 +174,7 @@ const router = implementer.router({
 
   catalog: base.catalog.handler(async () => {
     const live = await currentPrices(db);
-    return {
-      ...catalogView(live.prices, rateDecks),
-      ...(live.flashSale.enabled
-        ? { flashSale: { ...live.flashSale, regularPrices: live.regularPrices } }
-        : {}),
-    };
+    return catalogView(live.prices, rateDecks);
   }),
   account: base.account
     .use(authenticated)
@@ -195,16 +200,7 @@ const operatorRouter = operatorImplementer.router({
         priceListView(await currentPrices(db)),
       ),
       update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
-        priceListView(
-          await savePrices(
-            db,
-            input.expectedVersion,
-            input.prices,
-            "operator",
-            input.flashSaleEnabled,
-            input.flashSaleWindows,
-          ),
-        ),
+        priceListView(await savePrices(db, input.expectedVersion, input.prices, "operator")),
       ),
     },
     competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),

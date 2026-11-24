@@ -23,6 +23,8 @@ parser.add_argument("--source", help="Local address the caller sends from")
 parser.add_argument("--ringing", help="Also register phone_a from a second phone running this scenario")
 parser.add_argument("--vendor", help="Answer as the PSTN vendor with this scenario instead of phone_a")
 parser.add_argument("--vendor-bye", help="The vendor hangs up with this script; the caller waits for its BYE")
+parser.add_argument("--did-refresh", nargs=2, metavar=("SCRIPT", "SOURCE"),
+                    help="The DID caller refreshes its session with this script from SOURCE")
 parser.add_argument("--transfer", help="phone_a answers with this scenario and transfers to phone_c")
 args = parser.parse_args()
 
@@ -101,6 +103,8 @@ with tempfile.TemporaryDirectory() as directory:
              "-au", "caller_a", "-ap", "vm-phone-password", "-key", "from_user", "caller_a",
              "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1", "-timeout", "25s", "-nostdin",
              *(["-i", args.source] if args.source else []),
+             *(["-key", "did_refresh", args.did_refresh[0], "-key", "refresh_source", args.did_refresh[1]]
+               if args.did_refresh else []),
              *([] if args.no_callee else ["-audiotolerance", "0.5", "-rtpcheck_debug"]),
              "-trace_err", "-trace_msg"],
             timeout=35, cwd=directory,
@@ -117,6 +121,8 @@ with tempfile.TemporaryDirectory() as directory:
             assert receiver.wait(timeout=15) == 0, "Callee scenario failed"
         if args.vendor_bye:
             assert pathlib.Path(directory, "vendor-bye-passed").exists(), "Vendor BYE failed"
+        if args.did_refresh:
+            assert pathlib.Path(directory, "did-refresh-passed").exists(), "DID session refresh failed"
     finally:
         for receiver in receivers:
             if receiver.poll() is None:

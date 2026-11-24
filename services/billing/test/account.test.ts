@@ -20,6 +20,7 @@ const account = {
   recording: false,
   international: false,
   revision: 1,
+  creditCents: "0",
   createdAt: new Date("2026-11-12T12:00:00Z"),
 } satisfies typeof accounts.$inferSelect;
 

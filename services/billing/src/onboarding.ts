@@ -7,6 +7,8 @@ import { Temporal } from "temporal-polyfill";
 import type { Gateway, Payment, Setup } from "./gateway.ts";
 import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { currentPrices, pricesByVersion } from "./prices.ts";
+import { grantCredit, topUpCents } from "./credit.ts";
+import { Decimal } from "./decimal.ts";
 import {
   accounts,
   billingCycles,
@@ -60,6 +62,7 @@ export class Billing {
       businessId,
       status: row ? this.status(row) : "pending",
       timezone: row?.timezone ?? (await this.business(businessId)).timezone,
+      creditBalanceCents: row?.creditCents ?? "0",
     };
   }
 
@@ -203,6 +206,7 @@ export class Billing {
         .where(and(eq(invoices.id, invoice.id), eq(invoices.status, "open")))
         .returning({ id: invoices.id });
       if (!paid.length) return;
+      await grantCredit(tx, invoice.id);
       if (invoice.priceListVersion === null)
         throw new Error("Signup invoice has no price list version");
       // The price list the customer was charged, even if prices changed since.
@@ -288,8 +292,12 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const priceList = await currentPrices(tx, new Date(at.epochMilliseconds));
-      const total = proratedCents(priceList.prices.plan.price, at, period);
+      const priceList = await currentPrices(tx);
+      const plan = proratedCents(priceList.prices.plan.price, at, period);
+      // No extensions exist before signup is paid, so the top-up is charged once.
+      const { prepaid } = priceList.prices;
+      const credit = prepaid ? topUpCents(prepaid, 0) : "0";
+      const total = new Decimal(plan).plus(credit).toString();
       const id = randomUUID();
       await tx.insert(invoices).values({
         id,
@@ -305,15 +313,30 @@ export class Billing {
         setupIntentId: setup.id,
         paymentMethodId,
         priceListVersion: priceList.version,
+        creditCents: credit,
       });
-      await tx.insert(invoiceLines).values({
-        invoiceId: id,
-        position: 0,
-        description: "Base plan - prorated signup",
-        quantity: "1",
-        unitPrice: priceList.prices.plan.price,
-        amountCents: total,
-      });
+      await tx.insert(invoiceLines).values([
+        {
+          invoiceId: id,
+          position: 0,
+          description: "Base plan - prorated signup",
+          quantity: "1",
+          unitPrice: priceList.prices.plan.price,
+          amountCents: plan,
+        },
+        ...(prepaid
+          ? [
+              {
+                invoiceId: id,
+                position: 1,
+                description: "Prepaid usage credit",
+                quantity: "1",
+                unitPrice: new Decimal(credit).div("100").toString(),
+                amountCents: credit,
+              },
+            ]
+          : []),
+      ]);
       // Null means this setup was applied; retain its ID for reload and stale-path protection.
       await tx
         .update(accounts)

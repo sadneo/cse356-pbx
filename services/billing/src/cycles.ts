@@ -88,6 +88,7 @@ export function cycleService(
             sourceLegId: usageLegs.sourceLegId,
             callee: usageLegs.callee,
             endedAt: usageLegs.endedAt,
+            prepaid: usageLegs.prepaid,
           })
           .from(usageLegs)
           .where(
@@ -111,11 +112,19 @@ export function cycleService(
           sourceRef: item.id,
         })),
         ...usage.map((charge) => ({
-          description: `Call ${charge.sessionId}, leg ${charge.sourceLegId}, ${charge.callee}, ended ${charge.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included`,
-          amountCents: charge.chargeCents,
+          description: `Call ${charge.sessionId}, leg ${charge.sourceLegId}, ${charge.callee}, ended ${charge.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included${
+            charge.prepaid
+              ? `, $${new Decimal(charge.chargeCents).div("100").toString()} deducted from prepaid credit`
+              : ""
+          }`,
+          // Prepaid credit already paid for this leg; the line itemizes it without charging it.
+          amountCents: charge.prepaid ? "0" : charge.chargeCents,
           sourceRef: charge.id,
         })),
       ];
+      const deducted = usage
+        .filter((charge) => charge.prepaid)
+        .reduce((total, charge) => total.plus(charge.chargeCents), new Decimal("0"));
       await billing.finalize(tx, {
         kind: "renewal",
         periodStart: boundary.toISOString(),
@@ -132,6 +141,11 @@ export function cycleService(
               },
             ],
       });
+      if (deducted.gt("0"))
+        await tx
+          .update(invoices)
+          .set({ usageDeductedCents: deducted.toString() })
+          .where(eq(invoices.id, invoiceId));
       await tx
         .insert(billingCycles)
         .values({ id: invoiceId, businessId, periodStart: boundary, periodEnd: end, invoiceId });

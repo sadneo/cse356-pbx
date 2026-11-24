@@ -18,4 +18,4 @@ This directory contains the required project specification published on the cour
 - Intl. PSTN: `sip:intl-vendor.cse356.compas.cs.stonybrook.edu:5060;transport=udp`,
   username/password required.
 - DID provider: `https://didww.cse356.compas.cs.stonybrook.edu/v3`.
-- DID SIP inbound: `130.245.136.142`.
+- DID SIP inbound: `130.245.136.142`, and `10.0.1.109` on the private network.

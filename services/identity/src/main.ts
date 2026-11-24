@@ -24,8 +24,8 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
+import { gate } from "@pbx/runtime/gate";
 import { businesses, sessions, supportTickets, users } from "./schema.ts";
-import { hashingGate } from "./gate.ts";
 import { getTicket, listTickets } from "./support.ts";
 import { operatorRouter, operatorSessionValid } from "./operator.ts";
 
@@ -36,7 +36,12 @@ const { sql, db } = await database(
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 // Each hash uses 64 MiB and the pod limit is 384Mi, so keep this low and scale with replicas.
 const maxHashWaitMs = 5000;
-const passwordWork = hashingGate(2, 100, maxHashWaitMs);
+const passwordWork = gate(
+  2,
+  100,
+  maxHashWaitMs,
+  () => new ORPCError("TOO_MANY_REQUESTS", { message: "Please retry shortly" }),
+);
 
 // Adds Retry-After when the gate sheds.
 async function hashing<T>(work: () => Promise<T>, context: RequestContext): Promise<T> {

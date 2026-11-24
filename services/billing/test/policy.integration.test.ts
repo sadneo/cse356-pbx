@@ -15,11 +15,11 @@ import { cycleService as createCycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { usageService } from "../src/usage.ts";
 import { usageLegs } from "../src/schema.ts";
-import { currentPrices, savePrices } from "../src/prices.ts";
-import { subscriptionPrice } from "../src/catalog.ts";
-import { Decimal } from "../src/decimal.ts";
 import { Temporal } from "temporal-polyfill";
 import { revenueForecast } from "../src/forecast.ts";
+import { creditService } from "../src/credit.ts";
+import { currentPrices, savePrices } from "../src/prices.ts";
+import { Decimal } from "../src/decimal.ts";
 
 const stripe = stripeFixture();
 const cycleService = (
@@ -79,95 +79,6 @@ afterAll(async () => {
   await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
   await sql?.end();
   await pg?.stop();
-});
-
-test.each([
-  "extension",
-  "call_recording",
-  "international_calling",
-  "local_number",
-  "toll_free_number",
-] as const)(
-  "flash sale %s purchases are free once and renew at the regular price",
-  async (product) => {
-    const db = drizzle(sql);
-    const live = await currentPrices(db);
-    const saleAt = new Date(Date.now() + 86_400_000);
-    saleAt.setUTCHours(9, 0, 0, 0);
-    await savePrices(db, live.version, live.regularPrices, "test", true);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(saleAt);
-    try {
-      const collection = invoiceService(db);
-      const subscriptions = subscriptionService(db, collection);
-      const number = product === "local_number" || product === "toll_free_number";
-      const result = await subscriptions.purchase({
-        businessId,
-        requestId: randomUUID(),
-        product,
-        quantity: 1,
-        resourceRef: number ? "+18005550999" : null,
-      });
-      expect(result.billing.invoice).toMatchObject({ amountCents: "0", status: "paid" });
-      expect(result.billing.attempts).toHaveLength(0);
-      expect(result.subscription.unitPrice).toBe(subscriptionPrice(live.regularPrices, product));
-      if (number)
-        await subscriptions.activateNumber(businessId, result.subscription.id, "+18005550999");
-      await savePrices(db, live.version + 1, live.regularPrices, "test", false);
-      vi.setSystemTime(new Date(result.subscription.periodEnd));
-      await cycleService(db, collection).recover();
-      const renewed = await subscriptions.get(businessId, result.subscription.id);
-      expect(renewed.invoiceStatus).toBe("paid");
-      const invoice = await collection.get(businessId, renewed.invoiceId);
-      const [line] =
-        await sql`SELECT amount_cents FROM billing.invoice_lines WHERE invoice_id = ${invoice.invoice.id} AND source_ref = ${result.subscription.id}`;
-      expect(line?.amount_cents).toBe(
-        new Decimal(subscriptionPrice(live.regularPrices, product)).times("100").toString(),
-      );
-    } finally {
-      vi.useRealTimers();
-      await sql`TRUNCATE billing.accounts CASCADE`;
-      await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-    }
-  },
-);
-
-test("sale calls consume included minutes and stay free across the sale's end", async () => {
-  const db = drizzle(sql);
-  const live = await currentPrices(db);
-  await savePrices(db, live.version, live.regularPrices, "test", true);
-  const end = new Date(
-    Temporal.Instant.fromEpochMilliseconds(Date.now())
-      .toZonedDateTimeISO("America/New_York")
-      .add({ days: 1 })
-      .withPlainTime("07:01").epochMilliseconds,
-  );
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(end);
-  try {
-    await insertUsageLeg(false, 14940);
-    await usageService(db).recover();
-    const id = await insertUsageLeg(false, 120);
-    await usageService(db).recover();
-    const [charge] =
-      await sql`SELECT charge_cents, cost_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`;
-    expect(charge).toMatchObject({ charge_cents: "0", included_seconds: 60 });
-    expect(charge!.cost_cents).not.toBe("0");
-    expect(await usageService(db).summary(businessId)).toMatchObject({
-      usedSeconds: 15000,
-      remainingSeconds: 0,
-    });
-    const normal = await insertUsageLeg(false, 30);
-    await usageService(db).recover();
-    expect(
-      await sql`SELECT included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${normal}`,
-    ).toEqual([{ included_seconds: 0 }]);
-    expect(await usageService(db).summary(businessId)).toMatchObject({ chargeCents: "1" });
-  } finally {
-    vi.useRealTimers();
-    await sql`TRUNCATE billing.accounts CASCADE`;
-    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-  }
 });
 
 async function unpaidRenewal() {
@@ -1349,39 +1260,116 @@ test("forecast keeps unpaid invoices separate and stops projecting unpaid plan r
   expect(forecast.days.every((day) => day.expectedChargeCents === "0")).toBe(true);
 });
 
-test("editing a sale schedule does not change the price of an earlier call", async () => {
+const prepaid = { topUpPer10Extensions: "20", topUpBelow: "5" };
+
+test("prepaid usage is topped up, deducted as calls end, and itemized at zero on the renewal", async () => {
   const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const usage = usageService(db);
+  const credit = creditService(db, collection, async () => ({ departed: false, extensions: 12 }));
   const live = await currentPrices(db);
-  const at = Temporal.Now.zonedDateTimeISO("America/New_York")
-    .add({ days: 1 })
-    .withPlainTime("10:01");
-  const days = [at.dayOfWeek];
-  await savePrices(db, live.version, live.regularPrices, "test", true, [
-    { days, start: "10:00", end: "11:00" },
-  ]);
+  await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
+  await shiftPeriod(7);
+  const [account] = await sql`SELECT next_billing_at, payment_method_id FROM billing.accounts`;
+  const boundary = new Date(account!.next_billing_at).getTime();
+  const balance = async () =>
+    (await sql`SELECT credit_cents FROM billing.accounts`)[0]!.credit_cents as string;
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(at.epochMilliseconds));
   try {
-    await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
-    const earlier = await insertUsageLeg(false, 30);
-    await savePrices(db, live.version + 1, live.regularPrices, "test", true, [
-      { days, start: "12:00", end: "13:00" },
+    vi.setSystemTime(new Date(boundary - 3_600_000));
+    const postpaid = await insertUsageLeg(false, 30);
+    await usage.recover();
+    await savePrices(db, live.version, { ...live.prices, prepaid }, "test");
+    // Rated legs keep their invoiced charge; calls answered after this date are prepaid.
+    await sql`UPDATE billing.price_lists SET created_at = ${new Date(boundary - 3 * 86_400_000).toISOString()} WHERE version = ${live.version + 1}`;
+
+    // 12 extensions round up to two top-ups per 10 extensions.
+    await credit.recover();
+    await credit.recover();
+    const [topUp] =
+      await sql`SELECT id, total_cents, credit_cents, status FROM billing.invoices WHERE kind = 'top_up'`;
+    expect(topUp).toMatchObject({ total_cents: 4000, credit_cents: "4000", status: "open" });
+    await createCycleService(db, collection, async () => false).recover();
+    expect(await balance()).toBe("4000");
+
+    vi.setSystemTime(new Date(boundary - 3_000_000));
+    const small = await insertUsageLeg(false, 30);
+    await usage.recover();
+    expect(await balance()).toBe("3999");
+    await credit.recover();
+    expect(
+      await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE kind = 'top_up'`,
+    ).toEqual([{ n: 1 }]);
+
+    // Calls continue past zero credit; one unpaid top-up is outstanding at a time.
+    vi.setSystemTime(new Date(boundary - 1_000_000));
+    const large = await insertUsageLeg(false, 120_000);
+    await usage.recover();
+    expect(await balance()).toBe("-1");
+    stripe.declinedMethods.add(account!.payment_method_id);
+    await credit.recover();
+    await createCycleService(db, collection, async () => false).recover();
+    await credit.recover();
+    expect(
+      await sql`SELECT status, count(*)::int AS n FROM billing.invoices WHERE kind = 'top_up' GROUP BY status ORDER BY status`,
+    ).toEqual([
+      { status: "open", n: 1 },
+      { status: "paid", n: 1 },
     ]);
-    await sql`UPDATE billing.price_lists SET created_at = ${at.toInstant().toString()} WHERE version = ${live.version + 2}`;
-    await usageService(db).recover();
-    expect(
-      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === earlier)
-        ?.chargeCents,
-    ).toBe("0");
-    vi.setSystemTime(new Date(at.add({ minutes: 1 }).epochMilliseconds));
-    const later = await insertUsageLeg(false, 30);
-    await usageService(db).recover();
-    expect(
-      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === later)
-        ?.chargeCents,
-    ).toBe("1");
+    expect(await balance()).toBe("-1");
+
+    vi.setSystemTime(new Date(boundary + 3_600_000));
+    stripe.declinedMethods.clear();
+    await createCycleService(db, collection, async () => false).recover();
+    const [renewal] =
+      await sql`SELECT id, total_cents, usage_deducted_cents FROM billing.invoices WHERE kind = 'renewal'`;
+    expect(renewal).toMatchObject({ total_cents: 900, usage_deducted_cents: "4001" });
+    const lines =
+      await sql`SELECT source_ref, amount_cents, description FROM billing.invoice_lines WHERE invoice_id = ${renewal!.id} AND source_ref = ANY(${[postpaid, small, large]})`;
+    expect(Object.fromEntries(lines.map((line) => [line.source_ref, line.amount_cents]))).toEqual({
+      [postpaid]: "1",
+      [small]: "0",
+      [large]: "0",
+    });
+    expect(lines.find((line) => line.source_ref === small)?.description).toContain(
+      "$0.01 deducted from prepaid credit",
+    );
+    expect(await balance()).toBe("3999");
   } finally {
     vi.useRealTimers();
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
+test("prepaid signup charges one top-up with the plan and prices cannot return to invoiced usage", async () => {
+  const db = drizzle(sql);
+  const live = await currentPrices(db);
+  try {
+    const saved = await savePrices(db, live.version, { ...live.prices, prepaid }, "test");
+    await expect(savePrices(db, saved.version, live.prices, "test")).rejects.toThrow(
+      "cannot be switched back",
+    );
+    const billing = new Billing(
+      db,
+      createGateway(origin, "integration-only-stripe-key"),
+      "pk_fixture",
+      async () => ({ timezone: "America/New_York" }),
+    );
+    const newcomer = randomUUID();
+    const setup = await billing.setup(newcomer);
+    stripe.confirm(setup.setupIntentId);
+    expect(await billing.complete(newcomer, setup.setupIntentId)).toMatchObject({
+      status: "active",
+    });
+    const [signup] =
+      await sql`SELECT id, total_cents, credit_cents FROM billing.invoices WHERE business_id = ${newcomer}`;
+    const lines =
+      await sql`SELECT description, amount_cents FROM billing.invoice_lines WHERE invoice_id = ${signup!.id} ORDER BY position`;
+    expect(lines[1]).toEqual({ description: "Prepaid usage credit", amount_cents: "2000" });
+    expect(signup!.total_cents).toBe(new Decimal(lines[0]!.amount_cents).plus("2000").toNumber());
+    expect((await billing.account(newcomer)).creditBalanceCents).toBe("2000");
+  } finally {
     await sql`TRUNCATE billing.accounts CASCADE`;
     await sql`DELETE FROM billing.price_lists WHERE version > 1`;
   }

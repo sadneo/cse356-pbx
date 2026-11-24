@@ -4,7 +4,6 @@ import { event } from "@pbx/runtime/messaging";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { pricesAt } from "./prices.ts";
-import { salePrices } from "./flash-sale.ts";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { coveredBy } from "./account.ts";
@@ -195,8 +194,6 @@ export function usageService(db: Database) {
       const grant = balance.planSubscriptionId
         ? balance.includedSeconds
         : (plan?.includedUsMinutes ?? 0) * 60;
-      const freeCall = (await pricesAt(tx, row.startedAt ?? row.answeredAt ?? row.endedAt))
-        .flashSale.active;
       const priceList = await pricesAt(tx, row.answeredAt ?? row.endedAt);
       const result = rateLeg({
         leg,
@@ -204,10 +201,16 @@ export function usageService(db: Database) {
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         // The price list live when the call was answered, not when it is rated.
-        prices: (freeCall ? salePrices(priceList.regularPrices) : priceList.regularPrices).usage,
+        prices: priceList.prices.usage,
         tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);
+      const prepaid = priceList.prices.prepaid !== undefined;
+      if (prepaid && new Decimal(result.chargeCents).gt("0"))
+        await tx
+          .update(accounts)
+          .set({ creditCents: sql`${accounts.creditCents} - ${result.chargeCents}::numeric` })
+          .where(eq(accounts.businessId, row.businessId));
       const included = result.kind === "free" ? 0 : result.includedSeconds;
       const charged = result.kind === "free" ? 0 : result.chargedSeconds;
       await tx
@@ -239,6 +242,7 @@ export function usageService(db: Database) {
           vendorRatePerMinute: result.vendorRatePerMinute,
           costCents: result.costCents,
           chargeCents: result.chargeCents,
+          prepaid,
           ratedAt: new Date(),
         })
         .where(eq(usageLegs.id, id));
@@ -352,6 +356,7 @@ export function usageService(db: Database) {
           periodStart: usageLegs.periodStart,
           periodEnd: usageLegs.periodEnd,
           invoiceId: usageLegs.invoiceId,
+          prepaid: usageLegs.prepaid,
         })
         .from(usageLegs)
         .where(and(eq(usageLegs.businessId, businessId), eq(usageLegs.ratingStatus, "rated")))
@@ -359,11 +364,12 @@ export function usageService(db: Database) {
         .limit(limit + 1)
         .offset(offset);
       return {
-        items: rows.slice(0, limit).map(({ invoiceId, ...charge }) => {
+        items: rows.slice(0, limit).map(({ invoiceId, prepaid, ...charge }) => {
           const row = rated(charge);
           return {
             ...row,
             invoiceId,
+            prepaid,
             endedAt: row.endedAt.toISOString(),
             periodStart: row.periodStart.toISOString(),
             periodEnd: row.periodEnd.toISOString(),

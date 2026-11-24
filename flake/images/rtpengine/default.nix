@@ -2,6 +2,7 @@
   lib,
   callPackage,
   dockerTools,
+  jemalloc,
   netcat,
 }:
 let
@@ -21,12 +22,19 @@ let
     inherit name;
     contents = [
       daemon
+      jemalloc
       netcat
     ];
     config = {
       Entrypoint = [ "${daemon}/bin/rtpengine" ];
       Cmd = defaultArgs;
       User = "1000:1000";
+      # glibc malloc keeps freed per-call codec state, so memory ratchets up with each traffic peak.
+      # jemalloc's background thread returns idle pages to the kernel within seconds.
+      Env = [
+        "LD_PRELOAD=${jemalloc}/lib/libjemalloc.so"
+        "MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000"
+      ];
       Labels."org.opencontainers.image.source" =
         "https://github.com/${(lib.importJSON ../../release.json).repository}";
     };
