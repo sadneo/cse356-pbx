@@ -1,9 +1,7 @@
 {
   "uid": "pbx-sip",
   "title": "PBX SIP capacity",
-  "tags": [
-    "pbx"
-  ],
+  "tags": ["pbx"],
   "timezone": "browser",
   "schemaVersion": 39,
   "refresh": "30s",
