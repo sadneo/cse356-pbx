@@ -14,6 +14,7 @@ require_slot() {
     printf -v key '%02x:%02x:%s' "$major" "$minor" "$inode"
     while ((pid > 1)); do
       if grep -qs "FLOCK .* $key " "/proc/$pid/fdinfo/"*; then
+        # shellcheck disable=SC2034 # used by the helpers
         read -r slot_job slot_commit _ </run/pbx-staging.owner
         return
       fi
