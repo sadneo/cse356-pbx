@@ -14,7 +14,7 @@ fi
 : "${KAM_SIP_IP:?KAM_SIP_IP is required}"
 : "${KAM_PUBLIC_IP:?KAM_PUBLIC_IP is required}"
 : "${KAM_DID_IPS:?KAM_DID_IPS is required}"
-: "${KAM_FREESWITCH_IP:?KAM_FREESWITCH_IP is required}"
+: "${KAM_FREESWITCH_IPS:?KAM_FREESWITCH_IPS is required}"
 : "${KAM_TRUNK_TOKEN:?KAM_TRUNK_TOKEN is required}"
 : "${TELEPHONY_URL:?TELEPHONY_URL is required}"
 : "${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}"
@@ -27,24 +27,25 @@ export PSTN_INTL_USERNAME="${PSTN_INTL_USERNAME-}" PSTN_INTL_PASSWORD="${PSTN_IN
 export KAM_NODE_IP="${KAM_NODE_IP:-$KAM_SIP_IP}"
 
 # Values become native Kamailio preprocessor definitions, rather than shell templates.
-for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_FREESWITCH_IP KAM_NODE_IP; do
+for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_NODE_IP; do
   if [[ ! ${!name} =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "$name must be an IPv4 address" >&2
     exit 1
   fi
 done
+for name in KAM_DID_IPS KAM_FREESWITCH_IPS; do
+  if [[ ! ${!name} =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)*$ ]]; then
+    echo "$name must be a comma-separated list of IPv4 addresses" >&2
+    exit 1
+  fi
+done
 # A comma-separated list of addresses becomes one anchored regex, with dots matched literally.
-if [[ ! $KAM_DID_IPS =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)*$ ]]; then
-  echo "KAM_DID_IPS must be a comma-separated list of IPv4 addresses" >&2
-  exit 1
-fi
 did_re="${KAM_DID_IPS//./[.]}"
 export KAM_DID_RE="^(${did_re//,/|})\$"
 if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]]; then
   echo "SIP_REALM and PUBLIC_ORIGIN must be a hostname and an HTTPS origin" >&2
   exit 1
 fi
-export KAM_FREESWITCH_URI="sip:${KAM_FREESWITCH_IP}:5080"
 # A single node is its own DMQ peer.
 export KAM_DMQ_SERVER="sip:${KAM_NODE_IP}:5090"
 export KAM_DMQ_NOTIFY="${KAM_DMQ_NOTIFY:-$KAM_DMQ_SERVER}"
@@ -60,5 +61,12 @@ if ! mkdir -p /var/spool/pbx/kamailio-cdr; then
   echo "A writable /var/spool/pbx is required" >&2
   exit 1
 fi
+
+# Every node FreeSWITCH may run on starts inactive; Kamailio's OPTIONS probes mark the one that
+# answers active (dispatcher flags: 1 inactive, 8 probing).
+: >/run/kamailio/dispatcher.list
+for address in ${KAM_FREESWITCH_IPS//,/ }; do
+  echo "1 sip:${address}:5080 9" >>/run/kamailio/dispatcher.list
+done
 
 exec "$@"
