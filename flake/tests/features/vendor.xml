@@ -25,7 +25,7 @@
     </action>
   </recv>
   <nop test="3" next="answer"/>
-  <send next="end"><![CDATA[
+  <send><![CDATA[
     SIP/2.0 403 Bad Credentials
     [last_Via:]
     [last_From:]
@@ -35,6 +35,12 @@
     Content-Length: 0
 
   ]]></send>
+  <!-- stop_call counts the rejected call as failed in SIPp's statistics. -->
+  <recv request="ACK" timeout="5000">
+    <action>
+      <exec int_cmd="stop_call"/>
+    </action>
+  </recv>
   <label id="answer"/>
   <send retrans="500"><![CDATA[
     SIP/2.0 200 OK
@@ -69,6 +75,5 @@
     Content-Length: 0
 
   ]]></send>
-  <label id="end"/>
   <Reference variables="1,2"/>
 </scenario>
