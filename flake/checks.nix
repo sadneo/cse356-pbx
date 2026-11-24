@@ -40,6 +40,10 @@
           }
         ];
       assert values.grafana.ingress.hosts == [ "pbx.local" ];
+      assert
+        (builtins.fromJSON
+          enabled.services.k3s.manifests."60-pbx-dashboards".content.data."pbx-operations.json"
+        ).uid == "pbx-operations";
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.registry-release =
