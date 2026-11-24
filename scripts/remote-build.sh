@@ -9,11 +9,11 @@ fi
 # An accident guard for argv; commands still have arbitrary shell access.
 for argument in "$@"; do
   case "$argument" in
-    *cluster-* | *@cluster* | *10.0.2.160* | *130.245.136.193* | *10.0.2.229* | \
-      *10.0.3.224* | *10.0.0.78* | *10.0.1.153* | *10.0.0.100* | *130.245.136.47*)
-      echo "Refusing production-looking build argument: $argument" >&2
-      exit 2
-      ;;
+  *cluster-* | *@cluster* | *10.0.2.160* | *130.245.136.193* | *10.0.2.229* | \
+    *10.0.3.224* | *10.0.0.78* | *10.0.1.153* | *10.0.0.100* | *130.245.136.47*)
+    echo "Refusing production-looking build argument: $argument" >&2
+    exit 2
+    ;;
   esac
 done
 
