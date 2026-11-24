@@ -213,7 +213,7 @@ pkgs.testers.runNixOSTest (
             )
             if wait:
                 # RTPEngine's CLI answers once it has copied its peers' sessions.
-                edges[name].wait_until_succeeds("echo 'list numsessions' | nc -N -w 1 127.0.0.1 9900 | grep -q '^Current sessions'", timeout=60)
+                edges[name].wait_until_succeeds("echo 'list numsessions' | nc -w 1 127.0.0.1 9900 | grep -q '^Current sessions'", timeout=60)
 
         def start(name):
             machine = edges[name]
@@ -266,7 +266,7 @@ pkgs.testers.runNixOSTest (
         )
 
         def sessions(name):
-            output = edges[name].succeed("echo 'list numsessions' | nc -N 127.0.0.1 9900")
+            output = edges[name].succeed("echo 'list numsessions' | nc -w 1 127.0.0.1 9900")
             return {
                 line.split()[2].rstrip(":"): int(line.split()[-1])
                 for line in output.splitlines() if line.startswith("Current sessions") and len(line.split()) == 4
@@ -274,7 +274,7 @@ pkgs.testers.runNixOSTest (
 
         def wait_sessions(name, kind, count, timeout=20):
             edges[name].wait_until_succeeds(
-                f"echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions {kind}: {count}'",
+                f"echo 'list numsessions' | nc -w 1 127.0.0.1 9900 | grep -qx 'Current sessions {kind}: {count}'",
                 timeout=timeout,
             )
 

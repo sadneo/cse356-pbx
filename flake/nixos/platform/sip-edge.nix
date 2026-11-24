@@ -304,11 +304,13 @@ in
       vrrpScripts.sip_edge = {
         # Kamailio's health listener and RTPEngine's CLI port. With media replication, RTPEngine's
         # CLI must answer: it does so only after RTPEngine has copied its peers' sessions from Valkey.
+        # nc keeps its side open until the reply: RTPEngine may drop a reply to a client that has
+        # already closed its side.
         script =
           if mediaReplicated then
             "${pkgs.writeShellScript "sip-edge-health" ''
               </dev/tcp/${cfg.nodes.${nodeName}}/5065 &&
-                echo 'list numsessions' | ${pkgs.netcat}/bin/nc -N -w 1 127.0.0.1 9900 |
+                echo 'list numsessions' | ${pkgs.netcat}/bin/nc -w 1 127.0.0.1 9900 |
                 ${pkgs.gnugrep}/bin/grep -q '^Current sessions'
             ''}"
           else
