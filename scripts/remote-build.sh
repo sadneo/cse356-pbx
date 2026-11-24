@@ -118,15 +118,19 @@ extra-trusted-public-keys = pbx.cachix.org-1:AG8JO+FDUzwhG+uBuBFYW+WEBzpDxU0Uy+D
 # Hold the SHA lock through install and command, including when slots differ.
 exec 8>"/run/pbx-build.$sha.lock"
 flock 8
-while :; do
-  for ((slot = 1; slot <= slots; slot++)); do
-    exec 9>"/run/pbx-build.slot$slot"
-    if flock -n 9; then
-      break 2
-    fi
+# A staging slot waits on the staging lock in slot.sh, not behind builds for a build slot.
+slot=staging
+if [[ ${1:-} != bash || ${2:-} != flake/staging/slot.sh ]]; then
+  while :; do
+    for ((slot = 1; slot <= slots; slot++)); do
+      exec 9>"/run/pbx-build.slot$slot"
+      if flock -n 9; then
+        break 2
+      fi
+    done
+    sleep 1
   done
-  sleep 1
-done
+fi
 mkdir -p /srv/wt
 if [[ ! -e /srv/wt/$sha ]]; then
   flock /run/pbx-build.repo git --git-dir=/srv/pbx.git worktree add --detach "/srv/wt/$sha" "$sha"
