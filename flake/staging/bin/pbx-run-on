@@ -18,4 +18,7 @@ staging-[1-5] | staging-load) ;;
   exit 2
   ;;
 esac
-exec ssh "$host" -- "$@"
+# A transient unit, so slot.sh can stop it even after this connection is gone.
+printf -v remote 'systemd-run --quiet --collect --pipe --wait --service-type=exec --unit=%q --working-directory=/root --setenv=HOME=/root --setenv=PATH=/run/wrappers/bin:/run/current-system/sw/bin -- bash -c %q' \
+  "pbx-slot-$slot_job-$(date +%s%N)" "$*"
+exec ssh "$host" "$remote"

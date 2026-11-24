@@ -16,6 +16,18 @@ for argument in "$@"; do
     ;;
   esac
 done
+# The deploy key lives on staging-build, so staging access goes through the slot lock.
+# shortcut: an argv check that any script can bypass; run builds as a user without the key if that matters.
+if [[ ${1:-} != bash || ${2:-} != flake/staging/slot.sh ]]; then
+  for argument in "$@"; do
+    case "$argument" in
+    *colmena* | *pbx-staging-* | *pbx-run-on* | *ssh*)
+      echo "Refusing staging access outside a slot (use just slot): $argument" >&2
+      exit 2
+      ;;
+    esac
+  done
+fi
 
 slots=${BUILD_SLOTS:-1}
 if [[ ! $slots =~ ^[123]$ ]]; then
@@ -45,8 +57,12 @@ hosts=(staging-build staging-build2)
 for candidate in "${hosts[@]}"; do
   [[ -z $host ]] || break
   if ! reservation=$(
-    ssh -F "$config" -o ForwardAgent=no "$candidate" "bash -s -- $slots" <<'PROBE'
+    ssh -F "$config" -o ForwardAgent=no -o ConnectTimeout=10 "$candidate" "bash -s -- $slots $sha" <<'PROBE'
 set -euo pipefail
+# A slot holds its commit lock for its whole run: report busy so another host is preferred.
+if ! flock -n "/run/pbx-build.$2.lock" true; then
+  exit
+fi
 for ((slot = 1; slot <= $1; slot++)); do
   exec 9>"/run/pbx-build.slot$slot"
   if flock -n 9; then
@@ -89,8 +105,8 @@ sha=$1
 slots=$2
 reservation=$3
 shift 3
-if [[ $reservation != 0 ]]; then
-  kill "$reservation" 2>/dev/null || true
+if [[ $reservation != 0 && $(cat "/proc/$reservation/comm" 2>/dev/null) == sleep ]]; then
+  kill "$reservation" || true
 fi
 export PATH="/srv/pbx-git/bin:$PATH"
 export NIX_CONFIG='extra-experimental-features = nix-command flakes
@@ -102,15 +118,19 @@ extra-trusted-public-keys = pbx.cachix.org-1:AG8JO+FDUzwhG+uBuBFYW+WEBzpDxU0Uy+D
 # Hold the SHA lock through install and command, including when slots differ.
 exec 8>"/run/pbx-build.$sha.lock"
 flock 8
-while :; do
-  for ((slot = 1; slot <= slots; slot++)); do
-    exec 9>"/run/pbx-build.slot$slot"
-    if flock -n 9; then
-      break 2
-    fi
+# A staging slot waits on the staging lock in slot.sh, not behind builds for a build slot.
+slot=staging
+if [[ ${1:-} != bash || ${2:-} != flake/staging/slot.sh ]]; then
+  while :; do
+    for ((slot = 1; slot <= slots; slot++)); do
+      exec 9>"/run/pbx-build.slot$slot"
+      if flock -n 9; then
+        break 2
+      fi
+    done
+    sleep 1
   done
-  sleep 1
-done
+fi
 mkdir -p /srv/wt
 if [[ ! -e /srv/wt/$sha ]]; then
   flock /run/pbx-build.repo git --git-dir=/srv/pbx.git worktree add --detach "/srv/wt/$sha" "$sha"

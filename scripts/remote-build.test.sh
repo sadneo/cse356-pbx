@@ -21,6 +21,9 @@ cat >"$temporary/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 host=${*: -2:1}
+if [[ $host == "${PBX_TEST_DOWN:-}" ]]; then
+  exit 255
+fi
 printf '%s\n' "$*" >>"$PBX_TEST_LOG"
 script=$(cat)
 if [[ $script == *'setsid sleep'* ]]; then
@@ -92,6 +95,12 @@ BUILD_SLOTS=invalid reject echo ok
 BUILD_HOST=cluster-1 reject echo ok
 BUILD_HOST=staging-1 reject echo ok
 BUILD_HOST=staging-build3 reject echo ok
+# Staging access belongs inside a slot.
+reject colmena apply --on staging-1
+reject sh -c 'ssh staging-1 true'
+reject pbx-staging-deploy
+reject sh -c 'pbx-run-on staging-1 true'
+reject bash flake/staging/other.sh 90m job pbx-staging-deploy
 
 # Joining argv or interpolating it into shell source breaks this byte comparison.
 # shellcheck disable=SC2016
@@ -103,6 +112,10 @@ printf '%s\0' -s -- "$sha" "${BUILD_SLOTS:-1}" printf '%s\n' 'two words' "single
   'double"quote' '$(touch /should-not-exist)' '' $'line\nbreak' >"$temporary/expected"
 head -z -n 4 "$PBX_TEST_ARGS" | cmp - <(head -z -n 4 "$temporary/expected")
 tail -z -n +6 "$PBX_TEST_ARGS" | cmp - <(tail -z -n +5 "$temporary/expected")
+
+: >"$PBX_TEST_LOG"
+just --quiet build bash flake/staging/slot.sh 90m job pbx-staging-deploy
+grep -q 'staging-build.*pbx-staging-deploy' "$PBX_TEST_LOG"
 
 status=0
 PBX_TEST_EXIT=37 just --quiet build false >"$temporary/output" 2>&1 || status=$?
@@ -131,6 +144,34 @@ PBX_TEST_KEEP=1 BUILD_SLOTS=1 just --quiet build true
 [[ $(tail -z -n +5 "$PBX_TEST_ARGS" | head -z -n 1 | tr -d '\0') == 0 ]]
 xargs kill <"$PBX_TEST_RESERVED"
 : >"$PBX_TEST_RESERVED"
+# Probes give up on an unreachable host.
+probes=$(grep -E 'bash -s -- [123] [0-9a-f]{40}$' "$PBX_TEST_LOG")
+if [[ -z $probes ]] || grep -qv 'ConnectTimeout=10' <<<"$probes"; then
+  echo "Probe without ConnectTimeout" >&2
+  exit 1
+fi
+
+# A slot holding this commit's lock sends a build of the same commit to the other host.
+: >"$PBX_TEST_LOG"
+mkdir -p "$PBX_TEST_RUN/staging-build"
+flock -o "$PBX_TEST_RUN/staging-build/pbx-build.$sha.lock" sleep 30 &
+holder=$!
+while ! [[ -e $PBX_TEST_RUN/staging-build/pbx-build.$sha.lock ]]; do sleep 0.1; done
+BUILD_SLOTS=1 just --quiet build true
+[[ $(<"$PBX_TEST_ARGS.host") == staging-build2 ]]
+kill "$holder"
+
+# A held host still queues the build when the only other host is down.
+hosts=(staging-build staging-build2)
+hashed=${hosts[16#${sha:0:1} % 2]}
+other=${hosts[1 - 16#${sha:0:1} % 2]}
+mkdir -p "$PBX_TEST_RUN/$other"
+flock -o "$PBX_TEST_RUN/$other/pbx-build.$sha.lock" sleep 30 &
+holder=$!
+while ! [[ -e $PBX_TEST_RUN/$other/pbx-build.$sha.lock ]]; do sleep 0.1; done
+PBX_TEST_DOWN=$hashed BUILD_SLOTS=1 just --quiet build true
+[[ $(<"$PBX_TEST_ARGS.host") == "$other" ]]
+kill "$holder"
 
 # Concurrent starts also spread across hosts.
 for build in 1 2; do
