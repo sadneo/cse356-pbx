@@ -430,6 +430,28 @@ pkgs.testers.runNixOSTest (
                 assert result["caller"] == 0 and result["callee"] == 0, client.succeed("cat /tmp/call.log")
                 idle(old)
 
+            with subtest("known limit: a call set up during RTPEngine's Valkey pause has no copy"):
+                # A write that fails during an outage makes the holder skip Valkey for
+                # --redis-disable-time; a call set up in that window is never copied, even after Valkey
+                # returns. This records what its failover does today.
+                db.succeed("iptables -I INPUT -p tcp --dport 6379 -j DROP")
+                try:
+                    client.succeed(f"rm -f /tmp/call-result; {call}3 /tmp/call-result")
+                finally:
+                    db.succeed("iptables -D INPUT -p tcp --dport 6379 -j DROP")
+                paused_call = failover_call("podman kill rtpengine kamailio", seconds=20)
+                times = [
+                    float(fields[0]) for fields in map(str.split, paused_call["rtp"].splitlines())
+                    if len(fields) > 4 and fields[4].rstrip(":").endswith(".8000")
+                ]
+                after = [t - paused_call["killed"] for t in times if t > paused_call["killed"] + 1]
+                print(f"known limit: standby sessions at the kill {paused_call['standby']}; "
+                      f"{len(after)} echoed RTP packets more than 1 s after the kill; {paused_call['outcome']}")
+                assert paused_call["standby"].get("foreign", 0) == 0, paused_call["standby"]
+            recover(paused_call)
+            # Lets the holders' Valkey pause from that outage end.
+            time.sleep(10)
+
             with subtest("a copy whose call ended during a Valkey outage expires at the final timeout"):
                 old = holder()
                 standby = other(old)
