@@ -11,13 +11,26 @@ let
       BatchMode yes
       ConnectTimeout 5
   '';
-  # Stands in for the cluster: logs calls and reports the location row count from a file.
+  # Stands in for the cluster: logs calls; one ready sip-edge pod whose usrloc dump and the
+  # location row count come from files.
   k3s = pkgs.writeShellScriptBin "k3s" ''
     echo "$*" >>/tmp/k3s.log
     case "$*" in
+    *"get daemonset"*) echo "1 1" ;;
+    *"get pod -l app=sip-edge"*) echo pod/sip-edge-1 ;;
     *"get pod"*) echo pod/postgres-1 ;;
+    *ul.dump*) cat /tmp/ul-dump ;;
     *"SELECT count"*) cat /tmp/location-count ;;
     esac
+  '';
+  # Accepts TCP connections and never answers, like a hung node.
+  hang = pkgs.writeText "hang.py" ''
+    import socket
+    import time
+    s = socket.socket()
+    s.bind(("", 2222))
+    s.listen(8)
+    time.sleep(3600)
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -32,11 +45,17 @@ pkgs.testers.runNixOSTest {
     services.openssh.enable = true;
   };
   nodes.target = {
-    environment.systemPackages = [ k3s ];
+    environment.systemPackages = [
+      k3s
+      pkgs.python3
+    ];
+    networking.firewall.allowedTCPPorts = [ 2222 ];
     services.openssh.enable = true;
   };
 
   testScript = ''
+    import time
+
     start_all()
     for machine in [builder, target]:
         machine.wait_for_unit("sshd.service")
@@ -122,15 +141,38 @@ pkgs.testers.runNixOSTest {
         builder.succeed("flock -n /run/pbx-staging.lock true")
         no_units()
 
-    with subtest("reset flushes Kamailio before deleting registrations and checks they are gone"):
-        target.succeed("echo 0 > /tmp/location-count && rm -f /tmp/k3s.log")
+    with subtest("reset flushes Kamailio, then requires empty memory and a still-empty table after a usrloc timer period"):
+        target.succeed("echo 0 > /tmp/location-count && printf 'Stats: {\\n  Records: 0\\n}\\n' > /tmp/ul-dump && rm -f /tmp/k3s.log")
         builder.succeed(slot("pbx-staging-reset"))
         calls = target.succeed("cat /tmp/k3s.log").splitlines()
-        steps = [line for line in calls if "delete pod" in line or "DELETE FROM" in line or "SELECT count" in line]
-        assert len(steps) == 4 and "delete pod" in steps[0] and "DELETE FROM kamailio.location" in steps[1] \
-            and "delete pod" in steps[2] and "SELECT count" in steps[3], calls
-        target.succeed("echo 1 > /tmp/location-count")
-        builder.fail(slot("pbx-staging-reset"))
+        marks = ["delete pod", "DELETE FROM kamailio.location", "ul.dump", "SELECT count"]
+        steps = [next(mark for mark in marks if mark in line) for line in calls if any(mark in line for mark in marks)]
+        assert steps == ["delete pod", "DELETE FROM kamailio.location", "delete pod", "ul.dump", "SELECT count", "ul.dump"], calls
+        # Readiness is checked after each restart.
+        assert calls.index(next(line for line in calls if "get daemonset" in line)) > calls.index(next(line for line in calls if "delete pod" in line)), calls
+
+        target.succeed("printf 'Stats: {\\n  Records: 2\\n}\\n' > /tmp/ul-dump")
+        status, out = builder.execute(slot("pbx-staging-reset") + " 2>&1")
+        assert status != 0 and "still holds registrations in memory" in out, (status, out)
+
+        target.succeed("printf 'Stats: {\\n  Records: 0\\n}\\n' > /tmp/ul-dump && echo 1 > /tmp/location-count")
+        status, out = builder.execute(slot("pbx-staging-reset") + " 2>&1")
+        assert status != 0 and "kamailio.location has 1 rows" in out, (status, out)
+
+    with subtest("unit cleanup reports unreachable and hung nodes without holding the slot"):
+        out = builder.succeed(slot("true") + " 2>&1")
+        assert "could not stop pbx-slot-* units on staging-2" in out, out
+        builder.succeed("journalctl -t pbx-slot | grep -q 'could not stop pbx-slot-\\* units on staging-2'")
+        target.succeed("systemd-run --unit hang python3 ${hang}")
+        target.wait_for_open_port(2222)
+        builder.succeed(
+            "printf 'Host staging-2\\n  HostName target\\n  Port 2222\\n  StrictHostKeyChecking no\\n  UserKnownHostsFile /dev/null\\n  BatchMode yes\\n' > /root/.ssh/config"
+        )
+        started = time.monotonic()
+        out = builder.succeed(slot("true") + " 2>&1")
+        elapsed = time.monotonic() - started
+        assert elapsed < 75 and "could not stop pbx-slot-* units on staging-2" in out, (elapsed, out)
+        builder.succeed("rm /root/.ssh/config", "flock -n /run/pbx-staging.lock true")
 
     with subtest("deploy uses the slot's recorded commit, not the environment"):
         status, out = builder.execute(slot(
