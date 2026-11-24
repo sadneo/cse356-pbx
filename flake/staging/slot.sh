@@ -45,8 +45,9 @@ if ((session > 1)); then
     exec 7>&-
     while kill -0 "$child" 2>/dev/null; do
       if ! kill -0 "$session" 2>/dev/null; then
-        echo "Connection lost; stopping slot $job." >&2
+        # Kill before logging: stderr may be the closed connection.
         kill -TERM -- "-$child"
+        logger -t pbx-slot "Connection lost; stopped slot $job."
         break
       fi
       sleep 5
