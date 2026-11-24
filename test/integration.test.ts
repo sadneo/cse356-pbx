@@ -376,7 +376,7 @@ admin_token = "${garageToken}"
       PROVISIONING_URL: required(urls, "provisioning"),
       CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
-      SCAN_INTERVAL_MS: "250",
+      SCAN_INTERVAL_MS: "500",
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
