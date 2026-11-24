@@ -48,8 +48,8 @@ Schema `provisioning`, role `pbx_provisioning`.
 
 `number_orders` persists the provider inventory ID, number, kind, SKU, trunk, Billing invoice,
 provider order/DID IDs, coverage end, and progress. A live-number unique index prevents competing
-local purchases from collecting for the same number. `closed_at` releases the claim after a
-completed compensation; number release must also close the originating claim. Recovery uses
+local purchases of the same number. `closed_at` releases the claim when the provider fails the
+order; number release must also close the originating claim. Recovery uses
 expiring database leases shared by HTTP requests and background workers.
 
 `numbers`: one row per DID bought for a business, linked to its originating order when available.
@@ -83,11 +83,14 @@ Routing failures roll back that local progress; recovery discovers the existing 
 ## Purchase processing
 
 Provider inventory details determine number kind and SKU; customers cannot select a price or sell
-National numbers through this API. The configured existing inbound trunk is verified before
-Billing is called. Billing owns proration, card collection, and the number subscription. Paid or
-explicitly deferred coverage permits fulfillment; a pending payment never starts a provider order.
+National numbers through this API. The configured inbound trunk and Billing eligibility
+(`checkPurchase`) are verified before the order is created. Billing owns proration, card
+collection, and the number subscription; it is charged only after the DID is routed (see the
+[Billing README](../billing/README.md#subscriptions) for why). A declined charge still activates
+the number, with an open invoice the customer can pay.
 
-A compare-and-set transition reserves submission before `POST /orders`. The purchase UUID is sent
+Orders move `pending` -> `submitting` -> `processing` -> `routing` -> `active`. A compare-and-set
+from `pending` reserves submission before `POST /orders`. The purchase UUID is sent
 as `external_reference_id`. An uncertain response stays `submitting` without blindly repeating
 the provider POST. A stored provider order ID permits status polling on repeated purchase requests.
 Completed orders become owned numbers only after the exact DID is verified and assigned to the
@@ -97,14 +100,12 @@ is owned by PBX.
 A background worker resumes unfinished orders after process restarts. Unknown submissions are
 looked up by their exact external reference; one matching order is adopted. The worker never
 repeats an uncertain provider POST. Multiple matches or an outcome that remains unknown require
-review and preserve the number claim. Pending payments expire after the order deadline; background
-reconciliation does not start another attempt after a card decline. Timing is defined in `src/orders.ts`.
+review and preserve the number claim. Timing is defined in `src/orders.ts`.
 
-Definitive provider failures request Billing compensation. The order becomes `compensated` and
-releases its number claim after Billing confirms the credit or refund. Pending compensation keeps
-the claim reserved. Failed refunds or ambiguous financial outcomes become `needs_review`.
-Routing errors keep the existing DID and retry its trunk assignment. A canceled provider order
-that still owns DIDs requires review before any refund.
+A definitive provider rejection or cancellation ends the order as `provider_failed` and releases
+its number claim; nothing was charged. Routing errors keep the existing DID and retry its trunk
+assignment. A canceled provider order that still owns DIDs, or a purchase Billing rejects after
+routing, becomes `needs_review` with the DID kept.
 
 ## Renewal and release
 
@@ -112,7 +113,6 @@ Verified provider routing records fulfillment in Billing before number activatio
 invoices renew only fulfilled number purchases. The lifecycle worker also synchronizes existing
 active numbers' fulfillment and coverage with Billing. A number without a linked purchase requires
 review rather than a guessed release deadline.
-Interrupted orders refresh expired coverage from Billing before deciding that fulfillment is too late.
 
 `src/lifecycle.ts` uses expiring database leases to reconcile active and scheduled numbers across
 workers and restarts. Provider renewal is enabled with `terminated: false` and

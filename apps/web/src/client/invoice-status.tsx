@@ -8,7 +8,6 @@ const tags: Record<Status, { color: string; label: string }> = {
   deferred: { color: "blue", label: "Added to next invoice" },
   paid: { color: "green", label: "Paid" },
   carried_forward: { color: "blue", label: "Moved to another invoice" },
-  credited: { color: "purple", label: "Credited" },
   void: { color: "default", label: "Void" },
 };
 

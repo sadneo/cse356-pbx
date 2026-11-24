@@ -16,7 +16,7 @@ const billing = vi.hoisted(() => ({
   numberSubscription: vi.fn(),
   updateSubscriptionRenewal: vi.fn(),
   purchaseSubscription: vi.fn(),
-  compensateNumberPurchase: vi.fn(),
+  checkPurchase: vi.fn(),
 }));
 vi.mock("@pbx/runtime/auth", () => ({ billingClient: () => billing }));
 
@@ -260,13 +260,13 @@ test("a release waits for provider work and preserves its immediate wakeup", asy
   expect(row!.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now());
 });
 
-test("a purchase billing rejects is closed so the number can be ordered again", async () => {
+test("a purchase billing rejects is never ordered from the provider", async () => {
   vi.stubEnv("DIDWW_TRUNK_ID", "trunk-fixture");
   try {
-    billing.purchaseSubscription.mockRejectedValue(
+    billing.checkPurchase.mockRejectedValue(
       new ORPCError("CONFLICT", { message: "An active renewing base plan is required" }),
     );
-    billing.compensateNumberPurchase.mockResolvedValue({ status: "completed" });
+    const placeOrder = vi.fn<Provider["placeOrder"]>();
     const orders = numberOrderService(drizzle(sql), {
       ...provider,
       resolveOffer: vi.fn(async () => ({
@@ -275,29 +275,30 @@ test("a purchase billing rejects is closed so the number can be ordered again", 
         skuId: "sku-local",
       })),
       verifyTrunk: vi.fn(async () => {}),
+      placeOrder,
     } as Provider);
     const requestId = randomUUID();
     await expect(orders.purchase(businessId, requestId, "offer-new")).rejects.toThrow(
       "An active renewing base plan is required",
     );
-    await sql`UPDATE provisioning.number_orders SET next_attempt_at = now() WHERE id = ${requestId}`;
-    await orders.recover();
-    expect(billing.compensateNumberPurchase).toHaveBeenCalledWith({
-      businessId,
-      purchaseId: requestId,
-    });
-    const [order] =
-      await sql`SELECT status, closed_at FROM provisioning.number_orders WHERE id = ${requestId}`;
-    expect(order?.status).toBe("compensated");
-    expect(order?.closed_at).toBeTruthy();
+    expect(placeOrder).not.toHaveBeenCalled();
+    expect(await sql`SELECT id FROM provisioning.number_orders WHERE id = ${requestId}`).toEqual(
+      [],
+    );
   } finally {
     vi.unstubAllEnvs();
   }
 });
 
+const invoiceId = randomUUID();
+
 async function interruptedOrder() {
   await sql`DELETE FROM provisioning.numbers WHERE id = ${id}`;
-  await sql`UPDATE provisioning.number_orders SET status = 'routing', coverage_end = ${coverageEnd.toISOString()} WHERE id = ${orderId}`;
+  await sql`UPDATE provisioning.number_orders SET status = 'routing', coverage_end = NULL WHERE id = ${orderId}`;
+  billing.purchaseSubscription.mockResolvedValue({
+    subscription: { periodEnd: coverageEnd.toISOString() },
+    billing: { invoice: { id: invoiceId, status: "open" } },
+  });
   const did = (await getDid("did-fixture"))!;
   return {
     ...provider,
@@ -311,32 +312,54 @@ async function interruptedOrder() {
   };
 }
 
-test("order recovery completes with renewed coverage after interrupted fulfillment", async () => {
+test("a routed number is billed and activated even while its invoice is unpaid", async () => {
   const remote = await interruptedOrder();
-  await sql`UPDATE provisioning.number_orders SET coverage_end = now() - interval '1 second' WHERE id = ${orderId}`;
   const service = numberOrderService(drizzle(sql), remote);
   await service.recover();
   expect(await service.get(businessId, orderId)).toMatchObject({
     status: "active",
+    billingInvoiceId: invoiceId,
     coverageEnd: coverageEnd.toISOString(),
     phoneNumber: { number: "+16315550999", status: "active" },
   });
-  expect(billing.numberSubscription).toHaveBeenCalledWith({ businessId, subscriptionId: orderId });
+  expect(billing.purchaseSubscription).toHaveBeenCalledWith({
+    businessId,
+    requestId: orderId,
+    product: "local_number",
+    quantity: 1,
+    resourceRef: "+16315550999",
+  });
 });
 
-test("order recovery leaves genuinely expired coverage for review without routing", async () => {
+test("a billing rejection after routing leaves the order for review", async () => {
   const remote = await interruptedOrder();
-  const expired = new Date(Date.now() - 1000).toISOString();
-  await sql`UPDATE provisioning.number_orders SET coverage_end = ${expired} WHERE id = ${orderId}`;
-  billing.numberSubscription.mockResolvedValue({
-    resourceRef: "+16315550999",
-    product: "local_number",
-    periodEnd: expired,
-  });
+  billing.purchaseSubscription.mockRejectedValue(
+    new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" }),
+  );
   const service = numberOrderService(drizzle(sql), remote);
   await service.recover();
-  expect((await service.get(businessId, orderId)).status).toBe("needs_review");
-  expect(remote.routeDid).not.toHaveBeenCalled();
+  expect(await service.get(businessId, orderId)).toMatchObject({
+    status: "needs_review",
+    phoneNumber: null,
+  });
+  expect(billing.activateNumberSubscription).not.toHaveBeenCalled();
+});
+
+test("a provider-canceled order closes without billing so the number can be ordered again", async () => {
+  const remote = await interruptedOrder();
+  await sql`UPDATE provisioning.number_orders SET status = 'processing' WHERE id = ${orderId}`;
+  remote.getOrder.mockResolvedValue({
+    id: "order-fixture",
+    type: "orders",
+    attributes: { status: "canceled", external_reference_id: orderId },
+  });
+  remote.orderDids.mockResolvedValue([]);
+  await numberOrderService(drizzle(sql), remote).recover();
+  const [order] =
+    await sql`SELECT status, closed_at FROM provisioning.number_orders WHERE id = ${orderId}`;
+  expect(order?.status).toBe("provider_failed");
+  expect(order?.closed_at).toBeTruthy();
+  expect(billing.purchaseSubscription).not.toHaveBeenCalled();
 });
 
 test("a superseded order worker cannot route a number after its replacement completes", async () => {

@@ -21,7 +21,6 @@ import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
 import { cancelSubscriptions, subscriptionService } from "./subscriptions.ts";
-import { compensationService } from "./compensations.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
 import { billingPolicyService } from "./policy.ts";
@@ -48,7 +47,6 @@ const billing = new Billing(
 );
 const billingInvoices = invoiceService(db, (businessId, id) => billing.complete(businessId, id));
 const subscriptions = subscriptionService(db, billingInvoices);
-const compensate = compensationService(db);
 const usage = usageService(db);
 const cycles = cycleService(
   db,
@@ -234,12 +232,10 @@ const internalRouter = internal
     numberSubscription: internal.numberSubscription.handler(({ input }) =>
       subscriptions.number(input.businessId, input.subscriptionId),
     ),
-    compensateNumberPurchase: internal.compensateNumberPurchase.handler(({ input }) =>
-      compensate(input.businessId, input.purchaseId),
-    ),
-    resumeSubscription: internal.resumeSubscription.handler(({ input }) =>
-      subscriptions.resume(input.businessId, input.purchaseId),
-    ),
+    checkPurchase: internal.checkPurchase.handler(async ({ input }) => {
+      await subscriptions.check(input);
+      return {};
+    }),
     updateSubscriptionRenewal: internal.updateSubscriptionRenewal.handler(({ input }) =>
       subscriptions.update(input.businessId, input.subscriptionId, input.renew, true),
     ),

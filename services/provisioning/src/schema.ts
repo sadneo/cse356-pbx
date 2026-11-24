@@ -33,7 +33,7 @@ export const numberOrders = provisioning.table(
     kind: numberKind("kind").notNull(),
     skuId: text("sku_id").notNull(),
     trunkId: text("trunk_id").notNull(),
-    status: numberOrderStatus("status").notNull().default("pending_payment"),
+    status: numberOrderStatus("status").notNull().default("pending"),
     billingInvoiceId: uuid("billing_invoice_id"),
     coverageEnd: timestamp("coverage_end", { withTimezone: true }),
     didwwOrderId: text("didww_order_id").unique(),

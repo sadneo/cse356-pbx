@@ -10,7 +10,6 @@ import { coveredBy, settledAccount } from "./account.ts";
 import type { invoiceService } from "./invoices.ts";
 import {
   accounts,
-  compensations,
   invoices,
   subscriptionItems,
   subscriptionPeriods,
@@ -118,6 +117,11 @@ export function subscriptionQuote(
   };
 }
 
+function resourceOf(input: PurchaseSubscriptionInput) {
+  if (numberProduct(input.product)) return input.resourceRef!;
+  return input.product === "extension" ? input.requestId : input.product;
+}
+
 function view(item: Item, invoice: Invoice, planRenews: boolean): SubscriptionView {
   const ended = item.retiredAt !== null || item.periodEnd.getTime() <= Date.now();
   const status = ended
@@ -157,15 +161,64 @@ export function subscriptionService(
     return view(row.subscription_items, row.invoices, await planRenews(db, businessId));
   }
 
+  /** Rejects a purchase that the account cannot make at `at`. */
+  async function eligible(
+    reader: Database | Transaction,
+    input: PurchaseSubscriptionInput,
+    account: ReturnType<typeof settledAccount>,
+    at: Date,
+  ) {
+    if (account.status === "past_due") {
+      const [debt] = await reader
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.businessId, input.businessId),
+            eq(invoices.kind, "renewal"),
+            eq(invoices.status, "open"),
+          ),
+        )
+        .limit(1);
+      if (input.product !== "plan" || debt)
+        throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
+    }
+    const resourceRef = resourceOf(input);
+    const live = (
+      await currentSubscriptions(reader).where(
+        and(
+          eq(subscriptionItems.businessId, input.businessId),
+          isNull(subscriptionItems.retiredAt),
+        ),
+      )
+    ).filter((row) => row.subscription_items.periodEnd > at);
+    if (
+      live.some(
+        (row) =>
+          row.subscription_items.product === input.product &&
+          row.subscription_items.resourceRef === resourceRef,
+      )
+    )
+      throw new ORPCError("CONFLICT", {
+        message: "This product or resource already has a subscription",
+      });
+    if (
+      input.product !== "plan" &&
+      !live.some(
+        (row) =>
+          row.subscription_items.product === "plan" &&
+          row.subscription_items.renew &&
+          row.invoices.status !== "open",
+      )
+    )
+      throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+  }
+
   async function purchase(
     input: PurchaseSubscriptionInput,
     options: { authenticate?: boolean } = {},
   ) {
-    const resourceRef = numberProduct(input.product)
-      ? input.resourceRef!
-      : input.product === "extension"
-        ? input.requestId
-        : input.product;
+    const resourceRef = resourceOf(input);
     await db.transaction(async (tx) => {
       const [stored] = await tx
         .select()
@@ -174,12 +227,6 @@ export function subscriptionService(
         .for("update");
       if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
       const account = settledAccount(stored);
-      const [compensated] = await tx
-        .select()
-        .from(compensations)
-        .where(eq(compensations.purchaseId, input.requestId));
-      if (compensated)
-        throw new ORPCError("CONFLICT", { message: "Number purchase has been canceled" });
       const [existing] = await tx
         .select()
         .from(subscriptionItems)
@@ -193,22 +240,6 @@ export function subscriptionService(
         )
           throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
         return;
-      }
-      if (account.status === "past_due") {
-        const [debt] = await tx
-          .select({ id: invoices.id })
-          .from(invoices)
-          .where(
-            and(
-              eq(invoices.businessId, input.businessId),
-              eq(invoices.kind, "renewal"),
-              eq(invoices.status, "open"),
-              eq(invoices.collectionBlocked, false),
-            ),
-          )
-          .limit(1);
-        if (input.product !== "plan" || debt)
-          throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
       }
       if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
         throw new ORPCError("SERVICE_UNAVAILABLE", {
@@ -225,32 +256,7 @@ export function subscriptionService(
             lte(subscriptionItems.periodEnd, at),
           ),
         );
-      const live = await currentSubscriptions(tx).where(
-        and(
-          eq(subscriptionItems.businessId, input.businessId),
-          isNull(subscriptionItems.retiredAt),
-        ),
-      );
-      if (
-        live.some(
-          (row) =>
-            row.subscription_items.product === input.product &&
-            row.subscription_items.resourceRef === resourceRef,
-        )
-      )
-        throw new ORPCError("CONFLICT", {
-          message: "This product or resource already has a subscription",
-        });
-      if (
-        input.product !== "plan" &&
-        !live.some(
-          (row) =>
-            row.subscription_items.product === "plan" &&
-            row.subscription_items.renew &&
-            row.invoices.status !== "open",
-        )
-      )
-        throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+      await eligible(tx, input, account, at);
       const { prices, regularPrices } = await currentPrices(tx, at);
       const quote = subscriptionQuote(
         subscriptionPrice(prices, input.product),
@@ -374,12 +380,13 @@ export function subscriptionService(
         throw new ORPCError("CONFLICT", { message: "Subscription is not a phone number" });
       return item;
     },
-    resume: async (businessId: string, purchaseId: string) => {
-      const item = await get(businessId, purchaseId);
-      const billing = await billingInvoices.collect(businessId, item.invoiceId, {
-        retryFailed: false,
-      });
-      return { subscription: await get(businessId, purchaseId), billing };
+    check: async (input: PurchaseSubscriptionInput) => {
+      const [stored] = await db
+        .select()
+        .from(accounts)
+        .where(eq(accounts.businessId, input.businessId));
+      if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+      await eligible(db, input, settledAccount(stored), new Date());
     },
     get,
     purchase,

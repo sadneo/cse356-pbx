@@ -101,31 +101,6 @@ test.each([null, "", {}, { id: 12 }, { id: "" }])(
   },
 );
 
-test.each(["pi_1", { id: "pi_1", object: "payment_intent" }])(
-  "refunds normalize their payment reference at the gateway boundary: %j",
-  async (reference) => {
-    const refund = {
-      id: "re_1",
-      payment_intent: reference,
-      amount: 100,
-      currency: "usd",
-      status: "succeeded",
-      metadata: { purchaseId: "purchase-1" },
-    };
-    respond = (request, response) =>
-      json(response, request.method === "GET" ? { data: [refund], has_more: false } : refund);
-    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
-    expect(await adapter.createRefund("pi_1", "purchase-1", "100")).toEqual({
-      ...refund,
-      payment_intent: "pi_1",
-    });
-    expect(await adapter.findRefund("pi_1", "purchase-1")).toEqual({
-      ...refund,
-      payment_intent: "pi_1",
-    });
-  },
-);
-
 test.each([{ currency: "eur" }, { amount: -1 }, { amount: 100.5 }, { amount_received: "909" }])(
   "collection rejects invalid currency or amount fields: %j",
   async (invalid) => {
@@ -572,57 +547,4 @@ test.each([
   "http://[::1]:1234",
 ])("accepts HTTPS or loopback-only HTTP origin %s", (url) => {
   expect(() => createGateway(url, "sk_fixture_private")).not.toThrow();
-});
-
-test.each(["repeated", "duplicate match", "empty"])(
-  "refund lookup rejects a %s page without continuing the scan",
-  async (kind) => {
-    const refund = {
-      id: "re_repeat",
-      payment_intent: "pi_1",
-      amount: 100,
-      currency: "usd",
-      status: "succeeded",
-      metadata: { purchaseId: kind === "duplicate match" ? "wanted" : "another" },
-    };
-    respond = (_request, response) => {
-      if (requests.length > 2)
-        return json(
-          response,
-          { error: { message: "Request cap", type: "invalid_request_error" } },
-          400,
-        );
-      json(response, { data: kind === "empty" ? [] : [refund], has_more: true });
-    };
-    const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
-    await expect(adapter.findRefund("pi_1", "wanted")).rejects.toMatchObject({
-      code: "BAD_GATEWAY",
-      message: "Payment gateway request failed",
-    });
-    expect(requests).toHaveLength(kind === "empty" ? 1 : 2);
-  },
-);
-
-test("refund lookup finds a purchase on a later page", async () => {
-  const refund = {
-    id: "re_wanted",
-    payment_intent: "pi_1",
-    amount: 100,
-    currency: "usd",
-    status: "succeeded",
-    metadata: { purchaseId: "wanted" },
-  };
-  respond = (request, response) =>
-    json(
-      response,
-      request.url.searchParams.has("starting_after")
-        ? { data: [refund], has_more: false }
-        : {
-            data: [{ ...refund, id: "re_other", metadata: { purchaseId: "another" } }],
-            has_more: true,
-          },
-    );
-  const adapter = paymentGateway({ baseUrl: origin, secretKey: "sk_fixture_private" });
-  expect(await adapter.findRefund("pi_1", "wanted")).toEqual(refund);
-  expect(requests[1]!.url.searchParams.get("starting_after")).toBe("re_other");
 });

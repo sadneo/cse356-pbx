@@ -1375,14 +1375,7 @@ export const operatorBillingApi = {
   },
 };
 
-export const invoiceStatuses = [
-  "open",
-  "deferred",
-  "paid",
-  "carried_forward",
-  "credited",
-  "void",
-] as const;
+export const invoiceStatuses = ["open", "deferred", "paid", "carried_forward", "void"] as const;
 export const paymentStatuses = ["pending", "requires_action", "succeeded", "failed"] as const;
 export const invoiceSchema = z
   .object({
@@ -1399,8 +1392,6 @@ export const invoiceSchema = z
     periodStart: z.iso.datetime().describe("Inclusive start of the billing period."),
     periodEnd: z.iso.datetime().describe("Exclusive end of the billing period."),
     issuedAt: z.iso.datetime().describe("Invoice finalization time."),
-    creditedAmountCents: centsAmount.describe("Credits applied for failed number purchases."),
-    collectionBlocked: z.boolean().describe("Collection is paused while compensation is pending."),
     paidAt: z.iso.datetime().nullable().describe("Payment completion time."),
     carriedToInvoiceId: id.nullable().describe("Invoice receiving this deferred balance."),
   })
@@ -1603,12 +1594,9 @@ export const billingRpc = {
   numberSubscription: oc
     .input(z.object({ businessId: id, subscriptionId: id }))
     .output(subscriptionSchema),
-  compensateNumberPurchase: oc
-    .input(z.object({ businessId: id, purchaseId: id }))
-    .output(z.object({ status: z.enum(["pending", "completed", "needs_review"]) })),
-  resumeSubscription: oc
-    .input(z.object({ businessId: id, purchaseId: id }))
-    .output(subscriptionPurchaseResult),
+  checkPurchase: oc
+    .input(purchaseSubscriptionSchema)
+    .output(z.object({}).describe("The purchase would be accepted now; errors match purchase.")),
   updateSubscriptionRenewal: oc
     .input(z.object({ businessId: id, subscriptionId: id, renew: z.boolean() }))
     .output(subscriptionSchema),
@@ -1955,13 +1943,12 @@ export const numberSearchSchema = z.object({
 });
 
 export const numberOrderStatuses = [
-  "pending_payment",
+  "pending",
   "submitting",
   "processing",
   "routing",
   "active",
   "provider_failed",
-  "compensated",
   "needs_review",
 ] as const;
 export const numberOrderSchema = z
@@ -1972,9 +1959,9 @@ export const numberOrderSchema = z
     status: z
       .enum(numberOrderStatuses)
       .describe(
-        "Purchase progress. Submitting without a provider ID has an unknown outcome and must not be resubmitted blindly. Provider failures require compensation.",
+        "Purchase progress. Submitting without a provider ID has an unknown outcome and must not be resubmitted blindly. A provider failure ends the order without a charge.",
       ),
-    billingInvoiceId: id.nullable().describe("Billing invoice once its result has been received."),
+    billingInvoiceId: id.nullable().describe("Billing invoice, issued once the number is ready."),
     coverageEnd: z.iso.datetime().nullable().describe("Current coverage end confirmed by Billing."),
     lastError: z.string().nullable().describe("Sanitized fulfillment error."),
     phoneNumber: phoneNumberSchema
@@ -1982,7 +1969,7 @@ export const numberOrderSchema = z
       .describe("Owned number after provider routing completes."),
   })
   .describe(
-    "Durable number purchase status. This slice records provider failures; automatic compensation is implemented separately.",
+    "Durable number purchase status. The number is ordered and routed before Billing charges for it.",
   );
 
 export const provisioningApi = {
@@ -2008,7 +1995,7 @@ export const provisioningApi = {
     purchase: operation(
       "POST",
       "/numbers",
-      "Buy an available number. The server verifies its provider kind and configured inbound trunk, collects the catalog-priced prorated subscription through Billing, then orders and routes the DID. Retry using the same requestId and availableDidId to advance the same purchase. Unknown provider outcomes are preserved for reconciliation. Administrator only.",
+      "Buy an available number. The server verifies its provider kind, configured inbound trunk, and Billing eligibility, orders and routes the DID, then invoices and collects the catalog-priced prorated subscription through Billing. A declined payment leaves the number active with an open invoice. Retry using the same requestId and availableDidId to advance the same purchase. Unknown provider outcomes are preserved for reconciliation. Administrator only.",
     )
       .input(
         z

@@ -8,6 +8,16 @@ import { logger } from "@pbx/runtime/log";
 
 type Order = typeof numberOrders.$inferSelect;
 
+function purchaseInput(order: Pick<Order, "id" | "businessId" | "kind" | "e164">) {
+  return {
+    businessId: order.businessId,
+    requestId: order.id,
+    product: order.kind === "local" ? ("local_number" as const) : ("toll_free_number" as const),
+    quantity: 1,
+    resourceRef: order.e164,
+  };
+}
+
 export function numberOrderService(db: Database, didww: ReturnType<typeof didwwClient>) {
   async function load(businessId: string, id: string) {
     const [row] = await db.select().from(numberOrders).where(eq(numberOrders.id, id));
@@ -43,11 +53,11 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
   async function fail(order: Order, message: string) {
     await db
       .update(numberOrders)
-      .set({ status: "provider_failed", lastError: message })
+      .set({ status: "provider_failed", lastError: message, closedAt: new Date() })
       .where(
         and(
           eq(numberOrders.id, order.id),
-          inArray(numberOrders.status, ["pending_payment", "submitting", "processing", "routing"]),
+          inArray(numberOrders.status, ["pending", "submitting", "processing", "routing"]),
         ),
       );
   }
@@ -88,6 +98,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
           .set({
             status: "provider_failed",
             lastError: "Provider canceled the number order",
+            closedAt: new Date(),
           })
           .where(eq(numberOrders.id, order.id));
         return;
@@ -98,32 +109,9 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
           did.relationships.order.data.id === order.didwwOrderId,
       );
       if (!owned) return;
-      let coverageEnd = order.coverageEnd;
-      if (!coverageEnd || coverageEnd.getTime() <= Date.now()) {
-        const subscription = await billingClient().numberSubscription({
-          businessId: order.businessId,
-          subscriptionId: order.id,
-        });
-        coverageEnd = new Date(subscription.periodEnd);
-      }
-      if (coverageEnd.getTime() <= Date.now()) {
-        await tx
-          .update(numberOrders)
-          .set({
-            status: "needs_review",
-            lastError: "Provider fulfilled the order after customer coverage expired",
-          })
-          .where(
-            and(
-              eq(numberOrders.id, order.id),
-              inArray(numberOrders.status, ["processing", "routing"]),
-            ),
-          );
-        return;
-      }
       await tx
         .update(numberOrders)
-        .set({ status: "routing", didwwDidId: owned.id, coverageEnd })
+        .set({ status: "routing", didwwDidId: owned.id })
         .where(
           and(
             eq(numberOrders.id, order.id),
@@ -143,12 +131,27 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         throw new ORPCError("BAD_GATEWAY", {
           message: "Provider DID is not ready on the configured trunk",
         });
+      // Billing charges only for a routed number; a declined card leaves an open invoice.
+      let billed: Awaited<ReturnType<ReturnType<typeof billingClient>["purchaseSubscription"]>>;
+      try {
+        billed = await billingClient().purchaseSubscription(purchaseInput(order));
+      } catch (error) {
+        if (!(error instanceof ORPCError && [402, 404, 409].includes(error.status))) throw error;
+        await tx
+          .update(numberOrders)
+          .set({
+            status: "needs_review",
+            lastError: `Billing rejected the routed number: ${error.message}`,
+          })
+          .where(eq(numberOrders.id, order.id));
+        return;
+      }
       const activated = await billingClient().activateNumberSubscription({
         businessId: order.businessId,
         subscriptionId: order.id,
         number: order.e164,
       });
-      coverageEnd = new Date(activated.periodEnd);
+      const coverageEnd = new Date(activated.periodEnd);
       const [created] = await tx
         .insert(numbers)
         .values({
@@ -164,26 +167,14 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       if (created) await tx.insert(outbox).values(numberEvent(created));
       await tx
         .update(numberOrders)
-        .set({ status: "active", lastError: null, coverageEnd })
+        .set({
+          status: "active",
+          lastError: null,
+          coverageEnd,
+          billingInvoiceId: billed.billing.invoice.id,
+        })
         .where(and(eq(numberOrders.id, order.id), eq(numberOrders.status, "routing")));
     });
-  }
-
-  async function compensate(order: Order) {
-    const result = await billingClient().compensateNumberPurchase({
-      businessId: order.businessId,
-      purchaseId: order.id,
-    });
-    if (result.status !== "pending")
-      await db
-        .update(numberOrders)
-        .set({
-          status: result.status === "completed" ? "compensated" : "needs_review",
-          ...(result.status === "completed"
-            ? { closedAt: new Date(), lastError: null }
-            : { lastError: "Billing compensation requires review" }),
-        })
-        .where(eq(numberOrders.id, order.id));
   }
 
   async function purchase(
@@ -205,6 +196,10 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         throw error;
       });
       await didww.verifyTrunk(trunkId);
+      // The provider charges us when the order is placed, so reject ineligible purchases first.
+      await billingClient().checkPurchase(
+        purchaseInput({ id: requestId, businessId, kind: offer.kind, e164: offer.number }),
+      );
       await db.transaction(async (tx) => {
         const [existing] = await tx
           .select({ id: numbers.id })
@@ -255,14 +250,6 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
     }, 30_000);
     heartbeat.unref();
     try {
-      if (
-        recovery &&
-        order.status === "pending_payment" &&
-        Date.now() - order.createdAt.getTime() > 900_000
-      ) {
-        await fail(order, "Payment was not accepted before the order deadline");
-        order = await load(businessId, requestId);
-      }
       if (recovery && order.status === "submitting") {
         const matches = await didww.findOrders(order.id);
         if (matches.length === 1) {
@@ -282,46 +269,14 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
           return get(businessId, requestId);
         }
       }
-      if (order.status === "provider_failed") {
-        await compensate(order);
-        return get(businessId, requestId);
-      }
-      if (order.status === "pending_payment") {
-        const pending = order;
-        const billed = recovery
-          ? await billingClient().resumeSubscription({ businessId, purchaseId: requestId })
-          : await billingClient()
-              .purchaseSubscription({
-                businessId,
-                requestId,
-                product: order.kind === "local" ? "local_number" : "toll_free_number",
-                quantity: 1,
-                resourceRef: order.e164,
-              })
-              .catch(async (error: unknown) => {
-                if (error instanceof ORPCError && [402, 404, 409].includes(error.status))
-                  await fail(pending, error.message);
-                throw error;
-              });
-        const coverageEnd = new Date(billed.subscription.periodEnd);
-        const accepted =
-          billed.subscription.status === "active" ||
-          billed.subscription.status === "cancel_scheduled";
+      if (order.status === "pending") {
         const [claimed] = await db
           .update(numberOrders)
-          .set({
-            status: accepted ? "submitting" : "pending_payment",
-            billingInvoiceId: billed.billing.invoice.id,
-            coverageEnd,
-          })
-          .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "pending_payment")))
+          .set({ status: "submitting" })
+          .where(and(eq(numberOrders.id, requestId), eq(numberOrders.status, "pending")))
           .returning();
-        if (!claimed || !accepted) return get(businessId, requestId);
+        if (!claimed) return get(businessId, requestId);
         order = claimed;
-        if (coverageEnd.getTime() <= Date.now()) {
-          await fail(order, "Coverage expired before the provider order");
-          return get(businessId, requestId);
-        }
         let placed: Awaited<ReturnType<typeof didww.placeOrder>>;
         try {
           placed = await didww.placeOrder({ requestId, availableDidId, skuId: order.skuId });
@@ -350,10 +305,6 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         order = await load(businessId, requestId);
       }
       if (order.status === "processing" || order.status === "routing") await fulfill(order, owner);
-      if (recovery) {
-        const current = await load(businessId, requestId);
-        if (current.status === "provider_failed") await compensate(current);
-      }
       return get(businessId, requestId);
     } finally {
       clearInterval(heartbeat);
@@ -374,13 +325,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         .from(numberOrders)
         .where(
           and(
-            inArray(numberOrders.status, [
-              "pending_payment",
-              "submitting",
-              "processing",
-              "routing",
-              "provider_failed",
-            ]),
+            inArray(numberOrders.status, ["pending", "submitting", "processing", "routing"]),
             isDue(numberOrders.nextAttemptAt),
             or(isNull(numberOrders.leaseUntil), lte(numberOrders.leaseUntil, new Date())),
           ),

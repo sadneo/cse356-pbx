@@ -38,7 +38,7 @@ Schema `billing`, role `pbx_billing`.
   uniqueness permits one non-void signup invoice and one non-void renewal per business/period.
   The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
 - `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
-- `payment_attempts` and `compensations`: durable subsequent collection attempts and failed-number purchase credits/refunds.
+- `payment_attempts`: durable collection attempts, each with its fixed amount, customer, and card.
 - `usage_legs` and `usage_periods`: all completed legs with each rated leg's immutable charge, and shared
   included seconds.
 - `billing_cycles`: closed periods and durable collection schedules.
@@ -222,7 +222,6 @@ Renewal requires the ending subscription period's invoice to be paid, deferred, 
 An unpaid period expires at its boundary; its items stop renewing, and Provisioning releases its
 numbers through the lifecycle worker. Existing invoices remain payable. Paying after expiry settles
 the debt without restoring retired subscriptions or released numbers; a new plan purchase is required.
-Collection-blocked invoices awaiting compensation do not prevent purchasing a replacement plan.
 
 Trusted services call `billingClient().entitlements({ businessId })` with the internal token to read
 current purchased access. `extensionLimit` is the covered plan's included extensions plus covered
@@ -239,13 +238,22 @@ Billing's account snapshot and checks them per call. The RPC computes access at 
 consumers must not keep its result.
 
 Numbers use `billingRpc.purchaseSubscription` with a provider-owned resource reference; public
-subscription purchases exclude numbers. Provisioning owns number activation and release, while
-Billing owns the financial subscription. Number renewal changes use
-`billingRpc.updateSubscriptionRenewal`. Provisioning performs provider ordering, trunk assignment,
-and recovery; it requests failed-purchase compensation from Billing. Billing schedules recurring charges;
-provider number renewal is coordinated by Provisioning.
-Provisioning confirms `number_fulfilled_at` after validating the DID and trunk. Number purchases
-that have not been fulfilled are excluded from recurring renewal charges.
+subscription purchases exclude numbers. Provisioning owns number ordering, activation, and release,
+while Billing owns the financial subscription. Number renewal changes use
+`billingRpc.updateSubscriptionRenewal`. Billing schedules recurring charges; provider number renewal
+is coordinated by Provisioning.
+
+Provisioning calls `billingRpc.checkPurchase` before placing a provider order. It runs the same
+eligibility rules as a purchase and records nothing. The purchase itself happens only after the DID
+is routed, so proration starts when the customer has the number, and Provisioning then confirms
+`number_fulfilled_at`. A declined charge leaves the number active with an open invoice; if it stays
+unpaid, the item does not renew and the number is released at period end. Number purchases that
+have not been fulfilled are excluded from recurring renewal charges.
+
+The card charge and the provider order cannot be made atomic: the course gateway has no separate
+authorize/capture step, and provider orders complete asynchronously or are canceled. Ordering first
+means a failure costs us the provider fee for a declined card instead of charging a customer for a
+number they never receive, which would need a refund and risk a dispute.
 
 ## Invoices and collection
 
@@ -286,14 +294,13 @@ lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
-Scheduled recovery also reconciles processing payment attempts for public subscription purchases,
-and attempts awaiting card authentication for one hour after creation or the latest Pay request.
-Declined purchase attempts require an explicit retry. Number purchase recovery belongs to Provisioning.
+Scheduled recovery also reconciles processing payment attempts for subscription purchases,
+including numbers, and attempts awaiting card authentication for one hour after creation or the
+latest Pay request. Declined purchase attempts require an explicit retry.
 
 Collection reserves an attempt with a fixed amount, customer, and card under an invoice row lock.
-An unconfirmed PaymentIntent is created and its ID persisted before confirmation. Confirmation
-holds the invoice lock so compensation can safely block collection and cancel or refund the intent.
-Retries retrieve that intent first, including after a process restart. Concurrent requests share
+An unconfirmed PaymentIntent is created and its ID persisted before confirmation, which holds no
+database lock during the gateway call. Retries retrieve that intent first, including after a process restart. Concurrent requests share
 the pending attempt. A new attempt is created only after a definitive failure. Amount, currency,
 and customer must match before the invoice is marked paid. Processing or additional-authentication
 results remain unresolved rather than starting another charge. Provider errors leave the attempt
@@ -312,12 +319,11 @@ inserting. Enabled and disabled extensions count toward the limit. Add-on policy
 entitlements RPC share the same coverage calculation, including deferred balances and renewal grace.
 
 `src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary plus
-24 elapsed hours. Explicitly deferred balances and invoices blocked for compensation do not create
-a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
+24 elapsed hours. Explicitly deferred balances do not create a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
 a cycle deadline is preserved until an associated debt transition establishes the financial state.
 The policy, account revision, and `billing.account.updated` outbox event commit together. The
-periodic worker also initializes policy snapshots for existing accounts. Invoice creation, settlement,
-and compensation mark the account's policy unpublished in the same transaction. The worker reads
+periodic worker also initializes policy snapshots for existing accounts. Invoice creation and
+settlement mark the account's policy unpublished in the same transaction. The worker reads
 those accounts and newly expired deadlines, so stable active and past-due accounts avoid repeated
 locking. An interrupted publication remains discoverable after a restart.
 
@@ -344,19 +350,6 @@ reconciliation so an uncertain charge cannot be duplicated on the replacement ca
 Kamailio asks Telephony before every PSTN leg, and Telephony applies the same policy (see the
 [telephony design](../../doc/telephony/DESIGN.md)).
 
-`billingRpc.compensateNumberPurchase` retires a failed number subscription and blocks collection
-of its invoice's remaining balance. A credit removes only that purchase's charge, following carried
-balances to the collecting invoice. Paid charges receive a partial refund; unpaid charges receive
-a credit. Original invoice items and totals stay fixed. `creditedAmountCents` reports the adjustment;
-`payment_attempts.amount_cents` records each collection's actual amount.
-
-Compensation holds the account and invoice locks while settling the gateway result. Pending
-payments and refunds keep collection blocked for a later recovery pass. Refunds use a purchase-specific
-idempotency key and are looked up by payment intent and purchase metadata after an uncertain response.
-Unresolved operations beyond the safe idempotency window or failed refunds require review. A
-cancellation without a subscription creates a tombstone that prevents a late purchase from charging.
-`billingRpc.resumeSubscription` reconciles existing collection without retrying a declined card.
-
 ## Payment gateway rules
 
 From the instructor's Piazza post on the payment gateway:
@@ -372,8 +365,8 @@ Payment creation is unconfirmed; confirmation follows persistence of its identif
 creates are recovered through paginated metadata lookup. Only explicit idempotency-in-use
 conflicts retry automatically; ambiguous outcomes require reconciliation. Gateway responses
 are validated before use, and errors exclude credentials and response internals.
-Collection and refund responses use Zod schemas at the gateway boundary. Expandable Stripe
-references become IDs there; invoice and compensation logic still verifies ownership and amounts.
+Collection responses use Zod schemas at the gateway boundary. Expandable Stripe references become
+IDs there; invoice logic still verifies ownership and amounts.
 
 ## Scheduled recovery
 
