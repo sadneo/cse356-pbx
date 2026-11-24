@@ -156,7 +156,7 @@ let
           ip = "10.0.0.33";
           role = "plain";
           tags = [ "staging" ];
-          modules = [ ];
+          modules = [ ../staging/build.nix ];
         };
       };
       authorizedKeys = environments.production.authorizedKeys ++ [
