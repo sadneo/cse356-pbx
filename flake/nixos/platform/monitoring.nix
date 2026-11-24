@@ -9,8 +9,7 @@
 let
   platform = config.services.pbx.platform;
   publicHost = builtins.head (builtins.match "https?://([^/:]+)(:[0-9]+)?" platform.publicOrigin);
-  # Network volumes let the pods reschedule onto any node.
-  storageClassName = "csi-cinder-sc-delete";
+  storageClassName = platform.monitoring.storageClass;
 
   scrape = kind: name: spec: {
     apiVersion = "operator.victoriametrics.com/v1beta1";
@@ -23,6 +22,11 @@ let
 in
 {
   options.services.pbx.platform.monitoring.enable = lib.mkEnableOption "Grafana and VictoriaMetrics";
+  options.services.pbx.platform.monitoring.storageClass = lib.mkOption {
+    type = lib.types.str;
+    default = "csi-cinder-sc-delete";
+    description = "Storage class for VictoriaMetrics and Grafana volumes.";
+  };
 
   config = lib.mkIf platform.monitoring.enable {
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.

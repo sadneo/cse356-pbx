@@ -67,53 +67,10 @@ in
     nodeIP = "10.0.2.15";
     images = [ config.services.k3s.package.airgap-images ];
     manifests."30-pbx-config".source = lib.mkForce "/var/lib/pbx-platform/config.json";
-    manifests."50-pbx-local-certificate".content = [
-      {
-        apiVersion = "cert-manager.io/v1";
-        kind = "Issuer";
-        metadata = {
-          name = "local-selfsigned";
-          namespace = "pbx";
-        };
-        spec.selfSigned = { };
-      }
-      {
-        apiVersion = "cert-manager.io/v1";
-        kind = "Certificate";
-        metadata = {
-          name = "pbx-local-ca";
-          namespace = "pbx";
-        };
-        spec = {
-          isCA = true;
-          commonName = "PBX local development CA";
-          secretName = "pbx-local-ca";
-          issuerRef.name = "local-selfsigned";
-        };
-      }
-      {
-        apiVersion = "cert-manager.io/v1";
-        kind = "Issuer";
-        metadata = {
-          name = "local-ca";
-          namespace = "pbx";
-        };
-        spec.ca.secretName = "pbx-local-ca";
-      }
-      {
-        apiVersion = "cert-manager.io/v1";
-        kind = "Certificate";
-        metadata = {
-          name = "pbx-local-tls";
-          namespace = "pbx";
-        };
-        spec = {
-          secretName = "pbx-local-tls";
-          dnsNames = [ "pbx.localhost" ];
-          issuerRef.name = "local-ca";
-        };
-      }
-    ];
+    manifests."50-pbx-local-certificate".content = import ./self-signed-tls.nix {
+      dnsNames = [ "pbx.localhost" ];
+      secretName = "pbx-local-tls";
+    };
   };
 
   services.openssh = {
