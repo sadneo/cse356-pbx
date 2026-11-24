@@ -23,7 +23,7 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, consume } from "@pbx/runtime/messaging";
+import { broker, consume, consumeBatch } from "@pbx/runtime/messaging";
 import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
 import { callLegs, callSessions, inbox } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
@@ -48,12 +48,26 @@ const { sql, db } = await database(
   fileURLToPath(new URL("./drizzle", import.meta.url)),
 );
 const { connection } = await broker();
-async function storeLeg(txDb: Transaction, c: CallLegEnded) {
-  const startedAt = new Date(c.startedAt),
-    endedAt = new Date(c.endedAt);
-  await txDb
+const legKey = (c: CallLegEnded) => `${c.source}:${c.sourceLegId}`;
+async function storeLegs(tx: Transaction, legs: CallLegEnded[]) {
+  // One row per session: a statement cannot upsert the same row twice. Sorted keys keep
+  // concurrent batches from deadlocking.
+  const sessions = new Map<string, typeof callSessions.$inferInsert>();
+  for (const c of legs) {
+    const key = `${c.businessId}:${c.sessionId}`;
+    const startedAt = new Date(c.startedAt),
+      endedAt = new Date(c.endedAt);
+    const seen = sessions.get(key);
+    sessions.set(key, {
+      id: c.sessionId,
+      businessId: c.businessId,
+      startedAt: seen && seen.startedAt < startedAt ? seen.startedAt : startedAt,
+      endedAt: seen && seen.endedAt > endedAt ? seen.endedAt : endedAt,
+    });
+  }
+  await tx
     .insert(callSessions)
-    .values({ id: c.sessionId, businessId: c.businessId, startedAt, endedAt })
+    .values([...sessions.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) => row))
     .onConflictDoUpdate({
       target: [callSessions.businessId, callSessions.id],
       set: {
@@ -61,31 +75,39 @@ async function storeLeg(txDb: Transaction, c: CallLegEnded) {
         endedAt: expression`greatest(${callSessions.endedAt}, excluded.ended_at)`,
       },
     });
-  await txDb
+  await tx
     .insert(callLegs)
-    .values({
-      ...c,
-      startedAt,
-      answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
-      endedAt,
-    })
+    .values(
+      legs
+        .toSorted((a, b) => legKey(a).localeCompare(legKey(b)))
+        .map((c) => ({
+          ...c,
+          startedAt: new Date(c.startedAt),
+          answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
+          endedAt: new Date(c.endedAt),
+        })),
+    )
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
 }
-await consume(db, null, connection, "calls_media.legs", (tx, c) => storeLeg(tx, c));
-await consume(db, null, connection, "calls_media.ratings", async (tx, c) => {
-  await storeLeg(tx, c.leg);
-  await tx
-    .update(callLegs)
-    .set({ costCents: c.costCents, chargeCents: c.chargeCents })
-    .where(
-      and(
-        eq(callLegs.source, c.leg.source),
-        eq(callLegs.sourceLegId, c.leg.sourceLegId),
-        eq(callLegs.businessId, c.leg.businessId),
-        eq(callLegs.sessionId, c.leg.sessionId),
-        isNull(callLegs.chargeCents),
-      ),
-    );
+await consumeBatch(db, connection, "calls_media.legs", (tx, legs) => storeLegs(tx, legs));
+await consumeBatch(db, connection, "calls_media.ratings", async (tx, ratings) => {
+  await storeLegs(
+    tx,
+    ratings.map((c) => c.leg),
+  );
+  for (const c of ratings.toSorted((a, b) => legKey(a.leg).localeCompare(legKey(b.leg))))
+    await tx
+      .update(callLegs)
+      .set({ costCents: c.costCents, chargeCents: c.chargeCents })
+      .where(
+        and(
+          eq(callLegs.source, c.leg.source),
+          eq(callLegs.sourceLegId, c.leg.sourceLegId),
+          eq(callLegs.businessId, c.leg.businessId),
+          eq(callLegs.sessionId, c.leg.sessionId),
+          isNull(callLegs.chargeCents),
+        ),
+      );
 });
 
 const base = implement(callsApi).$context<RequestContext>();

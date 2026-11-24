@@ -1,4 +1,4 @@
-import amqp, { type ConfirmChannel, type ChannelModel } from "amqplib";
+import amqp, { type ConfirmChannel, type ChannelModel, type ConsumeMessage } from "amqplib";
 import { randomUUID } from "node:crypto";
 import { lt, sql as expression } from "drizzle-orm";
 import {
@@ -192,8 +192,7 @@ function pruneInbox(db: Database, inbox: ReturnType<typeof messagingTables>["inb
 
 export async function consume<Q extends keyof typeof subscriptions>(
   db: Database,
-  // Null skips the inbox for a handler that already ignores repeated events by its own keys.
-  inbox: ReturnType<typeof messagingTables>["inbox"] | null,
+  inbox: ReturnType<typeof messagingTables>["inbox"],
   connection: ChannelModel,
   queue: Q,
   // A returned function runs after the transaction commits and before the ack. Its errors are
@@ -203,7 +202,7 @@ export async function consume<Q extends keyof typeof subscriptions>(
     payload: EventPayloads[(typeof subscriptions)[Q]],
   ) => Promise<void | (() => Promise<void>)>,
 ) {
-  if (inbox) pruneInbox(db, inbox);
+  pruneInbox(db, inbox);
   const channel = await connection.createConfirmChannel();
   channel.on("error", () => process.exit(1));
   await channel.prefetch(1);
@@ -226,16 +225,12 @@ export async function consume<Q extends keyof typeof subscriptions>(
         return;
       }
       const afterCommit = await db.transaction(async (tx) => {
-        const fresh =
-          !inbox ||
-          (
-            await tx
-              .insert(inbox)
-              .values({ id: value.id })
-              .onConflictDoNothing()
-              .returning({ id: inbox.id })
-          ).length > 0;
-        return fresh
+        const inserted = await tx
+          .insert(inbox)
+          .values({ id: value.id })
+          .onConflictDoNothing()
+          .returning({ id: inbox.id });
+        return inserted.length
           ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
           : undefined;
       });
@@ -252,5 +247,81 @@ export async function consume<Q extends keyof typeof subscriptions>(
       logger.error({ err: error }, "event_consumer_failed");
       process.exit(1);
     }
+  });
+}
+
+// A batch closes at this size or this long after its first message, whichever comes first.
+const consumeBatchSize = 100;
+const consumeBatchWait = 50;
+
+/**
+ * Handles up to `consumeBatchSize` events in one transaction, for a queue whose handler ignores
+ * repeated events by its own keys: a failed batch is redelivered whole. A returned function runs
+ * after the batch is acknowledged; its errors are logged and swallowed.
+ */
+export async function consumeBatch<Q extends keyof typeof subscriptions>(
+  db: Database,
+  connection: ChannelModel,
+  queue: Q,
+  handle: (
+    transaction: Transaction,
+    payloads: EventPayloads[(typeof subscriptions)[Q]][],
+  ) => Promise<void | (() => Promise<void>)>,
+) {
+  const channel = await connection.createConfirmChannel();
+  channel.on("error", () => process.exit(1));
+  // Room for a second batch to arrive while the first commits.
+  await channel.prefetch(consumeBatchSize * 2);
+  let pending: ConsumeMessage[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  let done = Promise.resolve();
+  const run = async (messages: ConsumeMessage[]) => {
+    const payloads: EventPayloads[(typeof subscriptions)[Q]][] = [];
+    for (const message of messages) {
+      try {
+        const value = eventSchema.parse(JSON.parse(message.content.toString()));
+        if (value.type !== subscriptions[queue]) throw new Error();
+        payloads.push(value.payload as EventPayloads[(typeof subscriptions)[Q]]);
+      } catch (error) {
+        logger.error({ err: error }, "invalid_event");
+        await publish(
+          channel,
+          `${queue}.failed`,
+          { body: message.content.toString(), reason: "Invalid event envelope" },
+          "",
+        );
+      }
+    }
+    const afterAck = payloads.length
+      ? await db.transaction((tx) => handle(tx, payloads))
+      : undefined;
+    for (const message of messages) channel.ack(message);
+    if (typeof afterAck === "function") {
+      try {
+        await afterAck();
+      } catch (error) {
+        logger.error({ err: error, queue }, "event_follow_up_failed");
+      }
+    }
+  };
+  const flush = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const messages = pending;
+    pending = [];
+    if (messages.length)
+      done = done
+        .then(() => run(messages))
+        .catch((error: unknown) => {
+          // Leave unacknowledged messages for redelivery after Kubernetes restarts us.
+          logger.error({ err: error, queue }, "event_consumer_failed");
+          process.exit(1);
+        });
+  };
+  await channel.consume(queue, (message) => {
+    if (!message) return;
+    pending.push(message);
+    if (pending.length >= consumeBatchSize) flush();
+    else timer ??= setTimeout(flush, consumeBatchWait);
   });
 }
