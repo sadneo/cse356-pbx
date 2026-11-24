@@ -15,6 +15,7 @@ let
     staging-5 = "10.0.3.64";
     staging-load = "10.0.3.79";
     staging-build = "10.0.0.33";
+    staging-build2 = "10.0.2.102";
   };
   cluster = lib.filterAttrs (
     name: _:
@@ -88,24 +89,38 @@ assert check "plain roles" (
     [
       "staging-load"
       "staging-build"
+      "staging-build2"
     ]
 );
 assert check "builder SSH" (
-  let
-    ssh = staging.staging-build.programs.ssh;
-    targets = lib.filterAttrs (name: _: name != "staging-build") expected // {
-      staging-5 = "10.0.3.64";
-    };
-  in
-  lib.mapAttrs (_: host: host.hostNames) ssh.knownHosts == lib.mapAttrs (name: ip: [
-    name
-    ip
-  ]) targets
-  && lib.all (address: !lib.hasInfix address ssh.extraConfig) forbidden
-  && !lib.hasInfix "cluster-" ssh.extraConfig
-  && lib.all (name: lib.hasInfix "Host ${name}\n  HostName ${targets.${name}}\n" ssh.extraConfig) (
-    builtins.attrNames targets
-  )
+  lib.all
+    (
+      builder:
+      let
+        ssh = staging.${builder}.programs.ssh;
+        targets = builtins.removeAttrs expected [
+          "staging-build"
+          "staging-build2"
+        ];
+      in
+      lib.mapAttrs (_: host: host.hostNames) ssh.knownHosts == lib.mapAttrs (name: ip: [
+        name
+        ip
+      ]) targets
+      && lib.all (address: !lib.hasInfix address ssh.extraConfig) forbidden
+      && !lib.hasInfix "cluster-" ssh.extraConfig
+      && lib.all (name: lib.hasInfix "Host ${name}\n  HostName ${targets.${name}}\n" ssh.extraConfig) (
+        builtins.attrNames targets
+      )
+    )
+    [
+      "staging-build"
+      "staging-build2"
+    ]
+);
+assert check "slot host" (
+  staging.staging-build.environment.etc ? "pbx-staging-slot-host"
+  && !(staging.staging-build2.environment.etc ? "pbx-staging-slot-host")
 );
 assert check "packet tools" (
   all staging (

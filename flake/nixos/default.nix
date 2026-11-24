@@ -169,6 +169,12 @@ let
             { pbx.staging.slotHost = true; }
           ];
         };
+        staging-build2 = {
+          ip = "10.0.2.102";
+          role = "plain";
+          tags = [ "staging" ];
+          modules = [ ../staging/build.nix ];
+        };
       };
       authorizedKeys = environments.production.authorizedKeys ++ [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy"
