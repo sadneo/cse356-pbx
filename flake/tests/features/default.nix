@@ -55,6 +55,8 @@ pkgs.testers.runNixOSTest (
     clientIP = config.nodes.client.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
+    # The provider's second address, which refreshes sessions of calls placed from the first.
+    providerRefreshIP = "192.168.1.251";
   in
   {
     name = "feature-calls";
@@ -197,6 +199,7 @@ pkgs.testers.runNixOSTest (
       server.wait_for_unit("rabbitmq.service")
       client.wait_for_unit("multi-user.target")
       client.succeed("ip addr add ${providerIP}/24 dev eth1")
+      client.succeed("ip addr add ${providerRefreshIP}/24 dev eth1")
       server.succeed(
           "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
           "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-database-password'; "
@@ -243,7 +246,7 @@ pkgs.testers.runNixOSTest (
           container + "--name kamailio -v /run/test-kamailio:/run/kamailio -v /run/test-tls:/secrets/tls:ro "
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=192.0.2.1,${providerIP} "
+          "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=${providerIP},${providerRefreshIP} "
           "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
@@ -293,7 +296,7 @@ pkgs.testers.runNixOSTest (
           for name, arguments in [
               ("an extension forwarding to a ring group rings its member", direct + "105"),
               ("an extension call rings every registered phone and the first answer wins", direct + "101 --ringing ${../kamailio/calls/cancel.xml}"),
-              ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP}"),
+              ("a DID routed to a menu routes a digit to an extension", call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP} --did-refresh ${./did-refresh.py} ${providerRefreshIP}"),
               ("a busy extension forwards to its busy target", direct + "103 --busy phone_c"),
               ("an offline extension forwards to its no-answer target", direct + "104"),
           ]:

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The DID provider calls a business number without authentication; the number routes to the menu. -->
+<!-- The DID provider calls a business number without authentication; the number routes to the menu.
+     [did_refresh] then refreshes the session from the provider's other address [refresh_source]. -->
 <scenario name="Call a DID routed to an IVR menu, press a digit, and talk to the routed extension">
   <send retrans="500"><![CDATA[
     INVITE sip:[service]@[remote_ip] SIP/2.0
@@ -38,7 +39,12 @@
     Content-Length: 0
 
   ]]></send>
-  <pause milliseconds="1000"/>
+  <nop>
+    <action>
+      <exec command="python3 [did_refresh] [remote_ip] [refresh_source] '[call_id]' '[last_From:]' '[last_To:]' '[next_url]' '[routes]' 'sip:+15555550123@[local_ip]:[local_port]'"/>
+    </action>
+  </nop>
+  <pause milliseconds="2000"/>
   <send retrans="500"><![CDATA[
     INFO [next_url] SIP/2.0
     Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
@@ -46,7 +52,7 @@
     [last_From:]
     [last_To:]
     [last_Call-ID:]
-    CSeq: 3 INFO
+    CSeq: 4 INFO
     Max-Forwards: 10
     Content-Type: application/dtmf-relay
     Content-Length: [len]
@@ -66,7 +72,7 @@
     [last_From:]
     [last_To:]
     [last_Call-ID:]
-    CSeq: 4 BYE
+    CSeq: 5 BYE
     Max-Forwards: 10
     Content-Length: 0
 
