@@ -1,5 +1,9 @@
 nix := "nix"
 
+[positional-arguments]
+build *cmd:
+    bash scripts/remote-build.sh "$@"
+
 build-image node="cluster-1":
     {{ nix }} build .#nixosConfigurations.{{ node }}.config.system.build.images.openstack
 

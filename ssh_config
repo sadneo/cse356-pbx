@@ -18,3 +18,31 @@ Host cluster-1 cluster-2 cluster-3 cluster-4
 	ServerAliveInterval 15
 	ServerAliveCountMax 3
 	VisualHostKey no
+
+Host staging-1
+	HostName 130.245.136.164
+
+Host staging-2
+	HostName 10.0.1.10
+
+Host staging-3
+	HostName 10.0.0.200
+
+Host staging-4
+	HostName 10.0.3.204
+
+Host staging-load
+	HostName 10.0.3.79
+
+Host staging-build
+	HostName 10.0.0.33
+
+Host staging-2 staging-3 staging-4 staging-load staging-build
+	ProxyJump staging-1
+
+Host staging-1 staging-2 staging-3 staging-4 staging-load staging-build
+	User root
+	ForwardAgent no
+	BatchMode yes
+	ServerAliveInterval 15
+	ServerAliveCountMax 3
