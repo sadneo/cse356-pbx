@@ -418,6 +418,9 @@ pkgs.testers.runNixOSTest (
 
           with subtest("the standby copies new calls again after Valkey returns, before any failover"):
               old = holder()
+              # The holder skips Valkey for --redis-disable-time after its last failure; calls set up
+              # meanwhile are never copied.
+              time.sleep(10)
               background_call(15)
               wait_sessions(other(old), "foreign", 1)
               result = call_ended()

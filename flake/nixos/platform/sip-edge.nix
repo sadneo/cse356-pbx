@@ -429,10 +429,14 @@ in
                           # copies of its peers' calls; keepalived keeps the address away meanwhile.
                           # Once running it carries on without Valkey. Valkey commands share one lock
                           # with call setup, so an unreachable Valkey costs at most 1.5 s once, then is
-                          # skipped for 10 s.
+                          # skipped for 10 s. Calls set up while it is skipped are never copied.
                           "--redis-connect-timeout=1000"
                           "--redis-cmd-timeout=500"
                           "--redis-allowed-errors=0"
+                          "--redis-disable-time=10"
+                          # The keyspace subscription is otherwise silent, so a lost Valkey would leave
+                          # it hung; keepalives notice within about 8 s and RTPEngine resubscribes.
+                          "--redis-tcp-keepalive-time=5"
                           "--final-timeout=${finalTimeout}"
                           "--redis-expires=${finalTimeout}"
                         ];
