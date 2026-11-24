@@ -48,7 +48,9 @@
             pkgs.python3
             pkgs.victoriametrics
           ];
-          dashboard = pkgs.writeText "sip.json" enabled.services.k3s.manifests."60-pbx-sip-dashboard".content.data."sip.json";
+          dashboard =
+            pkgs.writeText "sip.json"
+              enabled.services.k3s.manifests."60-pbx-sip-dashboard".content.data."sip.json";
           kamailioCfg = ./images/kamailio/kamailio.cfg;
         }
         ''

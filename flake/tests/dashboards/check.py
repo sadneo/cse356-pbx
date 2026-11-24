@@ -40,7 +40,7 @@ def panels(items):
 def known(path):
     with open(path) as f:
         if path.endswith(".prom"):
-            return {re.split(r"[{ ]", line, 1)[0] for line in f if line.strip() and not line.startswith("#")}
+            return {re.split(r"[{ ]", line, maxsplit=1)[0] for line in f if line.strip() and not line.startswith("#")}
         return {line.strip() for line in f if line.strip() and not line.startswith("#")}
 
 

@@ -28,6 +28,21 @@ in
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
     networking.firewall.allowedTCPPorts = [ 9100 ];
 
+    # Grafana's sidecar loads ConfigMaps with this label. The chart's extraObjects would run the
+    # dashboard's {{instance}} legends through Helm templating, so this ships as a plain manifest.
+    services.k3s.manifests."60-pbx-sip-dashboard" = lib.mkIf platform.deploy {
+      content = {
+        apiVersion = "v1";
+        kind = "ConfigMap";
+        metadata = {
+          name = "pbx-sip-dashboard";
+          namespace = "pbx";
+          labels.grafana_dashboard = "1";
+        };
+        data."sip.json" = builtins.readFile ./dashboards/sip.json;
+      };
+    };
+
     services.pbx.platform.helmCharts.monitoring = {
       package = (pkgs.callPackages ../../packages/charts { }).victoria-metrics-k8s-stack;
       targetNamespace = "pbx";
