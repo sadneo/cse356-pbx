@@ -1,0 +1,54 @@
+# HELP freeswitch_current_calls Number of calls active
+# TYPE freeswitch_current_calls gauge
+freeswitch_current_calls 0
+# HELP freeswitch_current_idle_cpu CPU idle
+# TYPE freeswitch_current_idle_cpu gauge
+freeswitch_current_idle_cpu 22.17
+# HELP freeswitch_current_sessions Number of sessions active
+# TYPE freeswitch_current_sessions gauge
+freeswitch_current_sessions 0
+# HELP freeswitch_current_sessions_peak Peak sessions since startup
+# TYPE freeswitch_current_sessions_peak gauge
+freeswitch_current_sessions_peak 0
+# HELP freeswitch_current_sessions_peak_last_5min Peak sessions for the last 5 minutes
+# TYPE freeswitch_current_sessions_peak_last_5min gauge
+freeswitch_current_sessions_peak_last_5min 0
+# HELP freeswitch_current_sps Number of sessions per second
+# TYPE freeswitch_current_sps gauge
+freeswitch_current_sps 0
+# HELP freeswitch_current_sps_peak Peak sessions per second since startup
+# TYPE freeswitch_current_sps_peak gauge
+freeswitch_current_sps_peak 0
+# HELP freeswitch_current_sps_peak_last_5min Peak sessions per second for the last 5 minutes
+# TYPE freeswitch_current_sps_peak_last_5min gauge
+freeswitch_current_sps_peak_last_5min 0
+# HELP freeswitch_exporter_build_info A metric with a constant '1' value labeled by version, revision, branch, goversion from which freeswitch_exporter was built, and the goos and goarch for the build.
+# TYPE freeswitch_exporter_build_info gauge
+freeswitch_exporter_build_info{branch="",goarch="amd64",goos="linux",goversion="go1.26.10",revision="unknown",tags="unknown",version="1.1.0-rc1"} 1
+# HELP freeswitch_exporter_failed_scrapes Number of failed freeswitch scrapes.
+# TYPE freeswitch_exporter_failed_scrapes counter
+freeswitch_exporter_failed_scrapes 0
+# HELP freeswitch_exporter_total_scrapes Current total freeswitch scrapes.
+# TYPE freeswitch_exporter_total_scrapes counter
+freeswitch_exporter_total_scrapes 4
+# HELP freeswitch_max_sessions Max sessions allowed
+# TYPE freeswitch_max_sessions gauge
+freeswitch_max_sessions 1000
+# HELP freeswitch_max_sps Max sessions per second allowed
+# TYPE freeswitch_max_sps gauge
+freeswitch_max_sps 30
+# HELP freeswitch_min_idle_cpu Minimum CPU idle
+# TYPE freeswitch_min_idle_cpu gauge
+freeswitch_min_idle_cpu 0
+# HELP freeswitch_sessions_total Number of sessions since startup
+# TYPE freeswitch_sessions_total counter
+freeswitch_sessions_total 0
+# HELP freeswitch_time_synced Is FreeSWITCH time in sync with exporter host time
+# TYPE freeswitch_time_synced gauge
+freeswitch_time_synced 1
+# HELP freeswitch_up Was the last scrape successful.
+# TYPE freeswitch_up gauge
+freeswitch_up 1
+# HELP freeswitch_uptime_seconds Uptime in seconds
+# TYPE freeswitch_uptime_seconds gauge
+freeswitch_uptime_seconds 49

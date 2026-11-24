@@ -1,0 +1,377 @@
+# HELP rtpengine_sessions Owned sessions
+# TYPE rtpengine_sessions gauge
+rtpengine_sessions{type="own"} 0
+rtpengine_sessions{type="foreign"} 0
+# HELP rtpengine_transcoded_media Transcoded media
+# TYPE rtpengine_transcoded_media gauge
+rtpengine_transcoded_media 1
+# HELP rtpengine_media_cache Media cache size
+# TYPE rtpengine_media_cache gauge
+rtpengine_media_cache 0
+# HELP rtpengine_player_cache Player cache size
+# TYPE rtpengine_player_cache gauge
+rtpengine_player_cache 0
+# HELP rtpengine_mediastreams Userspace-only media streams
+# TYPE rtpengine_mediastreams gauge
+rtpengine_mediastreams{type="userspace"} 2
+rtpengine_mediastreams{type="kernel"} 0
+rtpengine_mediastreams{type="mixed"} 0
+# HELP rtpengine_uptime_seconds Uptime of rtpengine
+# TYPE rtpengine_uptime_seconds gauge
+rtpengine_uptime_seconds 212
+# HELP rtpengine_sessions_total Total managed sessions
+# TYPE rtpengine_sessions_total counter
+rtpengine_sessions_total 22
+# HELP rtpengine_closed_sessions_total Total rejected sessions
+# TYPE rtpengine_closed_sessions_total counter
+rtpengine_closed_sessions_total{reason="rejected"} 0
+rtpengine_closed_sessions_total{reason="timeout"} 0
+rtpengine_closed_sessions_total{reason="silent_timeout"} 0
+rtpengine_closed_sessions_total{reason="final_timeout"} 0
+rtpengine_closed_sessions_total{reason="offer_timeout"} 0
+rtpengine_closed_sessions_total{reason="terminated"} 22
+rtpengine_closed_sessions_total{reason="force_terminated"} 0
+# HELP rtpengine_packets_total Total relayed packets (userspace)
+# TYPE rtpengine_packets_total counter
+rtpengine_packets_total{type="userspace"} 3702
+# HELP rtpengine_packet_errors_total Total relayed packet errors (userspace)
+# TYPE rtpengine_packet_errors_total counter
+rtpengine_packet_errors_total{type="userspace"} 0
+# HELP rtpengine_bytes_total Total relayed bytes (userspace)
+# TYPE rtpengine_bytes_total counter
+rtpengine_bytes_total{type="userspace"} 636744
+rtpengine_packets_total{type="kernel"} 0
+rtpengine_packet_errors_total{type="kernel"} 0
+rtpengine_bytes_total{type="kernel"} 0
+# HELP rtpengine_zero_packet_streams_total Total number of streams with no relayed packets
+# TYPE rtpengine_zero_packet_streams_total counter
+rtpengine_zero_packet_streams_total 10
+# HELP rtpengine_one_way_sessions_total Total number of 1-way streams
+# TYPE rtpengine_one_way_sessions_total counter
+rtpengine_one_way_sessions_total 0
+# HELP rtpengine_call_duration_avg Average call duration
+# TYPE rtpengine_call_duration_avg gauge
+rtpengine_call_duration_avg 2.798995
+# HELP rtpengine_call_duration_total Total calls duration
+# TYPE rtpengine_call_duration_total counter
+rtpengine_call_duration_total 61.577896
+# HELP rtpengine_call_duration2_total Total calls duration squared
+# TYPE rtpengine_call_duration2_total counter
+rtpengine_call_duration2_total 191.351442
+# HELP rtpengine_mos_total Sum of all MOS values sampled
+# TYPE rtpengine_mos_total counter
+rtpengine_mos_total 0.000000
+# HELP rtpengine_mos2_total Sum of all MOS square values sampled
+# TYPE rtpengine_mos2_total counter
+rtpengine_mos2_total 0.000000
+# HELP rtpengine_mos_samples_total Total number of MOS samples
+# TYPE rtpengine_mos_samples_total counter
+rtpengine_mos_samples_total 0
+# HELP rtpengine_jitter_total Sum of all jitter (reported) values sampled
+# TYPE rtpengine_jitter_total counter
+rtpengine_jitter_total 0.000000
+# HELP rtpengine_jitter2_total Sum of all jitter (reported) square values sampled
+# TYPE rtpengine_jitter2_total counter
+rtpengine_jitter2_total 0.000000
+# HELP rtpengine_jitter_samples_total Total number of jitter (reported) samples
+# TYPE rtpengine_jitter_samples_total counter
+rtpengine_jitter_samples_total 0
+# HELP rtpengine_rtt_e2e_total Sum of all end-to-end round-trip time values sampled
+# TYPE rtpengine_rtt_e2e_total counter
+rtpengine_rtt_e2e_total 0.000000
+# HELP rtpengine_rtt_e2e2_total Sum of all end-to-end round-trip time square values sampled
+# TYPE rtpengine_rtt_e2e2_total counter
+rtpengine_rtt_e2e2_total 0.000000
+# HELP rtpengine_rtt_e2e_samples_total Total number of end-to-end round-trip time samples
+# TYPE rtpengine_rtt_e2e_samples_total counter
+rtpengine_rtt_e2e_samples_total 0
+# HELP rtpengine_rtt_dsct_total Sum of all discrete round-trip time values sampled
+# TYPE rtpengine_rtt_dsct_total counter
+rtpengine_rtt_dsct_total 0.000000
+# HELP rtpengine_rtt_dsct2_total Sum of all discrete round-trip time square values sampled
+# TYPE rtpengine_rtt_dsct2_total counter
+rtpengine_rtt_dsct2_total 0.000000
+# HELP rtpengine_rtt_dsct_samples_total Total number of discrete round-trip time samples
+# TYPE rtpengine_rtt_dsct_samples_total counter
+rtpengine_rtt_dsct_samples_total 0
+# HELP rtpengine_packetloss_total Sum of all packet loss values sampled
+# TYPE rtpengine_packetloss_total counter
+rtpengine_packetloss_total 0.000000
+# HELP rtpengine_packetloss2_total Sum of all packet loss square values sampled
+# TYPE rtpengine_packetloss2_total counter
+rtpengine_packetloss2_total 0.000000
+# HELP rtpengine_packetloss_samples_total Total number of packet loss samples
+# TYPE rtpengine_packetloss_samples_total counter
+rtpengine_packetloss_samples_total 0
+# HELP rtpengine_jitter_measured_total Sum of all jitter (measured) values sampled
+# TYPE rtpengine_jitter_measured_total counter
+rtpengine_jitter_measured_total 0.000000
+# HELP rtpengine_jitter_measured2_total Sum of all jitter (measured) square values sampled
+# TYPE rtpengine_jitter_measured2_total counter
+rtpengine_jitter_measured2_total 0.000000
+# HELP rtpengine_jitter_measured_samples_total Total number of jitter (measured) samples
+# TYPE rtpengine_jitter_measured_samples_total counter
+rtpengine_jitter_measured_samples_total 0
+# HELP rtpengine_packets_lost Packets lost
+# TYPE rtpengine_packets_lost counter
+rtpengine_packets_lost 0
+# HELP rtpengine_rtp_duplicates Duplicate RTP packets
+# TYPE rtpengine_rtp_duplicates counter
+rtpengine_rtp_duplicates 0
+# HELP rtpengine_rtp_skips RTP sequence skips
+# TYPE rtpengine_rtp_skips counter
+rtpengine_rtp_skips 0
+# HELP rtpengine_rtp_seq_resets RTP sequence resets
+# TYPE rtpengine_rtp_seq_resets counter
+rtpengine_rtp_seq_resets 0
+# HELP rtpengine_rtp_reordered Out-of-order RTP packets
+# TYPE rtpengine_rtp_reordered counter
+rtpengine_rtp_reordered 0
+# TYPE rtpengine_requests_total counter
+rtpengine_requests_total{proxy="127.0.0.1",request="ping"} 6
+# TYPE rtpengine_request_seconds_total counter
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="ping"} 0.001225
+rtpengine_requests_total{proxy="127.0.0.1",request="offer"} 40
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="offer"} 0.458372
+rtpengine_requests_total{proxy="127.0.0.1",request="answer"} 26
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="answer"} 0.089990
+rtpengine_requests_total{proxy="127.0.0.1",request="rollback"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="rollback"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="delete"} 24
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="delete"} 0.358887
+rtpengine_requests_total{proxy="127.0.0.1",request="query"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="query"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="list"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="list"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="start recording"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="start recording"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="stop recording"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="stop recording"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="pause recording"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="pause recording"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="start forwarding"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="start forwarding"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="stop forwarding"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="stop forwarding"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="block DTMF"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="block DTMF"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="unblock DTMF"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="unblock DTMF"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="block media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="block media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="unblock media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="unblock media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="play media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="play media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="stop media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="stop media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="play DTMF"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="play DTMF"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="statistics"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="statistics"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="silence media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="silence media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="unsilence media"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="unsilence media"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="publish"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="publish"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="subscribe request"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="subscribe request"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="subscribe answer"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="subscribe answer"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="unsubscribe"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="unsubscribe"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="inject start"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="inject start"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="inject stop"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="inject stop"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="connect"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="connect"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="cli"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="cli"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="transform"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="transform"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="create"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="create"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="create answer"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="create answer"} 0.000000
+rtpengine_requests_total{proxy="127.0.0.1",request="mesh"} 0
+rtpengine_request_seconds_total{proxy="127.0.0.1",request="mesh"} 0.000000
+# TYPE rtpengine_errors_total counter
+rtpengine_errors_total{proxy="127.0.0.1"} 0
+# TYPE rtpengine_ports_used gauge
+rtpengine_ports_used{name="pub",address="192.168.1.2"} 0
+# TYPE rtpengine_ports_free gauge
+rtpengine_ports_free{name="pub",address="192.168.1.2"} 200
+# TYPE rtpengine_ports gauge
+rtpengine_ports{name="pub",address="192.168.1.2"} 200
+# TYPE rtpengine_interface_packets_lost counter
+rtpengine_interface_packets_lost{name="pub",address="192.168.1.2"} 0
+# TYPE rtpengine_interface_duplicates counter
+rtpengine_interface_duplicates{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_mos_total Sum of all MOS values sampled
+# TYPE rtpengine_interface_mos_total counter
+rtpengine_interface_mos_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_mos2_total Sum of all MOS square values sampled
+# TYPE rtpengine_interface_mos2_total counter
+rtpengine_interface_mos2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_mos_samples_total Total number of MOS samples
+# TYPE rtpengine_interface_mos_samples_total counter
+rtpengine_interface_mos_samples_total{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_jitter_total Sum of all jitter (reported) values sampled
+# TYPE rtpengine_interface_jitter_total counter
+rtpengine_interface_jitter_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_jitter2_total Sum of all jitter (reported) square values sampled
+# TYPE rtpengine_interface_jitter2_total counter
+rtpengine_interface_jitter2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_jitter_samples_total Total number of jitter (reported) samples
+# TYPE rtpengine_interface_jitter_samples_total counter
+rtpengine_interface_jitter_samples_total{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_rtt_e2e_total Sum of all end-to-end round-trip time values sampled
+# TYPE rtpengine_interface_rtt_e2e_total counter
+rtpengine_interface_rtt_e2e_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_rtt_e2e2_total Sum of all end-to-end round-trip time square values sampled
+# TYPE rtpengine_interface_rtt_e2e2_total counter
+rtpengine_interface_rtt_e2e2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_rtt_e2e_samples_total Total number of end-to-end round-trip time samples
+# TYPE rtpengine_interface_rtt_e2e_samples_total counter
+rtpengine_interface_rtt_e2e_samples_total{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_rtt_dsct_total Sum of all discrete round-trip time values sampled
+# TYPE rtpengine_interface_rtt_dsct_total counter
+rtpengine_interface_rtt_dsct_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_rtt_dsct2_total Sum of all discrete round-trip time square values sampled
+# TYPE rtpengine_interface_rtt_dsct2_total counter
+rtpengine_interface_rtt_dsct2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_rtt_dsct_samples_total Total number of discrete round-trip time samples
+# TYPE rtpengine_interface_rtt_dsct_samples_total counter
+rtpengine_interface_rtt_dsct_samples_total{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_packetloss_total Sum of all packet loss values sampled
+# TYPE rtpengine_interface_packetloss_total counter
+rtpengine_interface_packetloss_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_packetloss2_total Sum of all packet loss square values sampled
+# TYPE rtpengine_interface_packetloss2_total counter
+rtpengine_interface_packetloss2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_packetloss_samples_total Total number of packet loss samples
+# TYPE rtpengine_interface_packetloss_samples_total counter
+rtpengine_interface_packetloss_samples_total{name="pub",address="192.168.1.2"} 0
+# HELP rtpengine_interface_jitter_measured_total Sum of all jitter (measured) values sampled
+# TYPE rtpengine_interface_jitter_measured_total counter
+rtpengine_interface_jitter_measured_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_jitter_measured2_total Sum of all jitter (measured) square values sampled
+# TYPE rtpengine_interface_jitter_measured2_total counter
+rtpengine_interface_jitter_measured2_total{name="pub",address="192.168.1.2"} 0.000000
+# HELP rtpengine_interface_jitter_measured_samples_total Total number of jitter (measured) samples
+# TYPE rtpengine_interface_jitter_measured_samples_total counter
+rtpengine_interface_jitter_measured_samples_total{name="pub",address="192.168.1.2"} 0
+# TYPE rtpengine_interface_packets gauge
+rtpengine_interface_packets{name="pub",address="192.168.1.2",direction="ingress"} 3702
+# TYPE rtpengine_interface_bytes gauge
+rtpengine_interface_bytes{name="pub",address="192.168.1.2",direction="ingress"} 636744
+# TYPE rtpengine_interface_errors gauge
+rtpengine_interface_errors{name="pub",address="192.168.1.2",direction="ingress"} 0
+rtpengine_interface_packets{name="pub",address="192.168.1.2",direction="egress"} 3702
+rtpengine_interface_bytes{name="pub",address="192.168.1.2",direction="egress"} 639764
+rtpengine_interface_errors{name="pub",address="192.168.1.2",direction="egress"} 0
+rtpengine_ports_used{name="priv",address="192.168.1.2"} 0
+rtpengine_ports_free{name="priv",address="192.168.1.2"} 200
+rtpengine_ports{name="priv",address="192.168.1.2"} 200
+rtpengine_interface_packets_lost{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_duplicates{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_mos_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_mos2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_mos_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_jitter_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_jitter2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_jitter_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_rtt_e2e_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_rtt_e2e2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_rtt_e2e_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_rtt_dsct_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_rtt_dsct2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_rtt_dsct_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_packetloss_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_packetloss2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_packetloss_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_jitter_measured_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_jitter_measured2_total{name="priv",address="192.168.1.2"} 0.000000
+rtpengine_interface_jitter_measured_samples_total{name="priv",address="192.168.1.2"} 0
+rtpengine_interface_packets{name="priv",address="192.168.1.2",direction="ingress"} 0
+rtpengine_interface_bytes{name="priv",address="192.168.1.2",direction="ingress"} 0
+rtpengine_interface_errors{name="priv",address="192.168.1.2",direction="ingress"} 0
+rtpengine_interface_packets{name="priv",address="192.168.1.2",direction="egress"} 0
+rtpengine_interface_bytes{name="priv",address="192.168.1.2",direction="egress"} 0
+rtpengine_interface_errors{name="priv",address="192.168.1.2",direction="egress"} 0
+# TYPE rtpengine_transcoders gauge
+rtpengine_transcoders{chain="PCMU/8000 -> PCMU/8000"} 0
+# TYPE rtpengine_transcode_packets_total counter
+rtpengine_transcode_packets_total{chain="PCMU/8000 -> PCMU/8000"} 0
+# TYPE rtpengine_transcode_bytes_total counter
+rtpengine_transcode_bytes_total{chain="PCMU/8000 -> PCMU/8000"} 0
+# TYPE rtpengine_transcode_samples_total counter
+rtpengine_transcode_samples_total{chain="PCMU/8000 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="PCMU/8000 -> G723/8000"} 0
+rtpengine_transcode_packets_total{chain="PCMU/8000 -> G723/8000"} 0
+rtpengine_transcode_bytes_total{chain="PCMU/8000 -> G723/8000"} 0
+rtpengine_transcode_samples_total{chain="PCMU/8000 -> G723/8000"} 0
+rtpengine_transcoders{chain="G729/8000 -> opus/48000/2"} 0
+rtpengine_transcode_packets_total{chain="G729/8000 -> opus/48000/2"} 0
+rtpengine_transcode_bytes_total{chain="G729/8000 -> opus/48000/2"} 0
+rtpengine_transcode_samples_total{chain="G729/8000 -> opus/48000/2"} 0
+rtpengine_transcoders{chain="G729/8000 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="G729/8000 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="G729/8000 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="G729/8000 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="PCMA/8000 -> opus/48000/2"} 0
+rtpengine_transcode_packets_total{chain="PCMA/8000 -> opus/48000/2"} 0
+rtpengine_transcode_bytes_total{chain="PCMA/8000 -> opus/48000/2"} 0
+rtpengine_transcode_samples_total{chain="PCMA/8000 -> opus/48000/2"} 0
+rtpengine_transcoders{chain="G729/8000 -> G723/8000"} 0
+rtpengine_transcode_packets_total{chain="G729/8000 -> G723/8000"} 0
+rtpengine_transcode_bytes_total{chain="G729/8000 -> G723/8000"} 0
+rtpengine_transcode_samples_total{chain="G729/8000 -> G723/8000"} 0
+rtpengine_transcoders{chain="PCMU/8000 -> opus/48000/2"} 0
+rtpengine_transcode_packets_total{chain="PCMU/8000 -> opus/48000/2"} 0
+rtpengine_transcode_bytes_total{chain="PCMU/8000 -> opus/48000/2"} 0
+rtpengine_transcode_samples_total{chain="PCMU/8000 -> opus/48000/2"} 0
+rtpengine_transcoders{chain="G723/8000 -> opus/48000/2"} 0
+rtpengine_transcode_packets_total{chain="G723/8000 -> opus/48000/2"} 0
+rtpengine_transcode_bytes_total{chain="G723/8000 -> opus/48000/2"} 0
+rtpengine_transcode_samples_total{chain="G723/8000 -> opus/48000/2"} 0
+rtpengine_transcoders{chain="opus/48000/2 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="opus/48000/2 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="opus/48000/2 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="opus/48000/2 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="telephone-event/8000 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="telephone-event/8000 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="telephone-event/8000 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="telephone-event/8000 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="PCMA/8000 -> G723/8000"} 0
+rtpengine_transcode_packets_total{chain="PCMA/8000 -> G723/8000"} 0
+rtpengine_transcode_bytes_total{chain="PCMA/8000 -> G723/8000"} 0
+rtpengine_transcode_samples_total{chain="PCMA/8000 -> G723/8000"} 0
+rtpengine_transcoders{chain="PCMA/8000 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="PCMA/8000 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="PCMA/8000 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="PCMA/8000 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="telephone-event/48000 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="telephone-event/48000 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="telephone-event/48000 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="telephone-event/48000 -> PCMU/8000"} 0
+rtpengine_transcoders{chain="opus/48000/2 -> G723/8000"} 0
+rtpengine_transcode_packets_total{chain="opus/48000/2 -> G723/8000"} 0
+rtpengine_transcode_bytes_total{chain="opus/48000/2 -> G723/8000"} 0
+rtpengine_transcode_samples_total{chain="opus/48000/2 -> G723/8000"} 0
+rtpengine_transcoders{chain="G723/8000 -> PCMU/8000"} 0
+rtpengine_transcode_packets_total{chain="G723/8000 -> PCMU/8000"} 0
+rtpengine_transcode_bytes_total{chain="G723/8000 -> PCMU/8000"} 0
+rtpengine_transcode_samples_total{chain="G723/8000 -> PCMU/8000"} 0
+# TYPE rtpengine_poller_wakeups counter
+rtpengine_poller_wakeups{index="0",pid="11",type="user"} 1067
+# TYPE rtpengine_poller_items counter
+rtpengine_poller_items{index="0",pid="11",type="user"} 1073
+rtpengine_poller_wakeups{index="1",pid="12",type="user"} 707
+rtpengine_poller_items{index="1",pid="12",type="user"} 710
+rtpengine_poller_wakeups{index="2",pid="13",type="user"} 1004
+rtpengine_poller_items{index="2",pid="13",type="user"} 1008
+rtpengine_poller_wakeups{index="3",pid="14",type="user"} 1032
+rtpengine_poller_items{index="3",pid="14",type="user"} 1039

@@ -42,7 +42,28 @@
         ];
       assert values.grafana.ingress.hosts == [ "pbx.local" ];
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
-      pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
+      pkgs.runCommand "pbx-monitoring-check"
+        {
+          nativeBuildInputs = [
+            pkgs.python3
+            pkgs.victoriametrics
+          ];
+          dashboard = pkgs.writeText "sip.json" enabled.services.k3s.manifests."60-pbx-sip-dashboard".content.data."sip.json";
+          kamailioCfg = ./images/kamailio/kamailio.cfg;
+        }
+        ''
+          names="${./tests/dashboards}/*.prom ${./tests/dashboards}/kubernetes.txt"
+          check() { python3 ${./tests/dashboards/check.py} "$1" $kamailioCfg rules.json $names; }
+          check $dashboard
+          vmalert -dryRun -rule=rules.json
+          # The check must reject a misspelled metric and a query that does not parse.
+          sed 's/kamailio_shmem_used_size/kamailio_shmem_usd_size/' $dashboard > typo.json
+          ! check typo.json
+          sed '0,/rate(/s//rate((/' $dashboard > unparsable.json
+          check unparsable.json
+          ! vmalert -dryRun -rule=rules.json
+          touch $out
+        '';
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);
