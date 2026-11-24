@@ -14,8 +14,8 @@ import {
   subscriptionItems,
   subscriptionPeriods,
   currentSubscriptions,
-  usageCharges,
   usageLegs,
+  rated,
   isDue,
   type Database,
 } from "./schema.ts";
@@ -77,27 +77,29 @@ export function cycleService(
       const renewing = renewingSubscriptions(items);
       // Invoice lines need only these columns; a full row with the CDR payload exhausts the
       // worker's memory for businesses with tens of thousands of legs.
-      const usage = await tx
-        .select({
-          id: usageCharges.id,
-          chargeCents: usageCharges.chargeCents,
-          billableSeconds: usageCharges.billableSeconds,
-          includedSeconds: usageCharges.includedSeconds,
-          sessionId: usageLegs.sessionId,
-          sourceLegId: usageLegs.sourceLegId,
-          callee: usageLegs.callee,
-          endedAt: usageLegs.endedAt,
-        })
-        .from(usageCharges)
-        .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
-        .where(
-          and(
-            eq(usageCharges.businessId, businessId),
-            isNull(usageCharges.invoiceId),
-            lt(usageLegs.endedAt, boundary),
-          ),
-        )
-        .orderBy(asc(usageLegs.endedAt), asc(usageCharges.id));
+      const usage = (
+        await tx
+          .select({
+            id: usageLegs.id,
+            chargeCents: usageLegs.chargeCents,
+            billableSeconds: usageLegs.billableSeconds,
+            includedSeconds: usageLegs.includedSeconds,
+            sessionId: usageLegs.sessionId,
+            sourceLegId: usageLegs.sourceLegId,
+            callee: usageLegs.callee,
+            endedAt: usageLegs.endedAt,
+          })
+          .from(usageLegs)
+          .where(
+            and(
+              eq(usageLegs.businessId, businessId),
+              eq(usageLegs.ratingStatus, "rated"),
+              isNull(usageLegs.invoiceId),
+              lt(usageLegs.endedAt, boundary),
+            ),
+          )
+          .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
+      ).map(rated);
       const invoiceId = randomUUID();
       const lines = [
         ...renewing.map((item) => ({
@@ -151,11 +153,11 @@ export function cycleService(
       }
       for (let offset = 0; offset < usage.length; offset += 500)
         await tx
-          .update(usageCharges)
+          .update(usageLegs)
           .set({ invoiceId })
           .where(
             inArray(
-              usageCharges.id,
+              usageLegs.id,
               usage.slice(offset, offset + 500).map((row) => row.id),
             ),
           );

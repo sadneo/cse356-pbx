@@ -151,7 +151,7 @@ test("sale calls consume included minutes and stay free across the sale's end", 
     const id = await insertUsageLeg(false, 120);
     await usageService(db).recover();
     const [charge] =
-      await sql`SELECT charge_cents, cost_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`;
+      await sql`SELECT charge_cents, cost_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`;
     expect(charge).toMatchObject({ charge_cents: "0", included_seconds: 60 });
     expect(charge!.cost_cents).not.toBe("0");
     expect(await usageService(db).summary(businessId)).toMatchObject({
@@ -161,7 +161,7 @@ test("sale calls consume included minutes and stay free across the sale's end", 
     const normal = await insertUsageLeg(false, 30);
     await usageService(db).recover();
     expect(
-      await sql`SELECT included_seconds FROM billing.usage_charges WHERE id = ${normal}`,
+      await sql`SELECT included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${normal}`,
     ).toEqual([{ included_seconds: 0 }]);
     expect(await usageService(db).summary(businessId)).toMatchObject({ chargeCents: "1" });
   } finally {
@@ -641,7 +641,7 @@ test("included US minutes survive rating before the renewal scan", async () => {
   await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${id}`;
   await usageService(db).recover();
   const actual =
-    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`;
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`;
   expect(actual).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
 });
 
@@ -669,11 +669,11 @@ test.each(["current", "retired"] as const)(
         await sql`SELECT rating_status FROM billing.usage_legs WHERE id IN (${first}, ${second})`,
       ).toEqual([{ rating_status: "rated" }, { rating_status: "rated" }]);
       expect(
-        await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged, sum(charge_cents)::text AS charge FROM billing.usage_charges WHERE business_id = ${businessId}`,
+        await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged, sum(charge_cents)::text AS charge FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId}`,
       ).toEqual([{ included: 15_000, charged: 60, charge: "2" }]);
       expect((await collection.get(businessId, invoiceId)).invoice.status).toBe("open");
       const before =
-        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_charges WHERE business_id = ${businessId} ORDER BY id`;
+        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} ORDER BY id`;
       if (state === "current") {
         vi.setSystemTime(new Date(plan.periodEnd));
         await cycleService(db, collection).recover();
@@ -681,14 +681,14 @@ test.each(["current", "retired"] as const)(
           await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
         expect(new Date(account!.next_billing_at).getTime()).toBeGreaterThan(Date.now());
         expect(
-          await sql`SELECT count(*)::int AS n FROM billing.usage_charges WHERE business_id = ${businessId} AND invoice_id IS NOT NULL`,
+          await sql`SELECT count(*)::int AS n FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} AND invoice_id IS NOT NULL`,
         ).toEqual([{ n: 2 }]);
       }
       stripe.declinedMethods.clear();
       expect((await collection.collect(businessId, invoiceId)).invoice.status).toBe("paid");
       await usage.recover();
       expect(
-        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_charges WHERE business_id = ${businessId} ORDER BY id`,
+        await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} ORDER BY id`,
       ).toEqual(before);
       expect(
         await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${businessId}`,
@@ -724,7 +724,7 @@ test.each([
     const id = await insertUsageLeg(true, 30, number);
     await usageService(db).recover();
     expect(
-      await sql`SELECT charge_cents, cost_cents FROM billing.usage_charges WHERE id = ${id}`,
+      await sql`SELECT charge_cents, cost_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`,
     ).toEqual([{ charge_cents: "2.6", cost_cents: cost }]);
     stripe.declinedMethods.clear();
     const [cycle] =
@@ -747,7 +747,7 @@ test("included minutes work when renewal runs first", async () => {
   const id = await insertUsageLeg();
   await usageService(db).recover();
   expect(
-    await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+    await sql`SELECT charge_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`,
   ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
 });
 
@@ -802,7 +802,7 @@ test.each([
         await sql`SELECT renew, retired_at IS NOT NULL AS retired FROM billing.subscription_items`,
       ).toEqual(Array.from({ length: 5 }, () => ({ renew: false, retired: true })));
       expect(
-        await sql`SELECT invoice_id IS NOT NULL AS billed FROM billing.usage_charges WHERE id = ${legId}`,
+        await sql`SELECT invoice_id IS NOT NULL AS billed FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${legId}`,
       ).toEqual([{ billed: true }]);
     } finally {
       vi.useRealTimers();
@@ -840,7 +840,7 @@ test.each([false, true])(
       { rating_status: "needs_review" },
     ]);
     expect(
-      await sql`SELECT count(*)::int AS n FROM billing.usage_charges WHERE id = ${id}`,
+      await sql`SELECT count(*)::int AS n FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`,
     ).toEqual([{ n: 0 }]);
   },
 );
@@ -1103,7 +1103,7 @@ test.each(["deferred", "carried_forward"] as const)(
       const id = await insertUsageLeg();
       await usageService(db).recover();
       expect(
-        await sql`SELECT charge_cents, included_seconds FROM billing.usage_charges WHERE id = ${id}`,
+        await sql`SELECT charge_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`,
       ).toEqual([{ charge_cents: "0", included_seconds: 30 }]);
     } finally {
       vi.useRealTimers();
@@ -1176,7 +1176,7 @@ test.each(["failed", "processing"] as const)(
         { rating_status: "rated" },
       ]);
       expect(
-        await sql`SELECT included_seconds, charged_seconds FROM billing.usage_charges WHERE id = ${id}`,
+        await sql`SELECT included_seconds, charged_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`,
       ).toEqual([
         {
           included_seconds: payment === "failed" ? 0 : 30,

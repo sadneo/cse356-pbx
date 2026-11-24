@@ -16,10 +16,10 @@ import {
   paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
-  usageCharges,
   usageLegs,
   usagePeriods,
   periodInvoice,
+  rated,
   isDue,
   type Database,
   type Transaction,
@@ -210,19 +210,6 @@ export function usageService(db: Database) {
       if (result.kind === "unrateable") return review(result.reason);
       const included = result.kind === "free" ? 0 : result.includedSeconds;
       const charged = result.kind === "free" ? 0 : result.chargedSeconds;
-      await tx.insert(usageCharges).values({
-        id,
-        businessId: row.businessId,
-        ...period,
-        kind: result.kind,
-        billableSeconds: result.billableSeconds,
-        includedSeconds: included,
-        chargedSeconds: charged,
-        customerRatePerMinute: result.customerRatePerMinute,
-        vendorRatePerMinute: result.vendorRatePerMinute,
-        costCents: result.costCents,
-        chargeCents: result.chargeCents,
-      });
       await tx
         .update(usagePeriods)
         .set({
@@ -239,7 +226,21 @@ export function usageService(db: Database) {
       await tx
         .update(usageLegs)
         // The rated event carries the leg; the columns keep what reports read.
-        .set({ ratingStatus: "rated", ratingError: null, payload: null })
+        .set({
+          ratingStatus: "rated",
+          ratingError: null,
+          payload: null,
+          ...period,
+          kind: result.kind,
+          billableSeconds: result.billableSeconds,
+          includedSeconds: included,
+          chargedSeconds: charged,
+          customerRatePerMinute: result.customerRatePerMinute,
+          vendorRatePerMinute: result.vendorRatePerMinute,
+          costCents: result.costCents,
+          chargeCents: result.chargeCents,
+          ratedAt: new Date(),
+        })
         .where(eq(usageLegs.id, id));
       await tx.insert(outbox).values(
         event("call.leg.rated", leg.sessionId, 1, {
@@ -301,12 +302,14 @@ export function usageService(db: Database) {
           : (plan?.includedUsMinutes ?? 0) * 60;
         const used = balance?.usedSeconds ?? 0;
         const [totals] = await tx
-          .select({ chargeCents: sql<string>`coalesce(sum(${usageCharges.chargeCents}), 0)::text` })
-          .from(usageCharges)
+          .select({ chargeCents: sql<string>`coalesce(sum(${usageLegs.chargeCents}), 0)::text` })
+          .from(usageLegs)
           .where(
             and(
-              eq(usageCharges.businessId, businessId),
-              eq(usageCharges.periodStart, period.periodStart),
+              eq(usageLegs.businessId, businessId),
+              // A leg's period contains its end, so this bound lets the scan start at the period.
+              gte(usageLegs.endedAt, period.periodStart),
+              eq(usageLegs.periodStart, period.periodStart),
             ),
           );
         const [unresolved] = await tx
@@ -336,33 +339,36 @@ export function usageService(db: Database) {
     list: async (businessId: string, limit: number, offset: number) => {
       const rows = await db
         .select({
-          id: usageCharges.id,
+          id: usageLegs.id,
           sessionId: usageLegs.sessionId,
           sourceLegId: usageLegs.sourceLegId,
           callee: usageLegs.callee,
           endedAt: usageLegs.endedAt,
-          kind: usageCharges.kind,
-          billableSeconds: usageCharges.billableSeconds,
-          includedSeconds: usageCharges.includedSeconds,
-          chargedSeconds: usageCharges.chargedSeconds,
-          chargeCents: usageCharges.chargeCents,
-          periodStart: usageCharges.periodStart,
-          periodEnd: usageCharges.periodEnd,
-          invoiceId: usageCharges.invoiceId,
+          kind: usageLegs.kind,
+          billableSeconds: usageLegs.billableSeconds,
+          includedSeconds: usageLegs.includedSeconds,
+          chargedSeconds: usageLegs.chargedSeconds,
+          chargeCents: usageLegs.chargeCents,
+          periodStart: usageLegs.periodStart,
+          periodEnd: usageLegs.periodEnd,
+          invoiceId: usageLegs.invoiceId,
         })
-        .from(usageCharges)
-        .innerJoin(usageLegs, eq(usageLegs.id, usageCharges.id))
-        .where(eq(usageCharges.businessId, businessId))
-        .orderBy(desc(usageLegs.endedAt), desc(usageCharges.id))
+        .from(usageLegs)
+        .where(and(eq(usageLegs.businessId, businessId), eq(usageLegs.ratingStatus, "rated")))
+        .orderBy(desc(usageLegs.endedAt), desc(usageLegs.id))
         .limit(limit + 1)
         .offset(offset);
       return {
-        items: rows.slice(0, limit).map((row) => ({
-          ...row,
-          endedAt: row.endedAt.toISOString(),
-          periodStart: row.periodStart.toISOString(),
-          periodEnd: row.periodEnd.toISOString(),
-        })),
+        items: rows.slice(0, limit).map(({ invoiceId, ...charge }) => {
+          const row = rated(charge);
+          return {
+            ...row,
+            invoiceId,
+            endedAt: row.endedAt.toISOString(),
+            periodStart: row.periodStart.toISOString(),
+            periodEnd: row.periodEnd.toISOString(),
+          };
+        }),
         nextOffset: rows.length > limit ? offset + limit : null,
       };
     },

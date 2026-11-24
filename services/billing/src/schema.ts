@@ -269,7 +269,7 @@ export const billingCycles = billing.table(
   ],
 );
 
-/** Completed call legs retained for durable usage rating. */
+/** Completed call legs and, once rated, their usage charge. */
 export const usageLegs = billing.table(
   "usage_legs",
   {
@@ -294,13 +294,40 @@ export const usageLegs = billing.table(
     ratingError: text("rating_error"),
     nextRatingAt: timestamp("next_rating_at", { withTimezone: true }).notNull().defaultNow(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    // The charge columns are set together when the leg is rated.
+    periodStart: timestamp("period_start", { withTimezone: true }),
+    periodEnd: timestamp("period_end", { withTimezone: true }),
+    kind: text("kind").$type<"free" | "us" | "intl" | "toll_free_in">(),
+    billableSeconds: integer("billable_seconds"),
+    includedSeconds: integer("included_seconds"),
+    chargedSeconds: integer("charged_seconds"),
+    customerRatePerMinute: numeric("customer_rate_per_minute"),
+    vendorRatePerMinute: numeric("vendor_rate_per_minute"),
+    costCents: numeric("cost_cents"),
+    chargeCents: numeric("charge_cents"),
+    invoiceId: uuid("invoice_id").references(() => invoices.id),
+    ratedAt: timestamp("rated_at", { withTimezone: true }),
   },
   (table) => [
     unique("usage_leg_source_identity_unique").on(table.source, table.sourceLegId),
     index("usage_legs_business_ended_idx").on(table.businessId, table.endedAt),
-    index("usage_legs_rating_idx").on(table.ratingStatus, table.nextRatingAt),
+    index("usage_legs_pending_idx")
+      .on(table.nextRatingAt, table.id)
+      .where(sql`${table.ratingStatus} = 'pending'`),
+    index("usage_legs_unbilled_idx")
+      .on(table.businessId, table.endedAt)
+      .where(sql`${table.ratingStatus} = 'rated' AND ${table.invoiceId} IS NULL`),
+    check(
+      "usage_legs_rated_charge",
+      sql`num_nulls(${table.periodStart}, ${table.periodEnd}, ${table.kind}, ${table.billableSeconds}, ${table.includedSeconds}, ${table.chargedSeconds}, ${table.customerRatePerMinute}, ${table.vendorRatePerMinute}, ${table.costCents}, ${table.chargeCents}, ${table.ratedAt}) = CASE WHEN ${table.ratingStatus} = 'rated' THEN 0 ELSE 11 END`,
+    ),
   ],
 );
+
+/** Narrows columns selected from rated legs; the usage_legs_rated_charge check keeps them set. */
+export function rated<T extends object>(row: T) {
+  return row as { [K in keyof T]: NonNullable<T[K]> };
+}
 
 export const usagePeriods = billing.table(
   "usage_periods",
@@ -315,31 +342,6 @@ export const usagePeriods = billing.table(
     usedSeconds: integer("used_seconds").notNull().default(0),
   },
   (table) => [primaryKey({ columns: [table.businessId, table.periodStart] })],
-);
-
-export const usageCharges = billing.table(
-  "usage_charges",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .references(() => usageLegs.id),
-    businessId: uuid("business_id")
-      .notNull()
-      .references(() => accounts.businessId),
-    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
-    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
-    kind: text("kind").$type<"free" | "us" | "intl" | "toll_free_in">().notNull(),
-    billableSeconds: integer("billable_seconds").notNull(),
-    includedSeconds: integer("included_seconds").notNull(),
-    chargedSeconds: integer("charged_seconds").notNull(),
-    customerRatePerMinute: numeric("customer_rate_per_minute").notNull(),
-    vendorRatePerMinute: numeric("vendor_rate_per_minute").notNull(),
-    costCents: numeric("cost_cents").notNull(),
-    chargeCents: numeric("charge_cents").notNull(),
-    invoiceId: uuid("invoice_id").references(() => invoices.id),
-    ratedAt: timestamp("rated_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [index("usage_charges_period_idx").on(table.businessId, table.periodStart)],
 );
 
 /** Join condition for the invoice that paid a subscription's current period. */

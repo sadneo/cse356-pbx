@@ -39,7 +39,8 @@ Schema `billing`, role `pbx_billing`.
   The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
 - `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
 - `payment_attempts` and `compensations`: durable subsequent collection attempts and failed-number purchase credits/refunds.
-- `usage_legs`, `usage_periods`, and `usage_charges`: all completed legs, shared included seconds, and immutable rated charges.
+- `usage_legs` and `usage_periods`: all completed legs with each rated leg's immutable charge, and shared
+  included seconds.
 - `billing_cycles`: closed periods and durable collection schedules.
 
 ## Money

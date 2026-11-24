@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { randomUUID } from "node:crypto";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -207,4 +210,83 @@ test("invalid periods and negative or non-finite invoice amounts are rejected", 
       { code: "23514" },
     );
   }
+});
+
+const leg = (id: string, businessId: string, status: string) =>
+  sql`INSERT INTO billing.usage_legs (id, business_id, session_id, source, source_leg_id, direction,
+    callee, external, vendor, ended_at, answered_seconds, outcome, rating_status)
+    VALUES (${id}, ${businessId}, ${randomUUID()}, 'kamailio', ${id}, 'outgoing', '+12015550100',
+      true, 'us', '2026-11-12T00:00:00Z', 60, 'answered', ${status})`;
+
+test("merging usage charges moves each charge onto its leg", async () => {
+  // Migrate to the release before the merge by hiding the later journal entries.
+  const before = await mkdtemp(join(tmpdir(), "billing-migrations-"));
+  try {
+    await cp(migrations, before, { recursive: true });
+    const journalFile = join(before, "meta", "_journal.json");
+    const journal = JSON.parse(await readFile(journalFile, "utf8")) as {
+      entries: { idx: number }[];
+    };
+    journal.entries = journal.entries.filter((entry) => entry.idx < 4);
+    await writeFile(journalFile, JSON.stringify(journal));
+    await migrate(drizzle(sql), { migrationsFolder: before, migrationsSchema: "billing" });
+  } finally {
+    await rm(before, { recursive: true, force: true });
+  }
+  const businessId = await account();
+  const invoiceId = await invoice(businessId);
+  const [billed, unbilled, pending] = [randomUUID(), randomUUID(), randomUUID()];
+  await leg(billed, businessId, "rated");
+  await leg(unbilled, businessId, "rated");
+  await leg(pending, businessId, "pending");
+  for (const [id, invoice] of [
+    [billed, invoiceId],
+    [unbilled, null],
+  ] as const)
+    await sql`INSERT INTO billing.usage_charges (id, business_id, period_start, period_end, kind,
+      billable_seconds, included_seconds, charged_seconds, customer_rate_per_minute,
+      vendor_rate_per_minute, cost_cents, charge_cents, invoice_id)
+      VALUES (${id}, ${businessId}, '2026-11-11T05:00:00Z', '2026-11-18T05:00:00Z', 'us', 60, 30,
+        30, '0.02', '0.006', '0.6', '1.0', ${invoice})`;
+
+  await migrateFrom();
+  expect(
+    await sql`SELECT id, kind, included_seconds, charge_cents, invoice_id, rated_at IS NOT NULL AS rated
+      FROM billing.usage_legs ORDER BY id`,
+  ).toEqual(
+    [
+      {
+        id: billed,
+        kind: "us",
+        included_seconds: 30,
+        charge_cents: "1.0",
+        invoice_id: invoiceId,
+        rated: true,
+      },
+      {
+        id: unbilled,
+        kind: "us",
+        included_seconds: 30,
+        charge_cents: "1.0",
+        invoice_id: null,
+        rated: true,
+      },
+      {
+        id: pending,
+        kind: null,
+        included_seconds: null,
+        charge_cents: null,
+        invoice_id: null,
+        rated: false,
+      },
+    ].sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  expect(await sql`SELECT to_regclass('billing.usage_charges') AS charges`).toEqual([
+    { charges: null },
+  ]);
+  // A rated leg needs its whole charge, and an unrated leg has none.
+  await expect(leg(randomUUID(), businessId, "rated")).rejects.toMatchObject({ code: "23514" });
+  await expect(
+    sql`UPDATE billing.usage_legs SET charge_cents = '1' WHERE id = ${pending}`,
+  ).rejects.toMatchObject({ code: "23514" });
 });
