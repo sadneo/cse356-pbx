@@ -37,10 +37,13 @@ waiter=
 stop() {
   if [[ -n $child ]]; then
     kill -TERM -- "-$child" 2>/dev/null || true
+    return
   fi
+  # Not started yet: a signal during the lock wait or the start cleanup must not start the command.
   if [[ -n $waiter ]]; then
     kill "$waiter" 2>/dev/null || true
   fi
+  exit 143
 }
 trap stop TERM INT HUP
 
