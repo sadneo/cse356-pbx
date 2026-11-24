@@ -258,6 +258,7 @@ in
           allowFrom [ freeswitchAddress ] "5070"
           + allowFrom edgeAddresses (toString dmqPort)
           + allowMetrics 9494
+          + allowMetrics 9901
           + lib.optionalString replicated (allowVrrpFrom keepalivedPeers)
         )
         + lib.optionalString freeswitchHost (
@@ -370,6 +371,27 @@ in
                           memory = "256Mi";
                         };
                         limits.memory = "1Gi";
+                      };
+                    }
+                    {
+                      name = "rtpengine-metrics";
+                      image = media.imageRef;
+                      imagePullPolicy = "Never";
+                      command = [ "${media.metricsProxy}/bin/rtpengine-metrics" ];
+                      env = [
+                        {
+                          name = "HOST_IP";
+                          valueFrom.fieldRef.fieldPath = "status.hostIP";
+                        }
+                      ];
+                      ports = [ (port "media-metrics" 9901 "TCP") ];
+                      securityContext = containerSecurity;
+                      resources = {
+                        requests = {
+                          cpu = "10m";
+                          memory = "16Mi";
+                        };
+                        limits.memory = "64Mi";
                       };
                     }
                     {

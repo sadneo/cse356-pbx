@@ -205,7 +205,10 @@ in
           })
           (scrape "VMPodScrape" "sip-edge" {
             selector.matchLabels.app = "sip-edge";
-            podMetricsEndpoints = [ { port = "kam-metrics"; } ];
+            podMetricsEndpoints = [
+              { port = "kam-metrics"; }
+              { port = "media-metrics"; }
+            ];
           })
         ];
       };
