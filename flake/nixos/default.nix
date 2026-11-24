@@ -179,8 +179,28 @@ let
       authorizedKeys = environments.production.authorizedKeys ++ [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy"
       ];
+      # The guard's allowlist and the smoke test's defaults (flake/staging/tools.nix).
+      tools = rec {
+        target = platform.sipEdge.virtualAddress or platform.sipEdge.publicAddress;
+        realm = platform.sipRealm;
+        # Reserved for the staging SIP edge (decision D5); job 6 assigns it to sipEdge.
+        virtualAddress = "10.0.0.154";
+        # Staging machines created but not yet in the hive; move each to `nodes` once it is.
+        machines = lib.mapAttrs (_: node: node.ip) nodes // {
+          staging-5 = "10.0.3.64";
+          staging-build2 = "10.0.2.102";
+        };
+        hosts =
+          machines
+          // lib.listToAttrs (lib.mapAttrsToList (_: ip: lib.nameValuePair ip ip) machines)
+          // {
+            ${virtualAddress} = virtualAddress;
+            ${publicHostname} = target;
+          };
+      };
       nodeModules = [
         ({ pkgs, ... }: {
+          _module.args.stagingTools = tools;
           deployment.sshOptions = [
             "-i"
             "/root/.ssh/pbx-staging"

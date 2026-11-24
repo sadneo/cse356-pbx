@@ -5,9 +5,11 @@ let
   address = "10.0.3.79";
 in
 {
+  # Also installs the Python used by flake/tests, with the guard.
+  imports = [ ./tools.nix ];
+
   environment.systemPackages = [
     pkgs.sipp
-    (pkgs.python3.withPackages (ps: [ ps.websockets ]))
     (pkgs.writers.writePython3Bin "pbx-staging-users" { } (builtins.readFile ./users.py))
   ];
 
@@ -43,6 +45,8 @@ in
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    # Keep retrying while 10.0.3.79 is not yet assigned at boot.
+    startLimitIntervalSec = 0;
     serviceConfig = {
       DynamicUser = true;
       StateDirectory = "pbx-fake-vendor";
