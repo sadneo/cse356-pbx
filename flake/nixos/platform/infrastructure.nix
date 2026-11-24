@@ -151,9 +151,13 @@ in
           ]
           ++ lib.optional sipEdgeEnabled {
             from = map (address: { ipBlock.cidr = "${address}/32"; }) sipEdgeAddresses;
-            # Kamailio's directory database, FreeSWITCH's callbacks to Telephony, and spooled
-            # recording and voicemail uploads to Calls/media.
+            # Kamailio's directory database, FreeSWITCH's callbacks to Telephony, spooled
+            # recording and voicemail uploads to Calls/media, and RTPEngine's session store.
             ports = [
+              {
+                protocol = "TCP";
+                port = 6379;
+              }
               {
                 protocol = "TCP";
                 port = 5432;

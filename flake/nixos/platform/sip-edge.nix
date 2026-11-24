@@ -9,6 +9,10 @@ let
   cfg = platform.sipEdge;
   media = pkgs.callPackage ../../images/rtpengine { };
   freeswitch = pkgs.callPackage ../../images/freeswitch { };
+  valkey = pkgs.callPackage ../../images/valkey { };
+  # Fixed, so RTPEngine starts without cluster DNS. In the static band of k3s' default service
+  # range, which dynamic allocation avoids.
+  valkeyAddress = "10.43.0.56";
   # FreeSWITCH's writable state is per-process: live calls die with the container anyway.
   freeswitchMounts = {
     run = "/run/freeswitch";
@@ -290,7 +294,8 @@ in
           cfg.image
           media
         ]
-        ++ lib.optional freeswitchHost freeswitch;
+        ++ lib.optional freeswitchHost freeswitch
+        ++ lib.optional (replicated && !edge) valkey;
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
       };
@@ -551,6 +556,78 @@ in
                   }) (builtins.attrNames freeswitchMounts);
                 };
               };
+            };
+          }
+        ]
+        # Each edge's RTPEngine writes its sessions here and copies its peers' as they change, so
+        # the edge that takes the virtual address already holds every call's media session.
+        ++ lib.optionals replicated [
+          {
+            apiVersion = "apps/v1";
+            kind = "Deployment";
+            metadata = {
+              name = "rtpengine-valkey";
+              namespace = "pbx";
+            };
+            spec = {
+              replicas = 1;
+              selector.matchLabels.app = "rtpengine-valkey";
+              template = {
+                metadata.labels.app = "rtpengine-valkey";
+                spec = {
+                  automountServiceAccountToken = false;
+                  inherit (podSpec) securityContext;
+                  # Losing an edge node must not also lose the sessions it replicated.
+                  affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+                    {
+                      matchExpressions = [
+                        {
+                          key = "kubernetes.io/hostname";
+                          operator = "NotIn";
+                          values = builtins.attrNames cfg.nodes;
+                        }
+                      ];
+                    }
+                  ];
+                  containers = [
+                    {
+                      name = "valkey";
+                      image = valkey.imageRef;
+                      imagePullPolicy = "Never";
+                      ports = [ (port "valkey" 6379 "TCP") ];
+                      readinessProbe.tcpSocket.port = 6379;
+                      securityContext = containerSecurity;
+                      resources = {
+                        requests = {
+                          cpu = "50m";
+                          memory = "64Mi";
+                        };
+                        limits.memory = "256Mi";
+                      };
+                    }
+                  ];
+                };
+              };
+            };
+          }
+          {
+            apiVersion = "v1";
+            kind = "Service";
+            metadata = {
+              name = "rtpengine-valkey";
+              namespace = "pbx";
+            };
+            spec = {
+              clusterIP = valkeyAddress;
+              selector.app = "rtpengine-valkey";
+              ports = [
+                {
+                  name = "valkey";
+                  protocol = "TCP";
+                  port = 6379;
+                  targetPort = "valkey";
+                }
+              ];
             };
           }
         ];

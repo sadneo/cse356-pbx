@@ -3,6 +3,7 @@
 let
   kamailio = pkgs.callPackage ../../images/kamailio { };
   media = pkgs.callPackage ../../images/rtpengine { };
+  valkey = pkgs.callPackage ../../images/valkey { };
   telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
   virtualAddress = "192.168.1.100";
   # Phones reach the edge through this address, which the client maps to the virtual address
@@ -39,10 +40,13 @@ pkgs.testers.runNixOSTest (
   let
     address = name: config.nodes.${name}.networking.primaryIPAddress;
     dbIP = address "db";
-    pod =
-      (lib.findFirst (
-        resource: resource.kind == "DaemonSet"
-      ) null config.nodes.edge1.services.k3s.manifests."45-pbx-sip-edge".content).spec.template.spec;
+    resource =
+      kind: name:
+      lib.findFirst (
+        resource: resource.kind == kind && resource.metadata.name == name
+      ) null config.nodes.edge1.services.k3s.manifests."45-pbx-sip-edge".content;
+    pod = (resource "DaemonSet" "sip-edge").spec.template.spec;
+    valkeyAddress = (resource "Service" "rtpengine-valkey").spec.clusterIP;
     # RTPEngine runs with the edge pod's own arguments; Kubernetes expands $(HOST_IP).
     rtpengineArgs = (lib.findFirst (container: container.name == "rtpengine") null pod.containers).args;
   in
@@ -53,7 +57,11 @@ pkgs.testers.runNixOSTest (
     nodes.edge2 = edge;
     nodes.db = {
       virtualisation.memorySize = 1024;
-      networking.firewall.allowedTCPPorts = [ 5432 ];
+      virtualisation.podman.enable = true;
+      networking.firewall.allowedTCPPorts = [
+        5432
+        6379
+      ];
       services.postgresql = {
         enable = true;
         package = pkgs.postgresql_18;
@@ -72,6 +80,7 @@ pkgs.testers.runNixOSTest (
         pkgs.sipp
         pkgs.python3
         pkgs.nftables
+        pkgs.tcpdump
       ];
       # Stateless mapping leaves no conntrack state for the firewall to match replies against.
       networking.firewall.enable = false;
@@ -87,6 +96,8 @@ pkgs.testers.runNixOSTest (
 
       start_all()
       db.wait_for_unit("postgresql.service")
+      # ensureDatabases runs after the server accepts connections.
+      db.wait_until_succeeds("sudo -u postgres psql -d pbx -c 'SELECT 1'")
       db.succeed(
           "sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \""
           "CREATE ROLE pbx_telephony LOGIN NOINHERIT PASSWORD 'vm-telephony-password'; "
@@ -100,6 +111,10 @@ pkgs.testers.runNixOSTest (
               f"${lib.getExe telephony} {step}"
           )
       db.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${../kamailio/database.sql}")
+      db.succeed("${valkey.stream} | podman load")
+      valkey = "podman run -d --replace --name valkey --network host --read-only ${valkey.imageRef} ${lib.escapeShellArgs valkey.defaultArgs}"
+      db.succeed(valkey)
+      db.wait_for_open_port(6379)
 
       client.succeed(
           "nft -f - <<'EOF'\n"
@@ -115,6 +130,8 @@ pkgs.testers.runNixOSTest (
       )
       for name, machine in edges.items():
           machine.wait_for_unit("keepalived.service")
+          # kube-proxy's job: the Valkey Service address leads to the db VM.
+          machine.succeed("iptables -t nat -A OUTPUT -d ${valkeyAddress} -p tcp --dport 6379 -j DNAT --to-destination ${dbIP}:6379")
           machine.succeed("${kamailio.stream} | podman load")
           machine.succeed("${media.stream} | podman load")
           machine.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio /run/test-spool /run/test-tls")
@@ -171,6 +188,64 @@ pkgs.testers.runNixOSTest (
           return new
 
       register = "python3 ${../sip/register.py} ${publicAddress} ${../sip/register.xml} "
+      call = (
+          "python3 ${./call.py} ${publicAddress} ${../sip/register.py} ${../sip/register.xml} "
+          "${../kamailio/calls/caller.xml} ${../kamailio/calls/callee.xml} "
+      )
+
+      def sessions(name):
+          output = edges[name].succeed("echo 'list numsessions' | nc -N 127.0.0.1 9900")
+          return {
+              line.split()[2].rstrip(":"): int(line.split()[-1])
+              for line in output.splitlines() if line.startswith("Current sessions") and len(line.split()) == 4
+          }
+
+      def idle(name):
+          edges[name].wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+
+      def check_recovery(capture, port, killed, after):
+          """RTP toward the phone on `port` resumes within 3 s of the kill, then flows for `after` s."""
+          times = [
+              float(fields[0]) for fields in map(str.split, capture.splitlines())
+              if len(fields) > 4 and fields[4].rstrip(":").endswith(f".{port}")
+          ]
+          gaps = [(later - earlier, later) for earlier, later in zip(times, times[1:]) if later > killed]
+          assert gaps, f"no RTP toward port {port} after the kill"
+          longest, resumed = max(gaps)
+          print(f"RTP toward port {port}: longest gap {longest:.2f} s, resumed {resumed - killed:.2f} s after the kill, "
+                f"last packet {times[-1] - killed:.2f} s after it")
+          assert resumed - killed <= 3, resumed - killed
+          assert times[-1] - resumed >= after, times[-1] - resumed
+
+      def media_survives_failover(kill, seconds=32):
+          """Holds a call through the holder, stops the holder's services with `kill`, and checks the
+          audio resumes through the other edge."""
+          old = holder()
+          client.succeed(
+              "rm -f /tmp/call-result; tcpdump -n -tt -l -i eth1 'udp and (dst port 8000 or dst port 8100)' "
+              ">/tmp/rtp.log 2>/tmp/tcpdump.err & echo $! >/tmp/tcpdump.pid"
+          )
+          client.wait_until_succeeds("grep -q listening /tmp/tcpdump.err", timeout=10)
+          client.succeed(call + f"{seconds} /tmp/call-result >/tmp/call.log 2>&1 &")
+          edges[old].wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions own: 1'", timeout=20)
+          # Audio flows, and the standby has had time to copy the session.
+          time.sleep(3)
+          standby = sessions("edge2" if old == "edge1" else "edge1")
+          print(f"call set up through {old}; standby sessions {standby}")
+          killed = float(client.succeed("date +%s.%N"))
+          new = fail_over(kill)
+          client.wait_until_succeeds("test -e /tmp/call-result", timeout=seconds + 60)
+          client.succeed("kill -INT $(cat /tmp/tcpdump.pid)")
+          client.wait_until_succeeds("grep -q 'packets captured' /tmp/tcpdump.err", timeout=10)
+          print(client.succeed("cat /tmp/call.log"))
+          capture = client.succeed("cat /tmp/rtp.log")
+          # 8100 carries the caller's audio to phone_a, and 8000 phone_a's echo back to the caller.
+          for port in [8100, 8000]:
+              check_recovery(capture, port, killed, 20)
+          assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], "SIPp reported a failed call"
+          assert standby.get("foreign") == 1, standby
+          idle(new)
+          start(old)
 
       try:
           start("edge1")
@@ -184,6 +259,34 @@ pkgs.testers.runNixOSTest (
               fail_over("podman stop --time 0 kamailio")
               client.succeed(register + "phone_a vm-phone-password --local-port 6000")
               start("edge1")
+
+          with subtest("media-survives-edge-kill"):
+              media_survives_failover("podman kill rtpengine kamailio")
+
+          with subtest("valkey-down-new-calls-work"):
+              for outage, restore in [
+                  ("podman stop valkey", valkey),
+                  # A lost node answers nothing, so every Valkey command waits for its timeout.
+                  ("iptables -I INPUT -p tcp --dport 6379 -j DROP", "iptables -D INPUT -p tcp --dport 6379 -j DROP"),
+              ]:
+                  db.succeed(outage)
+                  try:
+                      client.succeed("rm -f /tmp/call-result; " + call + "5 /tmp/call-result")
+                      assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], "SIPp reported a failed call"
+                  finally:
+                      db.succeed(restore)
+                  idle(holder())
+              db.wait_for_open_port(6379)
+
+          with subtest("the standby copies new calls again after Valkey returns, before any failover"):
+              old = holder()
+              client.succeed("rm -f /tmp/call-result; " + call + "15 /tmp/call-result >/tmp/call.log 2>&1 &")
+              edges["edge2" if old == "edge1" else "edge1"].wait_until_succeeds(
+                  "echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions foreign: 1'", timeout=20
+              )
+              client.wait_until_succeeds("test -e /tmp/call-result", timeout=60)
+              assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], client.succeed("cat /tmp/call.log")
+              idle(old)
       except Exception:
           for name, machine in edges.items():
               for container in ["kamailio", "rtpengine"]:
