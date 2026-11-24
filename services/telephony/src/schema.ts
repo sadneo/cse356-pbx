@@ -86,6 +86,14 @@ export const sipDirectory = telephony.table(
       .on(table.businessId, table.number)
       .where(sql`NOT ${table.deleted}`),
     index("directory_business_idx").on(table.businessId),
+    // Kamailio filters its adapter views (0000_initial.sql) by their varchar columns. These indexes
+    // repeat those casts, so a REGISTER or call lookup is an index scan.
+    index("directory_kamailio_username_idx")
+      .on(sql`(${table.sipUsername}::varchar(64))`)
+      .where(sql`${table.enabled}`),
+    index("directory_kamailio_dial_idx")
+      .on(sql`(${table.businessId}::varchar(36))`, sql`(${table.number}::varchar(8))`)
+      .where(sql`${table.enabled}`),
   ],
 );
 

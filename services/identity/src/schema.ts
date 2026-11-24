@@ -65,12 +65,10 @@ export const supportTickets = identity.table(
       sql`char_length(${table.description}) BETWEEN 1 AND 4000 AND ${table.description} ~ '[^[:space:]]'`,
     ),
     check("support_closure", sql`(${table.closedAt} IS NULL) = (${table.closedByUserId} IS NULL)`),
-    index("support_business_created_idx").on(
-      table.businessId,
-      table.createdAt.desc(),
-      table.id.desc(),
-    ),
-    index("support_created_idx").on(table.createdAt.desc(), table.id.desc()),
+    // Ascending columns: a backward scan serves the newest-first lists. Drizzle's .desc() builds
+    // DESC NULLS LAST, which ORDER BY ... DESC (NULLS FIRST) cannot use.
+    index("support_business_created_idx").on(table.businessId, table.createdAt, table.id),
+    index("support_created_idx").on(table.createdAt, table.id),
   ],
 );
 

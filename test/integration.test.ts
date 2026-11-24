@@ -3066,10 +3066,10 @@ describe("deployed workspace slice", () => {
     const outbox = { stale: randomUUID(), recent: randomUUID() };
     const inbox = { stale: randomUUID(), recent: randomUUID() };
     await sql`INSERT INTO telephony.outbox (id, type, aggregate_id, aggregate_version, payload, occurred_at, published)
-      VALUES (${outbox.stale}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '2 days', true),
-        (${outbox.recent}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '1 hour', true)`;
+      VALUES (${outbox.stale}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '1 hour', true),
+        (${outbox.recent}, 'call.leg.ended', ${randomUUID()}, 1, '{}', now() - interval '1 minute', true)`;
     await sql`INSERT INTO telephony.inbox (id, received_at)
-      VALUES (${inbox.stale}, now() - interval '8 days'), (${inbox.recent}, now() - interval '6 days')`;
+      VALUES (${inbox.stale}, now() - interval '2 days'), (${inbox.recent}, now() - interval '1 hour')`;
     await restartService("telephony");
     await eventually(async () => {
       expect(
