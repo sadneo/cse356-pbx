@@ -146,6 +146,14 @@ let
             "staging-cluster"
           ];
         };
+        staging-5 = {
+          ip = "10.0.3.64";
+          role = "agent";
+          tags = [
+            "staging"
+            "staging-cluster"
+          ];
+        };
         staging-load = {
           ip = "10.0.3.79";
           role = "plain";
