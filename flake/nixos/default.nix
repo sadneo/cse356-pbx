@@ -166,6 +166,8 @@ let
       tools = rec {
         target = platform.sipEdge.virtualAddress or platform.sipEdge.publicAddress;
         realm = platform.sipRealm;
+        # Reserved for the staging SIP edge (decision D5); job 6 assigns it to sipEdge.
+        virtualAddress = "10.0.0.154";
         # Staging machines created but not yet in the hive; move each to `nodes` once it is.
         machines = lib.mapAttrs (_: node: node.ip) nodes // {
           staging-5 = "10.0.3.64";
@@ -175,6 +177,7 @@ let
           machines
           // lib.listToAttrs (lib.mapAttrsToList (_: ip: lib.nameValuePair ip ip) machines)
           // {
+            ${virtualAddress} = virtualAddress;
             ${publicHostname} = target;
           };
       };
