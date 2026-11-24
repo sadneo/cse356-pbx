@@ -40,6 +40,12 @@ Host staging-build
 Host staging-2 staging-3 staging-4 staging-load staging-build
 	ProxyJump staging-1
 
+Host staging-1
+	# Parallel builds share one jump connection.
+	ControlMaster auto
+	ControlPath /tmp/opencode/ssh-%C
+	ControlPersist 10m
+
 Host staging-1 staging-2 staging-3 staging-4 staging-load staging-build
 	User root
 	ForwardAgent no
