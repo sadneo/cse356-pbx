@@ -43,8 +43,10 @@ assert check "plain roles" (lib.all (name:
 assert check "packet tools" (all staging (cfg: lib.all (name: lib.any (package: lib.getName package == name) cfg.environment.systemPackages) [ "tcpdump" "wireshark-cli" ]));
 assert check "secret commands" (all staging (cfg: all cfg.deployment.keys (key:
   key.keyCommand != null
-  && builtins.head key.keyCommand == "ssh"
-  && builtins.elem (builtins.elemAt key.keyCommand 1) (builtins.attrNames expected)
+  && (
+    (builtins.head key.keyCommand == "ssh" && builtins.elem (builtins.elemAt key.keyCommand 1) (builtins.attrNames expected))
+    || (builtins.head key.keyCommand == "cat" && lib.all (lib.hasPrefix "/root/.local/state/pbx-staging/") (builtins.tail key.keyCommand))
+  )
   && key.destDir == "/var/lib/pbx-platform"
   && key.permissions == "0600"
 )));
@@ -74,7 +76,7 @@ assert check "cluster" (lib.all (name:
   && check "${name} host FreeSWITCH" (!cfg.services.freeswitch.enable && !(cfg.systemd.services ? freeswitch))
 ) (builtins.attrNames cluster));
 assert check "bootstrap secrets" (lib.all (file:
-  staging.staging-1.deployment.keys.${file}.keyCommand == [ "ssh" "staging-build" "cat /root/.local/state/pbx-staging/${file}" ]
+  staging.staging-1.deployment.keys.${file}.keyCommand == [ "cat" "/root/.local/state/pbx-staging/${file}" ]
 ) [ "secrets.yaml" "kamailio-secret.yaml" "pstn-secret.yaml" ]);
 assert check "rendered endpoints" (
   let
@@ -88,8 +90,67 @@ assert check "rendered endpoints" (
   && data.STRIPE_JS_URL == "http://10.0.3.79:9/stripe.js"
   && data.DIDWW_URL == "http://10.0.3.79:9"
   && data.DIDWW_TRUNK_ID == ""
+  && data.PUBLIC_ORIGIN == "https://pbx-staging.test"
+  && data.SIP_REALM == "pbx-staging.test"
+  && data.SIP_WS_URL == "wss://pbx-staging.test:8443"
+  && env.KAM_SIP_IP == expected.${edge}
+  && env.KAM_PUBLIC_IP == expected.${edge}
   && env.KAM_DID_IP == "10.0.3.79"
   && env.PSTN_US_HOST == "10.0.3.79:5070"
   && env.PSTN_INTL_HOST == "10.0.3.79:5070"
+);
+assert check "rendered images" (
+  let
+    cfg = staging.staging-1;
+    p = cfg.services.pbx.platform;
+    deployments = builtins.filter (resource: resource.kind == "Deployment") cfg.services.k3s.manifests."40-pbx-services".content;
+  in
+  lib.all (deployment:
+    let name = lib.removeSuffix "-worker" deployment.metadata.name;
+    in lib.all (container: container.image == p.images.${name}.imageRef) (
+      deployment.spec.template.spec.containers ++ deployment.spec.template.spec.initContainers
+    )
+  ) deployments
+);
+assert check "rendered TLS" (
+  let
+    manifests = staging.staging-1.services.k3s.manifests;
+    resources = manifests."50-pbx-certificate".content;
+    ca = builtins.elemAt resources 1;
+    leaf = builtins.elemAt resources 3;
+    ingress = lib.findFirst (resource: resource.kind == "Ingress") null manifests."40-pbx-services".content;
+  in
+  builtins.length resources == 4
+  && (builtins.head resources).spec.selfSigned == { }
+  && ca.spec.isCA
+  && ca.spec.secretName == "pbx-staging-tls-ca"
+  && (builtins.elemAt resources 2).spec.ca.secretName == ca.spec.secretName
+  && leaf.spec.issuerRef.name == (builtins.elemAt resources 2).metadata.name
+  && leaf.spec.secretName == "pbx-staging-tls"
+  && leaf.spec.dnsNames == [ "pbx-staging.test" ]
+  && ingress.spec.tls == [ { hosts = [ "pbx-staging.test" ]; secretName = "pbx-staging-tls"; } ]
+);
+assert check "rendered storage" (
+  let
+    cfg = staging.staging-1;
+    resources = cfg.services.k3s.manifests."20-pbx-infrastructure".content;
+    postgres = lib.findFirst (resource: resource.kind == "Cluster") null resources;
+    rabbitmq = lib.findFirst (resource: resource.kind == "RabbitmqCluster") null resources;
+    monitoring = cfg.services.pbx.platform.helmCharts.monitoring.values;
+  in
+  postgres.spec.storage.storageClass == "local-path"
+  && postgres.spec.instances == 3
+  && rabbitmq.spec.persistence.storageClassName == "local-path"
+  && rabbitmq.spec.replicas == 3
+  && monitoring.vmsingle.spec.storage.storageClassName == "local-path"
+  && monitoring.grafana.persistence.storageClassName == "local-path"
+  && monitoring.grafana.ingress.hosts == [ "pbx-staging.test" ]
+  && monitoring.grafana.ingress.tls == [ { hosts = [ "pbx-staging.test" ]; secretName = "pbx-staging-tls"; } ]
+);
+assert check "runtime secret sources" (
+  let manifests = staging.staging-1.services.k3s.manifests;
+  in manifests."01-pbx-secrets".source == "/var/lib/pbx-platform/secrets.yaml"
+  && manifests."02-pbx-kamailio-secret".source == "/var/lib/pbx-platform/kamailio-secret.yaml"
+  && manifests."02-pbx-pstn-secret".source == "/var/lib/pbx-platform/pstn-secret.yaml"
 );
 pkgs.runCommand "pbx-staging-isolation-check" { } "touch $out"

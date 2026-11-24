@@ -180,7 +180,7 @@ let
         ({ name, ... }: {
           deployment.keys = lib.mkIf (name == bootstrapNode) (
             lib.genAttrs [ "secrets.yaml" "kamailio-secret.yaml" "pstn-secret.yaml" ] (file: {
-              keyCommand = [ "ssh" "staging-build" "cat /root/.local/state/pbx-staging/${file}" ];
+              keyCommand = [ "cat" "/root/.local/state/pbx-staging/${file}" ];
               destDir = "/var/lib/pbx-platform";
               permissions = "0600";
             })
