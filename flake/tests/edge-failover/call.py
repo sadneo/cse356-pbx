@@ -34,19 +34,21 @@ with tempfile.TemporaryDirectory() as directory:
     receiver = subprocess.Popen([
         "sipp", f"{args.address}:5060", "-sf", str(callee), "-s", "phone_a", "-p", "6000", "-mp", "8100",
         "-rtp_echo", "-m", "1", "-l", "1", "-key", "attack_script", "/dev/null",
-        "-timeout", timeout, "-nostdin",
+        "-timeout", timeout, "-nostdin", "-trace_err",
     ], cwd=directory)
     try:
         result = subprocess.run([
             "sipp", f"{args.address}:5060", "-sf", str(caller), "-s", "101",
             "-au", "caller_a", "-ap", "vm-phone-password", "-key", "from_user", "caller_a",
             "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1", "-timeout", timeout, "-nostdin",
-            "-audiotolerance", "0.5", "-rtpcheck_debug",
+            "-audiotolerance", "0.5", "-rtpcheck_debug", "-trace_err",
         ], timeout=args.seconds + 40, cwd=directory)
         callee_code = receiver.wait(timeout=15)
     finally:
         if receiver.poll() is None:
             receiver.terminate()
+    for log in pathlib.Path(directory).glob("*errors.log"):
+        print(log.name, log.read_text()[-4000:])
     for log in pathlib.Path(directory).glob("debugafile"):
         lines = log.read_text().splitlines()
         print(f"RTP check: {sum('NODATA' in line for line in lines)} empty reads, "
