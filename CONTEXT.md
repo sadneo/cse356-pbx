@@ -18,7 +18,7 @@ to existing customers from their next renewal.
 
 ## Implementation
 
-- `services/billing/src/cycles.ts` selects the historical regular price list at
+- `services/billing/src/cycles.ts` selects the historical price list at
   `nextBillingAt`, charges each renewing product at that price, and updates the item's
   stored unit price for its new coverage period. Late workers use boundary-time prices.
 - Issued invoices and their retries keep their amounts. Existing paid periods and historical
@@ -29,21 +29,14 @@ to existing customers from their next renewal.
   preserve sub-millisecond ordering at the boundary.
 - Purchase-time pricing, signup invoice price versions, and call event-time pricing already
   use the required timing rules and retain their existing implementations.
-- Customer-facing pricing text, API field descriptions, operator sale text, and the billing
+- Customer-facing pricing text, API field descriptions, and the billing
   README describe repricing at renewal.
-
-## Scope decision
-
-Flash sales retain their advertised first-period-only subscription discount. Renewals use
-the regular price effective at the boundary, including boundaries inside a sale window.
-Plan included extensions and minutes retain their existing behavior; the change concerns prices.
-Future review should confirm this promotion scope against course policy if necessary.
 
 ## Regression coverage
 
 `services/billing/test/policy.integration.test.ts` includes coverage for all six recurring
 products, quantities, price increases and decreases, exact-boundary and sub-millisecond selection, delayed
-workers, forecast/invoice agreement, an active sale at renewal, unchanged historical invoices,
+workers, forecast/invoice agreement, unchanged historical invoices,
 and a declined payment retry retaining its original invoice amount. The small-balance forecast
 fixture changes the catalog price rather than relying on a saved subscription price.
 

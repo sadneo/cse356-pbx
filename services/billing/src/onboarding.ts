@@ -288,7 +288,7 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const priceList = await currentPrices(tx, new Date(at.epochMilliseconds));
+      const priceList = await currentPrices(tx);
       const total = proratedCents(priceList.prices.plan.price, at, period);
       const id = randomUUID();
       await tx.insert(invoices).values({

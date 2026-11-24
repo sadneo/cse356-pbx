@@ -257,7 +257,7 @@ export function subscriptionService(
           ),
         );
       await eligible(tx, input, account, at);
-      const { prices, regularPrices } = await currentPrices(tx, at);
+      const { prices } = await currentPrices(tx);
       const quote = subscriptionQuote(
         subscriptionPrice(prices, input.product),
         input.quantity,
@@ -285,7 +285,7 @@ export function subscriptionService(
         product: input.product,
         resourceRef,
         quantity: input.quantity,
-        unitPrice: subscriptionPrice(regularPrices, input.product),
+        unitPrice: subscriptionPrice(prices, input.product),
         initialInvoiceId: input.requestId,
         effectiveAt: at,
         periodStart: quote.periodStart,
