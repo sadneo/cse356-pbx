@@ -1358,15 +1358,12 @@ describe("deployed workspace slice", () => {
     replica.stderr?.on("data", (chunk) => logs.push(`calls-media-replica: ${chunk}`));
     try {
       await eventually(async () => expect(await status(fetch(`${endpoint}/readyz`))).toBe(200));
-      const race = await Promise.all([
+      // Two uploads queue on one process; the third races them from another process.
+      const responses = await Promise.all([
         producerUpload(path),
         producerUpload(path),
         producerUpload(path, wav(), endpoint),
       ]);
-      expect(race.map((r) => r.status).sort()).toEqual([200, 201, 503]);
-      const responses = await Promise.all(
-        race.map(async (r) => (r.status === 503 ? producerUpload(path) : r)),
-      );
       expect(responses.map((r) => r.status).sort()).toEqual([200, 200, 201]);
       const ids = await Promise.all(
         responses.map(async (r) => ((await r.json()) as { id: string }).id),
