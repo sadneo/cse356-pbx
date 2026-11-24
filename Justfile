@@ -9,6 +9,10 @@ build *cmd:
 slot job *cmd:
     BUILD_HOST=staging-build BUILD_SLOTS=3 bash scripts/remote-build.sh bash flake/staging/slot.sh "${PBX_SLOT_MAX:-90m}" "$@"
 
+# Dummy Stripe, DIDWW and PSTN secrets for staging; refuses to overwrite existing files.
+staging-secrets:
+    BUILD_HOST=staging-build BUILD_SLOTS=3 bash scripts/remote-build.sh bash scripts/staging-secrets.sh
+
 results-pull:
     mkdir -p ~/.local/state/pbx-staging/results
     rsync -a -e 'ssh -F ssh_config' staging-build:/srv/pbx-results/ ~/.local/state/pbx-staging/results/
