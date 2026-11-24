@@ -150,7 +150,7 @@ let
           ip = "10.0.3.79";
           role = "plain";
           tags = [ "staging" ];
-          modules = [ ];
+          modules = [ ../staging/load.nix ];
         };
         staging-build = {
           ip = "10.0.0.33";

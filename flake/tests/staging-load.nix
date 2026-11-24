@@ -2,10 +2,23 @@
 
 let
   telephony = pkgs.callPackage ../../services/telephony/package.nix { };
-  # Logs the fields SIPp reads from an injection file, one call per line.
+  # Logs the fields SIPp reads from an injection file, one call per line. SIPp runs as a client
+  # only when the scenario starts with a send, so each call sends a MESSAGE to itself.
   fields = pkgs.writeText "fields.xml" ''
     <?xml version="1.0" encoding="UTF-8"?>
     <scenario name="Print injected fields">
+      <send><![CDATA[
+        MESSAGE sip:[field2]@[remote_ip]:[remote_port] SIP/2.0
+        Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+        From: <sip:[field0]@[local_ip]>;tag=[call_number]
+        To: <sip:[field2]@[remote_ip]:[remote_port]>
+        Call-ID: [call_id]
+        CSeq: 1 MESSAGE
+        Max-Forwards: 70
+        Content-Length: 0
+
+      ]]></send>
+      <recv request="MESSAGE" timeout="5000"/>
       <nop><action><log message="[field0];[field1];[field2]"/></action></nop>
     </scenario>
   '';
@@ -97,7 +110,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("port 9 refuses connections"):
         # curl exits 7 when the connection is refused and 28 when it times out.
-        client.succeed("curl -sS --connect-timeout 5 http://10.0.3.79:9; test $? -eq 7")
+        status, output = client.execute("curl -sS --connect-timeout 5 http://10.0.3.79:9")
+        assert status == 7, (status, output)
 
     with subtest("SIPp has a raised open-file limit"):
         assert load.succeed("systemctl show -P LimitNOFILE pbx-fake-vendor").strip() == "65536"
@@ -113,7 +127,7 @@ pkgs.testers.runNixOSTest {
         ), users
         load.succeed("pbx-staging-users 3 > /tmp/users.csv")
         load.succeed(
-            "sipp 127.0.0.1 -sf ${fields} -inf /tmp/users.csv -m 3 -nostdin -timeout 10s "
+            "sipp 127.0.0.1:5080 -i 127.0.0.1 -p 5080 -sf ${fields} -inf /tmp/users.csv -m 3 -nostdin -timeout 10s "
             "-trace_logs -log_file /tmp/fields.log"
         )
         logged = load.succeed("cat /tmp/fields.log")
@@ -177,7 +191,7 @@ pkgs.testers.runNixOSTest {
             "SELECT config->>'kind' FROM telephony.call_features WHERE business_id = '${business}' AND NOT deleted ORDER BY 1"
         ).splitlines() == ["ivr_menu", "ring_group"]
         route = sql(
-            "SELECT n.status || '|' || f.config->>'kind' FROM telephony.numbers n "
+            "SELECT n.status || '|' || (f.config->>'kind') FROM telephony.numbers n "
             "JOIN telephony.number_routes r ON r.id = n.id AND r.business_id = n.business_id "
             "JOIN telephony.call_features f ON f.id::text = r.destination AND f.business_id = n.business_id "
             "WHERE n.e164 = '+16315550100' AND n.business_id = '${business}'"
