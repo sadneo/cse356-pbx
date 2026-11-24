@@ -1,0 +1,40 @@
+--- a/src/modules/dialog/dlg_handlers.c
++++ b/src/modules/dialog/dlg_handlers.c
+@@ -812,7 +812,8 @@
+ 		dlg_release(dlg);
+ 	}
+ 
+-	if(dlg_enable_dmq) {
++	/* without a dialog yet, dlg_manage() registers the sync when it creates one */
++	if(dlg_enable_dmq && dlg != NULL) {
+ 		iuid = dlg_get_iuid_shm_clone(dlg);
+ 		if(iuid == NULL) {
+ 			LM_ERR("failed to create dialog unique id clone\n");
+@@ -2053,6 +2054,7 @@
+ 	int backup_mode;
+ 	dlg_cell_t *dlg = NULL;
+ 	tm_cell_t *t = NULL;
++	dlg_iuid_t *iuid = NULL;
+ 
+ 	if((msg->to == NULL && parse_headers(msg, HDR_TO_F, 0) < 0)
+ 			|| msg->to == NULL) {
+@@ -2077,6 +2079,19 @@
+ 		if(t != NULL) {
+ 			dlg_set_tm_callbacks(t, msg, dlg, spiral_detected);
+ 			_dlg_ctx.t = 1;
++			/* dlg_onreq() ran when the transaction was created, before this
++			 * dialog existed, so the DMQ sync on relay is registered here */
++			if(dlg_enable_dmq) {
++				iuid = dlg_get_iuid_shm_clone(dlg);
++				if(iuid == NULL) {
++					LM_ERR("failed to create dialog unique id clone\n");
++				} else if(d_tmb.register_tmcb(msg, t, TMCB_REQUEST_FWDED,
++								  dlg_on_send, (void *)iuid, dlg_iuid_sfree)
++						  < 0) {
++					LM_ERR("failed to register TMCB_REQUEST_FWDED\n");
++					shm_free(iuid);
++				}
++			}
+ 			LM_DBG("dialog created on existing transaction\n");
+ 		} else {
+ 			LM_DBG("dialog created before transaction\n");

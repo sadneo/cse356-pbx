@@ -18,6 +18,10 @@ kamailio.overrideAttrs (old: {
     # when a retransmission of the request ended its script, so slow routing lost the call.
     ./tm-orphan-skip-replied.patch
     ./tm-orphan-skip-retransmission.patch
+    # A dialog created after its INVITE's transaction (kamailio.cfg calls t_newtran() first, to
+    # absorb retransmissions before authentication) never reached the DMQ peers, so the other edge
+    # answered in-dialog requests with 481 after a failover.
+    ./dialog-dmq-existing-transaction.patch
   ];
   modules = [
     "sl"
