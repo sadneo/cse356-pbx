@@ -205,6 +205,7 @@ test("GET missing account is read-only pending", async () => {
     businessId,
     status: "pending",
     timezone: "America/New_York",
+    creditBalanceCents: "0",
   });
   expect(await sql`SELECT * FROM billing.accounts`).toHaveLength(0);
 });

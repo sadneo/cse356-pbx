@@ -3413,6 +3413,7 @@ describe("deployed workspace slice", () => {
       businessId: admin.actor.businessId,
       status: "pending",
       timezone: "America/New_York",
+      creditBalanceCents: "0",
     });
     expect(
       await sql`SELECT business_id FROM billing.accounts
@@ -3485,6 +3486,7 @@ describe("deployed workspace slice", () => {
       businessId: admin.actor.businessId,
       status: "pending",
       timezone: "America/New_York",
+      creditBalanceCents: "0",
     });
   });
 

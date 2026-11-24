@@ -56,6 +56,11 @@ export async function savePrices(
       throw new ORPCError("CONFLICT", {
         message: "Prices changed since they were loaded; reload and try again",
       });
+    // Accounts' remaining credit has no postpaid equivalent to go back to.
+    if (live.prices.prepaid && !prices.prepaid)
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Prepaid usage cannot be switched back to invoiced usage",
+      });
     // Commit-adjacent time keeps created_at in version order for pricesAt.
     const [row] = await tx
       .insert(priceLists)

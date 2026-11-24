@@ -29,6 +29,8 @@ function Usage() {
     ...orpc.usage.legs.queryOptions({ input: { limit: pageSize, offset } }),
     enabled: admin,
   });
+  const prepaid = useQuery(orpc.catalog.queryOptions({ input: {} })).data?.prepaid;
+  const account = useQuery({ ...orpc.account.queryOptions({ input: {} }), enabled: !!prepaid });
   const current = summary.data;
   return (
     <Page>
@@ -76,6 +78,15 @@ function Usage() {
                     label: "Call charges so far",
                     children: usd(current.chargeCents),
                   },
+                  ...(prepaid && account.data
+                    ? [
+                        {
+                          key: "credit",
+                          label: "Prepaid call credit",
+                          children: usd(account.data.creditBalanceCents),
+                        },
+                      ]
+                    : []),
                 ]}
               />
               {(current.pendingLegs > 0 || current.reviewLegs > 0) && (
@@ -88,7 +99,9 @@ function Usage() {
                 />
               )}
               <Typography.Text type="secondary">
-                Call charges are invoiced after each billing period ends.
+                {prepaid
+                  ? `Call charges are deducted from your prepaid credit as calls end. More credit is charged to your card when the balance drops below $${prepaid.topUpBelow}. Invoices list deducted calls without charging them again.`
+                  : "Call charges are invoiced after each billing period ends."}
               </Typography.Text>
             </>
           )}
@@ -117,12 +130,14 @@ function Usage() {
               { title: "Charge", dataIndex: "chargeCents", render: (cents: string) => usd(cents) },
               {
                 title: "Invoice",
-                dataIndex: "invoiceId",
-                render: (id: string | null) =>
-                  id ? (
-                    <Link to="/billing/invoices/$id" params={{ id }}>
+                key: "invoice",
+                render: (_, leg: Leg) =>
+                  leg.invoiceId ? (
+                    <Link to="/billing/invoices/$id" params={{ id: leg.invoiceId }}>
                       View invoice
                     </Link>
+                  ) : leg.prepaid ? (
+                    "Deducted from credit"
                   ) : (
                     "Not yet invoiced"
                   ),

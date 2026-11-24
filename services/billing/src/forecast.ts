@@ -52,7 +52,14 @@ export async function revenueForecast(db: Database, days: number, at = new Date(
             endedAt: usageLegs.endedAt,
           })
           .from(usageLegs)
-          .where(and(eq(usageLegs.ratingStatus, "rated"), isNull(usageLegs.invoiceId)))
+          .where(
+            and(
+              eq(usageLegs.ratingStatus, "rated"),
+              isNull(usageLegs.invoiceId),
+              // Prepaid usage is paid by credit, not by the next invoice.
+              eq(usageLegs.prepaid, false),
+            ),
+          )
       ).map(rated);
       const [open] = await tx
         .select({

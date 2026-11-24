@@ -17,6 +17,7 @@ import {
   type Transaction,
 } from "./schema.ts";
 import { settledAccount } from "./account.ts";
+import { grantCredit } from "./credit.ts";
 import { logger } from "@pbx/runtime/log";
 
 export function invoiceTotal(amounts: string[]) {
@@ -40,6 +41,8 @@ function view(row: typeof invoices.$inferSelect) {
     issuedAt: row.createdAt.toISOString(),
     paidAt: row.paidAt?.toISOString() ?? null,
     carriedToInvoiceId: row.carriedToInvoiceId,
+    creditCents: row.creditCents,
+    usageDeductedCents: row.usageDeductedCents,
   };
 }
 
@@ -93,7 +96,10 @@ export function invoiceService(
     };
   }
 
-  async function finalize(tx: Transaction, input: CreateInvoiceInput) {
+  async function finalize(
+    tx: Transaction,
+    input: Omit<CreateInvoiceInput, "kind"> & { kind?: CreateInvoiceInput["kind"] | "top_up" },
+  ) {
     const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     const [stored] = await tx
       .select()
@@ -324,11 +330,13 @@ export function invoiceService(
           .set({ status: "paid", paidAt: new Date() })
           .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "open")))
           .returning({ id: invoices.id });
-        if (paid.length)
+        if (paid.length) {
           await tx
             .update(accounts)
             .set({ policyPublished: false })
             .where(eq(accounts.businessId, businessId));
+          await grantCredit(tx, invoiceId);
+        }
       }
     });
     const result = await get(businessId, invoiceId);
