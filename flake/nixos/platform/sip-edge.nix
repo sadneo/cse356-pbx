@@ -132,6 +132,13 @@ let
     lib.concatMapStrings (
       src: "iptables -A nixos-fw -p udp -s ${src} --dport ${port} -j nixos-fw-accept\n"
     ) sources;
+  # Metrics listeners bind node addresses; scrapes arrive from Flannel.
+  allowMetrics =
+    port:
+    import ./metrics-firewall.nix {
+      inherit lib port;
+      sources = [ "10.42.0.0/16" ];
+    };
   allowVrrpFrom = lib.concatMapStrings (
     src: "iptables -A nixos-fw -p vrrp -s ${src} -j nixos-fw-accept\n"
   );
@@ -250,6 +257,7 @@ in
         lib.optionalString edge (
           allowFrom [ freeswitchAddress ] "5070"
           + allowFrom edgeAddresses (toString dmqPort)
+          + allowMetrics 9494
           + lib.optionalString replicated (allowVrrpFrom keepalivedPeers)
         )
         + lib.optionalString freeswitchHost (
@@ -368,7 +376,7 @@ in
                       name = "kamailio";
                       image = cfg.image.imageRef;
                       imagePullPolicy = "Never";
-                      inherit ports;
+                      ports = ports ++ [ (port "kam-metrics" 9494 "TCP") ];
                       # TELEPHONY_URL, for outbound call routing.
                       envFrom = [ { configMapRef.name = "pbx-config"; } ];
                       env =

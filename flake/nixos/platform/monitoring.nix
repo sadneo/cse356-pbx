@@ -203,6 +203,10 @@ in
             selector.matchLabels."app.kubernetes.io/name" = "traefik";
             podMetricsEndpoints = [ { port = "metrics"; } ];
           })
+          (scrape "VMPodScrape" "sip-edge" {
+            selector.matchLabels.app = "sip-edge";
+            podMetricsEndpoints = [ { port = "kam-metrics"; } ];
+          })
         ];
       };
     };
