@@ -125,7 +125,9 @@ let
     (port "sips" 5061 "TCP")
     (port "wss" 8443 "TCP")
     (port "dmq" dmqPort "UDP")
+    (port "metrics" kamailioMetricsPort "TCP")
   ];
+  kamailioMetricsPort = 9494;
 
   allowFrom =
     sources: port:
@@ -238,11 +240,14 @@ in
     networking.firewall = {
       allowedUDPPorts = lib.optional edge 5060;
       allowedUDPPortRanges = lib.optional edge cfg.mediaPorts;
-      allowedTCPPorts = lib.optionals edge [
-        5060
-        5061
-        8443
-      ];
+      allowedTCPPorts =
+        lib.optionals edge [
+          5060
+          5061
+          8443
+        ]
+        # Scrapes from other nodes arrive masqueraded, as for node-exporter.
+        ++ lib.optional (edge && platform.monitoring.enable) kamailioMetricsPort;
 
       # Kamailio signals from the virtual address; RTPEngine reaches FreeSWITCH from node addresses.
       # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.

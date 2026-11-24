@@ -37,6 +37,7 @@ pkgs.testers.runNixOSTest (
       environment.systemPackages = [
         pkgs.openssl
         pkgs.netcat
+        pkgs.curl
       ];
       services.postgresql = {
         enable = true;
@@ -212,6 +213,15 @@ pkgs.testers.runNixOSTest (
               assert records.count("200|t|102|101") == 11, records
               assert "487|f|102|101" in records, records
               assert len(records) == 12, records
+
+          with subtest("metrics endpoint reports call and capacity counters"):
+              metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
+              values = dict(line.split()[:2] for line in metrics.splitlines() if line and not line.startswith("#"))
+              assert int(values["kamailio_dialog_processed_dialogs"]) >= 12, metrics
+              assert values["kamailio_dialog_active_dialogs"] == "0", metrics
+              for name in ["kamailio_dialog_failed_dialogs", "kamailio_shmem_real_used_size", "kamailio_shmem_total_size", "kamailio_tcp_current_opened_connections"]:
+                  assert name in values, metrics
+              server.fail("curl -sf http://${serverIP}:9494/other")
 
           with subtest("an attended transfer's Replaces INVITE reaches the consulted phone in the same business only"):
               client.succeed(calls + "caller_a phone_a 6000 200 --replaces phone_t")

@@ -198,6 +198,10 @@ in
               }
             ];
           })
+          (scrape "VMPodScrape" "kamailio" {
+            selector.matchLabels.app = "sip-edge";
+            podMetricsEndpoints = [ { port = "metrics"; } ];
+          })
           (scrape "VMPodScrape" "traefik" {
             namespaceSelector.matchNames = [ "kube-system" ];
             selector.matchLabels."app.kubernetes.io/name" = "traefik";
