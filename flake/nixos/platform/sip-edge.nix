@@ -13,21 +13,18 @@ let
   # Fixed, so RTPEngine starts without cluster DNS. In the static band of k3s' default service
   # range, which dynamic allocation avoids.
   valkeyAddress = "10.43.0.56";
+  replication = cfg.mediaReplication;
   # A DaemonSet has one argument list, so each edge picks its section of this file by node name.
-  # Each edge writes its sessions to its own Valkey database, numbered by its place in cfg.nodes,
-  # and copies its peers' sessions as they change.
-  rtpengineSessions = lib.concatImapStrings (
-    index: name:
-    let
-      databases = lib.imap0 (database: _: toString database) edgeAddresses;
-      own = toString (index - 1);
-    in
-    ''
+  # Each edge writes its sessions to its own Valkey database and copies its peers' as they change.
+  rtpengineSessions = lib.concatStrings (
+    lib.mapAttrsToList (name: database: ''
       [${name}]
-      redis = ${valkeyAddress}:6379/${own}
-      subscribe-keyspace = ${lib.concatStringsSep ";" (lib.remove own databases)}
-    ''
-  ) (builtins.attrNames cfg.nodes);
+      redis = ${valkeyAddress}:6379/${toString database}
+      subscribe-keyspace = ${
+        lib.concatMapStringsSep ";" toString (builtins.attrValues (removeAttrs replication.databases [ name ]))
+      }
+    '') replication.databases
+  );
   # FreeSWITCH's writable state is per-process: live calls die with the container anyway.
   freeswitchMounts = {
     run = "/run/freeswitch";
@@ -87,6 +84,7 @@ let
   freeswitchAddress = cfg.nodes.${cfg.freeswitchNode};
   edgeAddresses = builtins.attrValues cfg.nodes;
   replicated = builtins.length edgeAddresses > 1;
+  mediaReplicated = replicated && replication.enable;
   keepalivedPeers = lib.remove cfg.nodes.${nodeName} edgeAddresses;
   virtualAddress = if cfg.virtualAddress == null then lib.head edgeAddresses else cfg.virtualAddress;
   secretEnv = name: secret: key: {
@@ -230,6 +228,14 @@ in
       default = null;
       description = "Optional additional runtime Secret manifest for adding Kamailio to an existing cluster.";
     };
+    mediaReplication = {
+      enable = lib.mkEnableOption "copying each edge's RTPEngine media sessions to the other edges through Valkey, so calls keep their audio when the virtual address moves. Needs the pbx-rtpengine-valkey Secret";
+      databases = lib.mkOption {
+        type = lib.types.attrsOf (lib.types.ints.between 0 15);
+        default = { };
+        description = "Valkey database each edge node writes its media sessions to, keyed by node name. Pinned, so changing the edge set never moves a node's sessions into another node's database.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -244,6 +250,14 @@ in
       {
         assertion = platform.tlsSecretName != null;
         message = "The SIP edge requires a TLS Secret for SIPS and WSS.";
+      }
+      {
+        assertion =
+          replication.enable
+          -> replicated
+            && builtins.attrNames replication.databases == builtins.attrNames cfg.nodes
+            && lib.allUnique (builtins.attrValues replication.databases);
+        message = "Media replication needs two or more edge nodes, each with its own Valkey database.";
       }
     ];
 
@@ -287,9 +301,13 @@ in
         user = "nobody";
         fall = 2;
         rise = 2;
-        # Overrides the module's whole-second interval, so a dead edge is noticed within about 1 s
-        # and calls' audio resumes on the other edge within 3 s.
-        extraConfig = "interval 0.5";
+        # With media replication, failed containers on a live node move the address within about
+        # 1 s: two failed checks 0.5 s apart, each cut off after 1 s. A node that dies or loses its
+        # network stops advertising instead, and its peer takes over after three missed 1 s
+        # advertisements plus a skew of about 0.6 s.
+        timeout = lib.mkIf mediaReplicated 1;
+        # Overrides the module's whole-second interval.
+        extraConfig = lib.mkIf mediaReplicated "interval 0.5";
       };
       vrrpInstances.sip_edge = {
         inherit (cfg) interface;
@@ -302,6 +320,7 @@ in
         unicastPeers = keepalivedPeers;
         virtualIps = [ { addr = "${virtualAddress}/32"; } ];
         trackScripts = [ "sip_edge" ];
+        extraConfig = lib.mkIf mediaReplicated "advert_int 1";
       };
     };
 
@@ -312,7 +331,7 @@ in
           media
         ]
         ++ lib.optional freeswitchHost freeswitch
-        ++ lib.optional (replicated && !edge) valkey;
+        ++ lib.optional (mediaReplicated && !edge) valkey;
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
       };
@@ -333,7 +352,13 @@ in
               # A replacement must have synced from its peer before the next node restarts.
               minReadySeconds = 10;
               template = {
-                metadata.labels.app = "sip-edge";
+                metadata = {
+                  labels.app = "sip-edge";
+                }
+                # Restarts the edges when their Valkey settings change.
+                // lib.optionalAttrs mediaReplicated {
+                  annotations."pbx/rtpengine-sessions" = builtins.hashString "sha256" rtpengineSessions;
+                };
                 spec = podSpec // {
                   affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
                     {
@@ -370,7 +395,10 @@ in
                           name = "NODE_NAME";
                           valueFrom.fieldRef.fieldPath = "spec.nodeName";
                         }
-                      ];
+                      ]
+                      ++ lib.optional mediaReplicated (
+                        secretEnv "RTPENGINE_REDIS_AUTH_PW" "pbx-rtpengine-valkey" "password"
+                      );
                       # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
                       args =
                         media.defaultArgs
@@ -380,7 +408,7 @@ in
                           "--port-min=${toString cfg.mediaPorts.from}"
                           "--port-max=${toString cfg.mediaPorts.to}"
                         ]
-                        ++ lib.optionals replicated [
+                        ++ lib.optionals mediaReplicated [
                           "--config-file=/etc/rtpengine/rtpengine.conf"
                           "--config-section=$(NODE_NAME)"
                           # Media arriving at a copied session means the virtual address moved here.
@@ -395,7 +423,7 @@ in
                         ];
                       readinessProbe.exec.command = media.readinessCommand;
                       securityContext = containerSecurity;
-                      volumeMounts = lib.optional replicated {
+                      volumeMounts = lib.optional mediaReplicated {
                         name = "rtpengine";
                         mountPath = "/etc/rtpengine";
                         readOnly = true;
@@ -485,7 +513,7 @@ in
                     }
                     (spoolVolume edgeSpoolPath)
                   ]
-                  ++ lib.optional replicated {
+                  ++ lib.optional mediaReplicated {
                     name = "rtpengine";
                     configMap.name = "rtpengine-sessions";
                   };
@@ -606,7 +634,7 @@ in
         ]
         # Each edge's RTPEngine writes its sessions here and copies its peers' as they change, so
         # the edge that takes the virtual address already holds every call's media session.
-        ++ lib.optionals replicated [
+        ++ lib.optionals mediaReplicated [
           {
             apiVersion = "v1";
             kind = "ConfigMap";
@@ -625,6 +653,8 @@ in
             };
             spec = {
               replicas = 1;
+              # Two instances behind the Service would split the sessions between them.
+              strategy.type = "Recreate";
               selector.matchLabels.app = "rtpengine-valkey";
               template = {
                 metadata.labels.app = "rtpengine-valkey";
@@ -648,14 +678,20 @@ in
                       name = "valkey";
                       image = valkey.imageRef;
                       imagePullPolicy = "Never";
+                      env = [ (secretEnv "VALKEY_PASSWORD" "pbx-rtpengine-valkey" "password") ];
+                      args = valkey.defaultArgs ++ [
+                        "--requirepass"
+                        "$(VALKEY_PASSWORD)"
+                      ];
                       ports = [ (port "valkey" 6379 "TCP") ];
                       readinessProbe.tcpSocket.port = 6379;
                       securityContext = containerSecurity;
                       resources = {
                         requests = {
-                          cpu = "50m";
+                          cpu = "100m";
                           memory = "64Mi";
                         };
+                        # Above the image's 192 MB maxmemory plus Valkey's own overhead.
                         limits.memory = "256Mi";
                       };
                     }
@@ -680,6 +716,32 @@ in
                   protocol = "TCP";
                   port = 6379;
                   targetPort = "valkey";
+                }
+              ];
+            };
+          }
+          {
+            apiVersion = "networking.k8s.io/v1";
+            kind = "NetworkPolicy";
+            metadata = {
+              name = "rtpengine-valkey-ingress";
+              namespace = "pbx";
+            };
+            # Only the edges' RTPEngines; the namespace-wide internal-ingress policy skips this pod.
+            spec = {
+              podSelector.matchLabels.app = "rtpengine-valkey";
+              policyTypes = [ "Ingress" ];
+              ingress = [
+                {
+                  from = map (address: { ipBlock.cidr = "${address}/32"; }) (
+                    edgeAddresses ++ cfg.extraSourceAddresses
+                  );
+                  ports = [
+                    {
+                      protocol = "TCP";
+                      port = 6379;
+                    }
+                  ];
                 }
               ];
             };

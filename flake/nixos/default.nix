@@ -173,6 +173,12 @@ in
           paths = builtins.mapAttrs (_: node: node.config.system.build.toplevel.drvPath) (mkHive true).nodes;
         in
         builtins.deepSeq paths (pkgs.runCommand "pbx-source-cluster-check" { } "touch $out");
+      # Media replication waits for validation on staging before production turns it on.
+      production-media-replication-off =
+        assert lib.all (
+          node: !node.config.services.pbx.platform.sipEdge.mediaReplication.enable
+        ) (builtins.attrValues (mkHive false).nodes);
+        pkgs.runCommand "pbx-production-media-replication-off-check" { } "touch $out";
     };
   };
 

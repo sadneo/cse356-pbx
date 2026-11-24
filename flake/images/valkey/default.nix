@@ -15,14 +15,19 @@ let
       hash = "sha256-w64NFcv8n2+gdAOZpc6uWzbd2uoGcevD4ooXS3gh9oY=";
     };
   });
-  # A cache of live RTPEngine sessions only: nothing is written to disk.
+  # A cache of live RTPEngine sessions only: nothing is written to disk. Deployments add
+  # --requirepass, which also lets protected mode admit other hosts.
   defaultArgs = [
     "--save"
     ""
     "--appendonly"
     "no"
-    "--protected-mode"
-    "no"
+    # A full store refuses new copies, which RTPEngine logs, rather than silently evicting live
+    # calls' copies. Sessions take a few KiB each, so this holds tens of thousands.
+    "--maxmemory"
+    "192mb"
+    "--maxmemory-policy"
+    "noeviction"
     # Keyspace events for the SET and DEL commands, which standby RTPEngines subscribe to.
     "--notify-keyspace-events"
     "K$g"

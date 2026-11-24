@@ -10,9 +10,13 @@ const args = process.argv.slice(2);
 const mode = args[0];
 if (
   args.length > 1 ||
-  (mode !== undefined && mode !== "--kamailio" && mode !== "--pstn" && mode !== "--cinder")
+  (mode !== undefined &&
+    mode !== "--kamailio" &&
+    mode !== "--pstn" &&
+    mode !== "--cinder" &&
+    mode !== "--valkey")
 ) {
-  throw new Error("Usage: secrets:generate [--kamailio | --pstn | --cinder]");
+  throw new Error("Usage: secrets:generate [--kamailio | --pstn | --cinder | --valkey]");
 }
 const pstnKeys = [
   "PSTN_US_USERNAME",
@@ -159,6 +163,15 @@ process.stdout.write(
                   stringData: { eventSocketPassword: secret() },
                 },
               ]
-            : items,
+            : mode === "--valkey"
+              ? [
+                  {
+                    apiVersion: "v1",
+                    kind: "Secret",
+                    metadata: { name: "pbx-rtpengine-valkey", namespace: "pbx" },
+                    stringData: { password: secret() },
+                  },
+                ]
+              : items,
   }),
 );

@@ -9,6 +9,9 @@ let
   # Phones reach the edge through this address, which the client maps to the virtual address
   # without connection tracking, as production's floating IP does.
   publicAddress = "192.168.1.200";
+  valkeyPassword = "vm-valkey-password";
+  # Short enough to watch a missed delete expire; longer than any call here.
+  finalTimeout = 90;
   # Whether a dialog set up on one edge reaches the other over DMQ, so the BYE after a failover
   # finds it there. Off while the other edge still answers that BYE with 481, although the
   # dialog's DMQ updates now reach it.
@@ -31,6 +34,13 @@ let
         inherit virtualAddress publicAddress;
         interface = "eth1";
         freeswitchNode = "edge1";
+        mediaReplication = {
+          enable = true;
+          databases = {
+            edge1 = 1;
+            edge2 = 2;
+          };
+        };
       };
     };
     environment.systemPackages = [
@@ -45,18 +55,27 @@ pkgs.testers.runNixOSTest (
   let
     address = name: config.nodes.${name}.networking.primaryIPAddress;
     dbIP = address "db";
-    resource =
-      kind: name:
+    manifest =
+      name: kind: resource:
       lib.findFirst (
-        resource: resource.kind == kind && resource.metadata.name == name
-      ) null config.nodes.edge1.services.k3s.manifests."45-pbx-sip-edge".content;
+        candidate: candidate.kind == kind && candidate.metadata.name == resource
+      ) null config.nodes.edge1.services.k3s.manifests.${name}.content;
+    resource = manifest "45-pbx-sip-edge";
     pod = (resource "DaemonSet" "sip-edge").spec.template.spec;
     valkeyAddress = (resource "Service" "rtpengine-valkey").spec.clusterIP;
     rtpengineSessions =
       pkgs.writeText "rtpengine.conf"
         (resource "ConfigMap" "rtpengine-sessions").data."rtpengine.conf";
-    # RTPEngine runs with the edge pod's own arguments; Kubernetes expands $(HOST_IP) and $(NODE_NAME).
+    # The containers run with the manifests' own arguments; Kubernetes expands $(VARIABLE)s.
     rtpengineArgs = (lib.findFirst (container: container.name == "rtpengine") null pod.containers).args;
+    valkeyArgs =
+      (builtins.head (resource "Deployment" "rtpengine-valkey").spec.template.spec.containers).args;
+    healthChecks = lib.genAttrs [ "edge1" "edge2" ] (
+      name: config.nodes.${name}.services.keepalived.vrrpScripts.sip_edge.script
+    );
+    valkeyIngress = builtins.head (resource "NetworkPolicy" "rtpengine-valkey-ingress").spec.ingress;
+    internalIngress =
+      (manifest "20-pbx-infrastructure" "NetworkPolicy" "internal-ingress").spec.podSelector;
   in
   {
     name = "edge-failover";
@@ -89,12 +108,29 @@ pkgs.testers.runNixOSTest (
         pkgs.python3
         pkgs.nftables
         pkgs.tcpdump
+        pkgs.openssl
+        pkgs.valkey
       ];
       # Stateless mapping leaves no conntrack state for the firewall to match replies against.
       networking.firewall.enable = false;
     };
 
-    testScript = ''
+    # Only the edges reach Valkey; the namespace-wide policy leaves its pod out.
+    testScript =
+      assert
+        map (source: source.ipBlock.cidr) valkeyIngress.from == [
+          "${address "edge1"}/32"
+          "${address "edge2"}/32"
+        ];
+      assert
+        internalIngress.matchExpressions == [
+          {
+            key = "app";
+            operator = "NotIn";
+            values = [ "rtpengine-valkey" ];
+          }
+        ];
+      ''
       import json
       import shlex
       import time
@@ -102,6 +138,10 @@ pkgs.testers.runNixOSTest (
 
       edges = {"edge1": edge1, "edge2": edge2}
       ips = {"edge1": "${address "edge1"}", "edge2": "${address "edge2"}"}
+      health = ${builtins.toJSON healthChecks}
+
+      def other(name):
+          return "edge2" if name == "edge1" else "edge1"
 
       start_all()
       db.wait_for_unit("postgresql.service")
@@ -121,7 +161,8 @@ pkgs.testers.runNixOSTest (
           )
       db.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${../kamailio/database.sql}")
       db.succeed("${valkey.stream} | podman load")
-      valkey = "podman run -d --replace --name valkey --network host --read-only ${valkey.imageRef} ${lib.escapeShellArgs valkey.defaultArgs}"
+      valkey_args = " ".join(shlex.quote(argument.replace("$(VALKEY_PASSWORD)", "${valkeyPassword}")) for argument in ${builtins.toJSON valkeyArgs})
+      valkey = f"podman run -d --replace --name valkey --network host --read-only ${valkey.imageRef} {valkey_args}"
       db.succeed(valkey)
       db.wait_for_open_port(6379)
 
@@ -132,6 +173,11 @@ pkgs.testers.runNixOSTest (
           "  chain prerouting { type filter hook prerouting priority raw; ip saddr ${virtualAddress} notrack ip saddr set ${publicAddress}; }\n"
           "}\n"
           "EOF"
+      )
+      # The SDES phone's client certificate for TLS.
+      client.succeed(
+          "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=sipp.test "
+          "-keyout /run/client.key -out /run/client.crt"
       )
 
       database = (
@@ -152,17 +198,26 @@ pkgs.testers.runNixOSTest (
           )
       edge1.succeed(f"podman run --rm --network host {database}${kamailio.imageRef} --migrate")
 
+      def rtpengine_argument(argument, name):
+          # Shortens the edge's own final timeout, so the test can watch it act.
+          if argument.startswith("--final-timeout="):
+              return "--final-timeout=${toString finalTimeout}"
+          return argument.replace("$(HOST_IP)", ips[name]).replace("$(NODE_NAME)", name)
+
+      def start_rtpengine(name, wait=True):
+          arguments = " ".join(shlex.quote(rtpengine_argument(argument, name)) for argument in ${builtins.toJSON rtpengineArgs})
+          edges[name].succeed(
+              "podman run -d --replace --name rtpengine --network host --read-only --cap-drop ALL "
+              "--security-opt no-new-privileges -e RTPENGINE_REDIS_AUTH_PW=${valkeyPassword} "
+              f"-v ${rtpengineSessions}:/etc/rtpengine/rtpengine.conf:ro ${media.imageRef} {arguments}"
+          )
+          if wait:
+              edges[name].wait_until_succeeds(health[name], timeout=60)
+
       def start(name):
           machine = edges[name]
           ip = ips[name]
-          arguments = " ".join(shlex.quote(argument.replace("$(HOST_IP)", ip).replace("$(NODE_NAME)", name)) for argument in ${builtins.toJSON rtpengineArgs})
-          machine.succeed(
-              "podman run -d --replace --name rtpengine --network host --read-only --cap-drop ALL "
-              "-v ${rtpengineSessions}:/etc/rtpengine/rtpengine.conf:ro "
-              f"--security-opt no-new-privileges ${media.imageRef} {arguments}"
-          )
           # The other edge's DMQ listener; a lone first edge notifies itself.
-          peer = ips["edge2" if name == "edge1" else "edge1"]
           machine.succeed(
               "podman run -d --replace --name kamailio --network host --read-only "
               "--cap-drop ALL --security-opt no-new-privileges "
@@ -173,10 +228,10 @@ pkgs.testers.runNixOSTest (
               "-e KAM_FREESWITCH_IP=${address "edge1"} -e KAM_TRUNK_TOKEN=vm-trunk-token "
               "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
               f"-e KAM_SIP_IP=${virtualAddress} -e KAM_PUBLIC_IP=${publicAddress} -e KAM_NODE_IP={ip} "
-              f"-e KAM_DMQ_NOTIFY=sip:{peer}:5090 -e KAM_DID_IP=192.0.2.1 ${kamailio.imageRef}"
+              f"-e KAM_DMQ_NOTIFY=sip:{ips[other(name)]}:5090 -e KAM_DID_IP=192.0.2.1 ${kamailio.imageRef}"
           )
-          machine.wait_for_open_port(9900, addr="127.0.0.1")
           machine.wait_for_open_port(5065, addr=ip, timeout=timedelta(seconds=60))
+          start_rtpengine(name)
 
       def holds(name):
           return edges[name].execute("ip -4 addr show dev eth1 | grep -q 'inet ${virtualAddress}/'")[0] == 0
@@ -186,17 +241,19 @@ pkgs.testers.runNixOSTest (
           assert len(holders) == 1, holders
           return holders[0]
 
-      def fail_over(stop):
-          """Stops the holder's services with `stop`, and returns the edge that takes the address."""
+      def fail_over(stop, isolated=False):
+          """Stops the holder with `stop`, and returns the edge that takes the address. An isolated
+          holder keeps the address on its dead link, so only the new holder is checked."""
           old = holder()
-          new = "edge2" if old == "edge1" else "edge1"
+          new = other(old)
           edges[old].succeed(stop)
           started = time.monotonic()
           edges[new].wait_until_succeeds("ip -4 addr show dev eth1 | grep -q 'inet ${virtualAddress}/'", timeout=10)
           elapsed = time.monotonic() - started
           print(f"virtual address moved from {old} to {new} in {elapsed:.1f} s")
           assert elapsed <= 5, elapsed
-          assert holder() == new
+          if not isolated:
+              assert holder() == new
           return new
 
       register = "python3 ${../sip/register.py} ${publicAddress} ${../sip/register.xml} "
@@ -212,8 +269,14 @@ pkgs.testers.runNixOSTest (
               for line in output.splitlines() if line.startswith("Current sessions") and len(line.split()) == 4
           }
 
+      def wait_sessions(name, kind, count, timeout=20):
+          edges[name].wait_until_succeeds(
+              f"echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions {kind}: {count}'",
+              timeout=timeout,
+          )
+
       def idle(name):
-          edges[name].wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+          wait_sessions(name, "total", 0, timeout=900)
 
       def check_recovery(capture, port, killed, after):
           """RTP toward the phone on `port` resumes within 3 s of the kill, then flows for `after` s."""
@@ -232,27 +295,34 @@ pkgs.testers.runNixOSTest (
       def outcome():
           return json.loads(client.succeed("cat /tmp/call-result"))
 
-      def failover_call(kill, seconds=32):
-          """Holds a call through the holder, stops the holder's services with `kill` partway through,
-          and returns what the phones and edges saw."""
+      def background_call(seconds, options=""):
+          client.succeed(f"rm -f /tmp/call-result; {call}{seconds} /tmp/call-result {options} >/tmp/call.log 2>&1 &")
+
+      def call_ended(timeout=90):
+          client.wait_until_succeeds("test -e /tmp/call-result", timeout=timeout)
+          return outcome()
+
+      def failover_call(kill, options="", isolated=False, seconds=32):
+          """Holds a call through the holder, stops the holder with `kill` partway through, and returns
+          what the phones and edges saw."""
           old = holder()
-          new = "edge2" if old == "edge1" else "edge1"
+          new = other(old)
           for machine in edges.values():
               machine.succeed("tcpdump -n -tt -l -A -i eth1 'udp port 5090' >/tmp/dmq.log 2>&1 &")
           client.succeed(
-              "rm -f /tmp/call-result; tcpdump -n -tt -l -i eth1 'udp and (dst port 8000 or dst port 8100)' "
+              "tcpdump -n -tt -l -i eth1 'udp and (dst port 8000 or dst port 8100)' "
               ">/tmp/rtp.log 2>/tmp/tcpdump.err & echo $! >/tmp/tcpdump.pid"
           )
           client.wait_until_succeeds("grep -q listening /tmp/tcpdump.err", timeout=10)
-          client.succeed(call + f"{seconds} /tmp/call-result >/tmp/call.log 2>&1 &")
-          edges[old].wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions own: 1'", timeout=20)
+          background_call(seconds, options)
+          wait_sessions(old, "own", 1)
           # Audio flows, and the standby has had time to copy the session.
           time.sleep(3)
           standby = sessions(new)
           print(f"call set up through {old}; standby sessions {standby}")
           killed = float(client.succeed("date +%s.%N"))
-          fail_over(kill)
-          client.wait_until_succeeds("test -e /tmp/call-result", timeout=seconds + 60)
+          fail_over(kill, isolated)
+          result = call_ended(seconds + 60)
           ended = time.monotonic()
           client.succeed("kill -INT $(cat /tmp/tcpdump.pid)")
           client.wait_until_succeeds("grep -q 'packets captured' /tmp/tcpdump.err", timeout=10)
@@ -261,7 +331,7 @@ pkgs.testers.runNixOSTest (
           print(client.succeed("cat /tmp/call.log"))
           return {
               "old": old, "new": new, "standby": standby, "killed": killed, "ended": ended,
-              "rtp": client.succeed("cat /tmp/rtp.log"), "outcome": outcome(),
+              "rtp": client.succeed("cat /tmp/rtp.log"), "outcome": result,
           }
 
       def check_audio(call):
@@ -272,6 +342,11 @@ pkgs.testers.runNixOSTest (
           assert result["mismatched"] == 0, result
           assert result["empty"] < (result["matched"] + result["empty"]) / 2, result
           assert call["standby"].get("foreign") == 1, call["standby"]
+
+      def recover(call):
+          """Without a BYE the session ends at RTPEngine's media timeout; then the old holder returns."""
+          idle(call["new"])
+          start(call["old"])
 
       try:
           start("edge1")
@@ -285,6 +360,12 @@ pkgs.testers.runNixOSTest (
               fail_over("podman stop --time 0 kamailio")
               client.succeed(register + "phone_a vm-phone-password --local-port 6000")
               start("edge1")
+
+          with subtest("Valkey refuses clients without its password"):
+              refused = client.succeed("valkey-cli -h ${dbIP} ping 2>&1 || true")
+              assert "NOAUTH" in refused, refused
+              answer = client.succeed("valkey-cli -h ${dbIP} -a ${valkeyPassword} --no-auth-warning config get protected-mode")
+              assert answer.split() == ["protected-mode", "yes"], answer
 
           killed_call = failover_call("podman kill rtpengine kamailio")
           with subtest("media-survives-edge-kill"):
@@ -305,13 +386,19 @@ pkgs.testers.runNixOSTest (
                   assert result["callee"] == 0, result
                   # The BYE through the surviving edge also deleted the media session.
                   remaining = 5 - (time.monotonic() - killed_call["ended"])
-                  edges[killed_call["new"]].wait_until_succeeds(
-                      "echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'",
-                      timeout=max(1, int(remaining)),
-                  )
-          # Without a BYE the session ends at RTPEngine's media timeout.
-          idle(killed_call["new"])
-          start(killed_call["old"])
+                  wait_sessions(survivor, "total", 0, timeout=max(1, int(remaining)))
+          recover(killed_call)
+
+          with subtest("media-survives-edge-kill behind NAT"):
+              # The caller's SDP names a port it never receives on, so the edge learned its real one.
+              nat_call = failover_call("podman kill rtpengine kamailio", "--nat-port 9998")
+              check_audio(nat_call)
+          recover(nat_call)
+
+          with subtest("media-survives-edge-kill with SDES-SRTP"):
+              srtp_call = failover_call("podman kill rtpengine kamailio", "--callee-srtp")
+              check_audio(srtp_call)
+          recover(srtp_call)
 
           with subtest("valkey-down-new-calls-work"):
               for outage, restore in [
@@ -321,7 +408,7 @@ pkgs.testers.runNixOSTest (
               ]:
                   db.succeed(outage)
                   try:
-                      client.succeed("rm -f /tmp/call-result; " + call + "5 /tmp/call-result")
+                      client.succeed(f"rm -f /tmp/call-result; {call}5 /tmp/call-result")
                       result = outcome()
                       assert result["caller"] == 0 and result["callee"] == 0, result
                   finally:
@@ -331,14 +418,68 @@ pkgs.testers.runNixOSTest (
 
           with subtest("the standby copies new calls again after Valkey returns, before any failover"):
               old = holder()
-              client.succeed("rm -f /tmp/call-result; " + call + "15 /tmp/call-result >/tmp/call.log 2>&1 &")
-              edges["edge2" if old == "edge1" else "edge1"].wait_until_succeeds(
-                  "echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions foreign: 1'", timeout=20
-              )
-              client.wait_until_succeeds("test -e /tmp/call-result", timeout=60)
-              result = outcome()
+              background_call(15)
+              wait_sessions(other(old), "foreign", 1)
+              result = call_ended()
               assert result["caller"] == 0 and result["callee"] == 0, client.succeed("cat /tmp/call.log")
               idle(old)
+
+          with subtest("a copy whose call ended during a Valkey outage expires at the final timeout"):
+              old = holder()
+              standby = other(old)
+              started = time.monotonic()
+              background_call(10)
+              wait_sessions(standby, "foreign", 1)
+              db.succeed("podman stop valkey")
+              try:
+                  result = call_ended()
+                  assert result["caller"] == 0 and result["callee"] == 0, result
+                  idle(old)
+                  # The delete never reached the standby.
+                  assert sessions(standby).get("foreign") == 1, sessions(standby)
+              finally:
+                  db.succeed(valkey)
+              db.wait_for_open_port(6379)
+              remaining = ${toString finalTimeout} + 15 - (time.monotonic() - started)
+              wait_sessions(standby, "total", 0, timeout=max(1, int(remaining)))
+              print(f"the stale copy was gone {time.monotonic() - started:.0f} s after the call started")
+
+          with subtest("a restarted edge becomes eligible only after copying its peer's calls"):
+              old = holder()
+              standby = other(old)
+              background_call(40)
+              wait_sessions(old, "own", 1)
+              db.succeed("iptables -I INPUT -p tcp --dport 6379 -j DROP")
+              try:
+                  start_rtpengine(standby, wait=False)
+                  # Without Valkey, RTPEngine exits rather than serve without copies.
+                  edges[standby].wait_until_succeeds("test \"$(podman inspect -f '{{.State.Running}}' rtpengine)\" = false", timeout=30)
+                  print(edges[standby].succeed("podman logs --tail 5 rtpengine 2>&1"))
+                  edges[standby].fail(health[standby])
+              finally:
+                  db.succeed("iptables -D INPUT -p tcp --dport 6379 -j DROP")
+              # As Kubernetes restarts the container.
+              start_rtpengine(standby, wait=False)
+              edges[standby].wait_until_succeeds(health[standby], timeout=60)
+              # The check passes only after the restore, so the copy is already there.
+              assert sessions(standby).get("foreign") == 1, sessions(standby)
+              result = call_ended()
+              assert result["caller"] == 0 and result["callee"] == 0, result
+              idle(old)
+
+          with subtest("media-survives-edge-network-loss"):
+              # The holder's whole network goes, so it stops advertising instead of failing its check.
+              lost_call = failover_call("ip link set eth1 down", isolated=True)
+              try:
+                  check_audio(lost_call)
+              finally:
+                  edges[lost_call["old"]].succeed("ip link set eth1 up")
+                  # Both edges held the address while apart; VRRP leaves one.
+                  for _ in range(30):
+                      if sum(holds(name) for name in edges) == 1:
+                          break
+                      time.sleep(1)
+                  holder()
       except Exception:
           for name, machine in edges.items():
               for container in ["kamailio", "rtpengine"]:

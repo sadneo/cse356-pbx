@@ -141,7 +141,16 @@ in
         kind = "NetworkPolicy";
         metadata = metadata "internal-ingress";
         spec = {
-          podSelector = { };
+          # RTPEngine's session store has its own, edge-only policy in sip-edge.nix.
+          podSelector = lib.optionalAttrs platform.sipEdge.mediaReplication.enable {
+            matchExpressions = [
+              {
+                key = "app";
+                operator = "NotIn";
+                values = [ "rtpengine-valkey" ];
+              }
+            ];
+          };
           policyTypes = [ "Ingress" ];
           ingress = [
             { from = [ { podSelector = { }; } ]; }
@@ -151,13 +160,9 @@ in
           ]
           ++ lib.optional sipEdgeEnabled {
             from = map (address: { ipBlock.cidr = "${address}/32"; }) sipEdgeAddresses;
-            # Kamailio's directory database, FreeSWITCH's callbacks to Telephony, spooled
-            # recording and voicemail uploads to Calls/media, and RTPEngine's session store.
+            # Kamailio's directory database, FreeSWITCH's callbacks to Telephony, and spooled
+            # recording and voicemail uploads to Calls/media.
             ports = [
-              {
-                protocol = "TCP";
-                port = 6379;
-              }
               {
                 protocol = "TCP";
                 port = 5432;

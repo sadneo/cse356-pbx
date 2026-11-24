@@ -22,6 +22,15 @@ test("SIP edge secrets preserve existing gateway and provider credentials", () =
   expect(manifest.items[0].stringData.password).toMatch(/^[0-9a-f]{64}$/);
 });
 
+test("RTPEngine's session store gets its own password", () => {
+  const result = generate(["--valkey"]);
+  expect(result.status).toBe(0);
+  const [item, ...rest] = parse(result.stdout).items;
+  expect(rest).toEqual([]);
+  expect(item.metadata).toEqual({ name: "pbx-rtpengine-valkey", namespace: "pbx" });
+  expect(item.stringData.password).toMatch(/^[0-9a-f]{64}$/);
+});
+
 test("full secret generation requires and retains both provider keys", () => {
   expect(generate([]).status).not.toBe(0);
   expect(generate([], { STRIPE_SECRET_KEY: "sk_test_fixture" }).status).not.toBe(0);
