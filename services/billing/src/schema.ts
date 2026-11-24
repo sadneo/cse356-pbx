@@ -32,7 +32,12 @@ const billing = pgSchema("billing");
 export const { outbox, inbox } = messagingTables(billing);
 
 export const accountStatus = billing.enum("account_status", ["pending", "active", "past_due"]);
-export const invoiceKind = billing.enum("invoice_kind", ["signup", "renewal", "purchase"]);
+export const invoiceKind = billing.enum("invoice_kind", [
+  "signup",
+  "renewal",
+  "purchase",
+  "top_up",
+]);
 export const invoiceStatus = billing.enum("invoice_status", invoiceStatuses);
 
 /** Financial account keyed by the external business id from Identity. */
@@ -58,6 +63,8 @@ export const accounts = billing.table(
     // Last published international-calling entitlement.
     international: boolean("international").notNull().default(false),
     revision: integer("revision").notNull().default(1),
+    // Paid prepaid credit minus prepaid usage; negative while usage outruns an unpaid top-up.
+    creditCents: numeric("credit_cents").notNull().default("0"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -102,6 +109,10 @@ export const invoices = billing.table(
     paidAt: timestamp("paid_at", { withTimezone: true }),
     // Signup invoices only: the price list the plan subscription is created from on payment.
     priceListVersion: integer("price_list_version").references(() => priceLists.version),
+    // Added to accounts.credit_cents when the invoice is paid.
+    creditCents: numeric("credit_cents").notNull().default("0"),
+    // Prepaid usage listed on the invoice at zero charge.
+    usageDeductedCents: numeric("usage_deducted_cents").notNull().default("0"),
   },
   (table) => [
     uniqueIndex("invoices_signup_unique")
@@ -279,6 +290,8 @@ export const usageLegs = billing.table(
     costCents: numeric("cost_cents"),
     chargeCents: numeric("charge_cents"),
     invoiceId: uuid("invoice_id").references(() => invoices.id),
+    // Rated under a prepaid price list: deducted from credit, listed on its invoice at zero charge.
+    prepaid: boolean("prepaid").notNull().default(false),
     ratedAt: timestamp("rated_at", { withTimezone: true }),
   },
   (table) => [

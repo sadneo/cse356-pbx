@@ -1,5 +1,6 @@
 import { intlPricePerMinute, type RateDecks } from "./rating.ts";
 import { Decimal } from "./decimal.ts";
+import { minimumChargeCents } from "./period.ts";
 import {
   numberSubscriptionProducts,
   type PriceList,
@@ -68,6 +69,7 @@ export const ceilings = {
   tollFreeInPerMinute: "0.06",
   intlMultiplier: "6",
   intlMinimumPerMinute: "0.06",
+  topUpPer10Extensions: "25",
 };
 
 /**
@@ -102,6 +104,16 @@ export function priceListProblems(prices: PriceList): string[] {
     prices.usage.intlMinimumPerMinute,
     ceilings.intlMinimumPerMinute,
   );
+  if (prices.prepaid) {
+    atMost("Prepaid top-up", prices.prepaid.topUpPer10Extensions, ceilings.topUpPer10Extensions);
+    // A top-up is its own card charge.
+    const minimum = new Decimal(minimumChargeCents).div("100");
+    if (new Decimal(prices.prepaid.topUpPer10Extensions).lt(minimum))
+      problems.push(`Prepaid top-up must be at least ${minimum.toFixed(2)}`);
+    // Otherwise a fresh top-up could leave the balance below the threshold.
+    if (new Decimal(prices.prepaid.topUpBelow).gte(prices.prepaid.topUpPer10Extensions))
+      problems.push("Prepaid top-up threshold must be below the top-up per 10 extensions");
+  }
 
   return problems;
 }
@@ -162,6 +174,7 @@ export function catalogView(prices: PriceList, decks: RateDecks) {
       usPerMinute: prices.usage.usPerMinute,
       incomingTollFreePerMinute: prices.usage.tollFreeInPerMinute,
     },
+    prepaid: prices.prepaid ?? null,
     destinations,
   };
 }

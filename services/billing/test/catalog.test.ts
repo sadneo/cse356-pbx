@@ -69,6 +69,21 @@ test.each<[string, (prices: PriceList) => void, string]>([
   ["local number above its ceiling", (p) => (p.localNumber = "3.26"), "Local number 3.26"],
   ["add-on above its ceiling", (p) => (p.callRecording = "4.61"), "Call recording"],
   ["international multiplier above 6", (p) => (p.usage.intlMultiplier = "6.1"), "multiplier"],
+  [
+    "prepaid top-up above 25 per 10 extensions",
+    (p) => (p.prepaid = { topUpPer10Extensions: "25.01", topUpBelow: "5" }),
+    "Prepaid top-up 25.01",
+  ],
+  [
+    "prepaid top-up below the card minimum",
+    (p) => (p.prepaid = { topUpPer10Extensions: "0.49", topUpBelow: "0" }),
+    "at least 0.50",
+  ],
+  [
+    "prepaid threshold at the top-up",
+    (p) => (p.prepaid = { topUpPer10Extensions: "10", topUpBelow: "10" }),
+    "threshold",
+  ],
 ])("rejects a %s", (_name, change, problem) => {
   const prices = structuredClone(initialPrices);
   change(prices);

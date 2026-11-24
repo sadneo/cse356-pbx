@@ -31,7 +31,8 @@ interface Row {
   key: string;
   label: string;
   format: (value: string | number) => string;
-  ours: (prices: PriceList) => string | number;
+  /** Null when the item is not offered, such as prepaid credit while usage is invoiced. */
+  ours: (prices: PriceList) => Value;
   /** Null when other groups have no comparable value. */
   theirs: ((prices: CompetitorPrices) => Value) | null;
   set: (prices: PriceList, value: string) => void;
@@ -160,6 +161,22 @@ const rows: Row[] = [
     ours: (p) => p.usage.intlMinimumPerMinute,
     theirs: null,
     set: (p, v) => (p.usage.intlMinimumPerMinute = v),
+  },
+  {
+    key: "topUpPer10Extensions",
+    label: "Prepaid top-up per 10 extensions",
+    format: usd,
+    ours: (p) => p.prepaid?.topUpPer10Extensions ?? null,
+    theirs: null,
+    set: (p, v) => (p.prepaid = { topUpBelow: "0", ...p.prepaid, topUpPer10Extensions: v }),
+  },
+  {
+    key: "topUpBelow",
+    label: "Prepaid top-up when credit is below",
+    format: usd,
+    ours: (p) => p.prepaid?.topUpBelow ?? null,
+    theirs: null,
+    set: (p, v) => (p.prepaid = { topUpPer10Extensions: "0", ...p.prepaid, topUpBelow: v }),
   },
 ];
 
@@ -309,7 +326,7 @@ function OperatorPricing() {
               <Input
                 size="small"
                 aria-label={`New ${item.label}`}
-                placeholder={String(item.ours(live.data.prices))}
+                placeholder={String(item.ours(live.data.prices) ?? "")}
                 value={drafts[item.key] ?? ""}
                 status={status}
                 onChange={(event) => setDrafts({ ...drafts, [item.key]: event.target.value })}
@@ -321,6 +338,15 @@ function OperatorPricing() {
     : [];
 
   const lossList = losing.map((item) => item.label.toLowerCase()).join(", ");
+  const switching = !!live.data && !live.data.prices.prepaid && !!next?.prepaid;
+  const confirmation = [
+    ...(switching
+      ? [
+          "Every account will switch to prepaid usage. This cannot be undone. Accounts without enough credit are charged their top-up right away.",
+        ]
+      : []),
+    ...(losing.length ? [`We would lose money on: ${lossList}.`] : []),
+  ].join(" ");
   return (
     <OperatorShell title="Pricing">
       <RevenueForecast />
@@ -329,7 +355,8 @@ function OperatorPricing() {
         answered after saving; existing subscriptions keep the price they were bought at. Leave a
         box empty to keep the current price. Our cost is the lowest price that does not lose money
         after provider costs and card fees; the base plan&apos;s assumes every included minute goes
-        to the most expensive US route.
+        to the most expensive US route. Setting a prepaid top-up switches every account from
+        invoiced usage to prepaid credit for good; the threshold must be below the top-up.
       </Typography.Text>
       <Flex gap="small" wrap align="center">
         <Button loading={competitors.isFetching} onClick={() => void competitors.refetch()}>
@@ -371,9 +398,9 @@ function OperatorPricing() {
           Clear
         </Button>
         <Popconfirm
-          disabled={!losing.length}
-          title="Save prices below cost?"
-          description={`We would lose money on: ${lossList}.`}
+          disabled={!confirmation}
+          title={switching ? "Switch to prepaid usage?" : "Save prices below cost?"}
+          description={confirmation}
           okText="Save anyway"
           onConfirm={submit}
         >
@@ -381,7 +408,7 @@ function OperatorPricing() {
             type="primary"
             disabled={!edited.length || invalid || !live.data}
             loading={save.isPending}
-            onClick={losing.length ? undefined : submit}
+            onClick={confirmation ? undefined : submit}
           >
             Save prices
           </Button>

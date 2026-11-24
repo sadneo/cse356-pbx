@@ -19,7 +19,8 @@ secret is supplied only to Billing. Kubernetes uses `pbx-billing-gateway`; publi
 the platform role's `stripeApiUrl`, `stripeJsUrl`, and `stripePublicKey` options.
 
 `PBX_URL` supplies PBX's internal service URL. Billing checks its authenticated `departureStatus`
-RPC before renewing subscriptions. A failed lookup leaves the period open for a later scan.
+RPC before renewing subscriptions. A failed lookup leaves the period open for a later scan. The same
+RPC returns the business's extension count, which sizes prepaid top-ups.
 
 Until the first payment is confirmed, the web app shows only the Billing page, without the menu
 or softphone. Administrators collect cards in the gateway's Card Element and complete any payment
@@ -33,14 +34,17 @@ combined with Ant Design's per-response style nonce; `unsafe-eval` remains disab
 Schema `billing`, role `pbx_billing`.
 
 - `accounts`: business ID, explicit `pending`/`active`/`past_due` status, copied timezone,
-  gateway references, creation claims, paid-through and reconciliation timestamps, and revision.
+  gateway references, creation claims, paid-through and reconciliation timestamps, revision, and
+  prepaid credit balance.
 - `invoices`/`invoice_lines`: frozen periods, whole-cent totals and exact line amounts. Partial
   uniqueness permits one non-void signup invoice and one non-void renewal per business/period.
   The writer owns `total_cents = floor(sum(amount_cents))` within the invoice transaction.
+  `credit_cents` is the prepaid credit the invoice buys; `usage_deducted_cents` is the prepaid usage
+  it lists at zero charge.
 - `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
 - `payment_attempts`: durable collection attempts, each with its fixed amount, customer, and card.
-- `usage_legs` and `usage_periods`: all completed legs with each rated leg's immutable charge, and shared
-  included seconds.
+- `usage_legs` and `usage_periods`: all completed legs with each rated leg's immutable charge and
+  whether it was prepaid, and shared included seconds.
 - `billing_cycles`: closed periods and durable collection schedules.
 
 ## Money
@@ -71,7 +75,8 @@ history. The baseline migration seeds version 1 from `initialPrices` in `src/cat
 are per seven-day period unless noted, and the course ceilings (`doc/requirements/PROJECT.md`
 section 2) are `ceilings` beside them. Saving a price list above any ceiling fails with 400; a
 multiplier and minimum within their ceilings keep every per-prefix price within its ceiling.
-Recurring items are paid in advance; call usage is billed after each period. The public `/pricing`
+Recurring items are paid in advance; call usage is invoiced after each period unless the price list
+is prepaid (see [Prepaid usage](#prepaid-usage)). The public `/pricing`
 page and the Billing page show the same catalog API.
 
 Which price applies:
@@ -147,6 +152,33 @@ Routing rules from the instructor on Piazza:
   codes are international: no included minutes, and they need the international add-on.
 - Destinations missing from the international deck have no route (the vendor returns 404) and are
   blocked.
+
+## Prepaid usage
+
+A price list with `prepaid` set sells usage in advance (PROJECT.md section 5): `topUpPer10Extensions`
+and `topUpBelow`, the balance that triggers a top-up. Without it, usage is invoiced after each
+period. Calls follow the list live when they were answered, so legs rated before the switch stay
+invoiced. Saving a list without `prepaid` after a prepaid one fails with 400: credit already sold has
+no invoiced equivalent. The top-up must be within the $25 ceiling, at least the $0.50 gateway
+minimum, and above `topUpBelow`.
+
+- An account's top-up is `topUpPer10Extensions` times its extensions / 10, rounded up and at least
+  once, with fractional cents rounded down (`topUpCents` in `src/credit.ts`). Extensions are PBX's
+  current count, disabled ones included.
+- The signup invoice adds one top-up to the prorated plan; no extensions exist before signup is
+  paid.
+- Rating subtracts each prepaid leg's charge from `accounts.credit_cents` under the account lock.
+  The balance may go negative: calls are never refused for lack of credit while the card works.
+- Paying an invoice adds its `credit_cents` to the balance in the same transaction.
+- The cycles scan issues a `top_up` invoice for each active account with a current plan, no open
+  top-up, and a balance below `topUpBelow`. Departed businesses get none. The account lock keeps at
+  most one top-up open. Top-ups get a `billing_cycles` row whose `period_start` is the issue time,
+  so they are collected, retried, and made past due 24 hours after issue like renewals.
+- Period close lists prepaid legs at zero with the amount deducted, and records the sum as the
+  invoice's `usage_deducted_cents`.
+
+A business that departs or loses its plan with a negative balance gets no further top-up, and that
+balance is not collected.
 
 ## Periods and proration
 
@@ -300,8 +332,8 @@ PBX serializes extension creation per business and checks Billing's `extensionLi
 inserting. Enabled and disabled extensions count toward the limit. Add-on policy events and the
 entitlements RPC share the same coverage calculation, including deferred balances and renewal grace.
 
-`src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary plus
-24 elapsed hours. Explicitly deferred balances do not create a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
+`src/policy.ts` derives a deadline from the oldest unpaid cycle invoice's period boundary (a prepaid
+top-up's issue time) plus 24 elapsed hours. Explicitly deferred balances do not create a past-due deadline. Clearing every overdue invoice restores active status. A status recorded without
 a cycle deadline is preserved until an associated debt transition establishes the financial state.
 The policy, account revision, and `billing.account.updated` outbox event commit together. The
 periodic worker also initializes policy snapshots for existing accounts. Invoice creation and
@@ -352,7 +384,8 @@ IDs there; invoice logic still verifies ownership and amounts.
 
 ## Scheduled recovery
 
-Billing started with `--worker` schedules policy, cycle, usage, and onboarding recovery; without it,
+Billing started with `--worker` schedules policy, cycle (including prepaid top-ups), usage, and
+onboarding recovery; without it,
 the process serves the API and consumes events but runs no scans. Kubernetes runs one
 `billing-worker` Deployment with that flag, replaced with `Recreate`, alongside the scalable
 `billing` API Deployment. Compose runs a single billing process with the flag.

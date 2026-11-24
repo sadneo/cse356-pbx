@@ -69,6 +69,24 @@ function InvoiceDetail() {
                     label: "Billing period",
                     children: `${date(invoice.periodStart)} - ${date(invoice.periodEnd)}`,
                   },
+                  ...(invoice.creditCents !== "0"
+                    ? [
+                        {
+                          key: "credit",
+                          label: "Prepaid call credit charged",
+                          children: usd(invoice.creditCents),
+                        },
+                      ]
+                    : []),
+                  ...(invoice.usageDeductedCents !== "0"
+                    ? [
+                        {
+                          key: "deducted",
+                          label: "Calls deducted from prepaid credit",
+                          children: usd(invoice.usageDeductedCents),
+                        },
+                      ]
+                    : []),
                   { key: "issued", label: "Issued", children: dateTime(invoice.issuedAt) },
                   ...(invoice.paidAt
                     ? [{ key: "paid", label: "Paid", children: dateTime(invoice.paidAt) }]

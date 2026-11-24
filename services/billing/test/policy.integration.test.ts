@@ -17,6 +17,9 @@ import { usageService } from "../src/usage.ts";
 import { usageLegs } from "../src/schema.ts";
 import { Temporal } from "temporal-polyfill";
 import { revenueForecast } from "../src/forecast.ts";
+import { creditService } from "../src/credit.ts";
+import { currentPrices, savePrices } from "../src/prices.ts";
+import { Decimal } from "../src/decimal.ts";
 
 const stripe = stripeFixture();
 const cycleService = (
@@ -1255,4 +1258,119 @@ test("forecast keeps unpaid invoices separate and stops projecting unpaid plan r
   const forecast = await revenueForecast(drizzle(sql), 28);
   expect(forecast.outstandingCents).toBe("899");
   expect(forecast.days.every((day) => day.expectedChargeCents === "0")).toBe(true);
+});
+
+const prepaid = { topUpPer10Extensions: "20", topUpBelow: "5" };
+
+test("prepaid usage is topped up, deducted as calls end, and itemized at zero on the renewal", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const usage = usageService(db);
+  const credit = creditService(db, collection, async () => ({ departed: false, extensions: 12 }));
+  const live = await currentPrices(db);
+  await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
+  await shiftPeriod(7);
+  const [account] = await sql`SELECT next_billing_at, payment_method_id FROM billing.accounts`;
+  const boundary = new Date(account!.next_billing_at).getTime();
+  const balance = async () =>
+    (await sql`SELECT credit_cents FROM billing.accounts`)[0]!.credit_cents as string;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(boundary - 3_600_000));
+    const postpaid = await insertUsageLeg(false, 30);
+    await usage.recover();
+    await savePrices(db, live.version, { ...live.prices, prepaid }, "test");
+    // Rated legs keep their invoiced charge; calls answered after this date are prepaid.
+    await sql`UPDATE billing.price_lists SET created_at = ${new Date(boundary - 3 * 86_400_000).toISOString()} WHERE version = ${live.version + 1}`;
+
+    // 12 extensions round up to two top-ups per 10 extensions.
+    await credit.recover();
+    await credit.recover();
+    const [topUp] =
+      await sql`SELECT id, total_cents, credit_cents, status FROM billing.invoices WHERE kind = 'top_up'`;
+    expect(topUp).toMatchObject({ total_cents: 4000, credit_cents: "4000", status: "open" });
+    await createCycleService(db, collection, async () => false).recover();
+    expect(await balance()).toBe("4000");
+
+    vi.setSystemTime(new Date(boundary - 3_000_000));
+    const small = await insertUsageLeg(false, 30);
+    await usage.recover();
+    expect(await balance()).toBe("3999");
+    await credit.recover();
+    expect(
+      await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE kind = 'top_up'`,
+    ).toEqual([{ n: 1 }]);
+
+    // Calls continue past zero credit; one unpaid top-up is outstanding at a time.
+    vi.setSystemTime(new Date(boundary - 1_000_000));
+    const large = await insertUsageLeg(false, 120_000);
+    await usage.recover();
+    expect(await balance()).toBe("-1");
+    stripe.declinedMethods.add(account!.payment_method_id);
+    await credit.recover();
+    await createCycleService(db, collection, async () => false).recover();
+    await credit.recover();
+    expect(
+      await sql`SELECT status, count(*)::int AS n FROM billing.invoices WHERE kind = 'top_up' GROUP BY status ORDER BY status`,
+    ).toEqual([
+      { status: "open", n: 1 },
+      { status: "paid", n: 1 },
+    ]);
+    expect(await balance()).toBe("-1");
+
+    vi.setSystemTime(new Date(boundary + 3_600_000));
+    stripe.declinedMethods.clear();
+    await createCycleService(db, collection, async () => false).recover();
+    const [renewal] =
+      await sql`SELECT id, total_cents, usage_deducted_cents FROM billing.invoices WHERE kind = 'renewal'`;
+    expect(renewal).toMatchObject({ total_cents: 900, usage_deducted_cents: "4001" });
+    const lines =
+      await sql`SELECT source_ref, amount_cents, description FROM billing.invoice_lines WHERE invoice_id = ${renewal!.id} AND source_ref = ANY(${[postpaid, small, large]})`;
+    expect(Object.fromEntries(lines.map((line) => [line.source_ref, line.amount_cents]))).toEqual({
+      [postpaid]: "1",
+      [small]: "0",
+      [large]: "0",
+    });
+    expect(lines.find((line) => line.source_ref === small)?.description).toContain(
+      "$0.01 deducted from prepaid credit",
+    );
+    expect(await balance()).toBe("3999");
+  } finally {
+    vi.useRealTimers();
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
+});
+
+test("prepaid signup charges one top-up with the plan and prices cannot return to invoiced usage", async () => {
+  const db = drizzle(sql);
+  const live = await currentPrices(db);
+  try {
+    const saved = await savePrices(db, live.version, { ...live.prices, prepaid }, "test");
+    await expect(savePrices(db, saved.version, live.prices, "test")).rejects.toThrow(
+      "cannot be switched back",
+    );
+    const billing = new Billing(
+      db,
+      createGateway(origin, "integration-only-stripe-key"),
+      "pk_fixture",
+      async () => ({ timezone: "America/New_York" }),
+    );
+    const newcomer = randomUUID();
+    const setup = await billing.setup(newcomer);
+    stripe.confirm(setup.setupIntentId);
+    expect(await billing.complete(newcomer, setup.setupIntentId)).toMatchObject({
+      status: "active",
+    });
+    const [signup] =
+      await sql`SELECT id, total_cents, credit_cents FROM billing.invoices WHERE business_id = ${newcomer}`;
+    const lines =
+      await sql`SELECT description, amount_cents FROM billing.invoice_lines WHERE invoice_id = ${signup!.id} ORDER BY position`;
+    expect(lines[1]).toEqual({ description: "Prepaid usage credit", amount_cents: "2000" });
+    expect(signup!.total_cents).toBe(new Decimal(lines[0]!.amount_cents).plus("2000").toNumber());
+    expect((await billing.account(newcomer)).creditBalanceCents).toBe("2000");
+  } finally {
+    await sql`TRUNCATE billing.accounts CASCADE`;
+    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
+  }
 });

@@ -13,8 +13,11 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
     <Card title="Price list">
       <Flex vertical gap="middle">
         <Typography.Text type="secondary">
-          Recurring prices are per 7-day billing period and prorated when bought mid-period. Calls
-          are billed after each period: at least 30 seconds, then per started 6 seconds.
+          Recurring prices are per 7-day billing period and prorated when bought mid-period.{" "}
+          {catalog.prepaid
+            ? `Calls are prepaid: each account buys call credit at signup and again whenever its balance drops below $${catalog.prepaid.topUpBelow}, and calls are deducted from it as they end. Unused credit carries over.`
+            : "Calls are billed after each period."}{" "}
+          Call time is billed at least 30 seconds, then per started 6 seconds.
         </Typography.Text>
         <Descriptions
           column={1}
@@ -56,6 +59,15 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
               label: "Incoming toll-free calls",
               children: `$${catalog.usage.incomingTollFreePerMinute} / min`,
             },
+            ...(catalog.prepaid
+              ? [
+                  {
+                    key: "topUp",
+                    label: "Prepaid call credit",
+                    children: `$${catalog.prepaid.topUpPer10Extensions} per 10 extensions, rounded up`,
+                  },
+                ]
+              : []),
           ]}
         />
         <Input.Search

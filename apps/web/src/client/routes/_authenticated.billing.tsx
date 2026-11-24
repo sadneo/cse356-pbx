@@ -9,6 +9,7 @@ import { completeSetup } from "../billing-flow.ts";
 import { BillingTabs } from "../billing-tabs.tsx";
 import { PriceList } from "../prices.tsx";
 import { ErrorNotice } from "../components.tsx";
+import { usd } from "../money.ts";
 
 export const Route = createFileRoute("/_authenticated/billing")({ component: Billing });
 
@@ -70,8 +71,16 @@ function Billing() {
             </>
           )}
           <Typography.Text type="secondary">
-            The first payment is prorated to the end of the billing period.
+            The first payment is prorated to the end of the billing period
+            {catalog.data?.prepaid
+              ? ` and includes $${catalog.data.prepaid.topUpPer10Extensions} of prepaid call credit.`
+              : "."}
           </Typography.Text>
+          {catalog.data?.prepaid && account.data && status !== "pending" && (
+            <Typography.Text>
+              Prepaid call credit: {usd(account.data.creditBalanceCents)}
+            </Typography.Text>
+          )}
           {account.data && (
             <Typography.Text type="secondary">
               Business timezone: {account.data.timezone}
@@ -279,7 +288,7 @@ function CardSetup({ replace, onReconciled }: { replace: boolean; onReconciled: 
         )}
         <Typography.Text type="secondary" className="fine-print" id="card-help">
           Card details go directly to the payment gateway. By saving your card, you authorize the
-          prorated first payment and future plan payments.
+          prorated first payment and future plan and call charges.
         </Typography.Text>
       </Flex>
     </form>

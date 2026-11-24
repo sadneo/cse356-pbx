@@ -205,6 +205,12 @@ export function usageService(db: Database) {
         tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);
+      const prepaid = priceList.prices.prepaid !== undefined;
+      if (prepaid && new Decimal(result.chargeCents).gt("0"))
+        await tx
+          .update(accounts)
+          .set({ creditCents: sql`${accounts.creditCents} - ${result.chargeCents}::numeric` })
+          .where(eq(accounts.businessId, row.businessId));
       const included = result.kind === "free" ? 0 : result.includedSeconds;
       const charged = result.kind === "free" ? 0 : result.chargedSeconds;
       await tx
@@ -236,6 +242,7 @@ export function usageService(db: Database) {
           vendorRatePerMinute: result.vendorRatePerMinute,
           costCents: result.costCents,
           chargeCents: result.chargeCents,
+          prepaid,
           ratedAt: new Date(),
         })
         .where(eq(usageLegs.id, id));
@@ -349,6 +356,7 @@ export function usageService(db: Database) {
           periodStart: usageLegs.periodStart,
           periodEnd: usageLegs.periodEnd,
           invoiceId: usageLegs.invoiceId,
+          prepaid: usageLegs.prepaid,
         })
         .from(usageLegs)
         .where(and(eq(usageLegs.businessId, businessId), eq(usageLegs.ratingStatus, "rated")))
@@ -356,11 +364,12 @@ export function usageService(db: Database) {
         .limit(limit + 1)
         .offset(offset);
       return {
-        items: rows.slice(0, limit).map(({ invoiceId, ...charge }) => {
+        items: rows.slice(0, limit).map(({ invoiceId, prepaid, ...charge }) => {
           const row = rated(charge);
           return {
             ...row,
             invoiceId,
+            prepaid,
             endedAt: row.endedAt.toISOString(),
             periodStart: row.periodStart.toISOString(),
             periodEnd: row.periodEnd.toISOString(),
