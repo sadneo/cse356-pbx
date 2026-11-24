@@ -10,6 +10,15 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
+    clientIP = config.nodes.client.networking.primaryIPAddress;
+    # The edge node's own address, distinct from the SIP address it serves.
+    nodeIP = "192.168.1.30";
+    metricsFirewall =
+      port:
+      import ../../nixos/platform/metrics-firewall.nix {
+        inherit lib port;
+        sources = [ clientIP ];
+      };
   in
   {
     name = "kamailio-listeners";
@@ -33,10 +42,12 @@ pkgs.testers.runNixOSTest (
           5061
           8443
         ];
+        extraCommands = metricsFirewall 9494;
       };
       environment.systemPackages = [
         pkgs.openssl
         pkgs.netcat
+        pkgs.curl
       ];
       services.postgresql = {
         enable = true;
@@ -49,6 +60,7 @@ pkgs.testers.runNixOSTest (
       };
     };
     nodes.client.environment.systemPackages = [
+      pkgs.curl
       pkgs.openssl
       pkgs.sipp
       python
@@ -61,7 +73,20 @@ pkgs.testers.runNixOSTest (
     ];
 
     testScript = ''
+      import re
       from datetime import timedelta
+
+      def transport_status(machine, url, options=""):
+          # curl exits 7 when the connection is refused and 28 when the firewall drops it.
+          return machine.execute(f"curl -s -o /dev/null --max-time 3 {options} {url}")[0]
+
+      def http_status(machine, url, options=""):
+          return machine.succeed("curl -s -o /dev/null -w '%{http_code}' --max-time 5 " + options + " " + url)
+
+      def metric(text, series):
+          match = re.search(rf"^{re.escape(series)}(?:\{{\}})? (\S+)", text, re.M)
+          assert match, f"{series} missing from:\n{text}"
+          return float(match.group(1))
 
       start_all()
       server.wait_for_unit("multi-user.target")
@@ -82,6 +107,7 @@ pkgs.testers.runNixOSTest (
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("${image.stream} | podman load")
       server.succeed("${media.stream} | podman load")
+      server.succeed("ip addr add ${nodeIP}/24 dev eth1")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       # No FreeSWITCH listens at KAM_FREESWITCH_IP, so diverted calls time out.
@@ -128,7 +154,7 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=192.0.2.1 ${image.imageRef}"
+                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_NODE_IP=${nodeIP} -e KAM_DID_IP=192.0.2.1 ${image.imageRef}"
               )
               for port in [5060, 5061, 8443]:
                   server.wait_for_open_port(port, addr="${serverIP}", timeout=timedelta(seconds=60))
@@ -158,6 +184,23 @@ pkgs.testers.runNixOSTest (
               contacts = "3"
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
+
+          with subtest("Kamailio serves metrics on the node address only"):
+              scrape = client.succeed("curl -sf --max-time 5 http://${nodeIP}:9494/metrics")
+              print(scrape)
+              total = metric(scrape, "kamailio_shmem_total_size")
+              assert 0 < metric(scrape, "kamailio_shmem_used_size") < total <= 512 * 1024 * 1024, scrape
+              # The scrape's own connection is open.
+              assert metric(scrape, "kamailio_tcp_current_opened_connections") >= 1, scrape
+              assert metric(scrape, "kamailio_usrloc_location_contacts") >= 1, scrape
+              assert http_status(client, "http://${nodeIP}:9494/") == "404"
+              assert http_status(client, "http://${nodeIP}:9494/metrics", "-X POST") == "404"
+              assert transport_status(client, "http://${serverIP}:9494/metrics") == 7
+              # The host firewall drops other sources.
+              client.succeed("ip addr add 192.168.1.41/24 dev eth1")
+              assert transport_status(client, "http://${nodeIP}:9494/metrics", "--interface 192.168.1.41") == 28
+              client.succeed("ip addr del 192.168.1.41/24 dev eth1")
+              assert http_status(client, "https://${serverIP}:8443/metrics", "-k") == "403"
 
           with subtest("disable changes apply before another registration can be accepted"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
@@ -236,7 +279,7 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-tls:/secrets/tls:ro " + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
                   f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IP=192.0.2.1 "
-                  "-e KAM_DMQ_NOTIFY=sip:${serverIP}:5090 ${image.imageRef}"
+                  "-e KAM_DMQ_NOTIFY=sip:${nodeIP}:5090 ${image.imageRef}"
               )
               server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
               client.wait_until_succeeds(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered", timeout=60)
