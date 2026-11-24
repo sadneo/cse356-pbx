@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+config="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/ssh_config"
 
 if [[ $# == 0 ]]; then
   echo "Usage: just build <command...>" >&2
@@ -17,30 +17,81 @@ for argument in "$@"; do
   esac
 done
 
-# Keep one heavy job until measured memory headroom supports a second.
 slots=${BUILD_SLOTS:-1}
-if [[ ! $slots =~ ^[12]$ ]]; then
-  echo "BUILD_SLOTS must be 1 or 2." >&2
+if [[ ! $slots =~ ^[123]$ ]]; then
+  echo "BUILD_SLOTS must be 1, 2 or 3." >&2
   exit 2
 fi
+case ${BUILD_HOST:-} in
+"" | staging-build | staging-build2) ;;
+*)
+  echo "BUILD_HOST must be staging-build or staging-build2." >&2
+  exit 2
+  ;;
+esac
+# Build the caller's checkout, which may be a worktree without this script.
+cd -- "$(git rev-parse --show-toplevel)"
 sha=$(git rev-parse HEAD)
 if ! git diff --quiet HEAD; then
   echo "Building committed HEAD $sha; local edits are excluded." >&2
 fi
-printf -v ssh_command 'ssh -F %q -o ForwardAgent=no' "$PWD/ssh_config"
+
+# Reserve the first free slot; the holder process keeps it until the run starts.
+# shortcut: a failed push leaves the reservation for up to 120 s, fine at this scale.
+host=${BUILD_HOST:-}
+reservation=0
+reachable=()
+hosts=(staging-build staging-build2)
+for candidate in "${hosts[@]}"; do
+  [[ -z $host ]] || break
+  if ! reservation=$(
+    ssh -F "$config" -o ForwardAgent=no "$candidate" "bash -s -- $slots" <<'PROBE'
+set -euo pipefail
+for ((slot = 1; slot <= $1; slot++)); do
+  exec 9>"/run/pbx-build.slot$slot"
+  if flock -n 9; then
+    setsid sleep 120 </dev/null >/dev/null 2>&1 &
+    echo "$!"
+    exit
+  fi
+done
+PROBE
+  ); then
+    reservation=0
+    continue
+  fi
+  reachable+=("$candidate")
+  if [[ -n $reservation ]]; then
+    host=$candidate
+  else
+    reservation=0
+  fi
+done
+if [[ -z $host ]]; then
+  # All busy: one SHA always waits on the same host.
+  ((${#reachable[@]})) || reachable=("${hosts[@]}")
+  host=${reachable[16#${sha:0:1} % ${#reachable[@]}]}
+fi
+echo "Building on $host." >&2
+
+printf -v ssh_command 'ssh -F %q -o ForwardAgent=no' "$config"
 # Lock before receive-pack advertises refs, including concurrent first use.
 GIT_SSH_COMMAND="$ssh_command" git push \
   --receive-pack='flock /run/pbx-build.repo /srv/pbx-git/bin/git-receive-pack' \
-  staging-build:/srv/pbx.git "$sha:refs/heads/build/$sha"
+  "$host:/srv/pbx.git" "$sha:refs/heads/build/$sha"
 
 # SSH joins its command arguments into shell source; quote each for remote bash.
-printf -v remote_command 'bash -s -- %q %q' "$sha" "$slots"
+printf -v remote_command 'bash -s -- %q %q %q' "$sha" "$slots" "$reservation"
 printf -v arguments ' %q' "$@"
-ssh -F "$PWD/ssh_config" -o ForwardAgent=no staging-build "$remote_command$arguments" <<'REMOTE'
+ssh -F "$config" -o ForwardAgent=no "$host" "$remote_command$arguments" <<'REMOTE'
 set -euo pipefail
 sha=$1
 slots=$2
-shift 2
+reservation=$3
+shift 3
+if [[ $reservation != 0 ]]; then
+  kill "$reservation" 2>/dev/null || true
+fi
 export PATH="/srv/pbx-git/bin:$PATH"
 export NIX_CONFIG='extra-experimental-features = nix-command flakes
 max-jobs = 2
