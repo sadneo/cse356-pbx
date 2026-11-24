@@ -208,7 +208,8 @@ let
           enable = true;
           storageClass = "local-path";
         };
-        stripeApiUrl = "http://10.0.3.79:9";
+        # Billing accepts only HTTPS for a non-loopback Stripe origin.
+        stripeApiUrl = "https://10.0.3.79:9";
         stripeJsUrl = "http://10.0.3.79:9/stripe.js";
         didwwUrl = "http://10.0.3.79:9";
         didwwTrunkId = "";
