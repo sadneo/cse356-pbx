@@ -28,7 +28,9 @@ if ! git diff --quiet HEAD; then
   echo "Building committed HEAD $sha; local edits are excluded." >&2
 fi
 printf -v ssh_command 'ssh -F %q -o ForwardAgent=no' "$PWD/ssh_config"
-GIT_SSH_COMMAND="$ssh_command" git push --receive-pack=/srv/pbx-git/bin/git-receive-pack \
+# Lock before receive-pack advertises refs, including concurrent first use.
+GIT_SSH_COMMAND="$ssh_command" git push \
+  --receive-pack='flock /run/pbx-build.repo /srv/pbx-git/bin/git-receive-pack' \
   staging-build:/srv/pbx.git "$sha:refs/heads/build/$sha"
 
 # SSH joins its command arguments into shell source; quote each for remote bash.

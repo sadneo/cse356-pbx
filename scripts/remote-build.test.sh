@@ -22,12 +22,19 @@ cat >"$temporary/bin/git" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 == push ]]; then
-  sha=$("$PBX_TEST_GIT" rev-parse HEAD)
-  [[ $# == 4 && $2 == --receive-pack=/srv/pbx-git/bin/git-receive-pack &&
+  sha=$("$PBX_TEST_GIT" -C "${PBX_TEST_SOURCE:-.}" rev-parse HEAD)
+  [[ $# == 4 && $2 == --receive-pack=* &&
     $3 == staging-build:/srv/pbx.git && $4 == "$sha:refs/heads/build/$sha" ]]
+  if [[ -n ${PBX_TEST_SOURCE:-} ]]; then
+    receiver=${2#--receive-pack=}
+    receiver=${receiver//\/srv\/pbx-git\/bin\/git-receive-pack/$PBX_TEST_GIT receive-pack}
+    receiver=${receiver//\/run\/pbx-build.repo/$PBX_TEST_BARE.transfer.lock}
+    exec "$PBX_TEST_GIT" -C "$PBX_TEST_SOURCE" push "--receive-pack=$receiver" \
+      "$PBX_TEST_BARE" "$4"
+  fi
   printf '%s\n' "$*" >>"$PBX_TEST_LOG"
 else
-  exec "$PBX_TEST_GIT" "$@"
+  exec "$PBX_TEST_GIT" -C "${PBX_TEST_SOURCE:-.}" "$@"
 fi
 EOF
 chmod +x "$temporary/bin/ssh" "$temporary/bin/git"
@@ -60,11 +67,33 @@ just --quiet build printf '%s\n' 'two words' "single'quote" 'double"quote' \
   '$(touch /should-not-exist)' '' $'line\nbreak'
 sha=$("$PBX_TEST_GIT" rev-parse HEAD)
 # shellcheck disable=SC2016
-printf '%s\0' -s -- "$sha" 1 printf '%s\n' 'two words' "single'quote" \
+printf '%s\0' -s -- "$sha" "${BUILD_SLOTS:-1}" printf '%s\n' 'two words' "single'quote" \
   'double"quote' '$(touch /should-not-exist)' '' $'line\nbreak' >"$temporary/expected"
 cmp "$temporary/expected" "$PBX_TEST_ARGS"
 
 status=0
 PBX_TEST_EXIT=37 just --quiet build false >"$temporary/output" 2>&1 || status=$?
 [[ $status == 37 ]]
-printf 'PASS: no-SSH rejection, argv preservation, and failure exit status\n'
+
+# Slow ref creation so concurrent pushes both discover an absent ref without a lock.
+export PBX_TEST_SOURCE="$temporary/source" PBX_TEST_BARE="$temporary/remote.git"
+"$PBX_TEST_GIT" init --quiet "$PBX_TEST_SOURCE"
+"$PBX_TEST_GIT" -C "$PBX_TEST_SOURCE" -c user.name=fixture -c user.email=fixture@example.test \
+  commit --quiet --allow-empty -m cold-ref
+"$PBX_TEST_GIT" init --quiet --bare "$PBX_TEST_BARE"
+printf '#!/usr/bin/env bash\nsleep 1\n' >"$PBX_TEST_BARE/hooks/pre-receive"
+chmod +x "$PBX_TEST_BARE/hooks/pre-receive"
+just build true >"$temporary/cold-1.log" 2>&1 &
+first=$!
+just build true >"$temporary/cold-2.log" 2>&1 &
+second=$!
+status=0
+wait "$first" || status=$?
+wait "$second" || status=$?
+if [[ $status != 0 ]]; then
+  cat "$temporary/cold-1.log" "$temporary/cold-2.log" >&2
+  exit "$status"
+fi
+sha=$("$PBX_TEST_GIT" -C "$PBX_TEST_SOURCE" rev-parse HEAD)
+[[ $("$PBX_TEST_GIT" --git-dir="$PBX_TEST_BARE" rev-parse "refs/heads/build/$sha") == "$sha" ]]
+printf 'PASS: no-SSH rejection, argv preservation, failure exit, and concurrent cold-ref transfer\n'
