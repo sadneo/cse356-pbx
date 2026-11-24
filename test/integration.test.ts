@@ -3108,6 +3108,80 @@ describe("deployed workspace slice", () => {
     });
   });
 
+  test("leg events consumed in batches are stored once each with their sessions merged", async () => {
+    const { actor } = await signup("leg-batches@example.test");
+    const businessId = actor.businessId;
+    const sessions = Array.from({ length: 30 }, () => randomUUID());
+    const end = Date.now();
+    // More legs than one batch holds, each delivered twice, spread over shared sessions.
+    const legs: CallLegEnded[] = Array.from({ length: 150 }, (_, index) => ({
+      source: "kamailio",
+      sourceLegId: randomUUID(),
+      sessionId: sessions[index % sessions.length]!,
+      businessId,
+      direction: "internal",
+      caller: "101",
+      callee: "102",
+      extensionId: null,
+      extensionIds: [],
+      did: null,
+      external: false,
+      vendor: null,
+      startedAt: new Date(end - 60_000 - index * 1000).toISOString(),
+      answeredAt: null,
+      endedAt: new Date(end - index * 1000).toISOString(),
+      answeredSeconds: 0,
+      outcome: "no_answer",
+    }));
+    vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
+    const { connection, channel } = await broker();
+    vi.unstubAllEnvs();
+    connection.removeAllListeners("close");
+    try {
+      const failed = async () => (await channel.checkQueue("calls_media.legs.failed")).messageCount;
+      const failedBefore = await failed();
+      const send = (body: unknown) =>
+        new Promise<void>((resolve, reject) =>
+          channel.publish(
+            "pbx.events",
+            "call.leg.ended",
+            Buffer.from(JSON.stringify(body)),
+            { persistent: true },
+            (error) => (error ? reject(error) : resolve()),
+          ),
+        );
+      for (const leg of [...legs, ...legs])
+        await send({
+          id: randomUUID(),
+          type: "call.leg.ended",
+          contractVersion: 1,
+          aggregateId: leg.sessionId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          payload: leg,
+        });
+      await send({ id: "not-an-event" });
+      await eventually(async () => {
+        expect(
+          await sql`SELECT count(*)::int AS legs FROM calls_media.call_legs WHERE business_id = ${businessId}`,
+        ).toEqual([{ legs: legs.length }]);
+        expect(
+          await sql`SELECT count(*)::int AS legs FROM billing.usage_legs WHERE business_id = ${businessId}`,
+        ).toEqual([{ legs: legs.length }]);
+        expect(
+          await sql`SELECT count(*)::int AS sessions FROM calls_media.call_sessions s
+            JOIN (SELECT session_id, min(started_at) AS started, max(ended_at) AS ended
+              FROM calls_media.call_legs WHERE business_id = ${businessId} GROUP BY session_id) l
+              ON l.session_id = s.id
+            WHERE s.business_id = ${businessId} AND s.started_at = l.started AND s.ended_at = l.ended`,
+        ).toEqual([{ sessions: sessions.length }]);
+        expect(await failed()).toBe(failedBefore + 1);
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
   test("a direct call between extensions is found by either extension", async () => {
     const owner = await signupWithPlan("kamailio-extensions@example.test");
     const businessId = owner.actor.businessId;

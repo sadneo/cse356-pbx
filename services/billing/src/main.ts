@@ -12,7 +12,7 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
+import { broker, consume, consumeBatch, startOutbox } from "@pbx/runtime/messaging";
 import { catalogView, rateDecks } from "./catalog.ts";
 import { fetchCompetitors } from "./competitors.ts";
 import { currentPrices, priceListView, savePrices } from "./prices.ts";
@@ -78,20 +78,34 @@ await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
   if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
     await cancelSubscriptions(tx, c.businessId);
 });
-await consume(db, null, connection, "billing.legs", async (tx, c) => {
-  const [leg] = await tx
+await consumeBatch(db, connection, "billing.legs", async (tx, legs) => {
+  const inserted = await tx
     .insert(usageLegs)
-    .values({
-      ...c,
-      startedAt: new Date(c.startedAt),
-      answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
-      endedAt: new Date(c.endedAt),
-      payload: c,
-    })
+    .values(
+      // Sorted keys keep concurrent batches from deadlocking on a redelivered leg.
+      legs
+        .toSorted((a, b) =>
+          `${a.source}:${a.sourceLegId}`.localeCompare(`${b.source}:${b.sourceLegId}`),
+        )
+        .map((c) => ({
+          ...c,
+          startedAt: new Date(c.startedAt),
+          answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
+          endedAt: new Date(c.endedAt),
+          payload: c,
+        })),
+    )
     .onConflictDoNothing({ target: [usageLegs.source, usageLegs.sourceLegId] })
     .returning({ id: usageLegs.id });
-  // Rate right away after commit; a leg left pending by an error or busy account goes to the scan.
-  return leg ? () => usage.rate(leg.id, "2s") : undefined;
+  // Rate right away; a leg left pending by an error or busy account goes to the scan.
+  return async () => {
+    for (const { id } of inserted)
+      await usage
+        .rate(id, "2s")
+        .catch((error: unknown) =>
+          logger.warn({ err: error, usageLegId: id }, "usage_rating_deferred"),
+        );
+  };
 });
 
 const implementer = implement(billingApi).$context<RequestContext>();
