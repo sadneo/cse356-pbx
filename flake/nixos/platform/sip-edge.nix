@@ -276,11 +276,13 @@ in
       };
       vrrpInstances.sip_edge = {
         inherit (cfg) interface;
-        # No node takes the address back after recovering, which would interrupt calls again.
         state = "BACKUP";
-        noPreempt = true;
         virtualRouterId = 56;
-        priority = 100;
+        # Transcoding saturates a node that also runs FreeSWITCH, so the other edge takes the
+        # address back once it has been healthy for a minute. The move drops media for calls in
+        # progress through the FreeSWITCH node.
+        priority = if freeswitchHost then 100 else 150;
+        extraConfig = "preempt_delay 60";
         unicastSrcIp = cfg.nodes.${nodeName};
         unicastPeers = keepalivedPeers;
         virtualIps = [ { addr = "${virtualAddress}/32"; } ];
@@ -360,8 +362,8 @@ in
                       securityContext = containerSecurity;
                       resources = {
                         requests = {
-                          # Media relaying uses 0.75-1.4 cores per busy edge.
-                          cpu = "1000m";
+                          # About 4 cores relay ~900 concurrent calls, nearly all transcoded.
+                          cpu = "2000m";
                           # Transcoded calls hold several MiB of codec state each.
                           memory = "256Mi";
                         };
