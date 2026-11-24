@@ -56,10 +56,10 @@ BUILD_SLOTS=invalid reject echo ok
 
 # Joining argv or interpolating it into shell source breaks this byte comparison.
 just --quiet build printf '%s\n' 'two words' "single'quote" 'double"quote' \
-  '$(touch /should-not-exist)' '' $'line\nbreak'
+  "\$(touch /should-not-exist)" '' $'line\nbreak'
 sha=$("$PBX_TEST_GIT" rev-parse HEAD)
 printf '%s\0' -s -- "$sha" 1 printf '%s\n' 'two words' "single'quote" \
-  'double"quote' '$(touch /should-not-exist)' '' $'line\nbreak' >"$temporary/expected"
+  'double"quote' "\$(touch /should-not-exist)" '' $'line\nbreak' >"$temporary/expected"
 cmp "$temporary/expected" "$PBX_TEST_ARGS"
 
 status=0
