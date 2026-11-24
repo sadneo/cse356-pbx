@@ -63,6 +63,7 @@ pkgs.testers.runNixOSTest (
     };
     nodes.client.environment.systemPackages = [
       pkgs.curl
+      pkgs.netcat
       pkgs.openssl
       pkgs.sipp
       python
@@ -317,6 +318,7 @@ pkgs.testers.runNixOSTest (
                   "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' "
                   "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "
               )
+              refused = []
               for path, options in [
                   ("/metrics", "-I"),
                   ("/metrics", "-X POST --data x"),
@@ -328,9 +330,33 @@ pkgs.testers.runNixOSTest (
                   ("/cli", "-X POST -H 'Content-Type: text/plain' --data 'list totals'"),
                   ("/ng", "-X POST -H 'Content-Type: application/x-rtpengine-ng' --data 'c1 d7:command4:pinge'"),
                   ("/ng-plain", ng_plain),
+                  ("/metrics", "-H 'Transfer-Encoding: chunked' --data x"),
+                  ("/", "--request-target http://${nodeIP}:9901/metrics"),
+                  ("//metrics", "--path-as-is"),
+                  ("/%6detrics", ""),
+                  ("/metrics/../cli/list+totals", "--path-as-is"),
               ]:
                   status = http_status(client, f"http://${nodeIP}:9901{path}", options)
-                  assert status == "403", f"{path} {options}: {status}"
+                  if status != "403":
+                      refused.append(f"{path} {options}: {status}")
+              assert http_status(client, "http://${nodeIP}:9901/metrics?x=1") == "200"
+              # HTTP/2 bodies need no length header; the proxy speaks HTTP/1 only.
+              for options in ["", "--data x"]:
+                  output = client.execute(f"curl -s --max-time 5 --http2-prior-knowledge {options} http://${nodeIP}:9901/metrics")[1]
+                  if "rtpengine_" in output:
+                      refused.append(f"HTTP/2 {options}: served metrics")
+              # Each pipelined request is checked on its own, and never reaches RTPEngine as part of another.
+              pipelined = client.succeed(
+                  "printf 'GET /metrics HTTP/1.1\\r\\nHost: m\\r\\n\\r\\n"
+                  "GET /cli/list+totals HTTP/1.1\\r\\nHost: m\\r\\nConnection: close\\r\\n\\r\\n' "
+                  "| nc -w 5 ${nodeIP} 9901"
+              )
+              statuses = re.findall(r"^HTTP/1\.1 (\d+)", pipelined, re.M)
+              if statuses != ["200", "403"]:
+                  refused.append(f"pipelined: {statuses}")
+              assert not refused, refused
+              listeners = server.succeed("ss -Hltn 'sport = :9910'").split()
+              assert [field for field in listeners if field.endswith(":9910")] == ["127.0.0.1:9910"], listeners
               # Only the proxy listens off loopback, and only on the node address.
               assert transport_status(client, "http://${serverIP}:9901/metrics") == 7
               for address in ["${serverIP}", "${nodeIP}"]:
