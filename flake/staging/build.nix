@@ -37,12 +37,6 @@ in
     ];
     max-jobs = 2;
     cores = 4;
-    system-features = [
-      "kvm"
-      "nixos-test"
-      "big-parallel"
-      "benchmark"
-    ];
     inherit ((import ../../flake.nix).nixConfig) extra-substituters extra-trusted-public-keys;
   };
 
