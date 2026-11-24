@@ -383,7 +383,7 @@ admin_token = "${garageToken}"
       PROVISIONING_URL: required(urls, "provisioning"),
       CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
-      SCAN_INTERVAL_MS: "250",
+      SCAN_INTERVAL_MS: "500",
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
@@ -3277,7 +3277,10 @@ describe("deployed workspace slice", () => {
       });
       return `${response.status} ${await response.text()}`;
     };
-    expect(await outbound("2125550199")).toBe("403 no_caller_id;+12125550199");
+    // Billing's policy reaches telephony through the broker, after signup returns.
+    await eventually(async () =>
+      expect(await outbound("2125550199")).toBe("403 no_caller_id;+12125550199"),
+    );
     expect(await outbound("441234567")).toBe("403 unroutable;");
     await sql`INSERT INTO telephony.numbers (id, business_id, e164, status, revision)
       VALUES (${randomUUID()}, ${businessId}, '+16315550142', 'active', 1)`;
