@@ -5,9 +5,11 @@ let
   address = "10.0.3.79";
 in
 {
+  # Also installs the Python used by flake/tests, with the guard.
+  imports = [ ./tools.nix ];
+
   environment.systemPackages = [
     pkgs.sipp
-    (pkgs.python3.withPackages (ps: [ ps.websockets ]))
     (pkgs.writers.writePython3Bin "pbx-staging-users" { } (builtins.readFile ./users.py))
   ];
 

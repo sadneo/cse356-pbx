@@ -162,8 +162,20 @@ let
       authorizedKeys = environments.production.authorizedKeys ++ [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy"
       ];
+      # The guard's allowlist and the smoke test's defaults (flake/staging/tools.nix).
+      tools = rec {
+        target = platform.sipEdge.virtualAddress or platform.sipEdge.publicAddress;
+        realm = platform.sipRealm;
+        hosts =
+          lib.mapAttrs (_: node: node.ip) nodes
+          // lib.listToAttrs (lib.mapAttrsToList (_: node: lib.nameValuePair node.ip node.ip) nodes)
+          // {
+            ${publicHostname} = target;
+          };
+      };
       nodeModules = [
         ({ pkgs, ... }: {
+          _module.args.stagingTools = tools;
           deployment.sshOptions = [
             "-i"
             "/root/.ssh/pbx-staging"
