@@ -7,6 +7,7 @@ import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { RPCHandler } from "@orpc/server/fetch";
 import type { StandardHandlerOptions } from "@orpc/server/standard";
 import { timingSafeEqual } from "node:crypto";
+import { gate } from "./gate.ts";
 import { logger } from "./log.ts";
 import type { Sql } from "./database.ts";
 
@@ -69,7 +70,10 @@ export const databaseErrors = os.middleware(async ({ next }) => {
   }
 });
 
-let uploading = false;
+class UploadBusy extends Error {}
+// Shared by every upload route in the process: uploads hold a database transaction while they
+// stream. Waiting briefly absorbs bursts of short internal recording and voicemail uploads.
+const uploadGate = gate(1, 64, 10_000, () => new UploadBusy());
 
 export function createApp(
   sql?: Sql,
@@ -120,43 +124,42 @@ export function createApp(
     if (!authorizeUpload)
       throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Upload authorization unavailable" });
     await authorizeUpload(c.req.path, c.req.raw.headers);
-    if (uploading) {
-      c.header("retry-after", "1");
-      return c.json({ message: "Another upload is in progress" }, 503);
-    }
-    uploading = true;
     try {
-      if (Number(c.req.header("content-length")) > limit)
-        return c.json({ message: "Payload too large" }, 413);
-      // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
-      const headers = new Headers(c.req.raw.headers);
-      headers.delete("content-length");
-      // oRPC file validation compares the exact type, so drop accepted MIME parameters.
-      headers.set("content-type", "audio/wav");
-      const body = c.req.raw.body;
-      if (body) {
-        let size = 0;
-        // Streams on to the handler; going over the limit errors the body with a 413.
-        const counted = body.pipeThrough(
-          new TransformStream<Uint8Array, Uint8Array>({
-            transform(chunk, controller) {
-              size += chunk.length;
-              if (size > limit)
-                throw new ORPCError("PAYLOAD_TOO_LARGE", { message: "Payload too large" });
-              controller.enqueue(chunk);
-            },
-          }),
-        );
-        c.req.raw = new Request(c.req.raw, {
-          method: "POST",
-          headers,
-          duplex: "half",
-          body: counted,
-        });
-      }
-      return await next();
-    } finally {
-      uploading = false;
+      return await uploadGate(async () => {
+        if (Number(c.req.header("content-length")) > limit)
+          return c.json({ message: "Payload too large" }, 413);
+        // Count actual bytes as well: Content-Length alone is not an upload trust boundary.
+        const headers = new Headers(c.req.raw.headers);
+        headers.delete("content-length");
+        // oRPC file validation compares the exact type, so drop accepted MIME parameters.
+        headers.set("content-type", "audio/wav");
+        const body = c.req.raw.body;
+        if (body) {
+          let size = 0;
+          // Streams on to the handler; going over the limit errors the body with a 413.
+          const counted = body.pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(chunk, controller) {
+                size += chunk.length;
+                if (size > limit)
+                  throw new ORPCError("PAYLOAD_TOO_LARGE", { message: "Payload too large" });
+                controller.enqueue(chunk);
+              },
+            }),
+          );
+          c.req.raw = new Request(c.req.raw, {
+            method: "POST",
+            headers,
+            duplex: "half",
+            body: counted,
+          });
+        }
+        return await next();
+      }, c.req.raw.signal);
+    } catch (error) {
+      if (!(error instanceof UploadBusy)) throw error;
+      c.header("retry-after", "1");
+      return c.json({ message: "Too many uploads in progress" }, 503);
     }
   });
   app.get("/healthz", (c) => c.json({ ok: true }));
