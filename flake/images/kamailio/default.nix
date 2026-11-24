@@ -47,7 +47,7 @@ let
         # Shared memory holds transactions, dialogs, registrations, and TLS state, and Kamailio
         # reserves all of it at startup. When it runs out, requests such as BYE are dropped.
         "-m"
-        "128"
+        "512"
         "-M"
         "8"
         "-L"

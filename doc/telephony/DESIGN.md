@@ -43,8 +43,11 @@ resource limits, Secret mounts, and host firewall ports.
   nodes write the replicated contacts, upserting on the contact's unique `ruid`. The table only
   matters when every edge node restarts at once: they reload it, losing at most one interval of
   changes, which phones replace when they re-register. Live TCP/TLS/WSS connections stay on the
-  node that accepted them, and clients reconnect after a failover. REGISTER binds both From and To
-  usernames; caller-supplied `X-PBX-*` headers are stripped.
+  node that accepted them, and clients reconnect after a failover. A connection with no traffic for
+  one registration interval closes, which frees connections a phone leaves behind when it
+  reconnects from a new port. Each open TLS connection holds its state in Kamailio's shared memory,
+  sized by `-m` in the [image](../../flake/images/kamailio/default.nix). REGISTER binds both From
+  and To usernames; caller-supplied `X-PBX-*` headers are stripped.
 - **Direct calls.** `telephony.kamailio_dial` resolves a dialed short number to an extension.
   Kamailio rings every registered contact at once, each branch with its own RTPEngine offer for its
   transport; the first to answer wins and the others are canceled.
