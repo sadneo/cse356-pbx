@@ -54,16 +54,21 @@
           kamailioCfg = ./images/kamailio/kamailio.cfg;
         }
         ''
-          names="${./tests/dashboards}/*.prom ${./tests/dashboards}/kubernetes.txt"
+          names="${./tests/dashboards}/*.prom"
           check() { python3 ${./tests/dashboards/check.py} "$1" $kamailioCfg rules.json $names; }
+          # `! cmd` never trips errexit, so negative cases go through this.
+          fails() { if "$@"; then echo "unexpectedly passed: $*" >&2; exit 1; fi; }
           check $dashboard
           vmalert -dryRun -rule=rules.json
-          # The check must reject a misspelled metric and a query that does not parse.
-          sed 's/kamailio_shmem_used_size/kamailio_shmem_usd_size/' $dashboard > typo.json
-          ! check typo.json
+          # The check must reject a misspelled metric, label name or label value, and a query that
+          # does not parse.
+          mutate() { sed "$1" $dashboard > "$2"; fails cmp -s $dashboard "$2"; fails check "$2"; }
+          mutate 's/kamailio_shmem_used_size/kamailio_shmem_usd_size/' metric.json
+          mutate 's/container=\\"kamailio\\"/container=\\"kamaillio\\"/' value.json
+          mutate 's/resource=\\"memory\\"/resorce=\\"memory\\"/' label.json
           sed '0,/rate(/s//rate((/' $dashboard > unparsable.json
           check unparsable.json
-          ! vmalert -dryRun -rule=rules.json
+          fails vmalert -dryRun -rule=rules.json
           touch $out
         '';
     checks.registry-release =

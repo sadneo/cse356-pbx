@@ -1,0 +1,27 @@
+# HAND-WRITTEN, not a real scrape: no VM test runs k3s with the monitoring chart, so cAdvisor,
+# kube-state-metrics, node-exporter and vmagent series could not be captured. Names come from the
+# kube-prometheus rules the chart installs; label sets follow those exporters' documented output and
+# the chart's scrape configs; container names come from flake/nixos/platform/sip-edge.nix.
+# Replace with a real scrape from staging when one is captured.
+container_cpu_usage_seconds_total{container="kamailio",cpu="total",image="pbx-kamailio",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_cpu_usage_seconds_total{container="rtpengine",cpu="total",image="pbx-rtpengine",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_cpu_usage_seconds_total{container="rtpengine-metrics",cpu="total",image="pbx-rtpengine",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_cpu_usage_seconds_total{container="freeswitch",cpu="total",image="pbx-freeswitch",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="freeswitch-abcde"} 1
+container_memory_working_set_bytes{container="kamailio",image="pbx-kamailio",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_memory_working_set_bytes{container="rtpengine",image="pbx-rtpengine",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_memory_working_set_bytes{container="rtpengine-metrics",image="pbx-rtpengine",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="sip-edge-abcde"} 1
+container_memory_working_set_bytes{container="freeswitch",image="pbx-freeswitch",instance="192.0.2.10:10250",job="kubelet",metrics_path="/metrics/cadvisor",namespace="pbx",pod="freeswitch-abcde"} 1
+kube_pod_container_resource_limits{container="kamailio",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="sip-edge-abcde",resource="memory",unit="byte"} 1
+kube_pod_container_resource_limits{container="rtpengine",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="sip-edge-abcde",resource="memory",unit="byte"} 1
+kube_pod_container_resource_limits{container="rtpengine-metrics",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="sip-edge-abcde",resource="memory",unit="byte"} 1
+kube_pod_container_resource_limits{container="freeswitch",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="freeswitch-abcde",resource="memory",unit="byte"} 1
+kube_pod_info{created_by_kind="DaemonSet",created_by_name="sip-edge",host_ip="192.0.2.10",host_network="true",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="sip-edge-abcde",pod_ip="192.0.2.10"} 1
+kube_pod_info{created_by_kind="DaemonSet",created_by_name="freeswitch",host_ip="192.0.2.10",host_network="true",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="freeswitch-abcde",pod_ip="192.0.2.10"} 1
+kube_pod_info{created_by_kind="DaemonSet",created_by_name="monitoring-prometheus-node-exporter",host_ip="192.0.2.10",host_network="true",job="kube-state-metrics",namespace="pbx",node="staging-4",pod="monitoring-prometheus-node-exporter-abcde",pod_ip="192.0.2.10"} 1
+up{container="kamailio",endpoint="kam-metrics",instance="192.0.2.10:9494",job="pbx/sip-edge",namespace="pbx",pod="sip-edge-abcde"} 1
+up{container="rtpengine-metrics",endpoint="media-metrics",instance="192.0.2.10:9901",job="pbx/sip-edge",namespace="pbx",pod="sip-edge-abcde"} 1
+up{container="freeswitch-exporter",endpoint="metrics",instance="192.0.2.10:9902",job="pbx/freeswitch",namespace="pbx",pod="freeswitch-abcde"} 1
+node_cpu_seconds_total{container="node-exporter",cpu="0",endpoint="metrics",instance="192.0.2.10:9100",job="node-exporter",mode="idle",namespace="pbx",pod="monitoring-prometheus-node-exporter-abcde",service="monitoring-prometheus-node-exporter"} 1
+node_cpu_seconds_total{container="node-exporter",cpu="0",endpoint="metrics",instance="192.0.2.10:9100",job="node-exporter",mode="user",namespace="pbx",pod="monitoring-prometheus-node-exporter-abcde",service="monitoring-prometheus-node-exporter"} 1
+node_memory_MemAvailable_bytes{container="node-exporter",endpoint="metrics",instance="192.0.2.10:9100",job="node-exporter",namespace="pbx",pod="monitoring-prometheus-node-exporter-abcde",service="monitoring-prometheus-node-exporter"} 1
+node_memory_MemTotal_bytes{container="node-exporter",endpoint="metrics",instance="192.0.2.10:9100",job="node-exporter",namespace="pbx",pod="monitoring-prometheus-node-exporter-abcde",service="monitoring-prometheus-node-exporter"} 1
