@@ -137,6 +137,9 @@ export const callRecordings = callsMedia.table(
       .on(t.businessId, t.startedAt.desc(), t.id.desc())
       .where(sql`${t.deletedAt} IS NULL`),
     index("recordings_session_idx").on(t.businessId, t.sessionId),
+    index("recordings_expiry_idx")
+      .on(t.startedAt)
+      .where(sql`${t.deletedAt} IS NULL`),
   ],
 );
 

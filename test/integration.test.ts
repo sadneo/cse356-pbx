@@ -24,7 +24,7 @@ import catalog from "../services/catalog.json" with { type: "json" };
 import { wav } from "../services/calls-media/test/wav-fixture.ts";
 import { database } from "../packages/runtime/src/database.ts";
 import { broker } from "../packages/runtime/src/messaging.ts";
-import { storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
+import { expireRecordings, storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
 
 import type { CallLegEnded } from "../packages/contracts/src/index.ts";
@@ -220,6 +220,13 @@ async function restartService(name: Application) {
   await startService(name);
 }
 
+/** A whole hour inside the recording retention window, so the service's sweep keeps it. */
+function recentHour(hoursAgo = 1) {
+  const hour = 3_600_000;
+  return new Date((Math.floor(Date.now() / hour) - hoursAgo) * hour)
+    .toISOString()
+    .replace(".000Z", "Z");
+}
 async function producerUpload(
   path: string,
   bytes = wav(),
@@ -1347,7 +1354,7 @@ describe("deployed workspace slice", () => {
       b = await signup("recording-b@example.test");
     const sessionId = randomUUID(),
       producer = randomUUID();
-    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${sessionId}&producerRecordingId=${producer}&startedAt=2026-11-12T12:00:00Z`;
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${sessionId}&producerRecordingId=${producer}&startedAt=${recentHour()}`;
     const port = await freePort(),
       endpoint = `http://127.0.0.1:${port}`;
     const command = required(commands, "calls-media");
@@ -1377,8 +1384,8 @@ describe("deployed workspace slice", () => {
         await status(producerUpload(path.replace(a.actor.businessId, b.actor.businessId))),
       ).toBe(409);
       expect(await status(producerUpload(path, wav({ dataBytes: 32000 })))).toBe(409);
-      expect(await status(producerUpload(path.replace("12:00:00", "12:00:01")))).toBe(409);
-      const precise = path.replace(producer, randomUUID()).replace("12:00:00Z", "12:00:00.123456Z");
+      expect(await status(producerUpload(path.replace(":00:00Z", ":00:01Z")))).toBe(409);
+      const precise = path.replace(producer, randomUUID()).replace(":00:00Z", ":00:00.123456Z");
       expect(await status(producerUpload(precise))).toBe(201);
       expect(await status(producerUpload(precise.replace(".123456Z", ".123457Z")))).toBe(409);
       const preciseRow = await json<{ id: string }>(producerUpload(precise));
@@ -1453,7 +1460,7 @@ describe("deployed workspace slice", () => {
       await status(request("calls-media", "/api/v1/recordings", { token: member.token })),
     ).toBe(403);
     const session = randomUUID();
-    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=2026-11-12T12:00:00Z`;
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${session}&producerRecordingId=${randomUUID()}&startedAt=${recentHour()}`;
     expect(
       await status(
         fetch(`${required(urls, "calls-media")}${path}`, {
@@ -1476,6 +1483,37 @@ describe("deployed workspace slice", () => {
     );
     const rss = await readFile(`/proc/${required(running, "calls-media").pid}/status`, "utf8");
     process.stderr.write(`calls-media peak RSS: ${rss.match(/^VmHWM:.*$/m)?.[0]}\n`);
+  });
+  test("recordings expire 7 days after they start", async () => {
+    const a = await signup("recording-expiry@example.test");
+    const upload = async (hoursAgo: number) => {
+      const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${randomUUID()}&producerRecordingId=${randomUUID()}&startedAt=${recentHour(hoursAgo)}`;
+      return (await json<{ id: string }>(producerUpload(path))).id;
+    };
+    const kept = await upload(7 * 24 - 2),
+      expired = await upload(7 * 24 + 1);
+    vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
+    const { sql: client, db } = await database("calls_media", "unused");
+    vi.unstubAllEnvs();
+    try {
+      // The running service may expire it first; either way the end state is the same.
+      await expireRecordings({ sql: client, db, store: objectStore() });
+      expect(
+        await json(request("calls-media", "/api/v1/recordings", { token: a.token })),
+      ).toMatchObject({ items: [{ id: kept }] });
+      expect(
+        await status(
+          request("calls-media", `/api/v1/recordings/${expired}/content`, { token: a.token }),
+        ),
+      ).toBe(404);
+      // The sweep may already have removed the expired asset, so count only live ones.
+      expect(
+        await client`SELECT id FROM calls_media.audio_assets
+          WHERE business_id = ${a.actor.businessId} AND status = 'ready'`,
+      ).toHaveLength(1);
+    } finally {
+      await client.end();
+    }
   });
   test("failed asset uploads stay hidden and cleanup retries without racing locked intents", async () => {
     vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));

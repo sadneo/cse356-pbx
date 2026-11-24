@@ -108,6 +108,11 @@ The contract, with every route and its input and output, is `callsApi` in
 - **Delete path and sweep.** Deletes mark the asset `deleted`. A background sweep (`src/assets.ts`)
   removes objects for deleted assets and for pending assets whose upload never finished, but only
   once no recording, mailbox, or message references them. It then deletes the asset row.
+- **Recording retention.** The same background loop deletes call recordings 7 days after they
+  start, through the delete path above, so they leave the API at once and their objects follow on
+  later sweeps. Voicemail and greetings are kept until a user deletes them. Retention runs in the
+  service rather than as a Garage lifecycle rule because every asset shares one key layout and
+  expiring objects directly would leave rows pointing at missing audio.
 - **Playback** streams through authenticated routes with `cache-control: private, no-store`. The
   bucket is private.
 - **Missing configuration.** The `S3_*` variables are read on first use (`src/storage.ts`). If any
@@ -147,5 +152,5 @@ The contract, with every route and its input and output, is `callsApi` in
 - **Voicemail deposits need the mailbox projection.** A deposit for an extension whose
   `extension.upserted` event has not arrived returns 404, and a disabled mailbox returns 409. The
   spool uploader retries 404s for a day.
-- **No retention policy or per-business storage quota** exists for recordings and voicemail.
+- **No per-business storage quota** exists, and voicemail has no retention limit.
 - **Garage replication is not a backup.** There is no backup and restore procedure for audio.
