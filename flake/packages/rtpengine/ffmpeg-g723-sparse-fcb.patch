@@ -1,0 +1,38 @@
+--- a/libavcodec/g723_1enc.c
++++ b/libavcodec/g723_1enc.c
+@@ -929,14 +929,28 @@
+             for (k = 0; k < pulse_cnt; k++)
+                 temp_corr[param.pulse_pos[k]] = param.pulse_sign[k];
+ 
+-            for (k = SUBFRAME_LEN - 1; k >= 0; k--) {
+-                temp = 0;
+-                for (l = 0; l <= k; l++) {
+-                    int prod = av_clipl_int32((int64_t) temp_corr[l] *
+-                                              impulse_r[k - l] * 2);
+-                    temp = av_clipl_int32(temp + prod);
++            /* Convolve the pulse train with the impulse response. Only the
++             * pulses are nonzero, and a zero term leaves the saturating sum
++             * unchanged, so summing the pulses in position order is exact. */
++            {
++                int nz = 0, nz_pos[PULSE_MAX], nz_amp[PULSE_MAX];
++
++                for (k = 0; k < SUBFRAME_LEN; k++) {
++                    if (temp_corr[k]) {
++                        nz_pos[nz]   = k;
++                        nz_amp[nz++] = temp_corr[k];
++                    }
++                }
++
++                for (k = 0; k < SUBFRAME_LEN; k++) {
++                    temp = 0;
++                    for (l = 0; l < nz && nz_pos[l] <= k; l++) {
++                        int prod = av_clipl_int32((int64_t) nz_amp[l] *
++                                                  impulse_r[k - nz_pos[l]] * 2);
++                        temp = av_clipl_int32(temp + prod);
++                    }
++                    temp_corr[k] = temp >> 14;
+                 }
+-                temp_corr[k] = temp >> 14;
+             }
+ 
+             /* Compute square of error */

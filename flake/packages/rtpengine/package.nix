@@ -25,6 +25,14 @@
   zlib,
 }:
 
+let
+  # FFmpeg's G.723.1 encoder, RTPEngine's costliest codec, convolves a 60-sample pulse vector
+  # with at most six nonzero taps 16 times per subframe. The patch sums only the pulses, which
+  # makes the encoder about 1.4x faster with bit-identical output.
+  ffmpeg = ffmpeg-headless.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./ffmpeg-g723-sparse-fcb.patch ];
+  });
+in
 stdenv.mkDerivation (finalAttrs: {
   pname = "rtpengine";
   version = "26.3.1.3";
@@ -54,7 +62,7 @@ stdenv.mkDerivation (finalAttrs: {
     hiredis
     libpcap
     libmysqlclient
-    ffmpeg-headless
+    ffmpeg
     spandsp3
     bcg729
   ];

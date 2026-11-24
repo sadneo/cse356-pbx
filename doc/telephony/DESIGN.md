@@ -66,7 +66,10 @@ resource limits, Secret mounts, and host firewall ports.
   encoder and G.729 uses bcg729. [A local patch](../../flake/packages/rtpengine/g723-format-params.patch)
   makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
   phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
-  suppression.
+  suppression. G.723.1 encoding is RTPEngine's costliest codec work, so
+  [an FFmpeg patch](../../flake/packages/rtpengine/ffmpeg-g723-sparse-fcb.patch), applied only to
+  RTPEngine's FFmpeg, skips the zero taps in its fixed-codebook convolution; the encoder runs about
+  1.4x faster with bit-identical output.
 - **Hold/resume.** In-dialog offers use RTPEngine's `static-codecs` flag to preserve the receiving
   endpoint's negotiated codecs and RTP payload numbers. Each endpoint can keep its own codec while
   RTPEngine transcodes between them.
