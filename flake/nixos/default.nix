@@ -1,88 +1,59 @@
 { inputs, lib, ... }:
 
 let
-  publicHostname = "cattle-not-pets.cse356.compas.cs.stonybrook.edu";
-  mkHive =
-    preloadImages:
-    inputs.colmena.lib.makeHive {
-      meta = {
-        nixpkgs = import inputs.nixpkgs { system = "x86_64-linux"; };
-        allowApplyAll = false;
+  environments = {
+    production = rec {
+      bootstrapNode = "cluster-1";
+      publicHostname = "cattle-not-pets.cse356.compas.cs.stonybrook.edu";
+      garageNodes = [
+        "cluster-1"
+        "cluster-2"
+        "cluster-3"
+      ];
+      # keep in sync with IPs set in openstack!
+      nodes = {
+        cluster-1 = { ip = "10.0.2.160"; role = "server"; tags = [ "cluster" ]; };
+        cluster-2 = { ip = "10.0.2.229"; role = "server"; tags = [ "cluster" ]; };
+        cluster-3 = { ip = "10.0.3.224"; role = "server"; tags = [ "cluster" ]; };
+        cluster-4 = { ip = "10.0.0.78"; role = "agent"; tags = [ "cluster" ]; };
       };
-
-      defaults =
-        {
-          lib,
-          modulesPath,
-          name,
-          nodes,
-          ...
-        }:
-        let
-          bootstrapNode = "cluster-1";
-          bootstrap = name == bootstrapNode;
-          garageNodes = [
-            "cluster-1"
-            "cluster-2"
-            "cluster-3"
+      authorizedKeys = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL15f9SCYfaJkL/lhPTB5ckvM149HV4UPH2tMpOit/bo aidan@waka"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGvEj3dnG0JBsnkj88Q78cO/gitN5z8y+SXbJqe1/rao aidan@babel"
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINZNPBrq6mhWKWuz3M+417DeZ9LEbkQNrmCSa4bWUNFX isaac@jupiter"
+      ];
+      platform = {
+        postgresInstances = 3;
+        rabbitmqReplicas = 3;
+        monitoring.enable = true;
+        cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
+        postgresStorageClass = "csi-cinder-sc-delete";
+        rabbitmqStorageClass = "csi-cinder-sc-delete";
+        publicOrigin = "https://${publicHostname}";
+        sipRealm = publicHostname;
+        sipWebSocketUrl = "wss://${publicHostname}:8443";
+        tlsSecretName = "pbx-tls";
+        didwwTrunkId = "8f5a7bf5-4135-4b2d-9d0e-9622fc73985b";
+        sipEdge = {
+          enable = true;
+          nodes = lib.genAttrs [ "cluster-1" "cluster-4" ] (node: nodes.${node}.ip);
+          # The OpenStack port "vip-ingress" reserves this address; the floating IP
+          # points at it, and every host port lists it as an allowed address pair.
+          virtualAddress = "10.0.0.100";
+          interface = "ens3";
+          freeswitchNode = "cluster-4";
+          # Flannel interface addresses of the edge and FreeSWITCH nodes.
+          extraSourceAddresses = [
+            "10.42.0.0"
+            "10.42.3.0"
           ];
-        in
-        {
-          imports = [
-            "${modulesPath}/virtualisation/openstack-config.nix"
-            ./platform
-          ];
-
-          # colmena deployment options
-          deployment = {
-            tags = [ "cluster" ];
-            keys = lib.mkIf (!bootstrap) {
-              # grab the k3s token from the bootstrap node so that the other nodes can join the cluster
-              k3s-token = {
-                keyCommand = [
-                  "ssh"
-                  bootstrapNode
-                  "cat /var/lib/rancher/k3s/server/token"
-                ];
-                destDir = "/var/lib/pbx-platform";
-                permissions = "0600";
-              };
-            };
-          };
-
-          nixpkgs = {
-            hostPlatform.system = "x86_64-linux";
-            overlays = [ inputs.self.overlays.default ];
-          };
-
-          networking.hostName = name;
-
-          # Keep slow-disk warnings from adding persistent I/O alongside etcd.
-          services.journald.settings.Journal = {
-            Storage = "volatile";
-            RuntimeMaxUse = "64M";
-          };
-
-          services.openssh = {
-            enable = true;
-            openFirewall = true;
-            settings.PasswordAuthentication = false;
-          };
-
-          users.users.root.openssh.authorizedKeys.keys = [
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL15f9SCYfaJkL/lhPTB5ckvM149HV4UPH2tMpOit/bo aidan@waka"
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGvEj3dnG0JBsnkj88Q78cO/gitN5z8y+SXbJqe1/rao aidan@babel"
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINZNPBrq6mhWKWuz3M+417DeZ9LEbkQNrmCSa4bWUNFX isaac@jupiter"
-          ];
-
-          services.k3s = {
-            role = lib.mkDefault "server";
-            clusterInit = bootstrap;
-            nodeName = name;
-            serverAddr =
-              if bootstrap then "" else "https://${nodes.${bootstrapNode}.config.services.k3s.nodeIP}:6443";
-            tokenFile = lib.mkIf (!bootstrap) "/var/lib/pbx-platform/k3s-token";
-            manifests."50-pbx-certificate" = lib.mkIf bootstrap {
+          publicAddress = "130.245.136.47";
+          secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
+        };
+      };
+      extraModules = [
+        ({ name, ... }: {
+          services.k3s.manifests."50-pbx-certificate" = lib.mkIf (name == bootstrapNode) {
               content = [
                 {
                   apiVersion = "cert-manager.io/v1";
@@ -114,55 +85,83 @@ let
                   };
                 }
               ];
-            };
           };
-
-          services.pbx.platform = {
-            inherit preloadImages;
-            postgresInstances = 3;
-            rabbitmqReplicas = 3;
-            inherit garageNodes;
-            monitoring.enable = true;
-            # Only Garage nodes have the extra volume; the mount blocks boot without it.
-            garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
-            cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
-            postgresStorageClass = "csi-cinder-sc-delete";
-            rabbitmqStorageClass = "csi-cinder-sc-delete";
-            publicOrigin = "https://${publicHostname}";
-            sipRealm = publicHostname;
-            sipWebSocketUrl = "wss://${publicHostname}:8443";
-            tlsSecretName = "pbx-tls";
-            didwwTrunkId = "8f5a7bf5-4135-4b2d-9d0e-9622fc73985b";
-            sipEdge = {
-              enable = true;
-              nodes = lib.genAttrs [ "cluster-1" "cluster-4" ] (node: nodes.${node}.config.services.k3s.nodeIP);
-              # The OpenStack port "vip-ingress" reserves this address; the floating IP
-              # points at it, and every host port lists it as an allowed address pair.
-              virtualAddress = "10.0.0.100";
-              interface = "ens3";
-              freeswitchNode = "cluster-4";
-              # Flannel interface addresses of the edge and FreeSWITCH nodes.
-              extraSourceAddresses = [
-                "10.42.0.0"
-                "10.42.3.0"
-              ];
-              publicAddress = "130.245.136.47";
-              secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
-            };
-          };
-
-          system.stateVersion = "26.11";
-        };
-
-      # keep in sync with IPs set in openstack!
-      cluster-1.services.k3s.nodeIP = "10.0.2.160";
-      cluster-2.services.k3s.nodeIP = "10.0.2.229";
-      cluster-3.services.k3s.nodeIP = "10.0.3.224";
-      cluster-4.services.k3s = {
-        role = "agent";
-        nodeIP = "10.0.0.78";
-      };
+        })
+      ];
     };
+  };
+
+  mkHive =
+    preloadImages:
+    inputs.colmena.lib.makeHive ({
+      meta = {
+        nixpkgs = import inputs.nixpkgs { system = "x86_64-linux"; };
+        allowApplyAll = false;
+      };
+
+      defaults = { modulesPath, name, ... }: {
+        imports = [ "${modulesPath}/virtualisation/openstack-config.nix" ];
+        nixpkgs = {
+          hostPlatform.system = "x86_64-linux";
+          overlays = [ inputs.self.overlays.default ];
+        };
+        networking.hostName = name;
+        # Keep slow-disk warnings from adding persistent I/O alongside etcd.
+        services.journald.settings.Journal = {
+          Storage = "volatile";
+          RuntimeMaxUse = "64M";
+        };
+        services.openssh = {
+          enable = true;
+          openFirewall = true;
+          settings.PasswordAuthentication = false;
+        };
+        system.stateVersion = "26.11";
+      };
+    } // lib.mergeAttrsList (map (environment:
+      lib.mapAttrs (name: node: { nodes, ... }:
+        let
+          inherit (environment) bootstrapNode garageNodes;
+          bootstrap = name == bootstrapNode;
+          k3s = node.role != "plain";
+        in
+        {
+          imports = (node.modules or []) ++ lib.optionals k3s ([ ./platform ] ++ environment.extraModules);
+          users.users.root.openssh.authorizedKeys.keys = environment.authorizedKeys;
+          deployment = {
+            tags = node.tags;
+            keys = lib.mkIf (k3s && !bootstrap) {
+              # grab the k3s token from the bootstrap node so that the other nodes can join the cluster
+              k3s-token = {
+                keyCommand = [
+                  "ssh"
+                  bootstrapNode
+                  "cat /var/lib/rancher/k3s/server/token"
+                ];
+                destDir = "/var/lib/pbx-platform";
+                permissions = "0600";
+              };
+            };
+          };
+          services = lib.optionalAttrs k3s {
+            k3s = {
+              role = lib.mkDefault node.role;
+              nodeIP = node.ip;
+              clusterInit = bootstrap;
+              nodeName = name;
+              serverAddr =
+                if bootstrap then "" else "https://${nodes.${bootstrapNode}.config.services.k3s.nodeIP}:6443";
+              tokenFile = lib.mkIf (!bootstrap) "/var/lib/pbx-platform/k3s-token";
+            };
+            pbx.platform = environment.platform // {
+              inherit preloadImages garageNodes;
+              # Only Garage nodes have the extra volume; the mount blocks boot without it.
+              garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
+            };
+          };
+        }
+      ) environment.nodes
+    ) (lib.attrValues environments)));
 
 in
 {
