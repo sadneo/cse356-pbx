@@ -112,7 +112,7 @@ FreeSWITCH does not answer within 2 s, a diverted call gets its original busy or
 - **Dialplan.** FreeSWITCH fetches each step from Telephony ([xml.ts](../../services/telephony/src/xml.ts)).
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
   through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
-- **Incoming DID calls.** The DID provider sends INVITEs from `KAM_DID_IP` without authentication,
+- **Incoming DID calls.** The DID provider sends INVITEs from any address in `KAM_DID_IPS` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
   transfers to the number's route. A number with no route or owner is rejected. A caller on the
@@ -155,7 +155,7 @@ Kamailio routing and FreeSWITCH's static XML are baked into their Nix-built imag
 arrive at runtime. Replacing a container activates baked configuration.
 
 Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP` (the virtual address), `KAM_PUBLIC_IP`,
-`KAM_DID_IP`, `KAM_FREESWITCH_IP`, `KAM_NODE_IP` (for health checks and DMQ), `KAM_DMQ_NOTIFY`, a
+`KAM_DID_IPS` (comma-separated), `KAM_FREESWITCH_IP`, `KAM_NODE_IP` (for health checks and DMQ), `KAM_DMQ_NOTIFY`, a
 password-free `KAM_DATABASE_URL`, and PSTN vendor hosts. A single node without `KAM_NODE_IP` and
 `KAM_DMQ_NOTIFY` uses `KAM_SIP_IP` and replicates to no one. Its `PGPASSWORD` comes from
 `pbx-kamailio-database` and vendor credentials from `pbx-pstn`. TLS files are mounted at

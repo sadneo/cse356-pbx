@@ -114,7 +114,7 @@ pkgs.testers.runNixOSTest (
           output = server.fail(
               "podman run --rm --network none " + database +
               "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=http://untrusted.test "
-              "-e KAM_SIP_IP=127.0.0.1 -e KAM_PUBLIC_IP=127.0.0.1 -e KAM_DID_IP=192.0.2.1 ${image.imageRef} 2>&1"
+              "-e KAM_SIP_IP=127.0.0.1 -e KAM_PUBLIC_IP=127.0.0.1 -e KAM_DID_IPS=192.0.2.1 ${image.imageRef} 2>&1"
           )
           assert "HTTPS origin" in output, output
 
@@ -128,7 +128,7 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-tls:/secrets/tls:ro "
                   + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IP=192.0.2.1 ${image.imageRef}"
+                  "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=192.0.2.1 ${image.imageRef}"
               )
               for port in [5060, 5061, 8443]:
                   server.wait_for_open_port(port, addr="${serverIP}", timeout=timedelta(seconds=60))
@@ -235,7 +235,7 @@ pkgs.testers.runNixOSTest (
                   "-v /run/test-kamailio-peer:/run/kamailio -v /run/test-spool-peer:/var/spool/pbx "
                   "-v /run/test-tls:/secrets/tls:ro " + database +
                   "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IP=192.0.2.1 "
+                  f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IPS=192.0.2.1 "
                   "-e KAM_DMQ_NOTIFY=sip:${serverIP}:5090 ${image.imageRef}"
               )
               server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
