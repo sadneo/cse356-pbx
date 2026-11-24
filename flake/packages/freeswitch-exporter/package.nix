@@ -13,8 +13,7 @@ buildGoModule (finalAttrs: {
     owner = "florentchauveau";
     repo = "freeswitch_exporter";
     tag = "v${finalAttrs.version}";
-    # shortcut: unverified source hash, replace using the approved remote builder.
-    hash = lib.fakeHash;
+    hash = "sha256-yISfUTWMqID1Enb49XCvhfIZZSWayey59po7UQO9Qtg=";
   };
 
   # shortcut: unverified vendor hash, replace using the approved remote builder.
