@@ -15,9 +15,6 @@ import { cycleService as createCycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { usageService } from "../src/usage.ts";
 import { usageLegs } from "../src/schema.ts";
-import { currentPrices, savePrices } from "../src/prices.ts";
-import { subscriptionPrice } from "../src/catalog.ts";
-import { Decimal } from "../src/decimal.ts";
 import { Temporal } from "temporal-polyfill";
 import { revenueForecast } from "../src/forecast.ts";
 
@@ -79,95 +76,6 @@ afterAll(async () => {
   await new Promise<void>((resolve) => stripe.server.close(() => resolve()));
   await sql?.end();
   await pg?.stop();
-});
-
-test.each([
-  "extension",
-  "call_recording",
-  "international_calling",
-  "local_number",
-  "toll_free_number",
-] as const)(
-  "flash sale %s purchases are free once and renew at the regular price",
-  async (product) => {
-    const db = drizzle(sql);
-    const live = await currentPrices(db);
-    const saleAt = new Date(Date.now() + 86_400_000);
-    saleAt.setUTCHours(9, 0, 0, 0);
-    await savePrices(db, live.version, live.regularPrices, "test", true);
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(saleAt);
-    try {
-      const collection = invoiceService(db);
-      const subscriptions = subscriptionService(db, collection);
-      const number = product === "local_number" || product === "toll_free_number";
-      const result = await subscriptions.purchase({
-        businessId,
-        requestId: randomUUID(),
-        product,
-        quantity: 1,
-        resourceRef: number ? "+18005550999" : null,
-      });
-      expect(result.billing.invoice).toMatchObject({ amountCents: "0", status: "paid" });
-      expect(result.billing.attempts).toHaveLength(0);
-      expect(result.subscription.unitPrice).toBe(subscriptionPrice(live.regularPrices, product));
-      if (number)
-        await subscriptions.activateNumber(businessId, result.subscription.id, "+18005550999");
-      await savePrices(db, live.version + 1, live.regularPrices, "test", false);
-      vi.setSystemTime(new Date(result.subscription.periodEnd));
-      await cycleService(db, collection).recover();
-      const renewed = await subscriptions.get(businessId, result.subscription.id);
-      expect(renewed.invoiceStatus).toBe("paid");
-      const invoice = await collection.get(businessId, renewed.invoiceId);
-      const [line] =
-        await sql`SELECT amount_cents FROM billing.invoice_lines WHERE invoice_id = ${invoice.invoice.id} AND source_ref = ${result.subscription.id}`;
-      expect(line?.amount_cents).toBe(
-        new Decimal(subscriptionPrice(live.regularPrices, product)).times("100").toString(),
-      );
-    } finally {
-      vi.useRealTimers();
-      await sql`TRUNCATE billing.accounts CASCADE`;
-      await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-    }
-  },
-);
-
-test("sale calls consume included minutes and stay free across the sale's end", async () => {
-  const db = drizzle(sql);
-  const live = await currentPrices(db);
-  await savePrices(db, live.version, live.regularPrices, "test", true);
-  const end = new Date(
-    Temporal.Instant.fromEpochMilliseconds(Date.now())
-      .toZonedDateTimeISO("America/New_York")
-      .add({ days: 1 })
-      .withPlainTime("07:01").epochMilliseconds,
-  );
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(end);
-  try {
-    await insertUsageLeg(false, 14940);
-    await usageService(db).recover();
-    const id = await insertUsageLeg(false, 120);
-    await usageService(db).recover();
-    const [charge] =
-      await sql`SELECT charge_cents, cost_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${id}`;
-    expect(charge).toMatchObject({ charge_cents: "0", included_seconds: 60 });
-    expect(charge!.cost_cents).not.toBe("0");
-    expect(await usageService(db).summary(businessId)).toMatchObject({
-      usedSeconds: 15000,
-      remainingSeconds: 0,
-    });
-    const normal = await insertUsageLeg(false, 30);
-    await usageService(db).recover();
-    expect(
-      await sql`SELECT included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${normal}`,
-    ).toEqual([{ included_seconds: 0 }]);
-    expect(await usageService(db).summary(businessId)).toMatchObject({ chargeCents: "1" });
-  } finally {
-    vi.useRealTimers();
-    await sql`TRUNCATE billing.accounts CASCADE`;
-    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-  }
 });
 
 async function unpaidRenewal() {
@@ -1347,42 +1255,4 @@ test("forecast keeps unpaid invoices separate and stops projecting unpaid plan r
   const forecast = await revenueForecast(drizzle(sql), 28);
   expect(forecast.outstandingCents).toBe("899");
   expect(forecast.days.every((day) => day.expectedChargeCents === "0")).toBe(true);
-});
-
-test("editing a sale schedule does not change the price of an earlier call", async () => {
-  const db = drizzle(sql);
-  const live = await currentPrices(db);
-  const at = Temporal.Now.zonedDateTimeISO("America/New_York")
-    .add({ days: 1 })
-    .withPlainTime("10:01");
-  const days = [at.dayOfWeek];
-  await savePrices(db, live.version, live.regularPrices, "test", true, [
-    { days, start: "10:00", end: "11:00" },
-  ]);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(at.epochMilliseconds));
-  try {
-    await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
-    const earlier = await insertUsageLeg(false, 30);
-    await savePrices(db, live.version + 1, live.regularPrices, "test", true, [
-      { days, start: "12:00", end: "13:00" },
-    ]);
-    await sql`UPDATE billing.price_lists SET created_at = ${at.toInstant().toString()} WHERE version = ${live.version + 2}`;
-    await usageService(db).recover();
-    expect(
-      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === earlier)
-        ?.chargeCents,
-    ).toBe("0");
-    vi.setSystemTime(new Date(at.add({ minutes: 1 }).epochMilliseconds));
-    const later = await insertUsageLeg(false, 30);
-    await usageService(db).recover();
-    expect(
-      (await usageService(db).list(businessId, 10, 0)).items.find((item) => item.id === later)
-        ?.chargeCents,
-    ).toBe("1");
-  } finally {
-    vi.useRealTimers();
-    await sql`TRUNCATE billing.accounts CASCADE`;
-    await sql`DELETE FROM billing.price_lists WHERE version > 1`;
-  }
 });

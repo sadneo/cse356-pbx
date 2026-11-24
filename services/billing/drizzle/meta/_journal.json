@@ -43,6 +43,13 @@
       "when": 1795484842291,
       "tag": "0005_drop_compensations",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795491307777,
+      "tag": "0006_drop_flash_sale",
+      "breakpoints": true
     }
   ]
 }

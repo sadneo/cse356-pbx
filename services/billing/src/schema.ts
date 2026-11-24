@@ -17,7 +17,6 @@ import {
 } from "drizzle-orm/pg-core";
 import type { Database, Transaction } from "@pbx/runtime/database";
 import { messagingTables } from "@pbx/runtime/messaging";
-import { defaultSaleWindows } from "./flash-sale.ts";
 
 import type { CallLegEnded } from "@pbx/contracts";
 import {
@@ -25,7 +24,6 @@ import {
   paymentStatuses,
   subscriptionProducts,
   type PriceList,
-  type SaleWindows,
 } from "@pbx/contracts/api";
 
 export type { Database, Transaction };
@@ -78,11 +76,6 @@ export const priceLists = billing.table("price_lists", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   createdBy: text("created_by").notNull(),
   prices: jsonb("prices").$type<PriceList>().notNull(),
-  flashSaleEnabled: boolean("flash_sale_enabled").notNull().default(false),
-  flashSaleWindows: jsonb("flash_sale_windows")
-    .$type<SaleWindows>()
-    .notNull()
-    .default(defaultSaleWindows),
 });
 
 export const invoices = billing.table(

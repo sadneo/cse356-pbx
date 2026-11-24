@@ -1134,7 +1134,7 @@ export const usdAmount = decimalAmount.describe("Exact decimal amount of US doll
 const usd = (description: string) =>
   usdAmount.describe(`${description} US dollars as a decimal string, e.g. "8.99".`);
 
-const baseCatalogSchema = z
+export const catalogSchema = z
   .object({
     currency: z.literal("USD").describe("Currency of every price."),
     plan: z
@@ -1232,47 +1232,10 @@ export const priceListSchema = z
   .strict();
 export type PriceList = z.infer<typeof priceListSchema>;
 
-export const saleWindowsSchema = z
-  .array(
-    z
-      .object({
-        days: z.array(z.int().min(1).max(7)).min(1).max(7),
-        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
-        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-      })
-      .strict()
-      .refine((window) => window.start < window.end, {
-        message: "End must be later than start; split overnight sales into two windows",
-      }),
-  )
-  .max(28);
-export type SaleWindows = z.infer<typeof saleWindowsSchema>;
-
-const flashSaleSchema = z.object({
-  enabled: z.boolean(),
-  active: z.boolean(),
-  timezone: z.literal("America/New_York"),
-  nextChangeAt: z.iso.datetime().nullable(),
-  windows: saleWindowsSchema.describe(
-    "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
-  ),
-});
-
-export const catalogSchema = baseCatalogSchema.extend({
-  flashSale: flashSaleSchema
-    .extend({ regularPrices: priceListSchema })
-    .optional()
-    .describe(
-      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
-    ),
-});
-
 const priceListView = z.object({
   version: z.int(),
   updatedAt: z.iso.datetime(),
   prices: priceListSchema,
-  effectivePrices: priceListSchema,
-  flashSale: flashSaleSchema,
   /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
   costs: z.object({
     extension: usdAmount,
@@ -1320,8 +1283,6 @@ export const operatorBillingApi = {
             .object({
               expectedVersion: z.int().min(1),
               prices: priceListSchema,
-              flashSaleEnabled: z.boolean().optional(),
-              flashSaleWindows: saleWindowsSchema.optional(),
             })
             .strict(),
         )
