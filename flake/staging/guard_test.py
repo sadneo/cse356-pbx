@@ -20,6 +20,8 @@ STAGING = {
     "staging-5": "10.0.3.64",
     "staging-build2": "10.0.2.102",
 }
+# The staging SIP edge's virtual address (decision D5).
+VIRTUAL = "10.0.0.154"
 
 PRODUCTION = [
     "10.0.2.160", "10.0.2.229", "10.0.3.224", "10.0.0.78", "10.0.1.153", "10.0.0.100",
@@ -34,6 +36,8 @@ BYPASSES = [
     # Neighbors of staging addresses that share production's subnets.
     "10.0.2.10", "10.0.2.103", "10.0.2.1020", "10.0.2.102.", "10.0.2.102/24", "10.0.3.65",
     "10.0.3.640", "10.0.2.16", "10.0.2.1600", "staging-50", "staging-build3", "staging-build20",
+    "10.0.0.153", "10.0.0.155", "10.0.0.15", "10.0.0.1540", "10.0.0.154.", "10.0.0.154:5060",
+    "::ffff:10.0.0.154", "10.0.000.154", "167772314",
     "10.0.002.160", "010.0.2.229", "10.0.3.224.", "::ffff:10.0.2.160", "167772832",
     # Alternative IPv4 spellings that inet_aton or a resolver would map to 10.0.0.100.
     "10.0.000.100", "010.000.000.100", "10.0.0.0100", "10.100", "10.0.100", "167772260",
@@ -67,16 +71,17 @@ class LyingString(str):
         return hash("staging-4")
 
 
-def refused(target):
+def guarded(target):
+    """The exit code if the guard refuses target, else the address it returns; and its stderr."""
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr), mock.patch.object(
         socket, "socket", side_effect=AssertionError("socket opened")
     ), mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("name resolved")):
         try:
-            guard.require_staging(target)
+            address = guard.require_staging(target)
         except SystemExit as error:
             return error.code, stderr.getvalue()
-    return None, stderr.getvalue()
+    return address, stderr.getvalue()
 
 
 class Guard(unittest.TestCase):
@@ -84,31 +89,34 @@ class Guard(unittest.TestCase):
         for target in PRODUCTION:
             with self.subTest(target=target):
                 self.assertEqual(
-                    refused(target), (2, f"refusing: {target} is not a staging address\n"))
+                    guarded(target), (2, f"refusing: {target} is not a staging address\n"))
 
     def test_refuses_bypasses(self):
         for target in BYPASSES:
             with self.subTest(target=target):
-                self.assertEqual(refused(target)[0], 2)
+                self.assertEqual(guarded(target)[0], 2)
 
     def test_refuses_non_strings(self):
         for target in [None, 1, b"staging-4", LyingString("cluster-1"), ["staging-4"]]:
             with self.subTest(target=target):
-                self.assertEqual(refused(target)[0], 2)
+                self.assertEqual(guarded(target)[0], 2)
 
     def test_accepts_staging(self):
-        for target in ["10.0.3.204", "staging-4", "pbx-staging.test", *STAGING, *STAGING.values()]:
+        accepted = {**STAGING, **{ip: ip for ip in STAGING.values()}, VIRTUAL: VIRTUAL}
+        for target, address in accepted.items():
             with self.subTest(target=target):
-                self.assertEqual(refused(target), (None, ""))
+                self.assertEqual(guarded(target), (address, ""))
+        self.assertIn(guarded("pbx-staging.test")[0], [*STAGING.values(), VIRTUAL])
 
     def test_table_holds_only_staging(self):
-        # Every accepted target maps to a staging node, so no name can lead elsewhere.
-        self.assertEqual(set(guard.HOSTS) - {"pbx-staging.test"},
+        # Every accepted target maps to a staging node or the staging VIP, so no name leads elsewhere.
+        self.assertEqual(guard.HOSTS[VIRTUAL], VIRTUAL)
+        self.assertEqual(set(guard.HOSTS) - {"pbx-staging.test", VIRTUAL},
                          set(STAGING) | set(STAGING.values()))
         for name, address in STAGING.items():
             self.assertEqual(guard.HOSTS[name], address)
             self.assertEqual(guard.HOSTS[address], address)
-        self.assertIn(guard.HOSTS["pbx-staging.test"], STAGING.values())
+        self.assertIn(guard.HOSTS["pbx-staging.test"], [*STAGING.values(), VIRTUAL])
 
     def test_command(self):
         self.assertEqual(subprocess.run(["pbx-staging-guard", "staging-4", "10.0.3.119"]).returncode, 0)

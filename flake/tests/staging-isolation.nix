@@ -330,10 +330,18 @@ assert check "guard allowlist" (
       staging-build2 = "10.0.2.102";
     };
   in
-  all hosts (ip: builtins.elem ip (lib.attrValues machines) && !(builtins.elem ip forbidden))
+  all hosts (
+    ip: builtins.elem ip (lib.attrValues machines ++ [ "10.0.0.154" ]) && !(builtins.elem ip forbidden)
+  )
+  && hosts."10.0.0.154" == "10.0.0.154"
   &&
     builtins.attrNames hosts == lib.sort lib.lessThan (
-      builtins.attrNames machines ++ lib.attrValues machines ++ [ "pbx-staging.test" ]
+      builtins.attrNames machines
+      ++ lib.attrValues machines
+      ++ [
+        "10.0.0.154"
+        "pbx-staging.test"
+      ]
     )
 );
 assert check "runtime secret sources" (
