@@ -14,4 +14,4 @@ kubectl="k3s kubectl -n pbx"
 primary=$($kubectl get pod -l cnpg.io/cluster=postgres,cnpg.io/instanceRole=primary -o name)
 [[ -n $primary ]]
 $kubectl exec -i "$primary" -c postgres -- psql -d pbx -v ON_ERROR_STOP=1 -v n='"$1" \
-  <"/srv/wt/$PBX_SLOT_COMMIT/flake/staging/fixtures.sql"
+  <"/srv/wt/$slot_commit/flake/staging/fixtures.sql"

@@ -1,17 +1,29 @@
 # shellcheck shell=bash
 # Sourced by the helpers in flake/staging/bin.
 
+# Sets slot_job and slot_commit from the slot that holds the staging lock.
 require_slot() {
-  if [[ -z ${PBX_SLOT:-} || -z ${PBX_SLOT_COMMIT:-} ]]; then
+  if [[ -z ${PBX_SLOT:-} ]]; then
     echo "Refusing: run this inside a staging slot (just slot)." >&2
     exit 2
   fi
-  # PBX_SLOT alone is forgeable; the slot's inherited lock descriptor is not.
-  if [[ $(readlink /proc/self/fd/7 2>/dev/null) != /run/pbx-staging.lock ]] ||
-    flock -n /run/pbx-staging.lock true || ! flock -n 7; then
-    echo "Refusing: this process does not hold the staging lock." >&2
-    exit 2
+  # PBX_SLOT is forgeable and callers like Python's subprocess close inherited descriptors, so
+  # look for an ancestor whose open file description holds the lock (shown in its fdinfo).
+  local major minor inode key pid=$$ stat
+  if read -r major minor inode < <(stat -c '%Hd %Ld %i' /run/pbx-staging.lock 2>/dev/null); then
+    printf -v key '%02x:%02x:%s' "$major" "$minor" "$inode"
+    while ((pid > 1)); do
+      if grep -qs "FLOCK .* $key " "/proc/$pid/fdinfo/"*; then
+        read -r slot_job slot_commit _ </run/pbx-staging.owner
+        return
+      fi
+      stat=$(<"/proc/$pid/stat")
+      stat=${stat##*) }
+      read -r _ pid _ <<<"$stat"
+    done
   fi
+  echo "Refusing: this process does not hold the staging lock." >&2
+  exit 2
 }
 
 # An accident guard for argv, matching scripts/remote-build.sh.

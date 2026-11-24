@@ -12,12 +12,23 @@ pbx-run-on staging-load 'pkill -x sipp || true'
 # shellcheck disable=SC2016 # expanded on staging-1
 pbx-run-on staging-1 'set -euo pipefail
 kubectl="k3s kubectl -n pbx"
+restart() {
+  $kubectl delete pod -l app=sip-edge --wait=true
+  for _ in $(seq 60); do
+    [[ -n $($kubectl get pod -l app=sip-edge -o name) ]] && break
+    sleep 2
+  done
+  $kubectl wait --for=condition=Ready pod -l app=sip-edge --timeout=5m
+}
 primary=$($kubectl get pod -l cnpg.io/cluster=postgres,cnpg.io/instanceRole=primary -o name)
 [[ -n $primary ]]
-$kubectl exec "$primary" -c postgres -- psql -d pbx -v ON_ERROR_STOP=1 -c "DELETE FROM kamailio.location"
-$kubectl delete pod -l app=sip-edge --wait=true
-for _ in $(seq 60); do
-  [[ -n $($kubectl get pod -l app=sip-edge -o name) ]] && break
-  sleep 2
-done
-$kubectl wait --for=condition=Ready pod -l app=sip-edge --timeout=5m'
+psql() { $kubectl exec -i "$primary" -c postgres -- psql -d pbx -v ON_ERROR_STOP=1 -At "$@"; }
+# Kamailio writes cached registrations back on shutdown: flush them, delete them, then start empty.
+restart
+psql -c "DELETE FROM kamailio.location"
+restart
+count=$(psql -c "SELECT count(*) FROM kamailio.location")
+if [[ $count != 0 ]]; then
+  echo "kamailio.location still has $count rows after reset." >&2
+  exit 1
+fi'
