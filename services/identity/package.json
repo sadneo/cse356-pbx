@@ -11,8 +11,7 @@
     "@pbx/contracts": "workspace:*",
     "@pbx/runtime": "workspace:*",
     "drizzle-orm": "0.45.4",
-    "hono": "4.13.17",
-    "p-queue": "10.0.0"
+    "hono": "4.13.17"
   },
   "devDependencies": {
     "@pbx/build": "workspace:*"

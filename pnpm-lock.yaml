@@ -347,6 +347,9 @@ importers:
       lru-cache:
         specifier: 11.5.3
         version: 11.5.3
+      p-queue:
+        specifier: 10.0.0
+        version: 10.0.0
       pino:
         specifier: 10.4.0
         version: 10.4.0
@@ -433,9 +436,6 @@ importers:
       hono:
         specifier: 4.13.17
         version: 4.13.17
-      p-queue:
-        specifier: 10.0.0
-        version: 10.0.0
     devDependencies:
       '@pbx/build':
         specifier: workspace:*

@@ -152,7 +152,7 @@ test("authentication precedes buffering even for large upload bodies", async () 
     ).status,
   ).toBe(401);
 });
-test("one upload per process is admitted through the complete pipeline and failures release it", async () => {
+test("uploads run one at a time per process, queueing behind each other, and failures release the slot", async () => {
   const app = fixture();
   let release!: () => void;
   let entered!: () => void;
@@ -174,24 +174,21 @@ test("one upload per process is admitted through the complete pipeline and failu
     body: "wav",
   });
   await entry;
-  const busy = await app.request(path, {
-    method: "POST",
-    headers: { "content-type": "audio/wav" },
-    body: "wav",
+  let secondDone = false;
+  const second = Promise.resolve(
+    app.request(path, {
+      method: "POST",
+      headers: { "content-type": "audio/wav" },
+      body: "wav",
+    }),
+  ).finally(() => {
+    secondDone = true;
   });
-  expect(busy.status).toBe(503);
-  expect(busy.headers.get("retry-after")).toBeTruthy();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(secondDone).toBe(false);
   release();
   expect((await first).status).toBe(400);
-  expect(
-    (
-      await app.request(path, {
-        method: "POST",
-        headers: { "content-type": "audio/wav" },
-        body: "wav",
-      })
-    ).status,
-  ).toBe(201);
+  expect((await second).status).toBe(201);
 });
 
 function jsonApp() {

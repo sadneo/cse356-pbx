@@ -1,5 +1,8 @@
+import { ORPCError } from "@orpc/server";
 import { expect, test } from "vitest";
-import { hashingGate } from "../src/gate.ts";
+import { gate } from "../src/gate.ts";
+
+const tooMany = () => new ORPCError("TOO_MANY_REQUESTS");
 
 const deferred = () => {
   let resolve!: () => void;
@@ -12,7 +15,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const patient = 10_000;
 
 test("runs up to the concurrency limit at once and queues the rest", async () => {
-  const run = hashingGate(2, 10, patient);
+  const run = gate(2, 10, patient, tooMany);
   const gates = [deferred(), deferred(), deferred()];
   const started: number[] = [];
   const done = gates.map((gate, index) =>
@@ -31,8 +34,8 @@ test("runs up to the concurrency limit at once and queues the rest", async () =>
   await Promise.all(done);
 });
 
-test("rejects with 429 once the queue is full", async () => {
-  const run = hashingGate(1, 1, patient);
+test("sheds once the queue is full", async () => {
+  const run = gate(1, 1, patient, tooMany);
   const busy = deferred();
   const active = run(() => busy.promise); // holds the only slot
   const queued = run(() => Promise.resolve("queued")); // fills the queue
@@ -45,13 +48,13 @@ test("rejects with 429 once the queue is full", async () => {
 });
 
 test("a failing job frees its slot", async () => {
-  const run = hashingGate(1, 10, patient);
+  const run = gate(1, 10, patient, tooMany);
   await expect(run(() => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
   expect(await run(() => Promise.resolve("ok"))).toBe("ok");
 });
 
 test("a queued job drops when its caller aborts, freeing the slot", async () => {
-  const run = hashingGate(1, 10, patient);
+  const run = gate(1, 10, patient, tooMany);
   const busy = deferred();
   const active = run(() => busy.promise); // holds the only slot
   const controller = new AbortController();
@@ -68,8 +71,8 @@ test("a queued job drops when its caller aborts, freeing the slot", async () => 
   expect(await run(() => Promise.resolve("ok"))).toBe("ok"); // its slot was freed
 });
 
-test("a job that waits past the budget sheds with 429", async () => {
-  const run = hashingGate(1, 10, 20);
+test("a job that waits past the budget sheds", async () => {
+  const run = gate(1, 10, 20, tooMany);
   const busy = deferred();
   const active = run(() => busy.promise); // holds the only slot past the budget
   await expect(run(() => Promise.resolve("late"))).rejects.toMatchObject({
@@ -80,7 +83,7 @@ test("a job that waits past the budget sheds with 429", async () => {
 });
 
 test("a caller that already aborted never runs", async () => {
-  const run = hashingGate(1, 10, patient);
+  const run = gate(1, 10, patient, tooMany);
   const ran = { did: false };
   const aborted = AbortSignal.abort();
   await expect(

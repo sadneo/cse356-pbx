@@ -7,7 +7,8 @@
     "./auth": "./src/auth.ts",
     "./database": "./src/database.ts",
     "./messaging": "./src/messaging.ts",
-    "./log": "./src/log.ts"
+    "./log": "./src/log.ts",
+    "./gate": "./src/gate.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.6",
@@ -21,6 +22,7 @@
     "drizzle-orm": "0.45.4",
     "hono": "4.13.17",
     "lru-cache": "11.5.3",
+    "p-queue": "10.0.0",
     "pino": "10.4.0",
     "postgres": "4.1.0",
     "zod": "4.6.7"
