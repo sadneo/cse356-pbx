@@ -72,8 +72,10 @@ pkgs.testers.runNixOSTest {
             f"cd {wt} && {forged} bash -c 'exec 7>/run/pbx-staging.lock; flake/staging/bin/pbx-run-on staging-1 true' 2>&1"
         )
         assert status == 2 and "does not hold the staging lock" in out, (status, out)
-        builder.succeed("pkill -TERM -f 'slot.sh 90m holder'")
-        builder.wait_until_succeeds("flock -n /run/pbx-staging.lock true")
+        builder.succeed("pkill -TERM -f 'slot[.]sh 90m holder'")
+        builder.wait_until_succeeds("flock -n /run/pbx-staging.lock true", timeout=30)
+        # A signal during the start cleanup must not start the command.
+        builder.succeed("! pgrep -f 'sleep 60[0]'")
 
     with subtest("a Python subprocess inside a slot can use the helpers"):
         builder.succeed(slot(
@@ -107,7 +109,7 @@ pkgs.testers.runNixOSTest {
         builder.succeed(f"ssh localhost '{slot('true', job='wait')}' >/tmp/wait.log 2>&1 &")
         builder.wait_until_succeeds("grep -q 'Waiting for the staging lock' /tmp/wait.log")
         builder.succeed("pkill -KILL -f '^ssh localhost'")
-        builder.wait_until_succeeds("! pgrep -f 'slot.sh 90m wait'", timeout=30)
+        builder.wait_until_succeeds("! pgrep -f 'slot[.]sh 90m wait'", timeout=30)
         builder.succeed("! flock -n /run/pbx-staging.lock true")
         builder.succeed("pkill -f 'flock -o /run/pbx-staging.lock'")
         builder.wait_until_succeeds("flock -n /run/pbx-staging.lock true")
@@ -116,7 +118,7 @@ pkgs.testers.runNixOSTest {
         builder.succeed(f"ssh localhost '{slot('pbx-run-on staging-1 sleep 1004', job='run')}' >/tmp/run.log 2>&1 &")
         target.wait_until_succeeds("pgrep -f 'sleep 1004'")
         builder.succeed("pkill -KILL -f '^ssh localhost'")
-        builder.wait_until_succeeds("! pgrep -f 'slot.sh 90m run'", timeout=30)
+        builder.wait_until_succeeds("! pgrep -f 'slot[.]sh 90m run'", timeout=30)
         builder.succeed("flock -n /run/pbx-staging.lock true")
         no_units()
 
