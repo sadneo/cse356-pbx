@@ -228,9 +228,11 @@ let
             };
             freeswitchNode = edge;
             publicAddress = nodes.${edge}.ip;
-            # shortcut: verify both Flannel addresses during Task 4 before deployment.
+            # Observed flannel.1 addresses of staging-1, staging-4 and staging-5 (hostNetwork edge
+            # and FreeSWITCH). k3s assigns them at join; re-read them after any node re-joins.
             extraSourceAddresses = [
               "10.42.0.0"
+              "10.42.5.0"
               "10.42.3.0"
             ];
             didAddress = "10.0.3.79";
