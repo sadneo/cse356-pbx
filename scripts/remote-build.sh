@@ -59,9 +59,8 @@ for candidate in "${hosts[@]}"; do
   if ! reservation=$(
     ssh -F "$config" -o ForwardAgent=no -o ConnectTimeout=10 "$candidate" "bash -s -- $slots $sha" <<'PROBE'
 set -euo pipefail
-# A slot holds its commit lock for its whole run; build that commit elsewhere.
+# A slot holds its commit lock for its whole run: report busy so another host is preferred.
 if ! flock -n "/run/pbx-build.$2.lock" true; then
-  echo held
   exit
 fi
 for ((slot = 1; slot <= $1; slot++)); do
@@ -74,10 +73,6 @@ for ((slot = 1; slot <= $1; slot++)); do
 done
 PROBE
   ); then
-    reservation=0
-    continue
-  fi
-  if [[ $reservation == held ]]; then
     reservation=0
     continue
   fi
@@ -111,7 +106,7 @@ slots=$2
 reservation=$3
 shift 3
 if [[ $reservation != 0 && $(cat "/proc/$reservation/comm" 2>/dev/null) == sleep ]]; then
-  kill "$reservation"
+  kill "$reservation" || true
 fi
 export PATH="/srv/pbx-git/bin:$PATH"
 export NIX_CONFIG='extra-experimental-features = nix-command flakes

@@ -21,6 +21,9 @@ cat >"$temporary/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 host=${*: -2:1}
+if [[ $host == "${PBX_TEST_DOWN:-}" ]]; then
+  exit 255
+fi
 printf '%s\n' "$*" >>"$PBX_TEST_LOG"
 script=$(cat)
 if [[ $script == *'setsid sleep'* ]]; then
@@ -156,6 +159,18 @@ holder=$!
 while ! [[ -e $PBX_TEST_RUN/staging-build/pbx-build.$sha.lock ]]; do sleep 0.1; done
 BUILD_SLOTS=1 just --quiet build true
 [[ $(<"$PBX_TEST_ARGS.host") == staging-build2 ]]
+kill "$holder"
+
+# A held host still queues the build when the only other host is down.
+hosts=(staging-build staging-build2)
+hashed=${hosts[16#${sha:0:1} % 2]}
+other=${hosts[1 - 16#${sha:0:1} % 2]}
+mkdir -p "$PBX_TEST_RUN/$other"
+flock -o "$PBX_TEST_RUN/$other/pbx-build.$sha.lock" sleep 30 &
+holder=$!
+while ! [[ -e $PBX_TEST_RUN/$other/pbx-build.$sha.lock ]]; do sleep 0.1; done
+PBX_TEST_DOWN=$hashed BUILD_SLOTS=1 just --quiet build true
+[[ $(<"$PBX_TEST_ARGS.host") == "$other" ]]
 kill "$holder"
 
 # Concurrent starts also spread across hosts.
