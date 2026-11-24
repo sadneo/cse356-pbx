@@ -64,10 +64,10 @@ cases = [
     ("acme", "staging-1", 'services.k3s.manifests."mutation".content = { issuer = "letsencrypt"; };', "staging-1 TLS isolation"),
     ("prod-hostname", "staging-1", 'services.k3s.manifests."mutation".content = { host = "cattle-not-pets.cse356.compas.cs.stonybrook.edu"; };', "staging-1 TLS isolation"),
     ("host-freeswitch", "staging-1", 'services.freeswitch.enable = lib.mkForce true;', "staging-1 host FreeSWITCH"),
-    ("render-api", "staging-1", 'services.k3s.manifests."30-pbx-config".content.data.STRIPE_API_URL = lib.mkForce "https://stripe.cse356.compas.cs.stonybrook.edu";', "rendered endpoints"),
-    ("render-image", "staging-1", 'services.k3s.manifests."40-pbx-services".content = lib.mkForce [ { kind = "Deployment"; metadata.name = "billing"; spec.template.spec = { containers = [ { image = "ghcr.io/sadneo/cse356-pbx-billing:wrong"; } ]; initContainers = [ ]; }; } ];', "rendered images"),
-    ("render-tls", "staging-1", 'services.k3s.manifests."50-pbx-certificate".content = lib.mkForce [ ];', "rendered TLS"),
-    ("render-storage", "staging-1", 'services.pbx.platform.helmCharts.monitoring.values.grafana.persistence.storageClassName = lib.mkForce "csi-cinder-sc-delete";', "rendered storage"),
+    ("render-api", "staging-1", 'services.k3s.manifests."30-pbx-config".content = lib.mkForce (lib.recursiveUpdate original.staging-1.config.services.k3s.manifests."30-pbx-config".content { data.STRIPE_API_URL = "https://stripe.cse356.compas.cs.stonybrook.edu"; });', "rendered endpoints"),
+    ("render-image", "staging-1", 'services.k3s.manifests."40-pbx-services".content = lib.mkForce (map (resource: if resource.kind == "Deployment" && resource.metadata.name == "billing" then lib.recursiveUpdate resource { spec.template.spec.containers = map (container: container // { image = "ghcr.io/sadneo/cse356-pbx-billing:wrong"; }) resource.spec.template.spec.containers; } else resource) original.staging-1.config.services.k3s.manifests."40-pbx-services".content);', "rendered images"),
+    ("render-tls", "staging-1", 'services.k3s.manifests."50-pbx-certificate".content = lib.mkForce (map (resource: if resource.metadata.name == "pbx-staging-tls" then lib.recursiveUpdate resource { spec.secretName = "pbx-tls"; } else resource) original.staging-1.config.services.k3s.manifests."50-pbx-certificate".content);', "rendered TLS"),
+    ("render-storage", "staging-1", 'services.pbx.platform.helmCharts.monitoring.values = lib.mkForce (lib.recursiveUpdate original.staging-1.config.services.pbx.platform.helmCharts.monitoring.values { grafana.persistence.storageClassName = "csi-cinder-sc-delete"; });', "rendered storage"),
     ("runtime-source", "staging-1", 'services.k3s.manifests."02-pbx-pstn-secret".source = lib.mkForce "/var/lib/wrong-secret.yaml";', "runtime secret sources"),
 ]
 

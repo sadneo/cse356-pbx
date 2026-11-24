@@ -164,6 +164,14 @@ let
       ];
       nodeModules = [
         ({ pkgs, ... }: {
+          deployment.sshOptions = [
+            "-i"
+            "/root/.ssh/pbx-staging"
+            "-o"
+            "IdentitiesOnly=yes"
+            "-o"
+            "ForwardAgent=no"
+          ];
           environment.systemPackages = [
             pkgs.tcpdump
             pkgs.wireshark-cli
@@ -219,10 +227,12 @@ let
             # Filter before Kubernetes DNAT and its INPUT/FORWARD accept rules.
             extraCommands = lib.mkBefore ''
               ip46tables -t mangle -N pbx-staging-ingress
-              iptables -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p tcp -m multiport --dports 80,443,5060,5061,8443 -j DROP
-              iptables -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p udp -m multiport --dports 443,5060,${toString config.services.pbx.platform.sipEdge.mediaPorts.from}:${toString config.services.pbx.platform.sipEdge.mediaPorts.to} -j DROP
-              ip6tables -t mangle -A pbx-staging-ingress -p tcp -m multiport --dports 80,443,5060,5061,8443 -j DROP
-              ip6tables -t mangle -A pbx-staging-ingress -p udp -m multiport --dports 443,5060,${toString config.services.pbx.platform.sipEdge.mediaPorts.from}:${toString config.services.pbx.platform.sipEdge.mediaPorts.to} -j DROP
+              iptables -w -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p tcp -m multiport --dports 80,443,5060,5061,8443 -j DROP
+              iptables -w -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p udp -m multiport --dports 443,5060,${toString config.services.pbx.platform.sipEdge.mediaPorts.from}:${toString config.services.pbx.platform.sipEdge.mediaPorts.to} -j DROP
+              ${lib.optionalString config.networking.enableIPv6 ''
+                ip6tables -w -t mangle -A pbx-staging-ingress -p tcp -m multiport --dports 80,443,5060,5061,8443 -j DROP
+                ip6tables -w -t mangle -A pbx-staging-ingress -p udp -m multiport --dports 443,5060,${toString config.services.pbx.platform.sipEdge.mediaPorts.from}:${toString config.services.pbx.platform.sipEdge.mediaPorts.to} -j DROP
+              ''}
               ip46tables -t mangle -I PREROUTING 1 -j pbx-staging-ingress
             '';
             extraStopCommands = ''

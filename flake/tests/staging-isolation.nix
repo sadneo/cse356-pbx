@@ -60,14 +60,15 @@ assert check "SSH identity" (
   all staging (
     cfg:
     cfg.deployment.targetUser == "root"
-    && cfg.deployment.sshOptions == [
-      "-i"
-      "/root/.ssh/pbx-staging"
-      "-o"
-      "IdentitiesOnly=yes"
-      "-o"
-      "ForwardAgent=no"
-    ]
+    &&
+      cfg.deployment.sshOptions == [
+        "-i"
+        "/root/.ssh/pbx-staging"
+        "-o"
+        "IdentitiesOnly=yes"
+        "-o"
+        "ForwardAgent=no"
+      ]
   )
 );
 assert check "deploy key" (
