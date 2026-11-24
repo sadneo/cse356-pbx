@@ -16,8 +16,7 @@ buildGoModule (finalAttrs: {
     hash = "sha256-yISfUTWMqID1Enb49XCvhfIZZSWayey59po7UQO9Qtg=";
   };
 
-  # shortcut: unverified vendor hash, replace using the approved remote builder.
-  vendorHash = lib.fakeHash;
+  vendorHash = "sha256-nnvdfrukCYjSAcR5XMlYC36AoMKP/NX28bG3CCRU4A8=";
 
   subPackages = [ "." ];
   env.CGO_ENABLED = 0;
