@@ -123,10 +123,10 @@ pkgs.testers.runNixOSTest {
     with subtest("reset flushes Kamailio before deleting registrations and checks they are gone"):
         target.succeed("echo 0 > /tmp/location-count && rm -f /tmp/k3s.log")
         builder.succeed(slot("pbx-staging-reset"))
-        log = target.succeed("cat /tmp/k3s.log").splitlines()
-        steps = [line for line in log if "delete pod" in line or "DELETE FROM" in line or "SELECT count" in line]
+        calls = target.succeed("cat /tmp/k3s.log").splitlines()
+        steps = [line for line in calls if "delete pod" in line or "DELETE FROM" in line or "SELECT count" in line]
         assert len(steps) == 4 and "delete pod" in steps[0] and "DELETE FROM kamailio.location" in steps[1] \
-            and "delete pod" in steps[2] and "SELECT count" in steps[3], log
+            and "delete pod" in steps[2] and "SELECT count" in steps[3], calls
         target.succeed("echo 1 > /tmp/location-count")
         builder.fail(slot("pbx-staging-reset"))
 
