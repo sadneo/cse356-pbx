@@ -4,6 +4,15 @@ nix := "nix"
 build *cmd:
     bash scripts/remote-build.sh "$@"
 
+# One staging run under the staging lock on staging-build; PBX_SLOT_MAX overrides the 90m limit.
+[positional-arguments]
+slot job *cmd:
+    BUILD_HOST=staging-build BUILD_SLOTS=3 bash scripts/remote-build.sh bash flake/staging/slot.sh "${PBX_SLOT_MAX:-90m}" "$@"
+
+results-pull:
+    mkdir -p ~/.local/state/pbx-staging/results
+    rsync -a -e 'ssh -F ssh_config' staging-build:/srv/pbx-results/ ~/.local/state/pbx-staging/results/
+
 build-image node="cluster-1":
     {{ nix }} build .#nixosConfigurations.{{ node }}.config.system.build.images.openstack
 

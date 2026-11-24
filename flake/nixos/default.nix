@@ -164,7 +164,10 @@ let
           ip = "10.0.0.33";
           role = "plain";
           tags = [ "staging" ];
-          modules = [ ];
+          modules = [
+            ../staging/build.nix
+            { pbx.staging.slotHost = true; }
+          ];
         };
       };
       authorizedKeys = environments.production.authorizedKeys ++ [

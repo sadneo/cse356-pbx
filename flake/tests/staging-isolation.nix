@@ -90,6 +90,23 @@ assert check "plain roles" (
       "staging-build"
     ]
 );
+assert check "builder SSH" (
+  let
+    ssh = staging.staging-build.programs.ssh;
+    targets = lib.filterAttrs (name: _: name != "staging-build") expected // {
+      staging-5 = "10.0.3.64";
+    };
+  in
+  lib.mapAttrs (_: host: host.hostNames) ssh.knownHosts == lib.mapAttrs (name: ip: [
+    name
+    ip
+  ]) targets
+  && lib.all (address: !lib.hasInfix address ssh.extraConfig) forbidden
+  && !lib.hasInfix "cluster-" ssh.extraConfig
+  && lib.all (name: lib.hasInfix "Host ${name}\n  HostName ${targets.${name}}\n" ssh.extraConfig) (
+    builtins.attrNames targets
+  )
+);
 assert check "packet tools" (
   all staging (
     cfg:

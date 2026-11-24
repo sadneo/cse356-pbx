@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# pbx-run-on <staging host> <command...>: arguments are joined into one remote shell command, as ssh does.
+set -euo pipefail
+# shellcheck source=flake/staging/slot-lib.sh
+source "$(dirname -- "$(readlink -f -- "$0")")/../slot-lib.sh"
+require_slot
+refuse_production "$@"
+if (($# < 2)); then
+  echo "Usage: pbx-run-on <staging host> <command...>" >&2
+  exit 2
+fi
+host=$1
+shift
+case $host in
+staging-[1-5] | staging-load) ;;
+*)
+  echo "Refusing: $host is not a staging node." >&2
+  exit 2
+  ;;
+esac
+exec ssh "$host" -- "$@"
