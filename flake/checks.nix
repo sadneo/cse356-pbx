@@ -12,6 +12,7 @@
     checks.staging-firewall-vm = pkgs.callPackage ./tests/staging-firewall.nix {
       firewall = self.colmenaHive.nodes.staging-1.config.networking.firewall;
     };
+    checks.staging-load-vm = pkgs.callPackage ./tests/staging-load.nix { };
     checks.monitoring =
       let
         platform =
