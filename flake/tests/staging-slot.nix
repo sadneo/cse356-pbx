@@ -66,7 +66,7 @@ pkgs.testers.runNixOSTest {
     with subtest("helpers refuse callers outside a slot, even with a forged environment"):
         forged = "PBX_SLOT=x PBX_SLOT_COMMIT=y"
         builder.fail(f"cd {wt} && {forged} flake/staging/bin/pbx-run-on staging-1 true")
-        builder.succeed(f"{slot('sleep 60', job='holder')} >/tmp/holder.log 2>&1 &")
+        builder.succeed(f"({slot('sleep 600', job='holder')}) >/tmp/holder.log 2>&1 &")
         builder.wait_until_succeeds("grep -q '^holder ' /run/pbx-staging.owner")
         status, out = builder.execute(
             f"cd {wt} && {forged} bash -c 'exec 7>/run/pbx-staging.lock; flake/staging/bin/pbx-run-on staging-1 true' 2>&1"
