@@ -23,6 +23,11 @@ let
     *"SELECT count"*) cat /tmp/location-count ;;
     esac
   '';
+  # Runs `nix develop --command <command...>` as plain <command...> for the wrapper's remote half.
+  nixStub = pkgs.writeShellScript "nix" ''
+    shift 2
+    exec "$@"
+  '';
   # Accepts TCP connections and never answers, like a hung node.
   hang = pkgs.writeText "hang.py" ''
     import socket
@@ -179,5 +184,18 @@ pkgs.testers.runNixOSTest {
             "sh -c 'echo x >> flake/staging/build.nix; PBX_SLOT_COMMIT=deadbeef pbx-staging-deploy; s=$?; git checkout -q flake/staging/build.nix; exit $s' 2>&1"
         ))
         assert status == 2 and f"clean checkout of {sha}" in out and "deadbeef" not in out, (status, out)
+
+    with subtest("a slot does not wait for a build slot"):
+        builder.succeed(
+            "sed -n \"/<<'REMOTE'$/,/^REMOTE$/p\" ${../../scripts/remote-build.sh} | sed '1d;$d' > /tmp/remote.sh",
+            "mkdir -p /srv/pbx-git/bin && cp ${nixStub} /srv/pbx-git/bin/nix",
+            f"cd {wt} && touch \"$(git rev-parse --git-path pbx-pnpm-ready)\"",
+        )
+        for n in [1, 2, 3]:
+            builder.succeed(f"flock -o /run/pbx-build.slot{n} sleep 6000 >/dev/null 2>&1 &")
+        builder.succeed(f"timeout 60 bash /tmp/remote.sh {sha} 3 0 bash flake/staging/slot.sh 90m busy true")
+        status, _ = builder.execute(f"timeout 5 bash /tmp/remote.sh {sha} 3 0 true")
+        assert status == 124, status
+        builder.succeed("pkill -f 'sleep 600[0]'")
   '';
 }
