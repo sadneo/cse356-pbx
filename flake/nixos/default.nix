@@ -230,6 +230,9 @@ let
             # Filter before Kubernetes DNAT and its INPUT/FORWARD accept rules.
             extraCommands = lib.mkBefore ''
               ip46tables -t mangle -N pbx-staging-ingress
+              ip46tables -t mangle -A pbx-staging-ingress -i lo -j RETURN
+              # k3s pod (10.42.0.0/16) and service (10.43.0.0/16) traffic, before kube-proxy translation.
+              iptables -w -t mangle -A pbx-staging-ingress -s 10.42.0.0/15 -j RETURN
               iptables -w -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p tcp -m multiport --dports 80,443,5060,5061,8443 -j DROP
               iptables -w -t mangle -A pbx-staging-ingress ! -s 10.0.0.0/16 -p udp -m multiport --dports 443,5060,${toString config.services.pbx.platform.sipEdge.mediaPorts.from}:${toString config.services.pbx.platform.sipEdge.mediaPorts.to} -j DROP
               ${lib.optionalString config.networking.enableIPv6 ''

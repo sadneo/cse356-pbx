@@ -77,7 +77,7 @@ pkgs.testers.runNixOSTest {
     start_all()
     machine.wait_for_unit("echo.service")
     machine.wait_for_unit("firewall.service")
-    for ns, address in [("internal", "10.0.9.2"), ("external", "192.0.2.2"), ("backend", "198.51.100.2")]:
+    for ns, address in [("internal", "10.0.9.2"), ("pod", "10.42.1.2"), ("external", "192.0.2.2"), ("backend", "198.51.100.2")]:
         gateway = address.rsplit(".", 1)[0] + ".1"
         machine.succeed(f"ip netns add {ns}")
         machine.succeed(f"ip link add v-{ns} type veth peer name peer netns {ns}")
@@ -92,6 +92,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("ip netns exec backend python -m http.server 3000 > /dev/null 2>&1 &")
     machine.wait_until_succeeds("ip netns exec backend ss -lnt | grep ':3000 '")
     machine.succeed("iptables -t nat -A PREROUTING -d 203.0.113.1 -p tcp --dport 443 -j DNAT --to-destination 198.51.100.2:3000")
+    # Model a ClusterIP Service translated by kube-proxy after mangle PREROUTING.
+    machine.succeed("iptables -t nat -A PREROUTING -d 10.43.0.10 -p tcp --dport 443 -j DNAT --to-destination 198.51.100.2:443")
     machine.succeed("iptables -A FORWARD -j ACCEPT")
     for action in ["initial", "reload", "restart"]:
         if action != "initial":
@@ -101,6 +103,9 @@ pkgs.testers.runNixOSTest {
                 for port in ports:
                     machine.succeed(f"ip netns exec internal python ${probe} {proto} {port} yes 10.0.9.1")
                     machine.succeed(f"ip netns exec external python ${probe} {proto} {port} no 192.0.2.1")
+                    machine.succeed(f"ip netns exec pod python ${probe} {proto} {port} yes 10.42.1.1")
+                    machine.succeed(f"python ${probe} {proto} {port} yes 127.0.0.1")
+            machine.succeed("ip netns exec pod python ${probe} tcp 443 yes 10.43.0.10")
             machine.succeed("ip netns exec internal curl --max-time 3 -fsS http://203.0.113.1:443")
             machine.fail("ip netns exec external curl --max-time 2 -fsS http://203.0.113.1:443")
   '';
