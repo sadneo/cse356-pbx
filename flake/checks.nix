@@ -9,6 +9,12 @@
     checks.staging-isolation = pkgs.callPackage ./tests/staging-isolation.nix {
       nodes = self.colmenaHive.nodes;
     };
+    checks.staging-firewall-vm = pkgs.callPackage ./tests/staging-firewall.nix {
+      firewall = self.colmenaHive.nodes.staging-1.config.networking.firewall or {
+        extraCommands = "";
+        extraStopCommands = "";
+      };
+    };
     checks.monitoring =
       let
         platform =
