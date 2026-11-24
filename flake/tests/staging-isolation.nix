@@ -118,6 +118,19 @@ assert check "builder SSH" (
       "staging-build2"
     ]
 );
+assert check "staging tools" (
+  lib.all
+    (
+      name:
+      lib.all (
+        tool: lib.any (package: lib.getName package == tool) staging.${name}.environment.systemPackages
+      ) [ "pbx-staging-guard" "pbx-staging-smoke" ]
+    )
+    [
+      "staging-build"
+      "staging-load"
+    ]
+);
 assert check "slot host" (
   staging.staging-build.environment.etc ? "pbx-staging-slot-host"
   && !(staging.staging-build2.environment.etc ? "pbx-staging-slot-host")
@@ -370,10 +383,7 @@ assert check "rendered storage" (
 assert check "guard allowlist" (
   let
     hosts = nodes.staging-load._module.args.stagingTools.hosts;
-    machines = expected // {
-      staging-5 = "10.0.3.64";
-      staging-build2 = "10.0.2.102";
-    };
+    machines = expected;
   in
   all hosts (
     ip: builtins.elem ip (lib.attrValues machines ++ [ "10.0.0.154" ]) && !(builtins.elem ip forbidden)

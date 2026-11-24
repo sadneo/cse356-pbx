@@ -37,6 +37,8 @@ let
   ips = lib.mapAttrsToList (_: host: host.ip) hosts;
 in
 {
+  imports = [ ./tools.nix ];
+
   options.pbx.staging.slotHost = lib.mkEnableOption "staging slots (`just slot`) and staging deploys from this builder";
 
   config = {
