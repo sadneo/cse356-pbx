@@ -10,9 +10,8 @@ let
   # without connection tracking, as production's floating IP does.
   publicAddress = "192.168.1.200";
   # Whether a dialog set up on one edge reaches the other over DMQ, so the BYE after a failover
-  # finds it there. Off until kamailio.cfg creates the dialog before the INVITE's transaction;
-  # until then that edge answers the BYE with 481.
-  expectDialogReplication = false;
+  # finds it there.
+  expectDialogReplication = true;
   edge = { nodes, ... }: {
     imports = [ ../../nixos/platform ];
     virtualisation = {
