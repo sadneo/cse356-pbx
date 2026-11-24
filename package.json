@@ -3,11 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nix run .#local-cluster",
-    "dev:init": "nix run .#local-cluster -- init",
-    "dev:down": "nix run .#local-cluster -- ssh systemctl poweroff",
-    "dev:logs": "nix run .#local-cluster -- ssh k3s kubectl logs -n pbx -l app --all-containers --prefix --follow --max-log-requests=16",
-    "dev:ca": "nix run .#local-cluster -- ca",
     "docker": "docker compose up --wait",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs --follow",
@@ -17,7 +12,6 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p apps/web/tsconfig.client.json",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
-    "test:cluster": "PBX_CLUSTER_E2E=1 vitest run --project integration --reporter=verbose --disableConsoleIntercept test/local-cluster.test.ts",
     "db:generate": "pnpm -r --if-present db:generate",
     "secrets:generate": "tsx scripts/secrets.ts",
     "operator:set-password": "tsx scripts/operator-password.ts"

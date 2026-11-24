@@ -80,8 +80,8 @@ pkgs.testers.runNixOSTest (
               f"${lib.getExe telephony} {step}"
           )
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
-      server.succeed("${image.stream} | podman load")
-      server.succeed("${media.stream} | podman load")
+      server.succeed("podman load -i ${image}")
+      server.succeed("podman load -i ${media}")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       # No FreeSWITCH answers at KAM_FREESWITCH_IPS, so diverted calls end with their own status.

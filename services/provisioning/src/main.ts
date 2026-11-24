@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { and, asc, eq, ne } from "drizzle-orm";
 import { implement } from "@orpc/server";
 import { provisioningApi, provisioningRpc } from "@pbx/contracts/api";
@@ -34,6 +35,7 @@ const didww = didwwClient({
 const orders = numberOrderService(db, didww);
 const lifecycle = numberLifecycleService(db, didww);
 const directory = numberDirectoryService(db);
+// SCAN_INTERVAL_MS replaces the scan period; integration tests set it to avoid waiting on ticks.
 setInterval(() => {
   void orders
     .recover()
@@ -41,7 +43,7 @@ setInterval(() => {
   void lifecycle
     .recover()
     .catch((error: unknown) => logger.error({ err: error }, "Number lifecycle scan failed"));
-}, 5_000).unref();
+}, z.coerce.number().int().positive().default(5_000).parse(process.env.SCAN_INTERVAL_MS)).unref();
 
 const implementer = implement(provisioningApi).$context<RequestContext>();
 const base = implementer.use(databaseErrors);

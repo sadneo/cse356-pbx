@@ -11,33 +11,18 @@ internal SIP and browser calls; FreeSWITCH runs feature calls and bridges outbou
 
 ## Local development
 
-Use a Linux host with KVM. Enter `nix develop`, copy `.env.example` to `.env`, and fill in the
-payment gateway keys and DID provider key. Reload direnv after editing `.env`.
+Enter `nix develop`, copy `.env.example` to `.env`, and fill in the payment gateway keys and DID
+provider key. Reload direnv after editing `.env`.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev:init
-pnpm dev
+pnpm docker
 ```
 
-This runs a persistent single-node NixOS/k3s VM using the production deployment modules and locally
-built images. The website is `https://pbx.localhost:4433`; SIP/WebRTC uses WSS on port 8443. TCP
-signaling and UDP media forwards bind only to host loopback, so phones must run on the same host.
-
-Once cert-manager issues the local certificate, export its CA from another terminal:
-
-```sh
-pnpm --silent dev:ca > /tmp/pbx-local-ca.crt
-```
-
-Import that CA into your browser's trusted authorities before opening the website. TLS verification
-stays enabled. `pnpm dev:logs` follows application logs; `pnpm dev:down` powers off the VM.
-
-Source changes use a rebuild/restart cycle: stop the VM and run `pnpm dev` again. Database state and
-certificates persist. There is no hot reload. State defaults to
-`${XDG_STATE_HOME:-$HOME/.local/state}/pbx-local`; `PBX_LOCAL_STATE` selects another directory.
-`dev:init` creates credentials once and refuses to replace them. Non-secret gateway settings are in
-`runtime/config.json` under that state directory; edit them explicitly and restart to apply changes.
+Docker Compose runs every service from the checkout with hot reload, plus PostgreSQL, RabbitMQ, and
+Garage. The website is `http://localhost:5173`. `pnpm docker:logs` follows logs, `pnpm docker:down`
+stops the stack, and `pnpm docker:reset` also deletes its volumes. Compose has no SIP edge; calls
+need the VM checks or a deployed cluster.
 
 ```sh
 pnpm lint
@@ -45,7 +30,6 @@ pnpm typecheck
 pnpm test
 pnpm exec playwright install chromium
 pnpm test:integration
-pnpm test:cluster
 nix fmt
 nix flake check
 ```
@@ -53,10 +37,7 @@ nix flake check
 Application integration tests build the deployment artifacts, start disposable PostgreSQL,
 RabbitMQ, and Garage containers through Docker, and exercise HTTP and browser flows against fake
 payment and DID providers. Their browser registrar is simulated; real SIP coverage comes from the VM
-checks in `nix flake check` and from `test:cluster`, which boots an isolated local VM, verifies
-browser audio over trusted WSS, and checks restart persistence. Stop the development VM first
-because the test uses the same loopback ports. Run heavy VM suites serially. Failed fixture disks
-and logs are retained under `test/.state/` for diagnosis. VM checks require KVM and run on x86_64.
+checks in `nix flake check`, which require KVM and run on x86_64.
 
 ## Code map
 

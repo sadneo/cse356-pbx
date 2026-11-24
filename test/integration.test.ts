@@ -376,6 +376,7 @@ admin_token = "${garageToken}"
       PROVISIONING_URL: required(urls, "provisioning"),
       CALLS_MEDIA_URL: required(urls, "calls-media"),
       PUBLIC_ORIGIN: origin,
+      SCAN_INTERVAL_MS: "250",
       OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
       STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
       STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
@@ -4993,6 +4994,14 @@ describe("billing and number lifecycle regression", () => {
     const purchased = (await response.json()) as PublicApiOutputs["numbers"]["purchase"];
     if (!purchased.phoneNumber) throw new Error("Expected owned number");
     const numberId = purchased.phoneNumber.id;
+    // A scan that already holds the lease would overwrite the next attempt when it finishes.
+    const rescan = (releaseAt?: Date) =>
+      eventually(async () => {
+        const rows = await sql`UPDATE provisioning.numbers
+          SET next_attempt_at = now(), release_at = coalesce(${releaseAt ?? null}::timestamptz, release_at)
+          WHERE id = ${numberId} AND lease_owner IS NULL RETURNING id`;
+        expect(rows).toHaveLength(1);
+      });
     // Telephony keeps its own copy of the number, so incoming calls never wait on Provisioning.
     const projected = (expected: Record<string, unknown>) =>
       eventually(async () => {
@@ -5012,6 +5021,7 @@ describe("billing and number lifecycle regression", () => {
     const charges = stripe.charged.size;
     provider.cycles = 0;
     provider.terminated = true;
+    await rescan();
     await eventually(async () => {
       expect(provider).toMatchObject({ cycles: null, terminated: false, trunkId: "trunk-test" });
     });
@@ -5034,7 +5044,7 @@ describe("billing and number lifecycle regression", () => {
     expect(billing?.renew).toBe(false);
     didww.flags.failLifecycle = true;
     try {
-      await sql`UPDATE provisioning.numbers SET release_at = now() - interval '1 second', next_attempt_at = now() WHERE id = ${numberId}`;
+      await rescan(new Date(Date.now() - 1_000));
       await eventually(async () => {
         const [row] =
           await sql`SELECT status, last_error FROM provisioning.numbers WHERE id = ${numberId}`;
@@ -5062,7 +5072,7 @@ describe("billing and number lifecycle regression", () => {
       await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${purchaseId}`;
     expect(claim?.closed_at).toBeNull();
     provider.blocked = true;
-    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await rescan();
     await vi.waitFor(
       async () => {
         const [row] =
@@ -5077,7 +5087,7 @@ describe("billing and number lifecycle regression", () => {
       { timeout: 30_000, interval: 100 },
     );
     provider.expiresAt = new Date(Date.now() - 1_000).toISOString();
-    await sql`UPDATE provisioning.numbers SET next_attempt_at = now() WHERE id = ${numberId}`;
+    await rescan();
     await vi.waitFor(
       async () => {
         const [row] = await sql`SELECT status FROM provisioning.numbers WHERE id = ${numberId}`;

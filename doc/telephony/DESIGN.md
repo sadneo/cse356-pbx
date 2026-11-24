@@ -196,8 +196,6 @@ renewed certificate needs an edge restart.
   FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage covering forwarding, ring groups, DID
   routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers, and
   vendor calls, with an unreachable FreeSWITCH node listed ahead of the live one.
-- `pnpm test:cluster`: SIP.js clients over trusted WSS with two-way decoded audio, hold/resume,
-  hangup, blind and attended transfers, relay cleanup, and persistence across a VM restart.
 
 ## Remaining work
 
