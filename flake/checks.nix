@@ -6,6 +6,9 @@
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
+    checks.staging-isolation = pkgs.callPackage ./tests/staging-isolation.nix {
+      nodes = self.colmenaHive.nodes;
+    };
     checks.monitoring =
       let
         platform =
