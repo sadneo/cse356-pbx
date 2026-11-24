@@ -365,7 +365,8 @@ in
                           # Transcoded calls hold several MiB of codec state each.
                           memory = "256Mi";
                         };
-                        limits.memory = "1Gi";
+                        # A busy edge carries ~450 concurrent transcoded calls.
+                        limits.memory = "3Gi";
                       };
                     }
                     {
