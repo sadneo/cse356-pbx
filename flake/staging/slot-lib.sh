@@ -3,7 +3,7 @@
 
 require_slot() {
   if [[ -z ${PBX_SLOT:-} || -z ${PBX_SLOT_COMMIT:-} ]]; then
-    echo 'Refusing: run this inside `just slot`.' >&2
+    echo "Refusing: run this inside a staging slot (just slot)." >&2
     exit 2
   fi
   # PBX_SLOT alone is forgeable; the slot's inherited lock descriptor is not.
