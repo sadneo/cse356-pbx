@@ -1,7 +1,9 @@
 {
   "uid": "pbx-sip",
   "title": "PBX SIP capacity",
-  "tags": ["pbx"],
+  "tags": [
+    "pbx"
+  ],
   "timezone": "browser",
   "schemaVersion": 39,
   "refresh": "30s",
@@ -80,7 +82,7 @@
     },
     {
       "type": "row",
-      "title": "Kamailio",
+      "title": "Edge nodes",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -92,8 +94,8 @@
     },
     {
       "type": "timeseries",
-      "title": "TCP connections vs tcp_max_connections",
-      "description": "Counts all TCP connections, TLS included, plus the metrics scrape itself. The limit is the dashboard constant tcp_max_connections, which must match kamailio.cfg.",
+      "title": "Node CPU busy",
+      "description": "Nodes running sip-edge or FreeSWITCH. The SIP containers have no CPU limits, so the node's cores are the ceiling.",
       "datasource": {
         "type": "prometheus",
         "uid": "VictoriaMetrics"
@@ -103,6 +105,106 @@
         "w": 8,
         "x": 0,
         "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No data: scrape missing"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "VictoriaMetrics"
+          },
+          "expr": "(1 - avg by (node) (rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info))) and on(node) max by (node) (kube_pod_info{namespace=\"pbx\",pod=~\"sip-edge-.*|freeswitch-.*\"})",
+          "legendFormat": "{{node}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Node memory used",
+      "description": "Nodes running sip-edge or FreeSWITCH: 1 - MemAvailable / MemTotal.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "VictoriaMetrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No data: scrape missing"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "VictoriaMetrics"
+          },
+          "expr": "(1 - sum by (node) (node_memory_MemAvailable_bytes * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info)) / sum by (node) (node_memory_MemTotal_bytes * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info))) and on(node) max by (node) (kube_pod_info{namespace=\"pbx\",pod=~\"sip-edge-.*|freeswitch-.*\"})",
+          "legendFormat": "{{node}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Kamailio",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "TCP connections vs tcp_max_connections",
+      "description": "Counts all TCP connections, TLS included, plus the metrics scrape itself. The limit is the dashboard constant tcp_max_connections, which must match kamailio.cfg; it is drawn only while the node's scrape returns data.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "VictoriaMetrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 19
       },
       "fieldConfig": {
         "defaults": {
@@ -137,8 +239,8 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "vector($tcp_max_connections)",
-          "legendFormat": "tcp_max_connections (kamailio.cfg)",
+          "expr": "kamailio_tcp_current_opened_connections * 0 + $tcp_max_connections",
+          "legendFormat": "{{instance}} tcp_max_connections",
           "refId": "B"
         }
       ]
@@ -146,7 +248,7 @@
     {
       "type": "timeseries",
       "title": "TLS connections vs tls_max_connections",
-      "description": "",
+      "description": "TLS connections also count toward tcp_max_connections (Kamailio counts every TCP connection, TLS included, against it), and tls_max_connections is an extra TLS-only cap. The effective limit is the smaller of the two: tcp_max_connections while it is below tls_max_connections.",
       "datasource": {
         "type": "prometheus",
         "uid": "VictoriaMetrics"
@@ -155,7 +257,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 10
+        "y": 19
       },
       "fieldConfig": {
         "defaults": {
@@ -190,8 +292,8 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "kamailio_tls_max_connections",
-          "legendFormat": "{{instance}} limit",
+          "expr": "clamp_max(kamailio_tls_max_connections, $tcp_max_connections)",
+          "legendFormat": "{{instance}} effective limit",
           "refId": "B"
         }
       ]
@@ -208,7 +310,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 10
+        "y": 19
       },
       "fieldConfig": {
         "defaults": {
@@ -279,7 +381,7 @@
     {
       "type": "timeseries",
       "title": "Registrations",
-      "description": "",
+      "description": "Each node's location table includes contacts replicated from the other edges by dmq_usrloc, so do not sum across nodes.",
       "datasource": {
         "type": "prometheus",
         "uid": "VictoriaMetrics"
@@ -288,7 +390,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 18
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -341,7 +443,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 18
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -385,7 +487,7 @@
     {
       "type": "timeseries",
       "title": "Dialogs and transactions",
-      "description": "",
+      "description": "Dialog counts on each node include dialogs replicated from the other edges over DMQ, so do not sum them across nodes. Transactions are local.",
       "datasource": {
         "type": "prometheus",
         "uid": "VictoriaMetrics"
@@ -394,7 +496,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 18
+        "y": 27
       },
       "fieldConfig": {
         "defaults": {
@@ -465,7 +567,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 26
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -545,7 +647,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 26
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -607,11 +709,11 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 26
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "suffix:/s",
           "noValue": "No data: scrape missing"
         },
         "overrides": []
@@ -687,7 +789,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 34
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
@@ -713,7 +815,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"kamailio\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"kamailio\",image!=\"\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}}",
           "refId": "A"
         }
@@ -731,7 +833,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 34
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
@@ -757,7 +859,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"kamailio\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"kamailio\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} working set",
           "refId": "A"
         },
@@ -766,7 +868,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"kamailio\",resource=\"memory\"})",
+          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"kamailio\",resource=\"memory\"}) and on(node) sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"kamailio\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} limit",
           "refId": "B"
         }
@@ -780,7 +882,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 51
       },
       "panels": []
     },
@@ -796,7 +898,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 43
+        "y": 52
       },
       "fieldConfig": {
         "defaults": {
@@ -858,7 +960,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 43
+        "y": 52
       },
       "fieldConfig": {
         "defaults": {
@@ -920,7 +1022,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 43
+        "y": 52
       },
       "fieldConfig": {
         "defaults": {
@@ -973,7 +1075,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 51
+        "y": 60
       },
       "fieldConfig": {
         "defaults": {
@@ -999,7 +1101,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"rtpengine\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"rtpengine\",image!=\"\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}}",
           "refId": "A"
         }
@@ -1017,7 +1119,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 51
+        "y": 60
       },
       "fieldConfig": {
         "defaults": {
@@ -1043,7 +1145,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"rtpengine\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"rtpengine\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} working set",
           "refId": "A"
         },
@@ -1052,7 +1154,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"rtpengine\",resource=\"memory\"})",
+          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"rtpengine\",resource=\"memory\"}) and on(node) sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"rtpengine\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} limit",
           "refId": "B"
         }
@@ -1066,7 +1168,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 59
+        "y": 68
       },
       "panels": []
     },
@@ -1082,7 +1184,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 60
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -1144,7 +1246,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 60
+        "y": 69
       },
       "fieldConfig": {
         "defaults": {
@@ -1196,7 +1298,7 @@
     },
     {
       "type": "timeseries",
-      "title": "FreeSWITCH idle CPU and exporter health",
+      "title": "FreeSWITCH idle CPU",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -1206,7 +1308,51 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 60
+        "y": 69
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No data: scrape missing"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "VictoriaMetrics"
+          },
+          "expr": "freeswitch_current_idle_cpu",
+          "legendFormat": "{{instance}} idle CPU",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "FreeSWITCH exporter health",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "VictoriaMetrics"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -1232,8 +1378,8 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "freeswitch_current_idle_cpu",
-          "legendFormat": "{{instance}} idle CPU %",
+          "expr": "freeswitch_up",
+          "legendFormat": "{{instance}} ESL up",
           "refId": "A"
         },
         {
@@ -1241,18 +1387,9 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "freeswitch_up",
-          "legendFormat": "{{instance}} ESL up",
+          "expr": "increase(freeswitch_exporter_failed_scrapes[5m])",
+          "legendFormat": "{{instance}} failed scrapes in 5 min",
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "VictoriaMetrics"
-          },
-          "expr": "rate(freeswitch_exporter_failed_scrapes[$__rate_interval])",
-          "legendFormat": "{{instance}} failed scrapes/s",
-          "refId": "C"
         }
       ]
     },
@@ -1267,8 +1404,8 @@
       "gridPos": {
         "h": 8,
         "w": 8,
-        "x": 0,
-        "y": 68
+        "x": 8,
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -1294,7 +1431,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"freeswitch\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (rate(container_cpu_usage_seconds_total{namespace=\"pbx\",container=\"freeswitch\",image!=\"\"}[$__rate_interval]) * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}}",
           "refId": "A"
         }
@@ -1311,8 +1448,8 @@
       "gridPos": {
         "h": 8,
         "w": 8,
-        "x": 8,
-        "y": 68
+        "x": 16,
+        "y": 77
       },
       "fieldConfig": {
         "defaults": {
@@ -1338,7 +1475,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"freeswitch\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
+          "expr": "sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"freeswitch\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} working set",
           "refId": "A"
         },
@@ -1347,7 +1484,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"freeswitch\",resource=\"memory\"})",
+          "expr": "sum by (node) (kube_pod_container_resource_limits{namespace=\"pbx\",container=\"freeswitch\",resource=\"memory\"}) and on(node) sum by (node) (container_memory_working_set_bytes{namespace=\"pbx\",container=\"freeswitch\",image!=\"\"} * on(namespace, pod) group_left(node) max by (namespace, pod, node) (kube_pod_info{namespace=\"pbx\"}))",
           "legendFormat": "{{node}} limit",
           "refId": "B"
         }
