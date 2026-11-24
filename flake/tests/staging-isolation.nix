@@ -213,7 +213,7 @@ assert check "cluster" (
       host sip.pstnIntlHost == "10.0.3.79" && sip.pstnIntlHost == "10.0.3.79:5070"
     )
     && check "${name} Stripe API" (
-      host p.stripeApiUrl == "10.0.3.79" && p.stripeApiUrl == "http://10.0.3.79:9"
+      host p.stripeApiUrl == "10.0.3.79" && p.stripeApiUrl == "https://10.0.3.79:9"
     )
     && check "${name} Stripe JS" (
       host p.stripeJsUrl == "10.0.3.79" && p.stripeJsUrl == "http://10.0.3.79:9/stripe.js"
@@ -287,7 +287,7 @@ assert check "rendered endpoints" (
     ) null sip.spec.template.spec.containers;
     env = builtins.listToAttrs (builtins.filter (entry: entry ? value) kamailio.env);
   in
-  data.STRIPE_API_URL == "http://10.0.3.79:9"
+  data.STRIPE_API_URL == "https://10.0.3.79:9"
   && data.STRIPE_JS_URL == "http://10.0.3.79:9/stripe.js"
   && data.DIDWW_URL == "http://10.0.3.79:9"
   && data.DIDWW_TRUNK_ID == ""
