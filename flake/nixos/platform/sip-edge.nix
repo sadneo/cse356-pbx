@@ -25,6 +25,9 @@ let
       }
     '') replication.databases
   );
+  # Calls end within FreeSWITCH's 6-hour cap, when Kamailio's dialogs expire too. A copied session
+  # whose delete was missed, such as during a Valkey outage, is dropped a minute after that.
+  finalTimeout = toString (21600 + 60);
   # FreeSWITCH's writable state is per-process: live calls die with the container anyway.
   freeswitchMounts = {
     run = "/run/freeswitch";
@@ -296,8 +299,17 @@ in
       # reload when no such rule exists yet. allowVrrpFrom opens the protocol to the peers instead.
       openFirewall = false;
       vrrpScripts.sip_edge = {
-        # Kamailio's health listener and RTPEngine's CLI port.
-        script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
+        # Kamailio's health listener and RTPEngine's CLI port. With media replication, RTPEngine's
+        # CLI must answer: it does so only after RTPEngine has copied its peers' sessions from Valkey.
+        script =
+          if mediaReplicated then
+            "${pkgs.writeShellScript "sip-edge-health" ''
+              </dev/tcp/${cfg.nodes.${nodeName}}/5065 &&
+                echo 'list numsessions' | ${pkgs.netcat}/bin/nc -N -w 1 127.0.0.1 9900 |
+                ${pkgs.gnugrep}/bin/grep -q '^Current sessions'
+            ''}"
+          else
+            "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
         user = "nobody";
         fall = 2;
         rise = 2;
@@ -413,13 +425,16 @@ in
                           "--config-section=$(NODE_NAME)"
                           # Media arriving at a copied session means the virtual address moved here.
                           "--active-switchover"
-                          # Valkey only adds failover; calls go on without it. Its commands share one
-                          # lock with call setup, so an unreachable Valkey fails fast and is skipped
-                          # for 10 s after each failure.
-                          "--no-redis-required"
-                          "--redis-connect-timeout=100"
-                          "--redis-cmd-timeout=100"
+                          # Without Valkey at startup RTPEngine exits, rather than serving with no
+                          # copies of its peers' calls; keepalived keeps the address away meanwhile.
+                          # Once running it carries on without Valkey. Valkey commands share one lock
+                          # with call setup, so an unreachable Valkey costs at most 1.5 s once, then is
+                          # skipped for 10 s.
+                          "--redis-connect-timeout=1000"
+                          "--redis-cmd-timeout=500"
                           "--redis-allowed-errors=0"
+                          "--final-timeout=${finalTimeout}"
+                          "--redis-expires=${finalTimeout}"
                         ];
                       readinessProbe.exec.command = media.readinessCommand;
                       securityContext = containerSecurity;
