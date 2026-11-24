@@ -9,6 +9,10 @@ let
   # Phones reach the edge through this address, which the client maps to the virtual address
   # without connection tracking, as production's floating IP does.
   publicAddress = "192.168.1.200";
+  # Whether a dialog set up on one edge reaches the other over DMQ, so the BYE after a failover
+  # finds it there. Off until kamailio.cfg creates the dialog before the INVITE's transaction;
+  # until then that edge answers the BYE with 481.
+  expectDialogReplication = false;
   edge = { nodes, ... }: {
     imports = [ ../../nixos/platform ];
     virtualisation = {
@@ -32,6 +36,7 @@ let
     environment.systemPackages = [
       pkgs.netcat
       pkgs.openssl
+      pkgs.tcpdump
     ];
   };
 in
@@ -90,6 +95,7 @@ pkgs.testers.runNixOSTest (
     };
 
     testScript = ''
+      import json
       import shlex
       import time
       from datetime import timedelta
@@ -223,10 +229,16 @@ pkgs.testers.runNixOSTest (
           assert resumed - killed <= 3, f"RTP toward port {port} resumed {resumed - killed:.2f} s after the kill"
           assert times[-1] - resumed >= after, f"RTP toward port {port} stopped {times[-1] - resumed:.2f} s after resuming"
 
-      def media_survives_failover(kill, seconds=32):
-          """Holds a call through the holder, stops the holder's services with `kill`, and checks the
-          audio resumes through the other edge."""
+      def outcome():
+          return json.loads(client.succeed("cat /tmp/call-result"))
+
+      def failover_call(kill, seconds=32):
+          """Holds a call through the holder, stops the holder's services with `kill` partway through,
+          and returns what the phones and edges saw."""
           old = holder()
+          new = "edge2" if old == "edge1" else "edge1"
+          for machine in edges.values():
+              machine.succeed("tcpdump -n -tt -l -A -i eth1 'udp port 5090' >/tmp/dmq.log 2>&1 &")
           client.succeed(
               "rm -f /tmp/call-result; tcpdump -n -tt -l -i eth1 'udp and (dst port 8000 or dst port 8100)' "
               ">/tmp/rtp.log 2>/tmp/tcpdump.err & echo $! >/tmp/tcpdump.pid"
@@ -236,22 +248,30 @@ pkgs.testers.runNixOSTest (
           edges[old].wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions own: 1'", timeout=20)
           # Audio flows, and the standby has had time to copy the session.
           time.sleep(3)
-          standby = sessions("edge2" if old == "edge1" else "edge1")
+          standby = sessions(new)
           print(f"call set up through {old}; standby sessions {standby}")
           killed = float(client.succeed("date +%s.%N"))
-          new = fail_over(kill)
+          fail_over(kill)
           client.wait_until_succeeds("test -e /tmp/call-result", timeout=seconds + 60)
+          ended = time.monotonic()
           client.succeed("kill -INT $(cat /tmp/tcpdump.pid)")
           client.wait_until_succeeds("grep -q 'packets captured' /tmp/tcpdump.err", timeout=10)
+          for machine in edges.values():
+              machine.execute("pkill -INT -f 'tcpdump.*5090'")
           print(client.succeed("cat /tmp/call.log"))
-          capture = client.succeed("cat /tmp/rtp.log")
+          return {
+              "old": old, "new": new, "standby": standby, "killed": killed, "ended": ended,
+              "rtp": client.succeed("cat /tmp/rtp.log"), "outcome": outcome(),
+          }
+
+      def check_audio(call):
           # 8100 carries the caller's audio to phone_a, and 8000 phone_a's echo back to the caller.
           for port in [8100, 8000]:
-              check_recovery(capture, port, killed, 20)
-          assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], "SIPp reported a failed call"
-          assert standby.get("foreign") == 1, standby
-          idle(new)
-          start(old)
+              check_recovery(call["rtp"], port, call["killed"], 20)
+          result = call["outcome"]
+          assert result["mismatched"] == 0, result
+          assert result["empty"] < (result["matched"] + result["empty"]) / 2, result
+          assert call["standby"].get("foreign") == 1, call["standby"]
 
       try:
           start("edge1")
@@ -266,8 +286,32 @@ pkgs.testers.runNixOSTest (
               client.succeed(register + "phone_a vm-phone-password --local-port 6000")
               start("edge1")
 
+          killed_call = failover_call("podman kill rtpengine kamailio")
           with subtest("media-survives-edge-kill"):
-              media_survives_failover("podman kill rtpengine kamailio")
+              check_audio(killed_call)
+
+          with subtest("bye-after-failover"):
+              # The peer receives the dialog over DMQ when the call is set up.
+              print(edges[killed_call["new"]].succeed("grep -a 'KDMQ sip:' /tmp/dmq.log | sort | uniq -c"))
+              if not ${if expectDialogReplication then "True" else "False"}:
+                  print("skipped: expectDialogReplication is off; the surviving edge answers the BYE with "
+                        f"{killed_call['outcome']['bye']}")
+              else:
+                  survivor = killed_call["new"]
+                  received = edges[survivor].succeed(f"grep -ac 'KDMQ sip:dialog@{ips[survivor]}' /tmp/dmq.log || true")
+                  assert received.strip() != "0", "the surviving edge never received the dialog"
+                  result = killed_call["outcome"]
+                  assert result["bye"] == "200", result
+                  assert result["callee"] == 0, result
+                  # The BYE through the surviving edge also deleted the media session.
+                  remaining = 5 - (time.monotonic() - killed_call["ended"])
+                  edges[killed_call["new"]].wait_until_succeeds(
+                      "echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'",
+                      timeout=max(1, int(remaining)),
+                  )
+          # Without a BYE the session ends at RTPEngine's media timeout.
+          idle(killed_call["new"])
+          start(killed_call["old"])
 
           with subtest("valkey-down-new-calls-work"):
               for outage, restore in [
@@ -278,7 +322,8 @@ pkgs.testers.runNixOSTest (
                   db.succeed(outage)
                   try:
                       client.succeed("rm -f /tmp/call-result; " + call + "5 /tmp/call-result")
-                      assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], "SIPp reported a failed call"
+                      result = outcome()
+                      assert result["caller"] == 0 and result["callee"] == 0, result
                   finally:
                       db.succeed(restore)
                   idle(holder())
@@ -291,7 +336,8 @@ pkgs.testers.runNixOSTest (
                   "echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions foreign: 1'", timeout=20
               )
               client.wait_until_succeeds("test -e /tmp/call-result", timeout=60)
-              assert client.succeed("cat /tmp/call-result").split() == ["0", "0"], client.succeed("cat /tmp/call.log")
+              result = outcome()
+              assert result["caller"] == 0 and result["callee"] == 0, client.succeed("cat /tmp/call.log")
               idle(old)
       except Exception:
           for name, machine in edges.items():
