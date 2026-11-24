@@ -166,9 +166,14 @@ let
       tools = rec {
         target = platform.sipEdge.virtualAddress or platform.sipEdge.publicAddress;
         realm = platform.sipRealm;
+        # Staging machines created but not yet in the hive; move each to `nodes` once it is.
+        machines = lib.mapAttrs (_: node: node.ip) nodes // {
+          staging-5 = "10.0.3.64";
+          staging-build2 = "10.0.2.102";
+        };
         hosts =
-          lib.mapAttrs (_: node: node.ip) nodes
-          // lib.listToAttrs (lib.mapAttrsToList (_: node: lib.nameValuePair node.ip node.ip) nodes)
+          machines
+          // lib.listToAttrs (lib.mapAttrsToList (_: ip: lib.nameValuePair ip ip) machines)
           // {
             ${publicHostname} = target;
           };
