@@ -70,9 +70,9 @@ in
             max_connections = "200";
             # Most WAL is full-page images, which compress well.
             wal_compression = "lz4";
-            # Replicas stream through replication slots, which hold the WAL they still need;
-            # this extra margin only serves a replica without a slot.
-            wal_keep_size = "128MB";
+            # Replication slots hold the WAL a streaming replica still needs. This margin keeps
+            # recent WAL past checkpoints so a failed-over primary can pg_rewind without an archive.
+            wal_keep_size = "512MB";
           };
           bootstrap.initdb = {
             database = "pbx";
