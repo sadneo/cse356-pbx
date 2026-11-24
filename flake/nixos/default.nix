@@ -108,21 +108,66 @@ let
     staging = rec {
       bootstrapNode = "staging-1";
       publicHostname = "pbx-staging.test";
-      garageNodes = [ "staging-1" "staging-2" "staging-3" ];
+      garageNodes = [
+        "staging-1"
+        "staging-2"
+        "staging-3"
+      ];
       nodes = lib.mapAttrs (_: node: node // { targetHost = node.ip; }) {
-        staging-1 = { ip = "10.0.3.119"; role = "server"; tags = [ "staging" "staging-cluster" ]; };
-        staging-2 = { ip = "10.0.1.10"; role = "server"; tags = [ "staging" "staging-cluster" ]; };
-        staging-3 = { ip = "10.0.0.200"; role = "server"; tags = [ "staging" "staging-cluster" ]; };
-        staging-4 = { ip = "10.0.3.204"; role = "agent"; tags = [ "staging" "staging-cluster" ]; };
-        staging-load = { ip = "10.0.3.79"; role = "plain"; tags = [ "staging" ]; modules = [ ]; };
-        staging-build = { ip = "10.0.0.33"; role = "plain"; tags = [ "staging" ]; modules = [ ]; };
+        staging-1 = {
+          ip = "10.0.3.119";
+          role = "server";
+          tags = [
+            "staging"
+            "staging-cluster"
+          ];
+        };
+        staging-2 = {
+          ip = "10.0.1.10";
+          role = "server";
+          tags = [
+            "staging"
+            "staging-cluster"
+          ];
+        };
+        staging-3 = {
+          ip = "10.0.0.200";
+          role = "server";
+          tags = [
+            "staging"
+            "staging-cluster"
+          ];
+        };
+        staging-4 = {
+          ip = "10.0.3.204";
+          role = "agent";
+          tags = [
+            "staging"
+            "staging-cluster"
+          ];
+        };
+        staging-load = {
+          ip = "10.0.3.79";
+          role = "plain";
+          tags = [ "staging" ];
+          modules = [ ];
+        };
+        staging-build = {
+          ip = "10.0.0.33";
+          role = "plain";
+          tags = [ "staging" ];
+          modules = [ ];
+        };
       };
       authorizedKeys = environments.production.authorizedKeys ++ [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy"
       ];
       nodeModules = [
         ({ pkgs, ... }: {
-          environment.systemPackages = [ pkgs.tcpdump pkgs.wireshark-cli ];
+          environment.systemPackages = [
+            pkgs.tcpdump
+            pkgs.wireshark-cli
+          ];
           services.freeswitch.enable = false;
         })
       ];
@@ -134,7 +179,10 @@ let
         postgresStorageClass = "local-path";
         rabbitmqStorageClass = "local-path";
         cinderCsiSecretsFile = null;
-        monitoring = { enable = true; storageClass = "local-path"; };
+        monitoring = {
+          enable = true;
+          storageClass = "local-path";
+        };
         stripeApiUrl = "http://10.0.3.79:9";
         stripeJsUrl = "http://10.0.3.79:9/stripe.js";
         didwwUrl = "http://10.0.3.79:9";
@@ -144,14 +192,21 @@ let
         sipWebSocketUrl = "wss://${publicHostname}:8443";
         tlsSecretName = "pbx-staging-tls";
         sipEdge =
-          let edge = lib.removeSuffix "\n" (builtins.readFile ../staging/edge);
-          in {
+          let
+            edge = lib.removeSuffix "\n" (builtins.readFile ../staging/edge);
+          in
+          {
             enable = true;
-            nodes = { ${edge} = nodes.${edge}.ip; };
+            nodes = {
+              ${edge} = nodes.${edge}.ip;
+            };
             freeswitchNode = edge;
             publicAddress = nodes.${edge}.ip;
             # shortcut: verify both Flannel addresses during Task 4 before deployment.
-            extraSourceAddresses = [ "10.42.0.0" "10.42.3.0" ];
+            extraSourceAddresses = [
+              "10.42.0.0"
+              "10.42.3.0"
+            ];
             didAddress = "10.0.3.79";
             pstnUsHost = "10.0.3.79:5070";
             pstnIntlHost = "10.0.3.79:5070";
@@ -180,7 +235,10 @@ let
         ({ name, ... }: {
           deployment.keys = lib.mkIf (name == bootstrapNode) (
             lib.genAttrs [ "secrets.yaml" "kamailio-secret.yaml" "pstn-secret.yaml" ] (file: {
-              keyCommand = [ "cat" "/root/.local/state/pbx-staging/${file}" ];
+              keyCommand = [
+                "cat"
+                "/root/.local/state/pbx-staging/${file}"
+              ];
               destDir = "/var/lib/pbx-platform";
               permissions = "0600";
             })
@@ -238,7 +296,10 @@ let
               k3s = node.role != "plain";
             in
             {
-              imports = (node.modules or [ ]) ++ (environment.nodeModules or [ ]) ++ lib.optionals k3s ([ ./platform ] ++ environment.extraModules);
+              imports =
+                (node.modules or [ ])
+                ++ (environment.nodeModules or [ ])
+                ++ lib.optionals k3s ([ ./platform ] ++ environment.extraModules);
               users.users.root.openssh.authorizedKeys.keys = environment.authorizedKeys;
               deployment = {
                 tags = node.tags;
@@ -270,7 +331,8 @@ let
                   inherit garageNodes;
                   preloadImages = environment.platform.preloadImages or preloadImages;
                   # Only Garage nodes have the extra volume; the mount blocks boot without it.
-                  garageDisk = environment.platform.garageDisk or (lib.mkIf (builtins.elem name garageNodes) "/dev/vdb");
+                  garageDisk =
+                    environment.platform.garageDisk or (lib.mkIf (builtins.elem name garageNodes) "/dev/vdb");
                 };
               };
             }

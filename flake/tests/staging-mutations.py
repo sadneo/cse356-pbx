@@ -3,7 +3,6 @@ import json
 import pathlib
 import subprocess
 
-root = pathlib.Path.cwd()
 sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 logs = pathlib.Path("/tmp/opencode/staging-task2-mutations") / sha
 logs.mkdir(parents=True, exist_ok=True)
@@ -22,6 +21,7 @@ in (import (f.outPath + "/flake/tests/staging-isolation.nix") {{ inherit pkgs li
 
 cases = [
     ("target", "staging-1", 'deployment.targetHost = lib.mkForce "10.0.2.160";', "deployment targets"),
+    ("ssh-identity", "staging-1", 'deployment.sshOptions = lib.mkForce [ ];', "SSH identity"),
     ("tags", "staging-1", 'deployment.tags = lib.mkForce [ "cluster" ];', "tags"),
     ("prod-tag", "cluster-1", 'deployment.tags = lib.mkForce [ "staging" ];', "tags"),
     ("prod-key", "cluster-1", 'users.users.root.openssh.authorizedKeys.keys = lib.mkForce [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy" ];', "deploy key"),
@@ -86,6 +86,13 @@ let f = builtins.getFlake "git+file:///srv/pbx.git?rev={sha}&allRefs=1";
 in f.checks.x86_64-linux.staging-isolation.drvPath
 '''
 assert run("positive-initial", positive).returncode == 0
+result = run("membership", base.replace(
+    'nodes = original // { NODE = mutation "NODE"; };',
+    'nodes = builtins.removeAttrs original [ "staging-load" ];',
+).replace("NODE", "node").replace("OVERRIDE", ""))
+assert result.returncode != 0 and "error: staging-isolation: node membership" in result.stderr
+assert run("membership-restored", positive).returncode == 0
+print("PASS membership: intended assertion; restored positive", flush=True)
 for label, node, override, assertion in cases:
     expression = base.replace("NODE", node).replace("OVERRIDE", override)
     result = run(label, expression)
@@ -95,4 +102,4 @@ for label, node, override, assertion in cases:
     )
     assert run(label + "-restored", positive).returncode == 0, label
     print(f"PASS {label}: intended assertion; restored positive", flush=True)
-print(f"PASS {len(cases)} valid mutations at {sha}; logs {logs}", flush=True)
+print(f"PASS {len(cases) + 1} valid mutations at {sha}; logs {logs}", flush=True)

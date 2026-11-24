@@ -1,7 +1,19 @@
 { pkgs, firewall }:
 let
-  tcp = [ 80 443 5060 5061 8443 ];
-  udp = [ 443 5060 20000 25000 29999 ];
+  tcp = [
+    80
+    443
+    5060
+    5061
+    8443
+  ];
+  udp = [
+    443
+    5060
+    20000
+    25000
+    29999
+  ];
   echoServer = pkgs.writeText "echo.py" ''
     import selectors
     import socket
@@ -51,7 +63,11 @@ pkgs.testers.runNixOSTest {
       checkReversePath = false;
     };
     boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
-    environment.systemPackages = [ pkgs.python3 pkgs.iproute2 pkgs.iptables ];
+    environment.systemPackages = [
+      pkgs.python3
+      pkgs.iproute2
+      pkgs.iptables
+    ];
     systemd.services.echo = {
       wantedBy = [ "multi-user.target" ];
       serviceConfig.ExecStart = "${pkgs.python3}/bin/python ${echoServer}";

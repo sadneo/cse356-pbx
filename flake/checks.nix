@@ -10,10 +10,7 @@
       nodes = self.colmenaHive.nodes;
     };
     checks.staging-firewall-vm = pkgs.callPackage ./tests/staging-firewall.nix {
-      firewall = self.colmenaHive.nodes.staging-1.config.networking.firewall or {
-        extraCommands = "";
-        extraStopCommands = "";
-      };
+      firewall = self.colmenaHive.nodes.staging-1.config.networking.firewall;
     };
     checks.monitoring =
       let

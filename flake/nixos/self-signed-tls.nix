@@ -1,10 +1,9 @@
-{ dnsNames, secretName }:
-[
+{ dnsNames, secretName }: [
   {
     apiVersion = "cert-manager.io/v1";
     kind = "Issuer";
     metadata = {
-      name = "${secretName}-selfsigned";
+      name = "local-selfsigned";
       namespace = "pbx";
     };
     spec.selfSigned = { };
@@ -13,24 +12,24 @@
     apiVersion = "cert-manager.io/v1";
     kind = "Certificate";
     metadata = {
-      name = "${secretName}-ca";
+      name = "pbx-local-ca";
       namespace = "pbx";
     };
     spec = {
       isCA = true;
-      commonName = "${secretName} CA";
-      secretName = "${secretName}-ca";
-      issuerRef.name = "${secretName}-selfsigned";
+      commonName = "PBX local development CA";
+      secretName = "pbx-local-ca";
+      issuerRef.name = "local-selfsigned";
     };
   }
   {
     apiVersion = "cert-manager.io/v1";
     kind = "Issuer";
     metadata = {
-      name = "${secretName}-ca";
+      name = "local-ca";
       namespace = "pbx";
     };
-    spec.ca.secretName = "${secretName}-ca";
+    spec.ca.secretName = "pbx-local-ca";
   }
   {
     apiVersion = "cert-manager.io/v1";
@@ -41,7 +40,7 @@
     };
     spec = {
       inherit secretName dnsNames;
-      issuerRef.name = "${secretName}-ca";
+      issuerRef.name = "local-ca";
     };
   }
 ]
