@@ -13,6 +13,21 @@ let
   # Fixed, so RTPEngine starts without cluster DNS. In the static band of k3s' default service
   # range, which dynamic allocation avoids.
   valkeyAddress = "10.43.0.56";
+  # A DaemonSet has one argument list, so each edge picks its section of this file by node name.
+  # Each edge writes its sessions to its own Valkey database, numbered by its place in cfg.nodes,
+  # and copies its peers' sessions as they change.
+  rtpengineSessions = lib.concatImapStrings (
+    index: name:
+    let
+      databases = lib.imap0 (database: _: toString database) edgeAddresses;
+      own = toString (index - 1);
+    in
+    ''
+      [${name}]
+      redis = ${valkeyAddress}:6379/${own}
+      subscribe-keyspace = ${lib.concatStringsSep ";" (lib.remove own databases)}
+    ''
+  ) (builtins.attrNames cfg.nodes);
   # FreeSWITCH's writable state is per-process: live calls die with the container anyway.
   freeswitchMounts = {
     run = "/run/freeswitch";
@@ -270,9 +285,11 @@ in
         # Kamailio's health listener and RTPEngine's CLI port.
         script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
         user = "nobody";
-        interval = 1;
         fall = 2;
         rise = 2;
+        # Overrides the module's whole-second interval, so a dead edge is noticed within about 1 s
+        # and calls' audio resumes on the other edge within 3 s.
+        extraConfig = "interval 0.5";
       };
       vrrpInstances.sip_edge = {
         inherit (cfg) interface;
@@ -349,16 +366,40 @@ in
                           name = "HOST_IP";
                           valueFrom.fieldRef.fieldPath = "status.hostIP";
                         }
+                        {
+                          name = "NODE_NAME";
+                          valueFrom.fieldRef.fieldPath = "spec.nodeName";
+                        }
                       ];
                       # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
-                      args = media.defaultArgs ++ [
-                        "--interface=pub/${virtualAddress}!${cfg.publicAddress}"
-                        "--interface=priv/$(HOST_IP)"
-                        "--port-min=${toString cfg.mediaPorts.from}"
-                        "--port-max=${toString cfg.mediaPorts.to}"
-                      ];
+                      args =
+                        media.defaultArgs
+                        ++ [
+                          "--interface=pub/${virtualAddress}!${cfg.publicAddress}"
+                          "--interface=priv/$(HOST_IP)"
+                          "--port-min=${toString cfg.mediaPorts.from}"
+                          "--port-max=${toString cfg.mediaPorts.to}"
+                        ]
+                        ++ lib.optionals replicated [
+                          "--config-file=/etc/rtpengine/rtpengine.conf"
+                          "--config-section=$(NODE_NAME)"
+                          # Media arriving at a copied session means the virtual address moved here.
+                          "--active-switchover"
+                          # Valkey only adds failover; calls go on without it. Its commands share one
+                          # lock with call setup, so an unreachable Valkey fails fast and is skipped
+                          # for 10 s after each failure.
+                          "--no-redis-required"
+                          "--redis-connect-timeout=100"
+                          "--redis-cmd-timeout=100"
+                          "--redis-allowed-errors=0"
+                        ];
                       readinessProbe.exec.command = media.readinessCommand;
                       securityContext = containerSecurity;
+                      volumeMounts = lib.optional replicated {
+                        name = "rtpengine";
+                        mountPath = "/etc/rtpengine";
+                        readOnly = true;
+                      };
                       resources = {
                         requests = {
                           # Media relaying uses 0.75-1.4 cores per busy edge.
@@ -443,7 +484,11 @@ in
                       emptyDir.medium = "Memory";
                     }
                     (spoolVolume edgeSpoolPath)
-                  ];
+                  ]
+                  ++ lib.optional replicated {
+                    name = "rtpengine";
+                    configMap.name = "rtpengine-sessions";
+                  };
                 };
               };
             };
@@ -562,6 +607,15 @@ in
         # Each edge's RTPEngine writes its sessions here and copies its peers' as they change, so
         # the edge that takes the virtual address already holds every call's media session.
         ++ lib.optionals replicated [
+          {
+            apiVersion = "v1";
+            kind = "ConfigMap";
+            metadata = {
+              name = "rtpengine-sessions";
+              namespace = "pbx";
+            };
+            data."rtpengine.conf" = rtpengineSessions;
+          }
           {
             apiVersion = "apps/v1";
             kind = "Deployment";

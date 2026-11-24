@@ -47,7 +47,10 @@ pkgs.testers.runNixOSTest (
       ) null config.nodes.edge1.services.k3s.manifests."45-pbx-sip-edge".content;
     pod = (resource "DaemonSet" "sip-edge").spec.template.spec;
     valkeyAddress = (resource "Service" "rtpengine-valkey").spec.clusterIP;
-    # RTPEngine runs with the edge pod's own arguments; Kubernetes expands $(HOST_IP).
+    rtpengineSessions =
+      pkgs.writeText "rtpengine.conf"
+        (resource "ConfigMap" "rtpengine-sessions").data."rtpengine.conf";
+    # RTPEngine runs with the edge pod's own arguments; Kubernetes expands $(HOST_IP) and $(NODE_NAME).
     rtpengineArgs = (lib.findFirst (container: container.name == "rtpengine") null pod.containers).args;
   in
   {
@@ -130,7 +133,9 @@ pkgs.testers.runNixOSTest (
       )
       for name, machine in edges.items():
           machine.wait_for_unit("keepalived.service")
-          # kube-proxy's job: the Valkey Service address leads to the db VM.
+          # kube-proxy's job: the Valkey Service address leads to the db VM. The route picks eth1's
+          # source address, which the db VM can answer.
+          machine.succeed("ip route add ${valkeyAddress}/32 dev eth1")
           machine.succeed("iptables -t nat -A OUTPUT -d ${valkeyAddress} -p tcp --dport 6379 -j DNAT --to-destination ${dbIP}:6379")
           machine.succeed("${kamailio.stream} | podman load")
           machine.succeed("${media.stream} | podman load")
@@ -144,9 +149,10 @@ pkgs.testers.runNixOSTest (
       def start(name):
           machine = edges[name]
           ip = ips[name]
-          arguments = " ".join(shlex.quote(argument.replace("$(HOST_IP)", ip)) for argument in ${builtins.toJSON rtpengineArgs})
+          arguments = " ".join(shlex.quote(argument.replace("$(HOST_IP)", ip).replace("$(NODE_NAME)", name)) for argument in ${builtins.toJSON rtpengineArgs})
           machine.succeed(
               "podman run -d --replace --name rtpengine --network host --read-only --cap-drop ALL "
+              "-v ${rtpengineSessions}:/etc/rtpengine/rtpengine.conf:ro "
               f"--security-opt no-new-privileges ${media.imageRef} {arguments}"
           )
           # The other edge's DMQ listener; a lone first edge notifies itself.
@@ -214,8 +220,8 @@ pkgs.testers.runNixOSTest (
           longest, resumed = max(gaps)
           print(f"RTP toward port {port}: longest gap {longest:.2f} s, resumed {resumed - killed:.2f} s after the kill, "
                 f"last packet {times[-1] - killed:.2f} s after it")
-          assert resumed - killed <= 3, resumed - killed
-          assert times[-1] - resumed >= after, times[-1] - resumed
+          assert resumed - killed <= 3, f"RTP toward port {port} resumed {resumed - killed:.2f} s after the kill"
+          assert times[-1] - resumed >= after, f"RTP toward port {port} stopped {times[-1] - resumed:.2f} s after resuming"
 
       def media_survives_failover(kill, seconds=32):
           """Holds a call through the holder, stops the holder's services with `kill`, and checks the
