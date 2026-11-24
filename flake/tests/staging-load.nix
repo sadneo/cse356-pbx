@@ -1,4 +1,8 @@
-{ pkgs, lib }:
+{
+  pkgs,
+  lib,
+  stagingTools,
+}:
 
 let
   telephony = pkgs.callPackage ../../services/telephony/package.nix { };
@@ -23,6 +27,46 @@ let
     </scenario>
   '';
   business = "10000000-0000-4000-8000-0000000000aa";
+  # Plays the SIP edge for the smoke test's registrations: challenges, then accepts, a REGISTER
+  # addressed to the staging realm.
+  registrar = pkgs.writeText "registrar.xml" ''
+    <?xml version="1.0" encoding="UTF-8"?>
+    <scenario name="Stub registrar">
+      <recv request="REGISTER">
+        <action>
+          <ereg regexp="^REGISTER sip:pbx-staging[.]test SIP/2.0" search_in="msg" check_it="true" assign_to="1"/>
+        </action>
+      </recv>
+      <Reference variables="1"/>
+      <send><![CDATA[
+        SIP/2.0 401 Unauthorized
+        [last_Via:]
+        [last_From:]
+        [last_To:];tag=registrar-[call_number]
+        [last_Call-ID:]
+        [last_CSeq:]
+        WWW-Authenticate: Digest realm="pbx-staging.test", nonce="smoke"
+        Content-Length: 0
+
+      ]]></send>
+      <recv request="REGISTER">
+        <action>
+          <ereg regexp="username=.load_0001." search_in="msg" check_it="true" assign_to="2"/>
+        </action>
+      </recv>
+      <Reference variables="2"/>
+      <send><![CDATA[
+        SIP/2.0 200 OK
+        [last_Via:]
+        [last_From:]
+        [last_To:];tag=registrar-[call_number]
+        [last_Call-ID:]
+        [last_CSeq:]
+        Content-Length: 0
+
+      ]]></send>
+    </scenario>
+  '';
 in
 # staging-load's fake PSTN vendor, firewall and user generator, and the load fixtures against
 # Telephony's schema.
@@ -31,6 +75,15 @@ pkgs.testers.runNixOSTest {
 
   nodes.load = {
     imports = [ ../staging/load.nix ];
+    _module.args = { inherit stagingTools; };
+    environment.systemPackages = [
+      pkgs.tcpdump
+      # Runs the smoke test's remote commands here, whatever host they name.
+      (pkgs.writeShellScriptBin "pbx-run-on" ''
+        shift
+        exec "$@"
+      '')
+    ];
     # The base image enables host FreeSWITCH; load.nix must keep it off.
     services.freeswitch.enable = true;
     networking.interfaces.eth1.ipv4.addresses = [
@@ -69,6 +122,7 @@ pkgs.testers.runNixOSTest {
     import csv
     import hashlib
     import io
+    import re
     import shlex
 
     start_all()
@@ -203,5 +257,45 @@ pkgs.testers.runNixOSTest {
             "WHERE business_id = '${business}'"
         )
         assert billing == "active|false|false", billing
+
+    with subtest("the guard refuses everything outside staging"):
+        load.succeed("python3 ${../staging/guard_test.py}")
+
+    def capture(command):
+        """Runs command while tcpdump watches 10.0.0.100 for 5 s; returns tcpdump's packet count."""
+        load.succeed("rm -f /tmp/capture.out /tmp/capture.err")
+        load.execute("timeout 5 tcpdump -i any -n -l -c1 host 10.0.0.100 >/tmp/capture.out 2>/tmp/capture.err &")
+        load.wait_until_succeeds("grep -q listening /tmp/capture.err", timeout=10)
+        result = load.execute(command)
+        load.wait_until_fails("pgrep -x tcpdump", timeout=10)
+        # tcpdump reports "<n> packets captured" on stderr when it exits.
+        report = load.succeed("cat /tmp/capture.err /tmp/capture.out")
+        count = re.search(r"([0-9]+) packets? captured", report)
+        assert count, repr(report)
+        return result, int(count.group(1)), report
+
+    with subtest("a refused smoke run sends no packets"):
+        (status, output), count, report = capture("pbx-staging-smoke 10.0.0.100 2>&1")
+        assert (status, output) == (2, "refusing: 10.0.0.100 is not a staging address\n"), (status, output)
+        assert count == 0, repr(report)
+        # The capture does see traffic to that address.
+        _, count, report = capture("ping -c1 -W1 10.0.0.100")
+        assert count == 1, repr(report)
+
+    with subtest("the smoke test reports each check"):
+        client.succeed("systemd-run --unit stub-registrar ${pkgs.sipp}/bin/sipp -sf ${registrar} -i 10.0.3.204 -p 5060 -nostdin")
+        client.wait_until_succeeds("ss -Hlun 'sport = 5060' | grep -q 10.0.3.204")
+        status, output = load.execute("pbx-staging-smoke 2>&1")
+        lines = output.splitlines()
+        assert status == 1, (status, output)
+        assert [line.split(":")[0] for line in lines] == [
+            "PASS register-udp",
+            "FAIL register-tls",
+            "FAIL direct-call",
+            "FAIL did-ivr",
+            "FAIL outbound-fake-vendor",
+            "FAIL cdr",
+        ], output
+        assert lines[-1] == "FAIL cdr: no direct call to look up", output
   '';
 }

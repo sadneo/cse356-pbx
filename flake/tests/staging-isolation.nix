@@ -322,6 +322,16 @@ assert check "rendered storage" (
       }
     ]
 );
+assert check "guard allowlist" (
+  let
+    hosts = nodes.staging-load._module.args.stagingTools.hosts;
+  in
+  all hosts (ip: builtins.elem ip (lib.attrValues expected))
+  &&
+    builtins.attrNames hosts == lib.sort lib.lessThan (
+      builtins.attrNames expected ++ lib.attrValues expected ++ [ "pbx-staging.test" ]
+    )
+);
 assert check "runtime secret sources" (
   let
     manifests = staging.staging-1.services.k3s.manifests;
