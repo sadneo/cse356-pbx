@@ -91,7 +91,9 @@ assert check "plain roles" (
 assert check "builder SSH" (
   let
     ssh = staging.staging-build.programs.ssh;
-    targets = lib.filterAttrs (name: _: name != "staging-build") expected;
+    targets = lib.filterAttrs (name: _: name != "staging-build") expected // {
+      staging-5 = "10.0.3.64";
+    };
   in
   lib.mapAttrs (_: host: host.hostNames) ssh.knownHosts == lib.mapAttrs (name: ip: [
     name
