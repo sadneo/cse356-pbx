@@ -23,10 +23,18 @@ if [[ ! $max =~ ^[0-9]+[smh]?$ ]]; then
 fi
 
 # pbx-run-on starts remote commands as pbx-slot-* units; none may outlive or predate a slot.
+# Fails open so one dead node cannot block every slot, but says so; each host gets at most 30 s.
 stop_remote_units() {
   local host pids=()
   for host in staging-1 staging-2 staging-3 staging-4 staging-5 staging-load; do
-    ssh -o ConnectTimeout=5 "$host" "systemctl stop 'pbx-slot-*'" </dev/null >/dev/null 2>&1 &
+    (
+      if ! timeout 30 ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+        "$host" "systemctl stop 'pbx-slot-*'" </dev/null >/dev/null 2>&1; then
+        logger -t pbx-slot "Slot $job: could not stop pbx-slot-* units on $host."
+        # This subshell, not the slot, takes a SIGPIPE if the connection is gone.
+        echo "Warning: slot $job could not stop pbx-slot-* units on $host." >&2
+      fi
+    ) &
     pids+=("$!")
   done
   wait "${pids[@]}" || true

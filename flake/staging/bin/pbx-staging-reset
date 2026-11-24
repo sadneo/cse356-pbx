@@ -14,21 +14,42 @@ pbx-run-on staging-1 'set -euo pipefail
 kubectl="k3s kubectl -n pbx"
 restart() {
   $kubectl delete pod -l app=sip-edge --wait=true
-  for _ in $(seq 60); do
-    [[ -n $($kubectl get pod -l app=sip-edge -o name) ]] && break
+  local desired ready pods
+  for _ in $(seq 150); do
+    read -r desired ready < <($kubectl get daemonset sip-edge -o jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")
+    pods=$($kubectl get pod -l app=sip-edge -o name | wc -l)
+    if ((desired > 0 && ready == desired && pods == desired)); then
+      return
+    fi
     sleep 2
   done
-  $kubectl wait --for=condition=Ready pod -l app=sip-edge --timeout=5m
+  echo "sip-edge did not become ready." >&2
+  return 1
+}
+memory_empty() {
+  local pod dump
+  for pod in $($kubectl get pod -l app=sip-edge -o name); do
+    dump=$($kubectl exec "$pod" -c kamailio -- kamcmd -s unix:/run/kamailio/kamailio_ctl ul.dump)
+    if ! grep -q "Records:" <<<"$dump" || grep -Eq "Records:[[:space:]]*[1-9]" <<<"$dump"; then
+      echo "$pod still holds registrations in memory." >&2
+      return 1
+    fi
+  done
 }
 primary=$($kubectl get pod -l cnpg.io/cluster=postgres,cnpg.io/instanceRole=primary -o name)
 [[ -n $primary ]]
 psql() { $kubectl exec -i "$primary" -c postgres -- psql -d pbx -v ON_ERROR_STOP=1 -At "$@"; }
-# Kamailio writes cached registrations back on shutdown: flush them, delete them, then start empty.
+# Kamailio writes cached registrations back on shutdown, and a new pod can copy them from a
+# terminating peer over DMQ: flush, delete, restart, then require empty memory and a table that
+# stays empty for one usrloc timer period (60 s).
 restart
 psql -c "DELETE FROM kamailio.location"
 restart
+memory_empty
+sleep 65
 count=$(psql -c "SELECT count(*) FROM kamailio.location")
 if [[ $count != 0 ]]; then
-  echo "kamailio.location still has $count rows after reset." >&2
+  echo "kamailio.location has $count rows after reset." >&2
   exit 1
-fi'
+fi
+memory_empty'
