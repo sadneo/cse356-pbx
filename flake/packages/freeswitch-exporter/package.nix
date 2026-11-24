@@ -2,6 +2,7 @@
   lib,
   buildGoModule,
   fetchFromGitHub,
+  strace,
 }:
 
 buildGoModule (finalAttrs: {
@@ -28,10 +29,13 @@ buildGoModule (finalAttrs: {
   ];
 
   doInstallCheck = true;
+  nativeInstallCheckInputs = [ strace ];
   installCheckPhase = ''
     runHook preInstallCheck
 
-    timeout 10 "$out/bin/freeswitch_exporter" --help > help.txt 2>&1
+    timeout 10 strace -f -qq -e trace=network -e signal=none -o help.network \
+      "$out/bin/freeswitch_exporter" --help > help.txt 2>&1
+    test ! -s help.network
     grep -F -- '--web.listen-address' help.txt
     grep -F -- '--freeswitch.scrape-uri' help.txt
     timeout 10 "$out/bin/freeswitch_exporter" --version > version.txt 2>&1
