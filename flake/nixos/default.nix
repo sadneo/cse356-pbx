@@ -140,10 +140,14 @@ let
               # points at it, and every host port lists it as an allowed address pair.
               virtualAddress = "10.0.0.100";
               interface = "ens3";
-              freeswitchNode = "cluster-4";
+              # FreeSWITCH may run on any node, preferably away from the media relay.
+              freeswitchNodes = lib.mapAttrs (_: node: node.config.services.k3s.nodeIP) nodes;
+              preferredNode = "cluster-1";
               # Flannel interface addresses of the edge and FreeSWITCH nodes.
               extraSourceAddresses = [
                 "10.42.0.0"
+                "10.42.1.0"
+                "10.42.2.0"
                 "10.42.3.0"
               ];
               publicAddress = "130.245.136.47";

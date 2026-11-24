@@ -247,7 +247,8 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=${providerIP},${providerRefreshIP} "
-          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
+          # The first FreeSWITCH node never answers, so every feature call must reach the live one.
+          "-e KAM_FREESWITCH_IPS=192.0.2.9,${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
           "-e PSTN_INTL_HOST=${clientIP}:6001 ${kamailio.imageRef}"
@@ -272,6 +273,12 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
+      # Kamailio routes feature calls once its probes find FreeSWITCH answering.
+      server.wait_until_succeeds(
+          "podman exec kamailio kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list "
+          "| grep -A3 'sip:${serverIP}:5080' | grep -q 'FLAGS: AP'",
+          timeout=30,
+      )
       with subtest("FreeSWITCH runs unprivileged"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")

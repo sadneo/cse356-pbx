@@ -84,12 +84,12 @@ pkgs.testers.runNixOSTest (
       server.succeed("${media.stream} | podman load")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
-      # No FreeSWITCH listens at KAM_FREESWITCH_IP, so diverted calls time out.
+      # No FreeSWITCH answers at KAM_FREESWITCH_IPS, so diverted calls end with their own status.
       database = (
           "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
           "-e TELEPHONY_URL=http://127.0.0.1:3000 -e INTERNAL_TOKEN=vm-internal-token "
           "-e PSTN_US_HOST=192.0.2.2:5060 -e PSTN_INTL_HOST=192.0.2.3:5060 "
-          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
+          "-e KAM_FREESWITCH_IPS=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
       )
       for _ in range(2):
           server.succeed(f"podman run --rm --network host {database}${image.imageRef} --migrate")

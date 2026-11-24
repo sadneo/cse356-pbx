@@ -8,8 +8,11 @@ let
     rabbitmqStorageClass
     ;
   sipEdgeEnabled = platform.sipEdge.enable;
-  sipEdgeAddresses =
-    builtins.attrValues platform.sipEdge.nodes ++ platform.sipEdge.extraSourceAddresses;
+  sipEdgeAddresses = lib.unique (
+    builtins.attrValues platform.sipEdge.nodes
+    ++ builtins.attrValues platform.sipEdge.freeswitchNodes
+    ++ platform.sipEdge.extraSourceAddresses
+  );
   namespace = "pbx";
 
   catalog = lib.importJSON ../../../services/catalog.json;

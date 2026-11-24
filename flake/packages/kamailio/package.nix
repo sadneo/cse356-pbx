@@ -40,6 +40,7 @@ kamailio.overrideAttrs (old: {
     "rtimer"
     "uac"
     "http_client"
+    "dispatcher"
   ];
   buildInputs = old.buildInputs ++ [
     libunistring
