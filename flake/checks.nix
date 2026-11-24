@@ -4,6 +4,7 @@
   perSystem = { pkgs, lib, ... }: {
     checks.freeswitch-entrypoint = pkgs.callPackage ./tests/freeswitch/entrypoint.nix { };
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
+    checks.edge-failover-vm = pkgs.callPackage ./tests/edge-failover { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
     checks.monitoring =
