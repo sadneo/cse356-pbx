@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# shellcheck source=flake/staging/slot-lib.sh
+source "$(dirname -- "$(readlink -f -- "$0")")/../slot-lib.sh"
+require_slot
+if (($# != 0)); then
+  echo "Usage: pbx-staging-deploy" >&2
+  exit 2
+fi
+cd "/srv/wt/$PBX_SLOT_COMMIT"
+if [[ $(git rev-parse HEAD) != "$PBX_SLOT_COMMIT" ]] || ! git diff --quiet HEAD; then
+  echo "Refusing: /srv/wt/$PBX_SLOT_COMMIT is not a clean checkout of $PBX_SLOT_COMMIT." >&2
+  exit 2
+fi
+# staging-load carries the staging tag before it has its load module.
+fake_vendor=$(nix eval --raw .#nixosConfigurations.staging-load.config.systemd.services \
+  --apply 'services: if services ? pbx-fake-vendor then "yes" else "no"')
+if [[ $fake_vendor != yes ]]; then
+  echo "Refusing: staging-load has no load module (pbx-fake-vendor) at $PBX_SLOT_COMMIT." >&2
+  exit 2
+fi
+
+rm -f /run/pbx-staging.deployed
+colmena apply --on @staging-cluster --parallel 1
+colmena apply --on staging-load
+echo "$PBX_SLOT_COMMIT $PBX_SLOT $(date -u +%FT%TZ)" >/run/pbx-staging.deployed
