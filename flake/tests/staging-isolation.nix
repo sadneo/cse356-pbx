@@ -12,6 +12,7 @@ let
     staging-2 = "10.0.1.10";
     staging-3 = "10.0.0.200";
     staging-4 = "10.0.3.204";
+    staging-5 = "10.0.3.64";
     staging-load = "10.0.3.79";
     staging-build = "10.0.0.33";
   };
@@ -22,6 +23,7 @@ let
       "staging-2"
       "staging-3"
       "staging-4"
+      "staging-5"
     ]
   ) staging;
   deployKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFmN6z0Qbo6ek7pfbKkUaTEz739f8d3Mjaaz7aoXqy pbx-staging-deploy";
@@ -132,7 +134,18 @@ assert check "cluster" (
     )
     && check "${name} role" (
       cfg.services.k3s.enable
-      && cfg.services.k3s.role == (if name == "staging-4" then "agent" else "server")
+      &&
+        cfg.services.k3s.role == (
+          if
+            builtins.elem name [
+              "staging-4"
+              "staging-5"
+            ]
+          then
+            "agent"
+          else
+            "server"
+        )
       && cfg.services.k3s.clusterInit == (name == "staging-1")
     )
     && check "${name} join" (
