@@ -43,6 +43,8 @@ in
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    # Keep retrying while 10.0.3.79 is not yet assigned at boot.
+    startLimitIntervalSec = 0;
     serviceConfig = {
       DynamicUser = true;
       StateDirectory = "pbx-fake-vendor";
