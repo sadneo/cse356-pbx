@@ -21,7 +21,9 @@ let
       [${name}]
       redis = ${valkeyAddress}:6379/${toString database}
       subscribe-keyspace = ${
-        lib.concatMapStringsSep ";" toString (builtins.attrValues (removeAttrs replication.databases [ name ]))
+        lib.concatMapStringsSep ";" toString (
+          builtins.attrValues (removeAttrs replication.databases [ name ])
+        )
       }
     '') replication.databases
   );
@@ -257,7 +259,8 @@ in
       {
         assertion =
           replication.enable
-          -> replicated
+          ->
+            replicated
             && builtins.attrNames replication.databases == builtins.attrNames cfg.nodes
             && lib.allUnique (builtins.attrValues replication.databases);
         message = "Media replication needs two or more edge nodes, each with its own Valkey database.";
