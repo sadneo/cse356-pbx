@@ -41,8 +41,10 @@ pkgs.testers.runNixOSTest (
           5060
           5061
           8443
+          # Open only to show RTPEngine's own HTTP listener is bound to loopback.
+          9910
         ];
-        extraCommands = metricsFirewall 9494;
+        extraCommands = metricsFirewall 9494 + metricsFirewall 9901;
       };
       environment.systemPackages = [
         pkgs.openssl
@@ -110,6 +112,8 @@ pkgs.testers.runNixOSTest (
       server.succeed("ip addr add ${nodeIP}/24 dev eth1")
       server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
+      server.succeed("podman run -d --name rtpengine-metrics --network host --read-only --cap-drop ALL --security-opt no-new-privileges -e HOST_IP=${nodeIP} --entrypoint ${media.metricsProxy}/bin/rtpengine-metrics ${media.imageRef}")
+      server.wait_for_open_port(9901, addr="${nodeIP}")
       # No FreeSWITCH listens at KAM_FREESWITCH_IP, so diverted calls time out.
       database = (
           "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-test-database-password "
@@ -298,11 +302,50 @@ pkgs.testers.runNixOSTest (
               client.succeed(calls + "caller_a phone_a 6000 200")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
 
+          with subtest("RTPEngine metrics leave the node only through the GET /metrics proxy"):
+              scrape = client.succeed("curl -sf --max-time 5 http://${nodeIP}:9901/metrics")
+              print(scrape)
+              assert "# TYPE rtpengine_sessions gauge" in scrape, scrape
+              assert "# TYPE rtpengine_packets_total counter" in scrape, scrape
+              assert metric(scrape, 'rtpengine_sessions{type="own"}') == 0, scrape
+              assert metric(scrape, 'rtpengine_packets_total{type="userspace"}') > 0, scrape
+              # RTPEngine's listener also serves call control; the proxy refuses all of it.
+              server.succeed("curl -sf http://127.0.0.1:9910/cli/list+totals")
+              ng_plain = "-X POST -H 'Content-Type: application/json' --data '{\"command\":\"ping\"}'"
+              assert "pong" in server.succeed(f"curl -sf {ng_plain} http://127.0.0.1:9910/ng-plain")
+              websocket = (
+                  "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' "
+                  "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "
+              )
+              for path, options in [
+                  ("/metrics", "-I"),
+                  ("/metrics", "-X POST --data x"),
+                  ("/metrics", "-X GET --data x"),
+                  ("/metrics", websocket + "-H 'Sec-WebSocket-Protocol: ng.rtpengine.com'"),
+                  ("/", websocket + "-H 'Sec-WebSocket-Protocol: cli.rtpengine.com'"),
+                  ("/ping", ""),
+                  ("/cli/list+totals", ""),
+                  ("/cli", "-X POST -H 'Content-Type: text/plain' --data 'list totals'"),
+                  ("/ng", "-X POST -H 'Content-Type: application/x-rtpengine-ng' --data 'c1 d7:command4:pinge'"),
+                  ("/ng-plain", ng_plain),
+              ]:
+                  status = http_status(client, f"http://${nodeIP}:9901{path}", options)
+                  assert status == "403", f"{path} {options}: {status}"
+              # Only the proxy listens off loopback, and only on the node address.
+              assert transport_status(client, "http://${serverIP}:9901/metrics") == 7
+              for address in ["${serverIP}", "${nodeIP}"]:
+                  assert transport_status(client, f"http://{address}:9910/metrics") == 7
+              client.succeed("ip addr add 192.168.1.41/24 dev eth1")
+              assert transport_status(client, "http://${nodeIP}:9901/metrics", "--interface 192.168.1.41") == 28
+              client.succeed("ip addr del 192.168.1.41/24 dev eth1")
+
           with subtest("disabled destinations and failed media service reject new calls"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
               client.succeed(calls + "caller_a phone_a 6000 404")
               server.succeed("podman stop rtpengine")
               client.succeed(calls + "caller_b phone_b 6002 503")
+              # A failed collection is an error, never an empty scrape.
+              assert http_status(client, "http://${nodeIP}:9901/metrics") == "503"
 
           with subtest("untracked requests cannot turn the edge into an open relay"):
               client.succeed("sipp ${serverIP}:5060 -sf ${./calls/untracked.xml} -m 1 -l 1 -timeout 10s -nostdin")
@@ -314,6 +357,7 @@ pkgs.testers.runNixOSTest (
           print(server.execute("podman logs kamailio"))
           print(server.execute("podman logs kamailio-peer"))
           print(server.execute("podman logs rtpengine"))
+          print(server.execute("podman logs rtpengine-metrics"))
           print(server.execute("ss -lntup"))
           raise
     '';
