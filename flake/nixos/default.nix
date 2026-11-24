@@ -12,10 +12,26 @@ let
       ];
       # keep in sync with IPs set in openstack!
       nodes = {
-        cluster-1 = { ip = "10.0.2.160"; role = "server"; tags = [ "cluster" ]; };
-        cluster-2 = { ip = "10.0.2.229"; role = "server"; tags = [ "cluster" ]; };
-        cluster-3 = { ip = "10.0.3.224"; role = "server"; tags = [ "cluster" ]; };
-        cluster-4 = { ip = "10.0.0.78"; role = "agent"; tags = [ "cluster" ]; };
+        cluster-1 = {
+          ip = "10.0.2.160";
+          role = "server";
+          tags = [ "cluster" ];
+        };
+        cluster-2 = {
+          ip = "10.0.2.229";
+          role = "server";
+          tags = [ "cluster" ];
+        };
+        cluster-3 = {
+          ip = "10.0.3.224";
+          role = "server";
+          tags = [ "cluster" ];
+        };
+        cluster-4 = {
+          ip = "10.0.0.78";
+          role = "agent";
+          tags = [ "cluster" ];
+        };
       };
       authorizedKeys = [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL15f9SCYfaJkL/lhPTB5ckvM149HV4UPH2tMpOit/bo aidan@waka"
@@ -54,37 +70,37 @@ let
       extraModules = [
         ({ name, ... }: {
           services.k3s.manifests."50-pbx-certificate" = lib.mkIf (name == bootstrapNode) {
-              content = [
-                {
-                  apiVersion = "cert-manager.io/v1";
-                  kind = "Issuer";
-                  metadata = {
+            content = [
+              {
+                apiVersion = "cert-manager.io/v1";
+                kind = "Issuer";
+                metadata = {
+                  name = "letsencrypt";
+                  namespace = "pbx";
+                };
+                spec.acme = {
+                  server = "https://acme-v02.api.letsencrypt.org/directory";
+                  privateKeySecretRef.name = "letsencrypt-account";
+                  solvers = [ { http01.ingress.ingressClassName = "traefik"; } ];
+                };
+              }
+              {
+                apiVersion = "cert-manager.io/v1";
+                kind = "Certificate";
+                metadata = {
+                  name = "pbx-tls";
+                  namespace = "pbx";
+                };
+                spec = {
+                  secretName = "pbx-tls";
+                  dnsNames = [ publicHostname ];
+                  issuerRef = {
                     name = "letsencrypt";
-                    namespace = "pbx";
+                    kind = "Issuer";
                   };
-                  spec.acme = {
-                    server = "https://acme-v02.api.letsencrypt.org/directory";
-                    privateKeySecretRef.name = "letsencrypt-account";
-                    solvers = [ { http01.ingress.ingressClassName = "traefik"; } ];
-                  };
-                }
-                {
-                  apiVersion = "cert-manager.io/v1";
-                  kind = "Certificate";
-                  metadata = {
-                    name = "pbx-tls";
-                    namespace = "pbx";
-                  };
-                  spec = {
-                    secretName = "pbx-tls";
-                    dnsNames = [ publicHostname ];
-                    issuerRef = {
-                      name = "letsencrypt";
-                      kind = "Issuer";
-                    };
-                  };
-                }
-              ];
+                };
+              }
+            ];
           };
         })
       ];
@@ -93,75 +109,83 @@ let
 
   mkHive =
     preloadImages:
-    inputs.colmena.lib.makeHive ({
-      meta = {
-        nixpkgs = import inputs.nixpkgs { system = "x86_64-linux"; };
-        allowApplyAll = false;
-      };
+    inputs.colmena.lib.makeHive (
+      {
+        meta = {
+          nixpkgs = import inputs.nixpkgs { system = "x86_64-linux"; };
+          allowApplyAll = false;
+        };
 
-      defaults = { modulesPath, name, ... }: {
-        imports = [ "${modulesPath}/virtualisation/openstack-config.nix" ];
-        nixpkgs = {
-          hostPlatform.system = "x86_64-linux";
-          overlays = [ inputs.self.overlays.default ];
+        defaults = { modulesPath, name, ... }: {
+          imports = [ "${modulesPath}/virtualisation/openstack-config.nix" ];
+          nixpkgs = {
+            hostPlatform.system = "x86_64-linux";
+            overlays = [ inputs.self.overlays.default ];
+          };
+          networking.hostName = name;
+          # Keep slow-disk warnings from adding persistent I/O alongside etcd.
+          services.journald.settings.Journal = {
+            Storage = "volatile";
+            RuntimeMaxUse = "64M";
+          };
+          services.openssh = {
+            enable = true;
+            openFirewall = true;
+            settings.PasswordAuthentication = false;
+          };
+          system.stateVersion = "26.11";
         };
-        networking.hostName = name;
-        # Keep slow-disk warnings from adding persistent I/O alongside etcd.
-        services.journald.settings.Journal = {
-          Storage = "volatile";
-          RuntimeMaxUse = "64M";
-        };
-        services.openssh = {
-          enable = true;
-          openFirewall = true;
-          settings.PasswordAuthentication = false;
-        };
-        system.stateVersion = "26.11";
-      };
-    } // lib.mergeAttrsList (map (environment:
-      lib.mapAttrs (name: node: { nodes, ... }:
-        let
-          inherit (environment) bootstrapNode garageNodes;
-          bootstrap = name == bootstrapNode;
-          k3s = node.role != "plain";
-        in
-        {
-          imports = (node.modules or []) ++ lib.optionals k3s ([ ./platform ] ++ environment.extraModules);
-          users.users.root.openssh.authorizedKeys.keys = environment.authorizedKeys;
-          deployment = {
-            tags = node.tags;
-            keys = lib.mkIf (k3s && !bootstrap) {
-              # grab the k3s token from the bootstrap node so that the other nodes can join the cluster
-              k3s-token = {
-                keyCommand = [
-                  "ssh"
-                  bootstrapNode
-                  "cat /var/lib/rancher/k3s/server/token"
-                ];
-                destDir = "/var/lib/pbx-platform";
-                permissions = "0600";
+      }
+      // lib.mergeAttrsList (
+        map (
+          environment:
+          lib.mapAttrs (
+            name: node:
+            { nodes, ... }:
+            let
+              inherit (environment) bootstrapNode garageNodes;
+              bootstrap = name == bootstrapNode;
+              k3s = node.role != "plain";
+            in
+            {
+              imports = (node.modules or [ ]) ++ lib.optionals k3s ([ ./platform ] ++ environment.extraModules);
+              users.users.root.openssh.authorizedKeys.keys = environment.authorizedKeys;
+              deployment = {
+                tags = node.tags;
+                keys = lib.mkIf (k3s && !bootstrap) {
+                  # grab the k3s token from the bootstrap node so that the other nodes can join the cluster
+                  k3s-token = {
+                    keyCommand = [
+                      "ssh"
+                      bootstrapNode
+                      "cat /var/lib/rancher/k3s/server/token"
+                    ];
+                    destDir = "/var/lib/pbx-platform";
+                    permissions = "0600";
+                  };
+                };
               };
-            };
-          };
-          services = lib.optionalAttrs k3s {
-            k3s = {
-              role = lib.mkDefault node.role;
-              nodeIP = node.ip;
-              clusterInit = bootstrap;
-              nodeName = name;
-              serverAddr =
-                if bootstrap then "" else "https://${nodes.${bootstrapNode}.config.services.k3s.nodeIP}:6443";
-              tokenFile = lib.mkIf (!bootstrap) "/var/lib/pbx-platform/k3s-token";
-            };
-            pbx.platform = environment.platform // {
-              inherit preloadImages garageNodes;
-              # Only Garage nodes have the extra volume; the mount blocks boot without it.
-              garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
-            };
-          };
-        }
-      ) environment.nodes
-    ) (lib.attrValues environments)));
+              services = lib.optionalAttrs k3s {
+                k3s = {
+                  role = lib.mkDefault node.role;
+                  nodeIP = node.ip;
+                  clusterInit = bootstrap;
+                  nodeName = name;
+                  serverAddr =
+                    if bootstrap then "" else "https://${nodes.${bootstrapNode}.config.services.k3s.nodeIP}:6443";
+                  tokenFile = lib.mkIf (!bootstrap) "/var/lib/pbx-platform/k3s-token";
+                };
+                pbx.platform = environment.platform // {
+                  inherit preloadImages garageNodes;
+                  # Only Garage nodes have the extra volume; the mount blocks boot without it.
+                  garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
+                };
+              };
+            }
+          ) environment.nodes
+        ) (lib.attrValues environments)
+      )
+    );
 
 in
 {
