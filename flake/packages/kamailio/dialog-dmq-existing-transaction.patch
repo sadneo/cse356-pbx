@@ -1,3 +1,16 @@
+--- a/src/modules/dialog/dlg_dmq.c
++++ b/src/modules/dialog/dlg_dmq.c
+@@ -535,7 +535,9 @@
+ 
+ 	if(action == DLG_DMQ_UPDATE) {
+ 		if(!node && (dlg->iflags & DLG_IFLAG_DMQ_SYNC)
+-				&& ((dlg->dflags & DLG_FLAG_CHANGED_PROF) == 0)) {
++				&& ((dlg->dflags
++							& (DLG_FLAG_CHANGED_PROF | DLG_FLAG_CHANGED_VARS))
++						== 0)) {
+ 			LM_DBG("dlg not changed, no sync\n");
+ 			return 1;
+ 		}
 --- a/src/modules/dialog/dlg_handlers.c
 +++ b/src/modules/dialog/dlg_handlers.c
 @@ -812,7 +812,8 @@
@@ -10,7 +23,21 @@
  		iuid = dlg_get_iuid_shm_clone(dlg);
  		if(iuid == NULL) {
  			LM_ERR("failed to create dialog unique id clone\n");
-@@ -2053,6 +2054,7 @@
+@@ -1608,7 +1609,12 @@
+ done:
+ 	if(dlg_enable_dmq && (dlg->iflags & DLG_IFLAG_DMQ_SYNC)
+ 			&& new_state > old_state) {
+-		dlg_dmq_replicate_action(DLG_DMQ_STATE, dlg, 0, 0);
++		/* variables set while routing the reply, such as the answering
++		 * contact, reach the peers only in an update */
++		dlg_dmq_replicate_action((dlg->dflags & DLG_FLAG_CHANGED_VARS)
++										 ? DLG_DMQ_UPDATE
++										 : DLG_DMQ_STATE,
++				dlg, 0, 0);
+ 	}
+ 
+ 	dlg_release(dlg);
+@@ -2053,6 +2059,7 @@
  	int backup_mode;
  	dlg_cell_t *dlg = NULL;
  	tm_cell_t *t = NULL;
@@ -18,7 +45,7 @@
  
  	if((msg->to == NULL && parse_headers(msg, HDR_TO_F, 0) < 0)
  			|| msg->to == NULL) {
-@@ -2077,6 +2079,19 @@
+@@ -2077,6 +2084,19 @@
  		if(t != NULL) {
  			dlg_set_tm_callbacks(t, msg, dlg, spiral_detected);
  			_dlg_ctx.t = 1;
