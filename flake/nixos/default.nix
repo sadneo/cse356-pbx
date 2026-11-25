@@ -184,7 +184,7 @@ let
       };
       cluster-5.services.k3s = {
         role = "agent";
-        nodeIP = "10.0.2.88";
+        nodeIP = "10.0.1.120";
       };
     };
 
