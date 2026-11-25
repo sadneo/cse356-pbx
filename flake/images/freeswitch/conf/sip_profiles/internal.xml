@@ -15,6 +15,7 @@
 
     <param name="debug" value="0" />
     <param name="sip-trace" value="no" />
+    <param name="sip-capture" value="$${fs_sip_capture}" />
 
     <!-- Every request FreeSWITCH starts goes through Kamailio, including the INVITE that completes
          an attended transfer to a party FreeSWITCH is not bridged to. -->

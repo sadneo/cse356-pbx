@@ -53,6 +53,15 @@ if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https:
   echo "SIP_REALM and PUBLIC_ORIGIN must be a hostname and an HTTPS origin" >&2
   exit 1
 fi
+# Optional Homer capture server, as IPv4:port. siptrace resolves it once at startup.
+if [[ -n ${KAM_HEP_ADDRESS:-} ]]; then
+  if [[ ! $KAM_HEP_ADDRESS =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]{1,5}$ ]]; then
+    echo "KAM_HEP_ADDRESS must be an IPv4 address and port" >&2
+    exit 1
+  fi
+  export KAM_HEP_URI="sip:${KAM_HEP_ADDRESS}"
+  set -- "$@" -A WITH_HEP
+fi
 # Edge nodes share a /16, so the low 16 bits of the node address tell their dialog ids apart.
 IFS=. read -r _ _ octet3 octet4 <<<"$KAM_NODE_IP"
 export KAM_DIALOG_ID=$((10#$octet3 * 256 + 10#$octet4))

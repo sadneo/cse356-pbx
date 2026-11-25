@@ -127,6 +127,10 @@ let
   };
   # Edge nodes replicate registrations and dialogs to each other over DMQ on this port.
   dmqPort = 5090;
+  # Kamailio serves Prometheus metrics on the node address.
+  metricsPort = 9494;
+  homer = platform.homer;
+  hepTarget = "${homer.hepAddress}:${toString homer.hepPort}";
   # Kamailio sends RTPEngine's control protocol to each media node on this port.
   ngPort = 2223;
   # Each media node advertises its own public address, so every node gets its own DaemonSet.
@@ -166,13 +170,21 @@ let
               image = media.imageRef;
               imagePullPolicy = "Never";
               # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
-              args = lib.remove "--listen-ng=127.0.0.1:${toString ngPort}" media.defaultArgs ++ [
-                "--listen-ng=${node.address}:${toString ngPort}"
-                "--interface=pub/${node.address}!${node.publicAddress}"
-                "--interface=priv/${node.address}"
-                "--port-min=${toString cfg.mediaPorts.from}"
-                "--port-max=${toString cfg.mediaPorts.to}"
-              ];
+              args =
+                lib.remove "--listen-ng=127.0.0.1:${toString ngPort}" media.defaultArgs
+                ++ [
+                  "--listen-ng=${node.address}:${toString ngPort}"
+                  "--interface=pub/${node.address}!${node.publicAddress}"
+                  "--interface=priv/${node.address}"
+                  "--port-min=${toString cfg.mediaPorts.from}"
+                  "--port-max=${toString cfg.mediaPorts.to}"
+                ]
+                # Per-call RTCP quality reports.
+                ++ lib.optionals homer.enable [
+                  "--homer=${hepTarget}"
+                  "--homer-protocol=udp"
+                  "--homer-id=3"
+                ];
               readinessProbe.exec.command = media.readinessCommand;
               securityContext = containerSecurity;
               resources = {
@@ -198,6 +210,7 @@ let
     (port "sips" 5061 "TCP")
     (port "wss" 8443 "TCP")
     (port "dmq" dmqPort "UDP")
+    (port "metrics" metricsPort "TCP")
   ];
 
   allowFrom =
@@ -345,11 +358,14 @@ in
     networking.firewall = {
       allowedUDPPorts = lib.optional edge 5060;
       allowedUDPPortRanges = lib.optional mediaHost cfg.mediaPorts;
-      allowedTCPPorts = lib.optionals edge [
-        5060
-        5061
-        8443
-      ];
+      allowedTCPPorts =
+        lib.optionals edge [
+          5060
+          5061
+          8443
+        ]
+        # vmagent scrapes from other nodes arrive masqueraded, like node-exporter's.
+        ++ lib.optional (edge && platform.monitoring.enable) metricsPort;
 
       # Kamailio signals from the virtual address; RTPEngine reaches FreeSWITCH from node addresses.
       # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
@@ -472,6 +488,10 @@ in
                           PUBLIC_ORIGIN = platform.publicOrigin;
                           PSTN_US_HOST = cfg.pstnUsHost;
                           PSTN_INTL_HOST = cfg.pstnIntlHost;
+                        }
+                        ++ lib.optional homer.enable {
+                          name = "KAM_HEP_ADDRESS";
+                          value = hepTarget;
                         };
                       securityContext = containerSecurity;
                       resources = {
@@ -591,12 +611,15 @@ in
                       image = freeswitch.imageRef;
                       imagePullPolicy = "Never";
                       env =
-                        lib.mapAttrsToList (lib.nameValuePair) {
-                          SIP_REALM = platform.sipRealm;
-                          FS_SIP_PORT = "5080";
-                          FS_KAMAILIO_IP = virtualAddress;
-                          FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
-                        }
+                        lib.mapAttrsToList (lib.nameValuePair) (
+                          {
+                            SIP_REALM = platform.sipRealm;
+                            FS_SIP_PORT = "5080";
+                            FS_KAMAILIO_IP = virtualAddress;
+                            FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
+                          }
+                          // lib.optionalAttrs homer.enable { FS_HEP_ADDRESS = hepTarget; }
+                        )
                         ++ [
                           {
                             name = "FS_SIP_IP";
