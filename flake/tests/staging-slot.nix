@@ -16,7 +16,8 @@ let
   k3s = pkgs.writeShellScriptBin "k3s" ''
     echo "$*" >>/tmp/k3s.log
     case "$*" in
-    *"get daemonset"*) echo "1 1" ;;
+    # jsonpath output has no trailing newline.
+    *"get daemonset"*) printf "1 1" ;;
     *"get pod -l app=sip-edge"*) echo pod/sip-edge-1 ;;
     *"get pod"*) echo pod/postgres-1 ;;
     *ul.dump*) cat /tmp/ul-dump ;;
