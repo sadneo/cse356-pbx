@@ -8,7 +8,7 @@ let
     cluster-2 = "130.245.168.209";
     cluster-3 = "130.245.168.238";
     cluster-4 = "130.245.168.215";
-    cluster-5 = "130.245.168.224";
+    cluster-5 = "130.245.168.233";
   };
   mkHive =
     preloadImages:
