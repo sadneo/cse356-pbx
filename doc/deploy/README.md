@@ -71,8 +71,8 @@ just deploy-services '@cluster'
 ```
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
-GHCR digests. Kamailio and RTPEngine images are built and preloaded on the edge nodes, and the
-FreeSWITCH image on every node it may run on; they are separate from the application release catalog. Local application images are also preloaded
+GHCR digests. The Kamailio image is built and preloaded on the edge nodes, the RTPEngine image on
+every media node, and the FreeSWITCH image on every node it may run on; they are separate from the application release catalog. Local application images are also preloaded
 in offline VM tests.
 
 Changing only the node configuration does not update registry-backed applications; promote a
@@ -197,14 +197,16 @@ credentials.
 ## SIP activation and manual registration
 
 The SIP edge runs on the nodes in `sipEdge.nodes` (`flake/nixos/default.nix`); FreeSWITCH runs on
-one of `sipEdge.freeswitchNodes`, preferably not `sipEdge.preferredNode`. keepalived on the edge
+one of `sipEdge.freeswitchNodes`, and RTPEngine on every node in `sipEdge.mediaNodes`. keepalived on the edge
 nodes holds the virtual address (`sipEdge.virtualAddress`) that the floating IP points at, so web
 and SIP traffic reach whichever edge node is active; the preferred node takes it back a minute
 after recovering. Edge nodes open UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall.
-Permit the same public ports in the OpenStack security group of every edge node's port, along with
-the RTPEngine media range (`mediaPorts` in [sip-edge.nix](../../flake/nixos/platform/sip-edge.nix),
-UDP 20000-29999 by default). Every FreeSWITCH node must accept UDP 5080 and 16384-19999 from the
-edge nodes and the virtual address. Keep database, Kubernetes, FreeSWITCH, DMQ (UDP 5090), and
+Permit the same public ports in the OpenStack security group of every edge node's port. Each media
+node needs its own floating IP on its port (`mediaPublicAddresses` in `flake/nixos/default.nix`)
+and a security group permitting the RTPEngine media range (`mediaPorts` in
+[sip-edge.nix](../../flake/nixos/platform/sip-edge.nix), UDP 20000-29999 by default); the `tele`
+group covers both. Every FreeSWITCH node must accept UDP 5080 from the edge nodes and the virtual
+address, and UDP 16384-19999 from the media nodes. Keep database, Kubernetes, FreeSWITCH, DMQ (UDP 5090), and
 RTPEngine control ports private.
 
 The edge rolls one node at a time; the restarting node gives up the virtual address and copies

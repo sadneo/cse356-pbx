@@ -31,7 +31,8 @@ catalog and runs as its own Deployment beside the SIP edge.
 
 [kamailio/](kamailio/default.nix) supplies registration, call routing, and PSTN vendor access.
 [rtpengine/](rtpengine/default.nix) supplies the userspace media relay with matching codecs.
-Both images run as unprivileged containers sharing each edge node's host network; the
+Both images run as unprivileged containers on the host network: Kamailio on the edge nodes and
+RTPEngine on every media node; the
 [platform module](../nixos/platform/sip-edge.nix) defines placement, addresses, secrets, probes,
 and firewall ports. See the [telephony design](../../doc/telephony/DESIGN.md) for configuration,
 protocol verification, deployment prerequisites, and transport limits.
