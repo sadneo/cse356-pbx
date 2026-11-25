@@ -17,6 +17,7 @@ in
     ./garage-disk.nix
     ./garage.nix
     ./helm-charts.nix
+    ./homer.nix
     ./infrastructure.nix
     ./k3s.nix
     ./monitoring.nix

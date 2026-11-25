@@ -29,6 +29,15 @@ pkgs.runCommand "freeswitch-entrypoint-check" { } ''
     exit 1
   fi
 
+  grep -qx 'FS_SIP_CAPTURE=no' values
+  FS_HEP_ADDRESS=192.0.2.9:9060 ${entrypoint} env > values
+  grep -qx 'FS_CAPTURE_SERVER=udp:192.0.2.9:9060;hep=3;capture_id=2' values
+  grep -qx 'FS_SIP_CAPTURE=yes' values
+  if FS_HEP_ADDRESS='homer:9060' ${entrypoint} true > error 2>&1; then
+    echo "Invalid FS_HEP_ADDRESS was accepted" >&2
+    exit 1
+  fi
+
   printf 'file-password\n' > password
   env -u FS_EVENT_SOCKET_PASSWORD FS_EVENT_SOCKET_PASSWORD_FILE="$PWD/password" ${entrypoint} env > values
   grep -qx 'FS_EVENT_SOCKET_PASSWORD=file-password' values

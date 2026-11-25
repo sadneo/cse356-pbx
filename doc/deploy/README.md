@@ -166,6 +166,25 @@ ssh cluster-1 'ip -4 address show dev nodelocaldns'
 
 If the cache stops, it removes its iptables rules and lookups go to CoreDNS directly.
 
+### Monitoring and SIP capture
+
+Grafana is served at `/grafana` on the public host. Its datasources are VictoriaMetrics (metrics)
+and VictoriaLogs, which holds every container's stdout and stderr for 14 days; search logs from
+Grafana's Explore view. The Kamailio dashboard
+([dashboards/kamailio.nix](../../flake/nixos/platform/dashboards/kamailio.nix)) reads the metrics
+each Kamailio serves on port 9494 of its node. The OpenStack security group must admit that port,
+like node-exporter's 9100, only from cluster peers.
+
+Homer ([homer.nix](../../flake/nixos/platform/homer.nix)) stores the SIP messages Kamailio and
+FreeSWITCH send, and RTPEngine's RTCP quality reports, for 7 days. They reach its HEP Service at the
+fixed address `10.43.0.60:9060`. Homer has no public route; `just homer` tunnels its UI over SSH
+to `http://localhost:8080`. On its first start with an empty volume, Homer prints a one-time
+password for `admin`:
+
+```sh
+ssh cluster-1 'k3s kubectl logs -n pbx deployment/homer | grep bootstrap_password'
+```
+
 ## Garage storage
 
 The Garage node list and disk devices are configured in `flake/nixos/default.nix`. Each Garage node
@@ -313,8 +332,8 @@ installs it on joining nodes.
 
 The floating IP/DNS and OpenStack security groups must already be configured. Only expose the
 intended public ports; restrict control-plane, etcd, kubelet, and Flannel access to cluster peers.
-PostgreSQL, RabbitMQ, Grafana, and VictoriaMetrics use Cinder volumes and can reschedule across
-nodes; Garage uses dedicated local volumes. RabbitMQ runs one replica per node (required pod
-anti-affinity), because quorum queues need two of three members to survive a node loss. Quorum
-queues fsync on every publish and ack, so RabbitMQ needs low-latency storage; the root-disk
-`local-path` class is too slow. Backup/restore and node-loss recovery require separate verification.
+PostgreSQL, RabbitMQ, Grafana, VictoriaMetrics, VictoriaLogs, and Homer use Cinder volumes and
+can reschedule across nodes; Garage uses dedicated local volumes. RabbitMQ runs one replica per
+node (required pod anti-affinity), because quorum queues need two of three members to survive a
+node loss. Quorum queues fsync on every publish and ack, so RabbitMQ needs low-latency storage; the
+root-disk `local-path` class is too slow. Backup/restore and node-loss recovery require separate verification.

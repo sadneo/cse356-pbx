@@ -20,4 +20,6 @@
        inbound RTP, which ends calls whose BYE never arrived. A held leg gets 10x as long. -->
   <X-PRE-PROCESS cmd="set" data="media_timeout=120000"/>
   <X-PRE-PROCESS cmd="env-set" data="internal_sip_port=$FS_SIP_PORT"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_capture_server=$FS_CAPTURE_SERVER"/>
+  <X-PRE-PROCESS cmd="env-set" data="fs_sip_capture=$FS_SIP_CAPTURE"/>
 </include>
