@@ -2,6 +2,14 @@
 
 let
   publicHostname = "cattle-not-pets.cse356.compas.cs.stonybrook.edu";
+  # Floating IPs of the node ports; keep in sync with OpenStack.
+  mediaPublicAddresses = {
+    cluster-1 = "130.245.136.193";
+    cluster-2 = "130.245.168.209";
+    cluster-3 = "130.245.168.238";
+    cluster-4 = "130.245.168.215";
+    cluster-5 = "130.245.168.224";
+  };
   mkHive =
     preloadImages:
     inputs.colmena.lib.makeHive {
@@ -141,8 +149,14 @@ let
               # points at it, and every host port lists it as an allowed address pair.
               virtualAddress = "10.0.0.100";
               interface = "ens3";
-              # FreeSWITCH may run on any node, preferably away from the media relay.
+              # FreeSWITCH may run on any node.
               freeswitchNodes = lib.mapAttrs (_: node: node.config.services.k3s.nodeIP) nodes;
+              # Every node relays media. Each public address is an OpenStack floating IP on the
+              # node's port, which also carries the "tele" security group.
+              mediaNodes = lib.mapAttrs (name: node: {
+                address = node.config.services.k3s.nodeIP;
+                publicAddress = mediaPublicAddresses.${name};
+              }) nodes;
               preferredNode = "cluster-1";
               # Flannel interface addresses of the edge and FreeSWITCH nodes.
               extraSourceAddresses = [
@@ -150,6 +164,7 @@ let
                 "10.42.1.0"
                 "10.42.2.0"
                 "10.42.3.0"
+                "10.42.4.0"
               ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
@@ -166,6 +181,10 @@ let
       cluster-4.services.k3s = {
         role = "agent";
         nodeIP = "10.0.0.78";
+      };
+      cluster-5.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.2.88";
       };
     };
 

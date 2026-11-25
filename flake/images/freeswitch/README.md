@@ -56,7 +56,7 @@ between FreeSWITCH and its media peers. Calls from `FS_KAMAILIO_IP` skip digest 
 through Kamailio at `FS_KAMAILIO_IP:5070` with the `FS_TRUNK_TOKEN` header Kamailio requires before
 trusting their business context. Plain PCMU RTP is verified in the VM; public NAT needs separate
 tests. FreeSWITCH negotiates only PCMU/PCMA: RTPEngine converts other codecs before media reaches
-it. RTPEngine offers FreeSWITCH its edge node's private address (its `priv` interface), so their RTP
+it. RTPEngine offers FreeSWITCH its node's private address (its `priv` interface), so their RTP
 stays off the floating-IP NAT path. The profile uses the soft RTP timer, so prompts keep their
 cadence when a phone sends no RTP during silence.
 
@@ -73,5 +73,5 @@ HA1 credentials and tenant context, plus feature dialplans. Directory failures r
 unknown dialplan requests fall back to the static `public` context, which rejects the call.
 `mod_json_cdr` posts each leg's CDR to `FS_CDR_URL`, spooling it when the post fails.
 
-The platform runs one instance as the `freeswitch` Deployment on an edge node's host network
+The platform runs one instance as the `freeswitch` Deployment on a node's host network
 ([sip-edge.nix](../../nixos/platform/sip-edge.nix)).

@@ -8,10 +8,11 @@ let
   namespace = "pbx";
   labels.app = "homer";
   dataPath = "/data/homer";
-  # FreeSWITCH may run on nodes outside the edge.
+  # FreeSWITCH and RTPEngine may run on nodes outside the edge.
   sipEdgeAddresses = lib.unique (
     builtins.attrValues platform.sipEdge.nodes
     ++ builtins.attrValues platform.sipEdge.freeswitchNodes
+    ++ lib.mapAttrsToList (_: node: node.address) platform.sipEdge.mediaNodes
     ++ platform.sipEdge.extraSourceAddresses
   );
   env = lib.mapAttrsToList lib.nameValuePair {

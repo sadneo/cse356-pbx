@@ -20,13 +20,11 @@ through Kamailio without FreeSWITCH, as required by the
 
 ## SIP edge
 
-The SIP edge is a k3s `hostNetwork` DaemonSet (`sip-edge`) on two nodes, each running Kamailio,
-RTPEngine, and Telephony's spool uploader. Both bind a virtual address that keepalived moves with
-VRRP; the floating IP points at it, so only the node holding it receives traffic. keepalived moves
-the address when Kamailio's health listener or RTPEngine's CLI port stops answering. The preferred
-node (`sipEdge.preferredNode`) takes it back after a minute of health, because transcoding needs
-most of a node's CPU and FreeSWITCH avoids that node; the move drops media for calls in progress
-through the other node. The DaemonSet restarts one node at a time, so deploys and single-node
+The SIP edge is a k3s `hostNetwork` DaemonSet (`sip-edge`) on two nodes, each running Kamailio and
+Telephony's spool uploader. Both bind a virtual address that keepalived moves with VRRP; the
+floating IP points at it, so only the node holding it receives SIP. keepalived moves the address
+when Kamailio's health listener stops answering. The preferred node (`sipEdge.preferredNode`) takes
+it back after a minute of health. The DaemonSet restarts one node at a time, so deploys and single-node
 failures interrupt new calls and registrations for seconds. Calls in progress through the failed
 node lose their media.
 [The platform module](../../flake/nixos/platform/sip-edge.nix) sets placement, addresses, keepalived,
@@ -106,9 +104,8 @@ resource limits, Secret mounts, and host firewall ports.
 ## Feature calls
 
 FreeSWITCH is its own single-replica Deployment on the host network, so edge restarts leave its
-calls alone. It may run on any node in `sipEdge.freeswitchNodes`, preferring nodes other than
-`sipEdge.preferredNode`, and listens on its node's address, port 5080. Pod networking would not
-work: pod traffic to the virtual address is masqueraded to arbitrary ports, which breaks Kamailio's
+calls alone. It may run on any node in `sipEdge.freeswitchNodes` and listens on its node's address,
+port 5080. Pod networking would not work: pod traffic to the virtual address is masqueraded to arbitrary ports, which breaks Kamailio's
 per-dialog source checks. Kamailio's `dispatcher` lists every allowed node, probes each with
 OPTIONS every 2 s, and sends feature calls to the one that answers. Kamailio sends it a call only
 for an incoming DID call, `*98`, an external destination, forward-always, a business with the
@@ -170,7 +167,8 @@ Kamailio routing and FreeSWITCH's static XML are baked into their Nix-built imag
 arrive at runtime. Replacing a container activates baked configuration.
 
 Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP` (the virtual address), `KAM_PUBLIC_IP`,
-`KAM_DID_IPS` and `KAM_FREESWITCH_IPS` (comma-separated), `KAM_NODE_IP` (for health checks, DMQ, and dialog ids), `KAM_DMQ_NOTIFY`, an optional
+`KAM_DID_IPS`, `KAM_FREESWITCH_IPS`, and `KAM_RTPENGINE_IPS` (comma-separated; the last defaults to
+`127.0.0.1`), `KAM_NODE_IP` (for health checks, DMQ, and dialog ids), `KAM_DMQ_NOTIFY`, an optional
 `KAM_DIALOG_DB_MODE`, a
 password-free `KAM_DATABASE_URL`, and PSTN vendor hosts. A single node without `KAM_NODE_IP` and
 `KAM_DMQ_NOTIFY` uses `KAM_SIP_IP` and replicates to no one. Its `PGPASSWORD` comes from
@@ -181,11 +179,17 @@ lock; Kamailio checks their versions at startup. Telephony's `--configure-kamail
 schema usage, SELECT on its two views, and INSERT on `kamailio_cdrs`. A missing view, grant, or
 credential fails closed.
 
-RTPEngine shares Kamailio's network namespace. Its control listeners bind to loopback. It has two
-interfaces: `pub` on the virtual address, advertising the public one over the UDP range in the
-platform module, and `priv` on the node's address for legs to FreeSWITCH. Kamailio picks them with
-`direction=` flags in `route[MEDIA_POLICY]`. Forwarding and transcoding run in userspace.
-FreeSWITCH uses plain RTP toward RTPEngine on 16384-19999, open only to the edge nodes.
+RTPEngine runs on every node in `sipEdge.mediaNodes`, as one `hostNetwork` DaemonSet per node
+(`rtpengine-<node>`), because each node advertises its own floating IP. Transcoding needs most of a
+node's CPU at peak, so one relay cannot carry every call. Kamailio sends RTPEngine's control
+protocol to each node's address on port 2223, open only to the edge nodes and the virtual address,
+and picks an instance by a hash of the Call-ID over the instances that answer. Both edge nodes
+therefore pick the same instance for a call, and a failed instance is skipped for new calls. Each
+instance has two interfaces: `pub` on the node's address, advertising its floating IP over the UDP
+range in the platform module, and `priv` on the node's address for legs to FreeSWITCH. Kamailio
+picks them with `direction=` flags in `route[MEDIA_POLICY]`. Forwarding and transcoding run in
+userspace. FreeSWITCH uses plain RTP toward RTPEngine on 16384-19999, open only to the media
+nodes.
 
 The standby binds the virtual address before holding it (`net.ipv4.ip_nonlocal_bind`). FreeSWITCH
 uses `Recreate`, which interrupts its calls. Kamailio loads its certificate at startup, so a
@@ -216,8 +220,8 @@ renewed certificate needs an edge restart.
 - Failover: a second active FreeSWITCH, drained before each restart so feature and outbound PSTN
   calls survive its deploys; and tests of node, database, and relay loss.
   Live TCP/TLS/WSS connections do not move between edge nodes.
-- Calls through an edge node that restarts lose their media, because RTPEngine sessions live only
-  on that node. Keeping them requires RTPEngine's Redis replication to the standby, plus a Redis or
+- Calls relayed by a node whose RTPEngine restarts lose their media, because RTPEngine sessions
+  live only in that process. Keeping them requires RTPEngine's Redis replication, plus a Redis or
   Valkey instance for it.
 - Feature execution reads current configuration at each step; pinning a call to the configuration
   revision it started with is not implemented.
