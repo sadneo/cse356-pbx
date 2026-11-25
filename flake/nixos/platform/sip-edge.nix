@@ -177,9 +177,9 @@ let
               securityContext = containerSecurity;
               resources = {
                 requests = {
-                  # About 4 cores relay ~900 concurrent calls, nearly all transcoded, spread
-                  # across the media nodes.
-                  cpu = "1000m";
+                  # About 3 cores relay ~300 concurrent calls, nearly all transcoded. An accurate
+                  # request steers FreeSWITCH and other pods toward nodes with spare CPU.
+                  cpu = "3000m";
                   # Transcoded calls hold several MiB of codec state each.
                   memory = "256Mi";
                 };
