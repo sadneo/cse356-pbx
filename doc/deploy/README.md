@@ -170,10 +170,16 @@ If the cache stops, it removes its iptables rules and lookups go to CoreDNS dire
 
 Grafana is served at `/grafana` on the public host. Its datasources are VictoriaMetrics (metrics)
 and VictoriaLogs, which holds every container's stdout and stderr for 14 days; search logs from
-Grafana's Explore view. The Kamailio dashboard
-([dashboards/kamailio.nix](../../flake/nixos/platform/dashboards/kamailio.nix)) reads the metrics
-each Kamailio serves on port 9494 of its node. The OpenStack security group must admit that port,
-like node-exporter's 9100, only from cluster peers.
+Grafana's Explore view.
+
+Dashboards are Nix expressions in
+[flake/nixos/platform/dashboards](../../flake/nixos/platform/dashboards), shipped as a ConfigMap
+that Grafana's sidecar loads; change them there, since edits saved in the Grafana UI are
+overwritten. The operations overview covers service health, container and node saturation, HTTP
+traffic, calls, and RabbitMQ. The Kamailio dashboard breaks down SIP traffic, registrations,
+dialogs, and connections per edge pod, from the metrics each Kamailio serves on port 9494 of its
+node. The OpenStack security group must admit that port, like node-exporter's 9100, only from
+cluster peers.
 
 Homer ([homer.nix](../../flake/nixos/platform/homer.nix)) stores the SIP messages Kamailio and
 FreeSWITCH send, and RTPEngine's RTCP quality reports, for 7 days. They reach its HEP Service at the
