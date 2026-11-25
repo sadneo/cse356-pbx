@@ -64,6 +64,8 @@ let
     else
       config.services.k3s.nodeName;
   edge = cfg.nodes ? ${nodeName};
+  mediaHost = cfg.mediaNodes ? ${nodeName};
+  mediaAddresses = lib.mapAttrsToList (_: node: node.address) cfg.mediaNodes;
   freeswitchHost = cfg.freeswitchNodes ? ${nodeName};
   freeswitchAddresses = builtins.attrValues cfg.freeswitchNodes;
   freeswitchNodeTerm.matchExpressions = [
@@ -125,6 +127,70 @@ let
   };
   # Edge nodes replicate registrations and dialogs to each other over DMQ on this port.
   dmqPort = 5090;
+  # Kamailio sends RTPEngine's control protocol to each media node on this port.
+  ngPort = 2223;
+  # Each media node advertises its own public address, so every node gets its own DaemonSet.
+  # A DaemonSet also keeps media running on a cordoned node.
+  mediaDaemonSet = name: node: {
+    apiVersion = "apps/v1";
+    kind = "DaemonSet";
+    metadata = {
+      name = "rtpengine-${name}";
+      namespace = "pbx";
+    };
+    spec = {
+      selector.matchLabels = {
+        app = "rtpengine";
+        node = name;
+      };
+      template = {
+        metadata.labels = {
+          app = "rtpengine";
+          node = name;
+        };
+        spec = podSpec // {
+          affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+            {
+              matchExpressions = [
+                {
+                  key = "kubernetes.io/hostname";
+                  operator = "In";
+                  values = [ name ];
+                }
+              ];
+            }
+          ];
+          containers = [
+            {
+              name = "rtpengine";
+              image = media.imageRef;
+              imagePullPolicy = "Never";
+              # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
+              args = lib.remove "--listen-ng=127.0.0.1:${toString ngPort}" media.defaultArgs ++ [
+                "--listen-ng=${node.address}:${toString ngPort}"
+                "--interface=pub/${node.address}!${node.publicAddress}"
+                "--interface=priv/${node.address}"
+                "--port-min=${toString cfg.mediaPorts.from}"
+                "--port-max=${toString cfg.mediaPorts.to}"
+              ];
+              readinessProbe.exec.command = media.readinessCommand;
+              securityContext = containerSecurity;
+              resources = {
+                requests = {
+                  # About 4 cores relay ~900 concurrent calls, nearly all transcoded, spread
+                  # across the media nodes.
+                  cpu = "1000m";
+                  # Transcoded calls hold several MiB of codec state each.
+                  memory = "256Mi";
+                };
+                limits.memory = "3Gi";
+              };
+            }
+          ];
+        };
+      };
+    };
+  };
   port = name: containerPort: protocol: { inherit name containerPort protocol; };
   ports = [
     (port "sip-udp" 5060 "UDP")
@@ -149,7 +215,29 @@ in
     nodes = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
-      description = "Private IPv4 address of each Kubernetes node that runs Kamailio and RTPEngine, keyed by node name.";
+      description = "Private IPv4 address of each Kubernetes node that runs Kamailio, keyed by node name.";
+    };
+    mediaNodes = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            address = lib.mkOption {
+              type = lib.types.str;
+              description = "Private IPv4 address of the node.";
+            };
+            publicAddress = lib.mkOption {
+              type = lib.types.str;
+              description = "Public IPv4 address that reaches the node, advertised to phones in SDP.";
+            };
+          };
+        }
+      );
+      default = lib.mapAttrs (_: address: {
+        inherit address;
+        publicAddress = cfg.publicAddress;
+      }) cfg.nodes;
+      defaultText = lib.literalExpression "the edge nodes, advertising the SIP public address";
+      description = "Nodes that run RTPEngine, keyed by node name. Kamailio spreads calls across every RTPEngine that answers, by a hash of the Call-ID, so each node needs its own public address.";
     };
     virtualAddress = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -170,7 +258,7 @@ in
     preferredNode = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Edge node that holds the virtual address while it is healthy. FreeSWITCH prefers other nodes, so media relaying and FreeSWITCH share a node only when nothing else is available.";
+      description = "Edge node that holds the virtual address while it is healthy.";
     };
     extraSourceAddresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -209,7 +297,7 @@ in
         };
       };
       # Each relayed call leg holds an RTP/RTCP pair on both sides (4 ports), so this range carries
-      # about 2,500 direct calls or 1,250 calls bridged through FreeSWITCH. It stays clear of the
+      # about 2,500 direct calls or 1,250 calls bridged through FreeSWITCH per node. It stays clear of the
       # k3s NodePort range (30000-32767), the kernel's ephemeral ports (32768+), and FreeSWITCH's
       # range (16384-19999).
       default = {
@@ -236,9 +324,10 @@ in
         assertion =
           cfg.publicAddress != ""
           && cfg.freeswitchNodes != { }
+          && cfg.mediaNodes != { }
           && (cfg.preferredNode == null || cfg.nodes ? ${cfg.preferredNode})
           && (replicated -> cfg.virtualAddress != null && cfg.interface != "");
-        message = "The SIP edge requires a public address and at least one FreeSWITCH node, and its preferred node must be an edge node; replicated edge nodes also need a virtual address and its interface.";
+        message = "The SIP edge requires a public address, at least one FreeSWITCH node and one media node, and its preferred node must be an edge node; replicated edge nodes also need a virtual address and its interface.";
       }
       {
         assertion = platform.tlsSecretName != null;
@@ -255,7 +344,7 @@ in
 
     networking.firewall = {
       allowedUDPPorts = lib.optional edge 5060;
-      allowedUDPPortRanges = lib.optional edge cfg.mediaPorts;
+      allowedUDPPortRanges = lib.optional mediaHost cfg.mediaPorts;
       allowedTCPPorts = lib.optionals edge [
         5060
         5061
@@ -264,14 +353,16 @@ in
 
       # Kamailio signals from the virtual address; RTPEngine reaches FreeSWITCH from node addresses.
       # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
+      # Kamailio controls every RTPEngine on port 2223.
       extraCommands =
         lib.optionalString edge (
           allowFrom freeswitchAddresses "5070"
           + allowFrom edgeAddresses (toString dmqPort)
           + lib.optionalString replicated (allowVrrpFrom keepalivedPeers)
         )
+        + lib.optionalString mediaHost (allowFrom (edgeAddresses ++ [ virtualAddress ]) (toString ngPort))
         + lib.optionalString freeswitchHost (
-          allowFrom (edgeAddresses ++ [ virtualAddress ]) "5080" + allowFrom edgeAddresses "16384:19999"
+          allowFrom (edgeAddresses ++ [ virtualAddress ]) "5080" + allowFrom mediaAddresses "16384:19999"
         );
     };
 
@@ -281,8 +372,8 @@ in
       # reload when no such rule exists yet. allowVrrpFrom opens the protocol to the peers instead.
       openFirewall = false;
       vrrpScripts.sip_edge = {
-        # Kamailio's health listener and RTPEngine's CLI port.
-        script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065 && </dev/tcp/127.0.0.1/9900"}";
+        # Kamailio's health listener.
+        script = "${pkgs.writeShellScript "sip-edge-health" "</dev/tcp/${cfg.nodes.${nodeName}}/5065"}";
         user = "nobody";
         interval = 1;
         fall = 2;
@@ -292,9 +383,7 @@ in
         inherit (cfg) interface;
         state = "BACKUP";
         virtualRouterId = 56;
-        # The preferred node takes the address back once it has been healthy for a minute, which
-        # keeps media relaying where FreeSWITCH avoids running. The move drops media for calls in
-        # progress through the other node.
+        # The preferred node takes the address back once it has been healthy for a minute.
         priority = if nodeName == cfg.preferredNode then 150 else 100;
         extraConfig = "preempt_delay 60";
         unicastSrcIp = cfg.nodes.${nodeName};
@@ -306,10 +395,8 @@ in
 
     services.k3s = {
       images =
-        lib.optionals edge [
-          cfg.image
-          media
-        ]
+        lib.optional edge cfg.image
+        ++ lib.optional mediaHost media
         ++ lib.optional freeswitchHost freeswitch;
       manifests."02-pbx-kamailio-secret" = lib.mkIf (platform.deploy && cfg.secretsFile != null) {
         source = cfg.secretsFile;
@@ -356,36 +443,6 @@ in
                   ];
                   containers = [
                     {
-                      name = "rtpengine";
-                      image = media.imageRef;
-                      imagePullPolicy = "Never";
-                      env = [
-                        {
-                          name = "HOST_IP";
-                          valueFrom.fieldRef.fieldPath = "status.hostIP";
-                        }
-                      ];
-                      # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
-                      args = media.defaultArgs ++ [
-                        "--interface=pub/${virtualAddress}!${cfg.publicAddress}"
-                        "--interface=priv/$(HOST_IP)"
-                        "--port-min=${toString cfg.mediaPorts.from}"
-                        "--port-max=${toString cfg.mediaPorts.to}"
-                      ];
-                      readinessProbe.exec.command = media.readinessCommand;
-                      securityContext = containerSecurity;
-                      resources = {
-                        requests = {
-                          # About 4 cores relay ~900 concurrent calls, nearly all transcoded.
-                          cpu = "2000m";
-                          # Transcoded calls hold several MiB of codec state each.
-                          memory = "256Mi";
-                        };
-                        # A busy edge carries ~450 concurrent transcoded calls.
-                        limits.memory = "3Gi";
-                      };
-                    }
-                    {
                       name = "kamailio";
                       image = cfg.image.imageRef;
                       imagePullPolicy = "Never";
@@ -408,6 +465,7 @@ in
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IPS = lib.concatStringsSep "," cfg.didAddresses;
                           KAM_FREESWITCH_IPS = lib.concatStringsSep "," freeswitchAddresses;
+                          KAM_RTPENGINE_IPS = lib.concatStringsSep "," mediaAddresses;
                           # Resolves to every edge node, including those still starting.
                           KAM_DMQ_NOTIFY = "sip:sip-edge-dmq.pbx.svc.cluster.local:${toString dmqPort}";
                           SIP_REALM = platform.sipRealm;
@@ -464,6 +522,9 @@ in
               };
             };
           }
+        ]
+        ++ lib.mapAttrsToList mediaDaemonSet cfg.mediaNodes
+        ++ [
           {
             apiVersion = "v1";
             kind = "Service";
@@ -521,19 +582,9 @@ in
                 # Pod traffic to the virtual address is masqueraded, which breaks Kamailio's
                 # per-dialog source checks, so FreeSWITCH uses the address of whichever node runs it.
                 spec = podSpec // {
-                  affinity.nodeAffinity = {
-                    requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [ freeswitchNodeTerm ];
-                    preferredDuringSchedulingIgnoredDuringExecution = lib.optional (cfg.preferredNode != null) {
-                      weight = 100;
-                      preference.matchExpressions = [
-                        {
-                          key = "kubernetes.io/hostname";
-                          operator = "NotIn";
-                          values = [ cfg.preferredNode ];
-                        }
-                      ];
-                    };
-                  };
+                  affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+                    freeswitchNodeTerm
+                  ];
                   containers = [
                     {
                       name = "freeswitch";
@@ -557,11 +608,13 @@ in
                         ];
                       securityContext = containerSecurity;
                       resources = {
+                        # About 3.7 cores and 2 GiB carry 1,000 sessions; see max-sessions in
+                        # switch.conf.xml.
                         requests = {
-                          cpu = "500m";
-                          memory = "512Mi";
+                          cpu = "3000m";
+                          memory = "1Gi";
                         };
-                        limits.memory = "2Gi";
+                        limits.memory = "4Gi";
                       };
                       # Probes skip $(VAR) expansion; the entrypoint already puts bash in the image.
                       readinessProbe.exec.command = [
