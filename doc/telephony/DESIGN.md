@@ -32,11 +32,19 @@ node lose their media.
 [The platform module](../../flake/nixos/platform/sip-edge.nix) sets placement, addresses, keepalived,
 resource limits, Secret mounts, and host firewall ports.
 
-- **Replication.** Kamailio nodes replicate registrations (`dmq_usrloc`) and dialogs (`dialog`
-  `enable_dmq`) over DMQ on UDP 5090 from their node addresses. The headless Service `sip-edge-dmq`
-  publishes every edge node, ready or not, so a starting node finds its peer and copies its state
-  before it is ready. Either node can then ring the other's registered phones, route in-dialog
-  requests for calls the other set up, and record those calls when they end.
+- **Replication.** Kamailio nodes replicate registrations (`dmq_usrloc`) over DMQ on UDP 5090 from
+  their node addresses. The headless Service `sip-edge-dmq` publishes every edge node, ready or not,
+  so a starting node finds its peer and copies its registrations before it is ready. Either node can
+  then ring the other's registered phones.
+
+- **Dialog takeover.** Dialogs live in `kamailio.dialog` and `kamailio.dialog_vars`, so a node that
+  takes over the virtual address can route in-dialog requests for calls the other set up and record
+  those calls when they end. A node loads an unknown dialog by Call-ID on its first in-dialog
+  request and never loads the whole table. `KAM_DIALOG_DB_MODE` 2 (the default) writes changed
+  dialogs every 5 s, so a node that fails loses calls set up in that window; mode 1 writes during
+  SIP processing, which added about 165 ms to each answer in production. Dialog ids are numbered
+  apart by the low 16 bits of `KAM_NODE_IP`, and a timer clears expired answered dialogs a failed
+  node left behind. Dialog DMQ replication is unused because it carries only profile data.
 
 - **Authentication.** Kamailio's digest auth reads `telephony.kamailio_subscriber`, a view of
   enabled extensions that casts fields to `varchar` for the native module. Disabled extensions
@@ -162,7 +170,8 @@ Kamailio routing and FreeSWITCH's static XML are baked into their Nix-built imag
 arrive at runtime. Replacing a container activates baked configuration.
 
 Kamailio receives `SIP_REALM`, `PUBLIC_ORIGIN`, `KAM_SIP_IP` (the virtual address), `KAM_PUBLIC_IP`,
-`KAM_DID_IPS` and `KAM_FREESWITCH_IPS` (comma-separated), `KAM_NODE_IP` (for health checks and DMQ), `KAM_DMQ_NOTIFY`, a
+`KAM_DID_IPS` and `KAM_FREESWITCH_IPS` (comma-separated), `KAM_NODE_IP` (for health checks, DMQ, and dialog ids), `KAM_DMQ_NOTIFY`, an optional
+`KAM_DIALOG_DB_MODE`, a
 password-free `KAM_DATABASE_URL`, and PSTN vendor hosts. A single node without `KAM_NODE_IP` and
 `KAM_DMQ_NOTIFY` uses `KAM_SIP_IP` and replicates to no one. Its `PGPASSWORD` comes from
 `pbx-kamailio-database` and vendor credentials from `pbx-pstn`. TLS files are mounted at
@@ -186,7 +195,8 @@ renewed certificate needs an edge restart.
 
 - [Kamailio VM suite](../../flake/tests/kamailio/default.nix): registration (multiple contacts,
   invalid credentials, identity mismatch, disable propagation, restricted grants, contacts retained
-  across process replacement, contacts shared between two edge nodes over DMQ), tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
+  across process replacement, contacts shared between two edge nodes over DMQ), a call in progress taken over by a second edge
+  node after the first is killed, tenant-local calls, busy, cancel, hangup, unknown/offline/disabled
   destinations, spoofing, forged hangups, relay failure, two-way PCMU audio, a G.723.1-only
   caller reaching a PCMU-only callee, a G.723.1 `annexa=no` callee, and two-way audio with a TLS
   callee that answers SRTP with tag 1. It also checks presented extension caller IDs, PCMU audio after
@@ -218,5 +228,6 @@ renewed certificate needs an edge restart.
 
 - [Kamailio DMQ](https://www.kamailio.org/docs/modules/stable/modules/dmq.html) and
   [dmq_usrloc](https://www.kamailio.org/docs/modules/stable/modules/dmq_usrloc.html)
+- [Kamailio dialog database storage](https://www.kamailio.org/docs/modules/stable/modules/dialog.html#dialog.p.db_mode)
 - [Kamailio usrloc database modes](https://www.kamailio.org/docs/modules/stable/modules/usrloc.html#usrloc.p.db_mode)
 - [Kamailio dispatcher](https://www.kamailio.org/docs/modules/stable/modules/dispatcher.html)
