@@ -279,7 +279,12 @@ pkgs.testers.runNixOSTest (
             )
 
         def idle(name):
-            wait_sessions(name, "total", 0, timeout=900)
+            try:
+                # A session without a BYE ends at RTPEngine's 60 s media timeout.
+                wait_sessions(name, "total", 0, timeout=180)
+            except Exception:
+                print(edges[name].execute("echo 'list sessions all' | nc -w 1 127.0.0.1 9900")[1])
+                raise
 
         def check_recovery(capture, port, killed, after):
             """RTP toward the phone on `port` resumes within 3 s of the kill, then flows for `after` s."""
