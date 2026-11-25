@@ -52,7 +52,6 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
-    clientIP = config.nodes.client.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
     # The provider's second address, which refreshes sessions of calls placed from the first.
@@ -228,8 +227,8 @@ pkgs.testers.runNixOSTest (
       def sql(query):
           return server.succeed(psql(query)).strip()
 
-      for image in ["${kamailio.stream}", "${media.stream}", "${freeswitch.stream}"]:
-          server.succeed(f"{image} | podman load")
+      for image in ["${kamailio}", "${media}", "${freeswitch}"]:
+          server.succeed(f"podman load -i {image}")
       container = "podman run -d --network host --read-only --cap-drop ALL --security-opt no-new-privileges "
       database = "-e KAM_DATABASE_URL=postgres://pbx_kamailio@127.0.0.1:5432/pbx -e PGPASSWORD=vm-kamailio-password "
       server.succeed(f"podman run --rm --network host {database}${kamailio.imageRef} --migrate")
@@ -247,10 +246,11 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=${providerIP},${providerRefreshIP} "
-          "-e KAM_FREESWITCH_IP=${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
+          # The first FreeSWITCH node never answers, so every feature call must reach the live one.
+          "-e KAM_FREESWITCH_IPS=192.0.2.9,${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
-          "-e PSTN_US_HOST=${clientIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
-          "-e PSTN_INTL_HOST=${clientIP}:6001 ${kamailio.imageRef}"
+          "-e PSTN_US_HOST=${providerIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
+          "-e PSTN_INTL_HOST=${providerIP}:6001 ${kamailio.imageRef}"
       )
       server.succeed(
           container + "--name freeswitch --tmpfs /tmp:mode=1777 "
@@ -272,6 +272,12 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
+      # Kamailio routes feature calls once its probes find FreeSWITCH answering.
+      server.wait_until_succeeds(
+          "podman exec kamailio kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list "
+          "| grep -A3 'sip:${serverIP}:5080' | grep -q 'FLAGS: AP'",
+          timeout=30,
+      )
       with subtest("FreeSWITCH runs unprivileged"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
@@ -347,7 +353,7 @@ pkgs.testers.runNixOSTest (
               server.wait_until_succeeds(f"[ $({psql('SELECT count(*) FROM calls_media.call_recordings')}) -eq 1 ]", timeout=120)
           with subtest("a forward to an external number reaches the PSTN vendor as a billable leg"):
               # Needs the active billing account from the previous subtest.
-              client.succeed(direct + "106 --vendor ${./vendor.xml}")
+              client.succeed(direct + "106 --vendor-source ${providerIP} --vendor ${./vendor.xml}")
               idle()
               pstn = "SELECT payload->>'vendor', payload->>'did', payload->>'callee' FROM telephony.outbox WHERE payload->>'external' = 'true'"
               server.wait_until_succeeds(f"[ \"$({psql(pstn)})\" = 'us|+16315550100|+12125551234' ]", timeout=60)
@@ -358,7 +364,7 @@ pkgs.testers.runNixOSTest (
               # transport of whatever message the worker handled before.
               server.fail("podman logs kamailio 2>&1 | grep -E 'invalid uri|expression evaluation failed'")
           with subtest("an extension's external call goes through FreeSWITCH, so it can be transferred"):
-              client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
+              client.succeed(direct + "2125551234 --vendor-source ${providerIP} --vendor ${./vendor.xml}")
               idle()
               # Kamailio presents the extension number as the caller, so the forwarded call's vendor
               # leg above and this one both name 102.
@@ -373,12 +379,12 @@ pkgs.testers.runNixOSTest (
                   "tc filter add dev lo parent 1:0 protocol ip prio 3 u32 match ip dport 3000 0xffff flowid 1:3"
               )
               try:
-                  client.succeed(direct + "2125551234 --vendor ${./vendor.xml}")
+                  client.succeed(direct + "2125551234 --vendor-source ${providerIP} --vendor ${./vendor.xml}")
                   idle()
               finally:
                   server.succeed("tc qdisc del dev lo root")
           with subtest("the vendor hangs up from another port than it answered from"):
-              client.succeed(direct + "2125551234 --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
+              client.succeed(direct + "2125551234 --vendor-source ${providerIP} --vendor ${./vendor-hangup.xml} --vendor-bye ${./vendor-bye.py}")
               idle()
           with subtest("an external call the business may not make is recorded as blocked"):
               # Canada is on the international vendor's deck; the business has no add-on.

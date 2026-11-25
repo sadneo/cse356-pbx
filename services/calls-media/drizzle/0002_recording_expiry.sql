@@ -1,0 +1,1 @@
+CREATE INDEX "recordings_expiry_idx" ON "calls_media"."call_recordings" USING btree ("started_at") WHERE "calls_media"."call_recordings"."deleted_at" IS NULL;

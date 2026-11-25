@@ -17,6 +17,9 @@ let
     "--timeout=60"
     "--silent-timeout=120"
     "--delete-delay=0"
+    # Clears offers whose answer or delete never arrived, which otherwise hold codec state for an
+    # hour. Unanswered calls ring for well under this.
+    "--offer-timeout=300"
   ];
   image = dockerTools.buildLayeredImage {
     inherit name;

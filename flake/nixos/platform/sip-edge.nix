@@ -64,8 +64,15 @@ let
     else
       config.services.k3s.nodeName;
   edge = cfg.nodes ? ${nodeName};
-  freeswitchHost = cfg.freeswitchNode == nodeName;
-  freeswitchAddress = cfg.nodes.${cfg.freeswitchNode};
+  freeswitchHost = cfg.freeswitchNodes ? ${nodeName};
+  freeswitchAddresses = builtins.attrValues cfg.freeswitchNodes;
+  freeswitchNodeTerm.matchExpressions = [
+    {
+      key = "kubernetes.io/hostname";
+      operator = "In";
+      values = builtins.attrNames cfg.freeswitchNodes;
+    }
+  ];
   edgeAddresses = builtins.attrValues cfg.nodes;
   replicated = builtins.length edgeAddresses > 1;
   keepalivedPeers = lib.remove cfg.nodes.${nodeName} edgeAddresses;
@@ -159,10 +166,16 @@ in
       default = "";
       description = "Host interface that carries the virtual address on replicated edge nodes.";
     };
-    freeswitchNode = lib.mkOption {
-      type = lib.types.str;
-      default = "";
-      description = "Edge node that runs FreeSWITCH and its spool.";
+    freeswitchNodes = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = cfg.nodes;
+      defaultText = lib.literalExpression "config.services.pbx.platform.sipEdge.nodes";
+      description = "Private IPv4 address of each node FreeSWITCH may run on, keyed by node name. Kamailio probes every address and routes feature calls to the one that answers.";
+    };
+    preferredNode = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Edge node that holds the virtual address while it is healthy. FreeSWITCH prefers other nodes, so media relaying and FreeSWITCH share a node only when nothing else is available.";
     };
     extraSourceAddresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -227,9 +240,10 @@ in
       {
         assertion =
           cfg.publicAddress != ""
-          && cfg.nodes ? ${cfg.freeswitchNode}
+          && cfg.freeswitchNodes != { }
+          && (cfg.preferredNode == null || cfg.nodes ? ${cfg.preferredNode})
           && (replicated -> cfg.virtualAddress != null && cfg.interface != "");
-        message = "The SIP edge requires a public address and a FreeSWITCH edge node; replicated edge nodes also need a virtual address and its interface.";
+        message = "The SIP edge requires a public address and at least one FreeSWITCH node, and its preferred node must be an edge node; replicated edge nodes also need a virtual address and its interface.";
       }
       {
         assertion = platform.tlsSecretName != null;
@@ -260,7 +274,7 @@ in
       # Kamailio listens on 5070 for FreeSWITCH, which listens on 5080 with RTP on 16384-19999.
       extraCommands =
         lib.optionalString edge (
-          allowFrom [ freeswitchAddress ] "5070"
+          allowFrom freeswitchAddresses "5070"
           + allowFrom edgeAddresses (toString dmqPort)
           + lib.optionalString replicated (allowVrrpFrom keepalivedPeers)
         )
@@ -284,11 +298,13 @@ in
       };
       vrrpInstances.sip_edge = {
         inherit (cfg) interface;
-        # No node takes the address back after recovering, which would interrupt calls again.
         state = "BACKUP";
-        noPreempt = true;
         virtualRouterId = 56;
-        priority = 100;
+        # The preferred node takes the address back once it has been healthy for a minute, which
+        # keeps media relaying where FreeSWITCH avoids running. The move drops media for calls in
+        # progress through the other node.
+        priority = if nodeName == cfg.preferredNode then 150 else 100;
+        extraConfig = "preempt_delay 60";
         unicastSrcIp = cfg.nodes.${nodeName};
         unicastPeers = keepalivedPeers;
         virtualIps = [ { addr = "${virtualAddress}/32"; } ];
@@ -376,8 +392,8 @@ in
                       securityContext = containerSecurity;
                       resources = {
                         requests = {
-                          # Media relaying uses 0.75-1.4 cores per busy edge.
-                          cpu = "1000m";
+                          # About 4 cores relay ~900 concurrent calls, nearly all transcoded.
+                          cpu = "2000m";
                           # Transcoded calls hold several MiB of codec state each.
                           memory = "256Mi";
                         };
@@ -407,7 +423,7 @@ in
                           KAM_SIP_IP = virtualAddress;
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IPS = lib.concatStringsSep "," cfg.didAddresses;
-                          KAM_FREESWITCH_IP = freeswitchAddress;
+                          KAM_FREESWITCH_IPS = lib.concatStringsSep "," freeswitchAddresses;
                           # Resolves to every edge node, including those still starting.
                           KAM_DMQ_NOTIFY = "sip:sip-edge-dmq.pbx.svc.cluster.local:${toString dmqPort}";
                           SIP_REALM = platform.sipRealm;
@@ -516,15 +532,28 @@ in
             };
             spec = {
               replicas = 1;
-              # The replacement needs the same host ports and spool as the old process.
+              # One instance at a time: the replacement may land on the same node, which needs the
+              # old process's host ports.
               strategy.type = "Recreate";
               selector.matchLabels.app = "freeswitch";
               template = {
                 metadata.labels.app = "freeswitch";
                 # Pod traffic to the virtual address is masqueraded, which breaks Kamailio's
-                # per-dialog source checks, so FreeSWITCH uses its node's fixed address.
+                # per-dialog source checks, so FreeSWITCH uses the address of whichever node runs it.
                 spec = podSpec // {
-                  nodeSelector."kubernetes.io/hostname" = cfg.freeswitchNode;
+                  affinity.nodeAffinity = {
+                    requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [ freeswitchNodeTerm ];
+                    preferredDuringSchedulingIgnoredDuringExecution = lib.optional (cfg.preferredNode != null) {
+                      weight = 100;
+                      preference.matchExpressions = [
+                        {
+                          key = "kubernetes.io/hostname";
+                          operator = "NotIn";
+                          values = [ cfg.preferredNode ];
+                        }
+                      ];
+                    };
+                  };
                   containers = [
                     {
                       name = "freeswitch";
@@ -534,7 +563,6 @@ in
                         lib.mapAttrsToList (lib.nameValuePair) (
                           {
                             SIP_REALM = platform.sipRealm;
-                            FS_SIP_IP = freeswitchAddress;
                             FS_SIP_PORT = "5080";
                             FS_KAMAILIO_IP = virtualAddress;
                             FS_XML_CURL_URL = "http://telephony.pbx.svc.cluster.local/internal/freeswitch/xml";
@@ -542,6 +570,10 @@ in
                           // lib.optionalAttrs homer.enable { FS_HEP_ADDRESS = hepTarget; }
                         )
                         ++ [
+                          {
+                            name = "FS_SIP_IP";
+                            valueFrom.fieldRef.fieldPath = "status.hostIP";
+                          }
                           (trunkToken "FS_TRUNK_TOKEN")
                           (secretEnv "FS_XML_CURL_PASSWORD" "pbx-internal" "token")
                           (secretEnv "FS_EVENT_SOCKET_PASSWORD" "pbx-freeswitch" "eventSocketPassword")
@@ -568,7 +600,6 @@ in
                         inherit mountPath;
                       }) freeswitchMounts;
                     }
-                    spoolUploader
                   ];
                   volumes = [
                     (spoolVolume freeswitchSpoolPath)
@@ -577,6 +608,30 @@ in
                     name = "freeswitch-${name}";
                     emptyDir = { };
                   }) (builtins.attrNames freeswitchMounts);
+                };
+              };
+            };
+          }
+          {
+            apiVersion = "apps/v1";
+            kind = "DaemonSet";
+            metadata = {
+              name = "freeswitch-spool";
+              namespace = "pbx";
+            };
+            # FreeSWITCH spools on whichever node runs it, so each such node drains its own spool,
+            # including files left behind after FreeSWITCH moved away.
+            spec = {
+              selector.matchLabels.app = "freeswitch-spool";
+              template = {
+                metadata.labels.app = "freeswitch-spool";
+                spec = {
+                  inherit (podSpec) automountServiceAccountToken securityContext;
+                  affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+                    freeswitchNodeTerm
+                  ];
+                  containers = [ spoolUploader ];
+                  volumes = [ (spoolVolume freeswitchSpoolPath) ];
                 };
               };
             };

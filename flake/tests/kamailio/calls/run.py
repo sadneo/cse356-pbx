@@ -34,8 +34,12 @@ parser.add_argument("--reinvite", action="store_true",
                     help="the callee holds and resumes the call; both phones retain their negotiated codec")
 parser.add_argument("--opus", action="store_true",
                     help="the caller offers only Opus; check SDP without SIPp's PCMU audio pattern")
+parser.add_argument("--takeover-pause", type=int, default=0, metavar="SECONDS",
+                    help="with --reinvite, the answered call stays up this long before the hold, "
+                         "so another edge node can take it over")
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
+pause_ms = args.takeover_pause * 1000
 
 def append_actions(scenario, node, xml):
     actions = node.getElementsByTagName("action")
@@ -142,7 +146,7 @@ def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False, opus
         steps = ""
         for version, direction in [(2, "sendonly"), (3, "sendrecv")]:
             steps += f"""
-  <recv request="INVITE" timeout="5000">
+  <recv request="INVITE" timeout="{5000 + (pause_ms if version == 2 else 0)}">
     <action>
       <ereg regexp="m=audio [0-9]+ RTP/AVP {codec}" search_in="body" check_it="true" assign_to="7"/>
     </action>
@@ -198,6 +202,8 @@ def callee_scenario():
             <ereg regexp=".*" search_in="hdr" header="To:" assign_to="local"/>
         """)
         steps = ""
+        if pause_ms:
+            steps += f'<pause milliseconds="{pause_ms}"/>'
         for cseq, direction in [(10, "sendonly"), (11, "sendrecv")]:
             steps += f"""
   <send retrans="500"><![CDATA[
@@ -342,7 +348,7 @@ with tempfile.TemporaryDirectory() as directory:
                 "-p", args.port, "-mp", "8100", "-rtp_echo", "-m", calls, "-l", calls,
                 # Other calls cover forged BYEs; a takeover call's tags are not the scenario's own.
                 "-key", "attack_script", "/dev/null" if args.replaces else str(scenarios / "forged-bye.py"),
-                "-timeout", "15s", "-nostdin",
+                "-timeout", f"{15 + args.takeover_pause}s", "-nostdin",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
         path.write_bytes(caller_scenario(
@@ -355,7 +361,7 @@ with tempfile.TemporaryDirectory() as directory:
             "-key", "from_user", args.from_user or args.caller,
             "-p", "7000", "-mp", "8000", "-m", "1", "-l", "1",
             "-t", args.transport,
-            "-timeout", "15s", "-nostdin", "-audiotolerance", "0.5",
+            "-timeout", f"{15 + args.takeover_pause}s", "-nostdin", "-audiotolerance", "0.5",
             "-rtpcheck_debug",
         ]
         if args.callee_srtp:
@@ -378,7 +384,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert transferee.returncode == 0, f"Transferee scenario failed: {transferee.returncode}"
             result = subprocess.CompletedProcess(command, caller.wait(timeout=25))
         else:
-            result = subprocess.run(command, timeout=25, cwd=directory)
+            result = subprocess.run(command, timeout=25 + args.takeover_pause, cwd=directory)
         if result.returncode != (253 if args.rtp_failure else 0):
             for log in pathlib.Path(directory).glob("debugafile"):
                 lines = log.read_text().splitlines()

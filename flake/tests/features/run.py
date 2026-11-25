@@ -22,6 +22,7 @@ parser.add_argument("--no-callee", action="store_true", help="No extension answe
 parser.add_argument("--source", help="Local address the caller sends from")
 parser.add_argument("--ringing", help="Also register phone_a from a second phone running this scenario")
 parser.add_argument("--vendor", help="Answer as the PSTN vendor with this scenario instead of phone_a")
+parser.add_argument("--vendor-source", help="Local address the vendor answers from")
 parser.add_argument("--vendor-bye", help="The vendor hangs up with this script; the caller waits for its BYE")
 parser.add_argument("--did-refresh", nargs=2, metavar=("SCRIPT", "SOURCE"),
                     help="The DID caller refreshes its session with this script from SOURCE")
@@ -89,6 +90,7 @@ with tempfile.TemporaryDirectory() as directory:
             receivers.append(subprocess.Popen(
                 ["sipp", f"{args.address}:5060", "-sf", args.vendor, "-p", "6000", "-mp", "8100",
                  "-rtp_echo", "-m", "1", "-timeout", "25s", "-nostdin",
+                 *(["-i", args.vendor_source] if args.vendor_source else []),
                  *(["-key", "vendor_bye", args.vendor_bye] if args.vendor_bye else [])],
                 cwd=directory,
             ))

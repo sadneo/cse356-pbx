@@ -6,17 +6,17 @@ import socket
 import sys
 import time
 
-address, call_id, caller, vendor, contact, routes = (value.strip() for value in sys.argv[1:])
+local, address, call_id, caller, vendor, contact, routes = (value.strip() for value in sys.argv[1:])
 target = re.search(r"<([^>]+)>", contact)
 target = target.group(1) if target else contact
 # The caller checks 3 seconds of echoed audio before it expects the BYE.
 time.sleep(4)
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
-    peer.bind(("0.0.0.0", 6002))
+    peer.bind((local, 6002))
     peer.settimeout(5)
     request = "\r\n".join([
         f"BYE {target} SIP/2.0",
-        "Via: SIP/2.0/UDP 127.0.0.1:6002;branch=z9hG4bK-vendor-bye;rport",
+        f"Via: SIP/2.0/UDP {local}:6002;branch=z9hG4bK-vendor-bye;rport",
         f"From: {vendor}",
         f"To: {caller}",
         f"Call-ID: {call_id}",

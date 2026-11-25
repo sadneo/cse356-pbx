@@ -15,6 +15,20 @@
       "when": 1795124363540,
       "tag": "0001_leg_extension_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795327797469,
+      "tag": "0002_recording_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795559392754,
+      "tag": "0003_list_index_order",
+      "breakpoints": true
     }
   ]
 }

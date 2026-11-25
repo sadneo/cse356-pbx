@@ -114,11 +114,13 @@ async function publish(
   });
 }
 
-// Published outbox rows only serve debugging after this long; consumers dedupe redeliveries by
-// event id within the inbox retention, and by their own natural keys after that.
-const outboxRetention = "1 day";
-const inboxRetention = "7 days";
-const pruneInterval = 60 * 60 * 1000;
+// Published outbox rows serve only debugging and tests, which read recent events. Consumers dedupe
+// redeliveries by event id within the inbox retention, and by their own natural keys after that.
+// A redelivery follows its original within minutes: RabbitMQ requeues unacknowledged messages when
+// a consumer disconnects, and a publisher resends its unconfirmed batch when it restarts.
+const outboxRetention = "10 minutes";
+const inboxRetention = "1 day";
+const pruneInterval = 60 * 1000;
 // A publisher sends this many outbox rows per transaction and waits for their confirms together.
 const publishBatch = 100;
 

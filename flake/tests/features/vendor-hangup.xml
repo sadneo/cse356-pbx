@@ -32,7 +32,7 @@
   ]]></send>
   <recv request="ACK" timeout="5000">
     <action>
-      <exec command="python3 [vendor_bye] [remote_ip] '[call_id]' '[$1]' '[$2];tag=vendor-[call_number]' '[$3]' '[$4]'"/>
+      <exec command="python3 [vendor_bye] [local_ip] [remote_ip] '[call_id]' '[$1]' '[$2];tag=vendor-[call_number]' '[$3]' '[$4]'"/>
     </action>
   </recv>
   <!-- Keeps echoing the caller's audio until [vendor_bye] hangs up. -->

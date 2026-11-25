@@ -32,6 +32,7 @@ let
       cp ${./bootstrap.sql} etc/pbx-kamailio/bootstrap.sql
       cp ${kamailio}/share/kamailio/postgres/standard-create.sql etc/pbx-kamailio/standard.sql
       cp ${kamailio}/share/kamailio/postgres/usrloc-create.sql etc/pbx-kamailio/location.sql
+      cp ${kamailio}/share/kamailio/postgres/dialog-create.sql etc/pbx-kamailio/dialog.sql
       echo 'kamailio:x:1000:1000:Kamailio:/run/kamailio:/sbin/nologin' > etc/passwd
       echo 'kamailio:x:1000:' > etc/group
       mkdir -m 1777 tmp

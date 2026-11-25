@@ -72,7 +72,7 @@ just deploy-services '@cluster'
 
 Colmena copies system closures and activates the selected hosts; workloads pull the promoted
 GHCR digests. Kamailio and RTPEngine images are built and preloaded on the edge nodes, and the
-FreeSWITCH image on its node; they are separate from the application release catalog. Local application images are also preloaded
+FreeSWITCH image on every node it may run on; they are separate from the application release catalog. Local application images are also preloaded
 in offline VM tests.
 
 Changing only the node configuration does not update registry-backed applications; promote a
@@ -222,22 +222,27 @@ credentials.
 ## SIP activation and manual registration
 
 The SIP edge runs on the nodes in `sipEdge.nodes` (`flake/nixos/default.nix`); FreeSWITCH runs on
-`sipEdge.freeswitchNode`. keepalived on the edge nodes holds the virtual address
-(`sipEdge.virtualAddress`) that the floating IP points at, so web and SIP traffic reach whichever
-edge node is active. Edge nodes open UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall.
+one of `sipEdge.freeswitchNodes`, preferably not `sipEdge.preferredNode`. keepalived on the edge
+nodes holds the virtual address (`sipEdge.virtualAddress`) that the floating IP points at, so web
+and SIP traffic reach whichever edge node is active; the preferred node takes it back a minute
+after recovering. Edge nodes open UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall.
 Permit the same public ports in the OpenStack security group of every edge node's port, along with
 the RTPEngine media range (`mediaPorts` in [sip-edge.nix](../../flake/nixos/platform/sip-edge.nix),
-UDP 20000-29999 by default). Keep database, Kubernetes, FreeSWITCH, DMQ (UDP 5090), and RTPEngine
-control ports private.
+UDP 20000-29999 by default). Every FreeSWITCH node must accept UDP 5080 and 16384-19999 from the
+edge nodes and the virtual address. Keep database, Kubernetes, FreeSWITCH, DMQ (UDP 5090), and
+RTPEngine control ports private.
 
 The edge rolls one node at a time; the restarting node gives up the virtual address and copies
-registrations and dialogs from its peer when it returns, so new calls and registrations continue.
-Calls in progress through the restarting node drop. To see which node is active, run
-`ip -br -4 addr show ens3` on each edge node.
+registrations from its peer when it returns. The peer loads calls in progress from PostgreSQL on
+their next in-dialog request, so they continue. Calls set up within 5 s before the handover may
+drop. To see which node is active, run
+`ip -br -4 addr show ens3` on each edge node. To see which FreeSWITCH node Kamailio routes to, run
+`kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list` in a Kamailio container; the active
+node shows `FLAGS: AP`.
 
 The host-networked edge and FreeSWITCH reach PostgreSQL and the services through an explicit
-network-policy allowance. `sipEdge.nodes` and `sipEdge.extraSourceAddresses` identify their
-permitted IPv4 sources. On an edge node, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
+network-policy allowance. `sipEdge.nodes`, `sipEdge.freeswitchNodes`, and
+`sipEdge.extraSourceAddresses` identify their permitted IPv4 sources. On an edge node, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
 checking connectivity. Keep the configured extra addresses aligned with the host's Flannel address
 if a node or its PodCIDR allocation changes.
 

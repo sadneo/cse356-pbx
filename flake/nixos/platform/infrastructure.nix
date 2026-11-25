@@ -8,8 +8,11 @@ let
     rabbitmqStorageClass
     ;
   sipEdgeEnabled = platform.sipEdge.enable;
-  sipEdgeAddresses =
-    builtins.attrValues platform.sipEdge.nodes ++ platform.sipEdge.extraSourceAddresses;
+  sipEdgeAddresses = lib.unique (
+    builtins.attrValues platform.sipEdge.nodes
+    ++ builtins.attrValues platform.sipEdge.freeswitchNodes
+    ++ platform.sipEdge.extraSourceAddresses
+  );
   namespace = "pbx";
 
   catalog = lib.importJSON ../../../services/catalog.json;
@@ -63,7 +66,8 @@ in
           };
           postgresql.parameters = {
             shared_buffers = "128MB";
-            max_connections = "100";
+            # Each Kamailio SIP worker holds about two connections (auth and SQL), on both edge nodes.
+            max_connections = "200";
             # Most WAL is full-page images, which compress well.
             wal_compression = "lz4";
             # Replicas stream through replication slots, which hold the WAL they still need;

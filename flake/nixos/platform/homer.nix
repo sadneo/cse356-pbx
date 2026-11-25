@@ -8,8 +8,12 @@ let
   namespace = "pbx";
   labels.app = "homer";
   dataPath = "/data/homer";
-  sipEdgeAddresses =
-    builtins.attrValues platform.sipEdge.nodes ++ platform.sipEdge.extraSourceAddresses;
+  # FreeSWITCH may run on nodes outside the edge.
+  sipEdgeAddresses = lib.unique (
+    builtins.attrValues platform.sipEdge.nodes
+    ++ builtins.attrValues platform.sipEdge.freeswitchNodes
+    ++ platform.sipEdge.extraSourceAddresses
+  );
   env = lib.mapAttrsToList lib.nameValuePair {
     HOMER_INGEST_ENABLE = "true";
     HOMER_STORAGE_ENABLE = "true";

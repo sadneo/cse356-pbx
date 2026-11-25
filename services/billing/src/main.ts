@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { implement } from "@orpc/server";
 import { billingApi, billingRpc, operatorBillingApi } from "@pbx/contracts/api";
 import { actor, identityClient, pbxClient, requireOperator } from "@pbx/runtime/auth";
@@ -58,6 +59,13 @@ const policy = billingPolicyService(db);
 const credit = creditService(db, billingInvoices, (businessId) =>
   pbxClient().departureStatus({ businessId }),
 );
+// SCAN_INTERVAL_MS replaces every scan period; integration tests set it to avoid waiting on ticks.
+const scanInterval = z.coerce
+  .number()
+  .int()
+  .positive()
+  .optional()
+  .parse(process.env.SCAN_INTERVAL_MS);
 function schedule(name: BillingScan, interval: number, work: () => Promise<void>) {
   const tick = () =>
     runScan(name, work).catch((error: unknown) =>
@@ -65,7 +73,7 @@ function schedule(name: BillingScan, interval: number, work: () => Promise<void>
     );
   setInterval(() => {
     void tick();
-  }, interval).unref();
+  }, scanInterval ?? interval).unref();
   void tick();
 }
 if (worker) {

@@ -71,12 +71,9 @@ export const voicemailMessages = callsMedia.table(
     check("voicemail_folder_valid", sql`${t.folder} IN ('new', 'saved')`),
     // Deleted messages keep their row, without audio, so producer retries stay deduplicated.
     check("voicemail_live_asset", sql`${t.deletedAt} IS NOT NULL OR ${t.assetId} IS NOT NULL`),
-    index("messages_mailbox_folder_received_idx").on(
-      t.mailboxId,
-      t.folder,
-      t.receivedAt.desc(),
-      t.id.desc(),
-    ),
+    // Ascending columns: a backward scan serves the newest-first lists. Drizzle's .desc() builds
+    // DESC NULLS LAST, which ORDER BY ... DESC (NULLS FIRST) cannot use.
+    index("messages_mailbox_folder_received_idx").on(t.mailboxId, t.folder, t.receivedAt, t.id),
   ],
 );
 
@@ -101,8 +98,9 @@ export const audioAssets = callsMedia.table(
   },
   (t) => [
     unique("assets_business_id_unique").on(t.businessId, t.id),
+    // Ascending, like messages_mailbox_folder_received_idx.
     index("assets_business_kind_created_idx")
-      .on(t.businessId, t.kind, t.createdAt.desc(), t.id.desc())
+      .on(t.businessId, t.kind, t.createdAt, t.id)
       .where(sql`${t.status} = 'ready'`),
     index("assets_sweep_idx").on(t.status, t.updatedAt),
   ],
@@ -133,10 +131,14 @@ export const callRecordings = callsMedia.table(
       "recordings_source_pair",
       sql`(${t.source} IS NULL AND ${t.sourceLegId} IS NULL) OR (${t.source} IS NOT NULL AND ${t.source} IN ('freeswitch', 'kamailio') AND ${t.sourceLegId} IS NOT NULL)`,
     ),
+    // Ascending, like messages_mailbox_folder_received_idx.
     index("recordings_business_started_idx")
-      .on(t.businessId, t.startedAt.desc(), t.id.desc())
+      .on(t.businessId, t.startedAt, t.id)
       .where(sql`${t.deletedAt} IS NULL`),
     index("recordings_session_idx").on(t.businessId, t.sessionId),
+    index("recordings_expiry_idx")
+      .on(t.startedAt)
+      .where(sql`${t.deletedAt} IS NULL`),
   ],
 );
 
@@ -181,7 +183,8 @@ export const callLegs = callsMedia.table(
   },
   (table) => [
     unique("leg_source_identity_unique").on(table.source, table.sourceLegId),
-    index("legs_business_ended_idx").on(table.businessId, table.endedAt.desc(), table.id.desc()),
+    // Ascending, like messages_mailbox_folder_received_idx.
+    index("legs_business_ended_idx").on(table.businessId, table.endedAt, table.id),
     foreignKey({
       columns: [table.businessId, table.sessionId],
       foreignColumns: [callSessions.businessId, callSessions.id],
