@@ -80,6 +80,8 @@ with tempfile.TemporaryDirectory() as directory:
             "sipp", f"{args.address}:5061", "-sf", str(callee), "-s", "phone_a", "-t", "l1", *tls,
             "-au", "phone_a", "-ap", "vm-phone-password", "-key", "from_user", "phone_a",
             "-key", "aor_user", "phone_a", "-cid_str", call_id,
+            # A phone whose TLS connection breaks reconnects and keeps its call, so SIPp does too.
+            "-max_reconnect", "10", "-reconnect_close", "false", "-reconnect_sleep", "500",
         ]
     else:
         callee.write_text(text)
