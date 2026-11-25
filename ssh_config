@@ -11,7 +11,7 @@ Host cluster-4
 	HostName 10.0.0.78
 
 Host cluster-5
-	HostName 10.0.2.88
+	HostName 10.0.1.120
 
 Host cluster-2 cluster-3 cluster-4 cluster-5
 	ProxyJump cluster-1
