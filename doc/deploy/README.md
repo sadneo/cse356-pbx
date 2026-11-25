@@ -192,6 +192,15 @@ one-time password for `admin`:
 ssh cluster-1 'k3s kubectl logs -n pbx deployment/homer | grep bootstrap_password'
 ```
 
+Homer's dashboards and the IP aliases in its call ladders are Nix expressions in
+[homer-dashboards.nix](../../flake/nixos/platform/homer-dashboards.nix) and
+[homer.nix](../../flake/nixos/platform/homer.nix). They ship as the `homer-provisioning` ConfigMap,
+and a sidecar in the Homer pod saves them as shared dashboards within a minute of each change,
+without restarting Homer. It signs in as `provisioner`, an admin account the pod's init container
+gives a fresh random password on every start. Change dashboards there, since edits saved in the
+Homer UI are overwritten by the next change, and dashboards removed from the file are deleted. The
+sidecar image is preloaded on every node, so deploy every node before Homer can schedule onto it.
+
 ## Garage storage
 
 The Garage node list and disk devices are configured in `flake/nixos/default.nix`. Each Garage node
