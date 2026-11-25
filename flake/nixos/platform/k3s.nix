@@ -4,6 +4,14 @@ let
 in
 {
   boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+  # Flannel and the CNI create these interfaces. Left to dhcpcd, flannel.1 can gain a link-local
+  # address before its pod-network one, and the node then sends pod traffic from 169.254.0.0/16.
+  networking.dhcpcd.denyInterfaces = [
+    "flannel*"
+    "cni*"
+    "veth*"
+  ];
+
   networking.firewall = {
     # Restrict these ports to cluster peers in the upstream security group.
     allowedTCPPorts = [
