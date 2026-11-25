@@ -46,6 +46,14 @@ if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https:
   echo "SIP_REALM and PUBLIC_ORIGIN must be a hostname and an HTTPS origin" >&2
   exit 1
 fi
+# Edge nodes share a /16, so the low 16 bits of the node address tell their dialog ids apart.
+IFS=. read -r _ _ octet3 octet4 <<<"$KAM_NODE_IP"
+export KAM_DIALOG_ID=$((10#$octet3 * 256 + 10#$octet4))
+export KAM_DIALOG_DB_MODE="${KAM_DIALOG_DB_MODE:-2}"
+if [[ $KAM_DIALOG_DB_MODE != [12] ]]; then
+  echo "KAM_DIALOG_DB_MODE must be 1 (realtime) or 2 (delayed)" >&2
+  exit 1
+fi
 # A single node is its own DMQ peer.
 export KAM_DMQ_SERVER="sip:${KAM_NODE_IP}:5090"
 export KAM_DMQ_NOTIFY="${KAM_DMQ_NOTIFY:-$KAM_DMQ_SERVER}"

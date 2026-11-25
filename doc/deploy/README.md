@@ -208,8 +208,9 @@ edge nodes and the virtual address. Keep database, Kubernetes, FreeSWITCH, DMQ (
 RTPEngine control ports private.
 
 The edge rolls one node at a time; the restarting node gives up the virtual address and copies
-registrations and dialogs from its peer when it returns, so new calls and registrations continue.
-Calls in progress through the restarting node drop. To see which node is active, run
+registrations from its peer when it returns. The peer loads calls in progress from PostgreSQL on
+their next in-dialog request, so they continue. Calls set up within 5 s before the handover may
+drop. To see which node is active, run
 `ip -br -4 addr show ens3` on each edge node. To see which FreeSWITCH node Kamailio routes to, run
 `kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list` in a Kamailio container; the active
 node shows `FLAGS: AP`.
