@@ -8,6 +8,7 @@ let
     cluster-2 = "130.245.168.209";
     cluster-3 = "130.245.168.238";
     cluster-4 = "130.245.168.215";
+    cluster-5 = "130.245.168.224";
   };
   mkHive =
     preloadImages:
@@ -162,6 +163,7 @@ let
                 "10.42.1.0"
                 "10.42.2.0"
                 "10.42.3.0"
+                "10.42.4.0"
               ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
@@ -178,6 +180,10 @@ let
       cluster-4.services.k3s = {
         role = "agent";
         nodeIP = "10.0.0.78";
+      };
+      cluster-5.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.2.88";
       };
     };
 
