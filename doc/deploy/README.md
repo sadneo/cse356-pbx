@@ -183,9 +183,10 @@ cluster peers.
 
 Homer ([homer.nix](../../flake/nixos/platform/homer.nix)) stores the SIP messages Kamailio and
 FreeSWITCH send, and RTPEngine's RTCP quality reports, for 7 days. They reach its HEP Service at the
-fixed address `10.43.0.60:9060`. Homer has no public route; `just homer` tunnels its UI over SSH
-to `http://localhost:8080`. On its first start with an empty volume, Homer prints a one-time
-password for `admin`:
+fixed address `10.43.0.60:9060`, which admits HEP only from the edge, FreeSWITCH, and media node
+addresses and `sipEdge.extraSourceAddresses`. Homer has no public route; `just homer` tunnels its
+UI over SSH to `http://localhost:8080`. On its first start with an empty volume, Homer prints a
+one-time password for `admin`:
 
 ```sh
 ssh cluster-1 'k3s kubectl logs -n pbx deployment/homer | grep bootstrap_password'
