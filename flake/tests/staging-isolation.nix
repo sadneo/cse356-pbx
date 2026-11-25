@@ -122,9 +122,12 @@ assert check "staging tools" (
   lib.all
     (
       name:
-      lib.all (
-        tool: lib.any (package: lib.getName package == tool) staging.${name}.environment.systemPackages
-      ) [ "pbx-staging-guard" "pbx-staging-smoke" ]
+      lib.all
+        (tool: lib.any (package: lib.getName package == tool) staging.${name}.environment.systemPackages)
+        [
+          "pbx-staging-guard"
+          "pbx-staging-smoke"
+        ]
     )
     [
       "staging-build"
