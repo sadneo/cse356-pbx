@@ -144,14 +144,7 @@ printf '%s' "$password"
   const original = ssh(destination!, `cat ${quote(file)}`);
   const update = updateManifest(original, passwordHash);
   process.stdout.write(ssh(destination!, "bash -s", remoteUpdate(file, original, update)));
-  const origin = ssh(
-    destination!,
-    "k3s kubectl -n pbx exec deploy/identity -- printenv PUBLIC_ORIGIN",
-  ).trim();
-  const url = new URL(origin);
-  if (url.protocol !== "https:")
-    throw new Error("Password configured, but PUBLIC_ORIGIN must use HTTPS for secure login");
-  console.log(`Operator password configured. Log in as operator at ${url.origin}/login`);
+  console.log("Operator password configured. Log in as operator.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

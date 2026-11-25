@@ -18,6 +18,7 @@ node_modules/
 .tanstack/
 /dist/
 **/dist/
+*.tsbuildinfo
 
 *.tar
 
