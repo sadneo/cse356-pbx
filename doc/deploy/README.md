@@ -245,9 +245,11 @@ node shows `FLAGS: AP`.
 
 The host-networked edge and FreeSWITCH reach PostgreSQL and the services through an explicit
 network-policy allowance. `sipEdge.nodes`, `sipEdge.freeswitchNodes`, and
-`sipEdge.extraSourceAddresses` identify their permitted IPv4 sources. On an edge node, inspect `ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` when
-checking connectivity. Keep the configured extra addresses aligned with the host's Flannel address
-if a node or its PodCIDR allocation changes.
+`sipEdge.extraSourceAddresses` identify their permitted IPv4 sources; the latter covers the pod
+network (`10.42.0.0/16`), which hosts send from through Flannel. When checking connectivity, run
+`ip -4 address show dev flannel.1` and `ip route get <database-pod-IP>` on the node: the route's
+`src` must be the node's `10.42.N.0` address. dhcpcd ignores Flannel, CNI, and veth interfaces so
+it cannot give `flannel.1` a link-local address that the node would send from instead.
 
 Provision the SIP edge Secrets (Kamailio database and FreeSWITCH event socket) only when their
 credential file and Kubernetes Secrets are absent:

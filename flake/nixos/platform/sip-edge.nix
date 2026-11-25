@@ -276,7 +276,7 @@ in
     extraSourceAddresses = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "Additional host IPv4 source addresses allowed to reach PostgreSQL, including each SIP host's Flannel interface address.";
+      description = "Additional IPv4 addresses or CIDR blocks allowed to reach PostgreSQL, Telephony, and Calls/media from host-network processes, such as the pod network that nodes send from through Flannel.";
     };
     publicAddress = lib.mkOption {
       type = lib.types.str;

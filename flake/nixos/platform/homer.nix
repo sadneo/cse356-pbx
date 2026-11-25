@@ -231,7 +231,9 @@ in
           policyTypes = [ "Ingress" ];
           ingress = [
             {
-              from = map (address: { ipBlock.cidr = "${address}/32"; }) sipEdgeAddresses;
+              from = map (address: {
+                ipBlock.cidr = if lib.hasInfix "/" address then address else "${address}/32";
+              }) sipEdgeAddresses;
               ports = [
                 {
                   protocol = "UDP";

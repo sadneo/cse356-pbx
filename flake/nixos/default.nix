@@ -158,14 +158,9 @@ let
                 publicAddress = mediaPublicAddresses.${name};
               }) nodes;
               preferredNode = "cluster-1";
-              # Flannel interface addresses of the edge and FreeSWITCH nodes.
-              extraSourceAddresses = [
-                "10.42.0.0"
-                "10.42.1.0"
-                "10.42.2.0"
-                "10.42.3.0"
-                "10.42.4.0"
-              ];
+              # Host-network processes reach pods on other nodes from the node's Flannel address,
+              # which k3s assigns from the cluster's pod network as nodes join.
+              extraSourceAddresses = [ "10.42.0.0/16" ];
               publicAddress = "130.245.136.47";
               secretsFile = "/var/lib/pbx-platform/kamailio-secret.yaml";
             };

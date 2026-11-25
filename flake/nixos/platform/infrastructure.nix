@@ -154,7 +154,9 @@ in
             (traefikIngress 3000)
           ]
           ++ lib.optional sipEdgeEnabled {
-            from = map (address: { ipBlock.cidr = "${address}/32"; }) sipEdgeAddresses;
+            from = map (address: {
+              ipBlock.cidr = if lib.hasInfix "/" address then address else "${address}/32";
+            }) sipEdgeAddresses;
             # Kamailio's directory database, FreeSWITCH's callbacks to Telephony, and spooled
             # recording and voicemail uploads to Calls/media.
             ports = [
