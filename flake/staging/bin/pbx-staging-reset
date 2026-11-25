@@ -16,7 +16,8 @@ restart() {
   $kubectl delete pod -l app=sip-edge --wait=true
   local desired ready pods
   for _ in $(seq 150); do
-    read -r desired ready < <($kubectl get daemonset sip-edge -o jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")
+    # A here-string adds the newline jsonpath omits; read fails at EOF without one.
+    read -r desired ready <<<"$($kubectl get daemonset sip-edge -o jsonpath="{.status.desiredNumberScheduled} {.status.numberReady}")"
     pods=$($kubectl get pod -l app=sip-edge -o name | wc -l)
     if ((desired > 0 && ready == desired && pods == desired)); then
       return
