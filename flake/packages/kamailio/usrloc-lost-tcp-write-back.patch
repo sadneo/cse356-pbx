@@ -5,13 +5,14 @@ timer too; FL_DELCLB, above the registrar save() flags that become contact
 flags, marks contacts that already had it. An expired contact
 whose database delete fails stays in memory and a later timer run retries the
 delete, so a restart cannot reload it; FL_EXPCLB keeps its expiry callback and
-statistic to one. After a failed delete the timer process waits 1, 2, 4, ...
-up to 30 s before trying any delete again, so a failing database costs at most
-one query timeout per wait.
+statistic to one. After any failed contact write (insert, update or delete)
+the timer process waits 1, 2, 4, ... up to 30 s before writing any contact
+again; contacts stay dirty and are written after the wait. A failing database
+costs at most one query timeout per wait.
 
 --- a/src/modules/registrar/registrar.h
 +++ b/src/modules/registrar/registrar.h
-@@ -58,6 +58,8 @@ extern int
+@@ -58,6 +58,8 @@
  #define REG_SAVE_NOVARIATION_FL (1 << 3) /* do not apply expire range */
  #define REG_SAVE_PREPRPL_FL (1 << 4)	 /* prepare headers for reply */
  #define REG_SAVE_ALL_FL ((1 << 5) - 1)
@@ -22,7 +23,7 @@ one query timeout per wait.
  #define REG_OUTBOUND_SUPPORTED 1
 --- a/src/modules/usrloc/usrloc.h
 +++ b/src/modules/usrloc/usrloc.h
-@@ -66,6 +66,7 @@ typedef enum flags
+@@ -66,6 +66,7 @@
  	FL_DMQRPL = 1 << 1,		 /*!< DMQ replication */
  	FL_EXPCLB = 1 << 2,		 /*!< Expired callback executed */
  	FL_KASENT = 1 << 3,		 /*!< Keepalive sent to contact */
@@ -32,18 +33,28 @@ one query timeout per wait.
  
 --- a/src/modules/usrloc/urecord.c
 +++ b/src/modules/usrloc/urecord.c
-@@ -373,6 +373,10 @@ static inline void wt_timer(urecord_t *_
+@@ -373,6 +373,20 @@
   * ones in the DB.
   * \param _r processed record
   */
-+/* backoff for deleting expired contacts while the database fails */
-+static time_t wb_delete_retry_at = 0;
-+static int wb_delete_backoff = 0;
++/* backoff for every contact write while the database fails */
++static time_t wb_db_retry_at = 0;
++static int wb_db_backoff = 0;
++
++/* wait 1, 2, 4, ... up to 30 s before the next database write */
++static inline void wb_db_failed(void)
++{
++	wb_db_backoff = wb_db_backoff ? wb_db_backoff * 2 : 1;
++	if(wb_db_backoff > 30) {
++		wb_db_backoff = 30;
++	}
++	wb_db_retry_at = ul_act_time + wb_db_backoff;
++}
 +
  static inline void wb_timer(urecord_t *_r)
  {
  	ucontact_t *ptr, *t;
-@@ -383,29 +387,33 @@ static inline void wb_timer(urecord_t *_
+@@ -383,29 +397,33 @@
  	ptr = _r->contacts;
  
  	while(ptr) {
@@ -92,32 +103,69 @@ one query timeout per wait.
  			}
  
  			t = ptr;
-@@ -413,11 +421,22 @@ static inline void wb_timer(urecord_t *_
+@@ -413,15 +431,27 @@
  
  			/* Should we remove the contact from the database ? */
  			if(st_expired_ucontact(t) == 1) {
 +				/* keep it in memory until a later retry */
-+				if(ul_act_time < wb_delete_retry_at) {
++				if(ul_act_time < wb_db_retry_at) {
 +					continue;
 +				}
  				if(db_delete_ucontact(t) < 0) {
-+					wb_delete_backoff = wb_delete_backoff ? wb_delete_backoff * 2 : 1;
-+					if(wb_delete_backoff > 30) {
-+						wb_delete_backoff = 30;
-+					}
-+					wb_delete_retry_at = ul_act_time + wb_delete_backoff;
++					wb_db_failed();
  					LM_ERR("failed to delete contact from the database"
 -						   " (aor: %.*s)\n",
 -							t->aor->len, ZSW(t->aor->s));
 +						   " (aor: %.*s), retrying in %d s\n",
-+							t->aor->len, ZSW(t->aor->s), wb_delete_backoff);
++							t->aor->len, ZSW(t->aor->s), wb_db_backoff);
 +					continue;
  				}
-+				wb_delete_backoff = 0;
++				wb_db_backoff = 0;
  			}
  
  			mem_delete_ucontact(_r, t);
-@@ -656,6 +675,7 @@ int delete_ucontact(urecord_t *_r, struc
+ 		} else {
++			/* the contact stays dirty until a write after the backoff */
++			if(ul_act_time < wb_db_retry_at) {
++				ptr = ptr->next;
++				continue;
++			}
+ 			/* Determine the operation we have to do */
+ 			old_state = ptr->state;
+ 			op = st_flush_ucontact(ptr);
+@@ -432,10 +462,13 @@
+ 
+ 				case 1: /* insert */
+ 					if(db_insert_ucontact(ptr) < 0) {
++						wb_db_failed();
+ 						LM_ERR("inserting contact into database failed"
+-							   " (aor: %.*s)\n",
+-								ptr->aor->len, ZSW(ptr->aor->s));
++							   " (aor: %.*s), retrying in %d s\n",
++								ptr->aor->len, ZSW(ptr->aor->s), wb_db_backoff);
+ 						ptr->state = old_state;
++					} else {
++						wb_db_backoff = 0;
+ 					}
+ 					break;
+ 
+@@ -445,9 +478,13 @@
+ 					else
+ 						res = db_update_ucontact(ptr);
+ 					if(res < 0) {
+-						LM_ERR("updating contact in db failed (aor: %.*s)\n",
+-								ptr->aor->len, ZSW(ptr->aor->s));
++						wb_db_failed();
++						LM_ERR("updating contact in db failed (aor: %.*s),"
++							   " retrying in %d s\n",
++								ptr->aor->len, ZSW(ptr->aor->s), wb_db_backoff);
+ 						ptr->state = old_state;
++					} else {
++						wb_db_backoff = 0;
+ 					}
+ 					break;
+ 			}
+@@ -656,6 +693,7 @@
  	if(exists_ulcb_type(UL_CONTACT_DELETE)) {
  		run_ul_callbacks(UL_CONTACT_DELETE, _c);
  	}
