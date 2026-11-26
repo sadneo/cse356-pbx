@@ -209,13 +209,19 @@ async function shiftPeriod(days: number) {
   await sql`UPDATE billing.invoices SET created_at = created_at - ${days} * interval '1 day', period_start = period_start - ${days} * interval '1 day', period_end = period_end - ${days} * interval '1 day' WHERE business_id = ${businessId}`;
 }
 
-async function insertUsageLeg(incoming = false, answeredSeconds = 30, did = "+18005550999") {
+/** `sessionId` defaults to the leg's own id, which makes the leg its session's caller leg. */
+async function insertUsageLeg(
+  incoming = false,
+  answeredSeconds = 30,
+  did = "+18005550999",
+  sessionId?: string,
+) {
   const id = randomUUID();
   const endedAt = new Date();
   const leg = {
     source: "freeswitch" as const,
     sourceLegId: id,
-    sessionId: id,
+    sessionId: sessionId ?? id,
     businessId,
     direction: incoming ? ("incoming" as const) : ("outgoing" as const),
     caller: "+12015550100",
@@ -646,6 +652,29 @@ test.each([
     expect(actual[0]?.rating_status).toBe("rated");
   },
 );
+
+test("an answered toll-free call is charged once, on the caller's leg and not the rung one", async () => {
+  const db = drizzle(sql);
+  const number = "+18005550999";
+  const purchaseId = randomUUID();
+  await subscriptionService(db, invoiceService(db)).purchase({
+    businessId,
+    requestId: purchaseId,
+    product: "toll_free_number",
+    quantity: 1,
+    resourceRef: number,
+  });
+  await subscriptionService(db, invoiceService(db)).activateNumber(businessId, purchaseId, number);
+  const caller = await insertUsageLeg(true, 60, number);
+  const rung = await insertUsageLeg(true, 60, number, caller);
+  await usageService(db).recover();
+  expect(
+    await sql`SELECT id, kind, charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} ORDER BY id = ${caller} DESC`,
+  ).toEqual([
+    { id: caller, kind: "toll_free_in", charge_cents: "5.2" },
+    { id: rung, kind: "free", charge_cents: "0" },
+  ]);
+});
 
 test("included minutes work when renewal runs first", async () => {
   const db = drizzle(sql);

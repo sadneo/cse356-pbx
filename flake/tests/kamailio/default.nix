@@ -226,6 +226,18 @@ pkgs.testers.runNixOSTest (
               assert "487|f|102|101" in records, records
               assert len(records) == 12, records
 
+          with subtest("a quote in the phone's Call-ID is stored as text in the call record"):
+              import shlex
+              # Escaped with a backslash, the quote would end the SQL string and run the rest.
+              call_id = "cdr-quote-'||current_user||'\\@pbx.test"
+              others = "sudo -u postgres psql -d pbx -Atc \"SELECT count(*), md5(string_agg(c::text, ',' ORDER BY id)) FROM telephony.kamailio_cdrs c WHERE call_id NOT LIKE 'cdr-quote-%'\""
+              before = server.succeed(others)
+              client.succeed(calls + "caller_a phone_a 6000 200 --call-id " + shlex.quote(call_id))
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              quoted = server.wait_until_succeeds("sudo -u postgres psql -d pbx -Atc \"SELECT call_id, caller, callee, sip_code FROM telephony.kamailio_cdrs WHERE call_id LIKE 'cdr-quote-%'\" | grep .", timeout=10).strip()
+              assert quoted == f"{call_id}|102|101|200", quoted
+              assert server.succeed(others) == before, before
+
           with subtest("metrics report registration, call, and capacity counters"):
               metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
               values = dict(line.split()[:2] for line in metrics.splitlines() if line and not line.startswith("#"))
