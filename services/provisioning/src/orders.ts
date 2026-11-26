@@ -110,12 +110,15 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         did.relationships.order.data.id === order.didwwOrderId,
     );
     if (!owned) return;
-    const [routing] = await db
+    // Confirm and extend the lease before routing, so a superseded worker stops here. The DID is
+    // recorded only with the order's outcome: a routing or Billing error leaves the order as it was
+    // (normally `processing`) for the next attempt.
+    const [leased] = await db
       .update(numberOrders)
-      .set({ status: "routing", didwwDidId: owned.id })
+      .set({ leaseUntil: new Date(Date.now() + 300_000) })
       .where(and(held, inArray(numberOrders.status, ["processing", "routing"])))
       .returning({ id: numberOrders.id });
-    if (!routing) return;
+    if (!leased) return;
     const routed = await didww.routeDid(owned.id, order.trunkId);
     if (
       routed.id !== owned.id ||
@@ -149,6 +152,7 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         .update(numberOrders)
         .set({
           status: "provider_failed",
+          didwwDidId: owned.id,
           lastError: `Billing rejected the routed number: ${error.message}`,
           closedAt: new Date(),
         })
@@ -166,11 +170,12 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         .update(numberOrders)
         .set({
           status: "active",
+          didwwDidId: owned.id,
           lastError: null,
           coverageEnd,
           billingInvoiceId: billed.billing.invoice.id,
         })
-        .where(and(held, eq(numberOrders.status, "routing")))
+        .where(and(held, inArray(numberOrders.status, ["processing", "routing"])))
         .returning({ id: numberOrders.id });
       if (!active) return;
       const [created] = await tx
