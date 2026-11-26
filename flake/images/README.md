@@ -36,3 +36,10 @@ RTPEngine on every media node; the
 [platform module](../nixos/platform/sip-edge.nix) defines placement, addresses, secrets, probes,
 and firewall ports. See the [telephony design](../../doc/telephony/DESIGN.md) for configuration,
 protocol verification, deployment prerequisites, and transport limits.
+
+## Homer provisioner
+
+[homer-provisioner/](homer-provisioner/default.nix) applies the Homer dashboards and IP aliases
+from a mounted directory through Homer's API, and again whenever the files change. It runs as a
+sidecar in the Homer pod and is preloaded on every node; the
+[Homer module](../nixos/platform/homer.nix) supplies its account and files.

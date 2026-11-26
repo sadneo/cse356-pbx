@@ -1,6 +1,11 @@
 # Homer 11: SIP capture (HEP) and search, as one all-in-one process. It keeps the DuckLake catalog
 # in SQLite and the captured messages as Parquet on its own volume, so it needs no database.
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   platform = config.services.pbx.platform;
@@ -8,13 +13,56 @@ let
   namespace = "pbx";
   labels.app = "homer";
   dataPath = "/data/homer";
+  edge = platform.sipEdge;
   # FreeSWITCH and RTPEngine may run on nodes outside the edge.
   sipEdgeAddresses = lib.unique (
-    builtins.attrValues platform.sipEdge.nodes
-    ++ builtins.attrValues platform.sipEdge.freeswitchNodes
-    ++ lib.mapAttrsToList (_: node: node.address) platform.sipEdge.mediaNodes
-    ++ platform.sipEdge.extraSourceAddresses
+    builtins.attrValues edge.nodes
+    ++ builtins.attrValues edge.freeswitchNodes
+    ++ lib.mapAttrsToList (_: node: node.address) edge.mediaNodes
+    ++ edge.extraSourceAddresses
   );
+  kamailioAddresses = lib.unique (
+    lib.optional (edge.virtualAddress != null) edge.virtualAddress ++ builtins.attrValues edge.nodes
+  );
+
+  # A sidecar applies the dashboards and IP aliases from the homer-provisioning ConfigMap, signed in
+  # as an admin account the init container creates with a fresh password on every pod start.
+  provisioner = pkgs.callPackage ../../images/homer-provisioner { };
+  provisionerUser = "provisioner";
+  credentialsPath = "/run/homer-provisioner";
+  provisioningPath = "/etc/homer-provisioning";
+  settingsPath = "${dataPath}/homer_settings.duckdb";
+  dashboards = import ./homer-dashboards.nix {
+    inherit lib kamailioAddresses;
+    inherit (edge) didAddresses;
+  };
+  # Names for addresses in Homer's call ladders. Each node runs RTPEngine and may run FreeSWITCH.
+  alias = name: ip: {
+    alias = name;
+    inherit ip;
+    mask = 32;
+  };
+  aliases =
+    lib.mapAttrsToList alias (
+      lib.mapAttrs (_: node: node.address) edge.mediaNodes // edge.freeswitchNodes // edge.nodes
+    )
+    ++ lib.optional (edge.virtualAddress != null) (alias "sip-edge" edge.virtualAddress)
+    ++ map (alias "did-provider") edge.didAddresses;
+  containerSecurity = {
+    allowPrivilegeEscalation = false;
+    readOnlyRootFilesystem = true;
+    capabilities.drop = [ "ALL" ];
+  };
+  dataMounts = [
+    {
+      name = "data";
+      mountPath = dataPath;
+    }
+    {
+      name = "tmp";
+      mountPath = "/tmp";
+    }
+  ];
   env = lib.mapAttrsToList lib.nameValuePair {
     HOMER_INGEST_ENABLE = "true";
     HOMER_STORAGE_ENABLE = "true";
@@ -42,7 +90,7 @@ let
     HOMER_NODE_FLIGHT_SERVER_HOST = "127.0.0.1";
     HOMER_COORDINATOR_HTTP_SERVER_HOST = "0.0.0.0";
     HOMER_COORDINATOR_HTTP_SERVER_PORT = "8080";
-    HOMER_COORDINATOR_SETTINGS_DB_PATH = "${dataPath}/homer_settings.duckdb";
+    HOMER_COORDINATOR_SETTINGS_DB_PATH = settingsPath;
 
     HOMER_PROMETHEUS_ENABLE = "true";
     HOMER_PROMETHEUS_PORT = "9090";
@@ -83,8 +131,23 @@ in
     message = "Homer captures the SIP edge's traffic and requires services.pbx.platform.sipEdge.";
   };
 
+  # Homer may run on any node.
+  config.services.k3s.images = lib.mkIf cfg.enable [ provisioner ];
+
   config.services.k3s.manifests."50-pbx-homer" = lib.mkIf (platform.deploy && cfg.enable) {
     content = [
+      {
+        apiVersion = "v1";
+        kind = "ConfigMap";
+        metadata = {
+          name = "homer-provisioning";
+          inherit namespace;
+        };
+        data = {
+          "dashboards.json" = builtins.toJSON dashboards;
+          "aliases.json" = builtins.toJSON aliases;
+        };
+      }
       {
         apiVersion = "v1";
         kind = "PersistentVolumeClaim";
@@ -122,6 +185,37 @@ in
                 fsGroup = 1000;
                 seccompProfile.type = "RuntimeDefault";
               };
+              initContainers = [
+                {
+                  # Homer stores a SHA-256 hex digest as a legacy password hash; the password is
+                  # 256 random bits, so it needs no salt or stretching.
+                  name = "provisioner-credentials";
+                  inherit (cfg) image;
+                  command = [
+                    "bash"
+                    "-euo"
+                    "pipefail"
+                    "-c"
+                    ''
+                      password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+                      hash=$(printf %s "$password" | sha256sum | cut -d ' ' -f 1)
+                      printf '{"coordinator":{"settings_db_path":"%s","auth":{"type":"internal","admin_user":"%s","admin_password_hash":"%s"}}}' \
+                        ${settingsPath} ${provisionerUser} "$hash" >${credentialsPath}/reset.json
+                      /homer --reset-admin-password --config-path ${credentialsPath}/reset.json
+                      rm ${credentialsPath}/reset.json
+                      printf %s "$password" >${credentialsPath}/password
+                    ''
+                  ];
+                  workingDir = dataPath;
+                  securityContext = containerSecurity;
+                  volumeMounts = dataMounts ++ [
+                    {
+                      name = "credentials";
+                      mountPath = credentialsPath;
+                    }
+                  ];
+                }
+              ];
               containers = [
                 {
                   name = "homer";
@@ -145,11 +239,7 @@ in
                       containerPort = 9090;
                     }
                   ];
-                  securityContext = {
-                    allowPrivilegeEscalation = false;
-                    readOnlyRootFilesystem = true;
-                    capabilities.drop = [ "ALL" ];
-                  };
+                  securityContext = containerSecurity;
                   resources = {
                     requests = {
                       cpu = "100m";
@@ -162,13 +252,39 @@ in
                     path = "/health";
                     port = "http";
                   };
+                  volumeMounts = dataMounts;
+                }
+                {
+                  name = "provisioner";
+                  image = provisioner.imageRef;
+                  imagePullPolicy = "Never";
+                  env = lib.mapAttrsToList lib.nameValuePair {
+                    HOMER_URL = "http://127.0.0.1:8080";
+                    HOMER_USER = provisionerUser;
+                    HOMER_PASSWORD_FILE = "${credentialsPath}/password";
+                    HOMER_PROVISIONING_DIR = provisioningPath;
+                  };
+                  securityContext = containerSecurity;
+                  resources = {
+                    requests = {
+                      cpu = "10m";
+                      memory = "16Mi";
+                    };
+                    limits.memory = "64Mi";
+                  };
                   volumeMounts = [
                     {
-                      name = "data";
-                      mountPath = dataPath;
+                      name = "credentials";
+                      mountPath = credentialsPath;
+                      readOnly = true;
                     }
                     {
-                      name = "tmp";
+                      name = "provisioning";
+                      mountPath = provisioningPath;
+                      readOnly = true;
+                    }
+                    {
+                      name = "provisioner-tmp";
                       mountPath = "/tmp";
                     }
                   ];
@@ -181,6 +297,18 @@ in
                 }
                 {
                   name = "tmp";
+                  emptyDir = { };
+                }
+                {
+                  name = "credentials";
+                  emptyDir.medium = "Memory";
+                }
+                {
+                  name = "provisioning";
+                  configMap.name = "homer-provisioning";
+                }
+                {
+                  name = "provisioner-tmp";
                   emptyDir = { };
                 }
               ];
