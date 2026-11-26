@@ -15,12 +15,14 @@ timer run retries the delete, so the database row does not outlive the contact
 while this node runs. After any failed contact write (insert, update or
 delete) the timer process waits 1, 2, 4, ... up to 30 s, counted from the end
 of the failed query, before writing any contact again; contacts stay dirty and
-are written after the wait. A failing database costs at most one failed write
-per wait: its query timeouts plus db_postgres's reconnects, with this
-db_postgres configuration about 6 s per failed write and about 12 s for a
-process's first upsert after it starts (db_postgres also looks up the table's
-constraint), during which REGISTERs and lookups for contacts in the same hash
-slot wait.
+are written after the wait. Each pass after a wait resumes after the contact
+whose write failed last, so a contact whose write always fails is retried
+after a later wait without holding back the others. A failing database costs
+at most one failed write per wait: its query timeouts plus db_postgres's
+reconnects, with this db_postgres configuration about 6 s per failed write and
+about 12 s for a process's first upsert after it starts (db_postgres also
+looks up the table's constraint), during which REGISTERs and lookups for
+contacts in the same hash slot wait.
 
 Upstream master fixes the removal itself in 9be741cca0 (reimplementing PR
 #5054, which was closed unmerged) and 7eae7b7e11 (PR #5101, GH #3479); neither
@@ -61,7 +63,7 @@ and keeps a contact whose database delete fails for a retry with backoff
  #include "../../core/mem/shm_mem.h"
  #include "../../core/dprint.h"
  #include "../../core/ut.h"
-@@ -373,6 +374,21 @@
+@@ -373,6 +374,71 @@
   * ones in the DB.
   * \param _r processed record
   */
@@ -80,10 +82,60 @@ and keeps a contact whose database delete fails for a retry with backoff
 +	wb_db_retry_at = time(NULL) + wb_db_backoff;
 +}
 +
++/* A pass that starts with the backoff over resumes after the contact whose
++ * write failed last, so a contact whose write always fails cannot hold back
++ * the ones after it; a pass that ends without a failure starts from the
++ * beginning again. A pass is one timer run, recognized by ul_act_time. */
++static time_t wb_pass_at = 0;
++static int wb_pass_open = 0;
++static int wb_pass_failed = 0;
++static int wb_pass_skipping = 0;
++static char wb_skip_ruid[128];
++static int wb_skip_len = 0; /* 0: no resume point */
++
++/* whether the timer may write contact c, which needs a database write */
++static inline int wb_db_may_write(ucontact_t *c)
++{
++	if(wb_pass_at != ul_act_time) {
++		if(wb_pass_open && !wb_pass_failed) {
++			wb_skip_len = 0;
++		}
++		wb_pass_at = ul_act_time;
++		wb_pass_open = (ul_act_time >= wb_db_retry_at);
++		wb_pass_failed = 0;
++		wb_pass_skipping = (wb_skip_len > 0);
++	}
++	if(!wb_pass_open || wb_pass_failed) {
++		return 0;
++	}
++	if(wb_pass_skipping) {
++		if(c->ruid.len == wb_skip_len
++				&& memcmp(c->ruid.s, wb_skip_ruid, wb_skip_len) == 0) {
++			wb_pass_skipping = 0; /* write the ones after it */
++		}
++		return 0;
++	}
++	return 1;
++}
++
++/* the write of c that wb_db_may_write() allowed failed */
++static inline void wb_db_write_failed(ucontact_t *c)
++{
++	wb_db_failed();
++	wb_pass_failed = 1;
++	/* a contact without a usable ruid cannot be found again: start over */
++	wb_skip_len = (c->ruid.len > 0 && c->ruid.len < (int)sizeof(wb_skip_ruid))
++						  ? c->ruid.len
++						  : 0;
++	if(wb_skip_len) {
++		memcpy(wb_skip_ruid, c->ruid.s, wb_skip_len);
++	}
++}
++
  static inline void wb_timer(urecord_t *_r)
  {
  	ucontact_t *ptr, *t;
-@@ -383,29 +399,34 @@
+@@ -383,29 +449,34 @@
  	ptr = _r->contacts;
  
  	while(ptr) {
@@ -133,16 +185,16 @@ and keeps a contact whose database delete fails for a retry with backoff
  			}
  
  			t = ptr;
-@@ -413,15 +434,27 @@
+@@ -413,15 +484,27 @@
  
  			/* Should we remove the contact from the database ? */
  			if(st_expired_ucontact(t) == 1) {
 +				/* keep it in memory until a later retry */
-+				if(ul_act_time < wb_db_retry_at) {
++				if(!wb_db_may_write(t)) {
 +					continue;
 +				}
  				if(db_delete_ucontact(t) < 0) {
-+					wb_db_failed();
++					wb_db_write_failed(t);
  					LM_ERR("failed to delete contact from the database"
 -						   " (aor: %.*s)\n",
 -							t->aor->len, ZSW(t->aor->s));
@@ -156,18 +208,18 @@ and keeps a contact whose database delete fails for a retry with backoff
  			mem_delete_ucontact(_r, t);
  		} else {
 +			/* the contact stays dirty until a write after the backoff */
-+			if(ul_act_time < wb_db_retry_at) {
++			if(ptr->state != CS_SYNC && !wb_db_may_write(ptr)) {
 +				ptr = ptr->next;
 +				continue;
 +			}
  			/* Determine the operation we have to do */
  			old_state = ptr->state;
  			op = st_flush_ucontact(ptr);
-@@ -432,10 +465,13 @@
+@@ -432,10 +515,13 @@
  
  				case 1: /* insert */
  					if(db_insert_ucontact(ptr) < 0) {
-+						wb_db_failed();
++						wb_db_write_failed(ptr);
  						LM_ERR("inserting contact into database failed"
 -							   " (aor: %.*s)\n",
 -								ptr->aor->len, ZSW(ptr->aor->s));
@@ -179,13 +231,13 @@ and keeps a contact whose database delete fails for a retry with backoff
  					}
  					break;
  
-@@ -445,9 +481,13 @@
+@@ -445,9 +531,13 @@
  					else
  						res = db_update_ucontact(ptr);
  					if(res < 0) {
 -						LM_ERR("updating contact in db failed (aor: %.*s)\n",
 -								ptr->aor->len, ZSW(ptr->aor->s));
-+						wb_db_failed();
++						wb_db_write_failed(ptr);
 +						LM_ERR("updating contact in db failed (aor: %.*s),"
 +							   " retrying in %d s\n",
 +								ptr->aor->len, ZSW(ptr->aor->s), wb_db_backoff);
@@ -195,7 +247,7 @@ and keeps a contact whose database delete fails for a retry with backoff
  					}
  					break;
  			}
-@@ -656,6 +696,7 @@
+@@ -656,6 +746,7 @@
  	if(exists_ulcb_type(UL_CONTACT_DELETE)) {
  		run_ul_callbacks(UL_CONTACT_DELETE, _c);
  	}

@@ -517,6 +517,39 @@ pkgs.testers.runNixOSTest (
               assert all(re.search(r"\|sip:phone_t@[^|]*:601[1-5];", row) for row in leftover), leftover
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \"DELETE FROM kamailio.location WHERE username='phone_t'\"")
 
+          with subtest("failing-contact-write-holds-back-none"):
+              users = ["phone_t", "caller_a", "caller_b", "phone_f", "phone_b"]
+              rows = "sudo -u postgres psql -d pbx -Atc \"SELECT contact FROM kamailio.location WHERE username IN ('" + "','".join(users) + "') ORDER BY contact\""
+              plain = "Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>"
+              # location.instance holds 255 characters, so every write of this contact fails.
+              long = "<urn:x:" + "a" * 300 + ">"
+              # Both edges write again once the part 2 outage's backoff has run out.
+              client.succeed(register + "phone_t vm-phone-password --local-port 6029")
+              server.wait_until_succeeds(f"{rows} | grep -q ':6029;'", timeout=40)
+              client.succeed("cat > /tmp/long-instance.xml <<'XML'\n" + open("${../sip/register.xml}").read().replace(plain, f"{plain};+sip.instance=\"{long}\"") + "XML")
+              client.succeed("python3 ${../sip/register.py} ${serverIP} /tmp/long-instance.xml phone_t vm-phone-password --local-port 6030")
+              # phone_t contacts registered after the bad one follow it in the timer's walk; contacts
+              # of other users land in other hash slots.
+              good = [("phone_t", 6031 + index) for index in range(4)] + [(user, 6035 + index) for index, user in enumerate(users[1:])]
+              for user, port in good:
+                  client.succeed(register + f"{user} vm-phone-password --local-port {port}")
+              written_at = time.monotonic()
+              deadline = written_at + 15
+              while True:
+                  stored = server.succeed(rows)
+                  if all(f":{port};" in stored for _, port in good):
+                      break
+                  assert time.monotonic() < deadline, f"Contacts held back by a failing write: {stored}"
+                  time.sleep(0.5)
+              print(f"Contacts behind a failing write stored after {time.monotonic() - written_at:.2f} s")
+              assert ":6030;" not in stored, stored
+              assert any(":6030;" in contact for contact in phone_contacts()[0]), phone_contacts()
+              for user in users:
+                  for node in ["kamailio", "kamailio-peer"]:
+                      server.succeed(f"podman exec {node} kamcmd -s unix:/run/kamailio/kamailio_ctl ul.rm location {user}@pbx.test")
+              server.wait_until_succeeds(f"test -z \"$({rows})\"", timeout=40)
+              wait_for_contacts([[], []], time.monotonic() + 5)
+
           with subtest("udp-contacts-survive-edge-restart"):
               client.succeed(register + "phone_t vm-phone-password --local-port 6006")
               deadline = time.monotonic() + 5
