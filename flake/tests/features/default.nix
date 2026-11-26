@@ -578,7 +578,17 @@ pkgs.testers.runNixOSTest (
                   "podman exec freeswitch pbx-freeswitch-drain >/tmp/drain.log 2>&1; echo $? >/tmp/drain.exit'"
               )
               request = "python3 ${./fs-request.py} " + freeswitches[first] + " "
-              server.wait_until_succeeds(request + "OPTIONS | grep -qx 'SIP/2.0 503 Maximum Calls In Progress | Retry-After: 300'", timeout=15)
+              # Probes see the pause first; then the same probe, sent by hand, shows the reply.
+              in_rotation(freeswitches[first], "IP")
+              print(first.execute("cat /tmp/drain.log")[1])
+              options = ""
+              for _ in range(10):
+                  status, options = server.execute(request + "OPTIONS 2>&1")
+                  print(status, repr(options))
+                  if options.strip() == "SIP/2.0 503 Maximum Calls In Progress | Retry-After: 300":
+                      break
+                  time.sleep(1)
+              assert options.strip() == "SIP/2.0 503 Maximum Calls In Progress | Retry-After: 300", options
               # A paused FreeSWITCH refuses an INVITE before it creates a channel, so the dialplan
               # never runs; Kamailio fails over on exactly this reply.
               invite = server.succeed(request + "INVITE").strip().splitlines()
@@ -625,6 +635,8 @@ pkgs.testers.runNixOSTest (
           print(server2.execute("podman logs --tail 100 freeswitch")[1])
           print(server2.execute("tail -n 300 /var/lib/freeswitch-test/log/freeswitch.log")[1])
           print(client.execute("tail -n 40 /tmp/long/*.log")[1])
+          for machine in freeswitches:
+              print(machine.execute("cat /tmp/drain.log /tmp/drain.exit")[1])
           for unit in ["telephony", "calls-media", "spool-uploader"]:
               print(server.execute(f"journalctl -u {unit} --no-pager -n 40")[1])
           print(server.execute("find /var/spool/pbx")[1])
