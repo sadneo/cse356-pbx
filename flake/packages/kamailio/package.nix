@@ -14,6 +14,7 @@ kamailio.overrideAttrs (old: {
   };
   patches = (old.patches or [ ]) ++ [
     ./file-out-destroy.patch
+    ./usrloc-lost-tcp-write-back.patch
     # Upstream 6.1 fixes after 6.1.5: tm released a transaction still awaiting its first relay
     # when a retransmission of the request ended its script, so slow routing lost the call.
     ./tm-orphan-skip-replied.patch

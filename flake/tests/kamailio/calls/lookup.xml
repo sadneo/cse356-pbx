@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The callee has no routable contact and no FreeSWITCH answers the diversion, so the edge
+     rejects the call right after looking up the callee's contacts. -->
+<scenario name="Authenticated call without media">
+  <send retrans="500"><![CDATA[
+    INVITE sip:[service]@pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:caller_a@pbx.test>;tag=[call_number]
+    To: <sip:[service]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 1 INVITE
+    Contact: <sip:caller_a@[local_ip]:[local_port]>
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="407" auth="true" timeout="5000"/>
+  <send><![CDATA[
+    ACK sip:[service]@pbx.test SIP/2.0
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 1 ACK
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+    INVITE sip:[service]@pbx.test SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:caller_a@pbx.test>;tag=[call_number]
+    To: <sip:[service]@pbx.test>
+    Call-ID: [call_id]
+    CSeq: 2 INVITE
+    Contact: <sip:caller_a@[local_ip]:[local_port]>
+    [authentication]
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="480" timeout="5000"/>
+  <send><![CDATA[
+    ACK sip:[service]@pbx.test SIP/2.0
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 2 ACK
+    Max-Forwards: 10
+    Content-Length: 0
+
+  ]]></send>
+</scenario>
