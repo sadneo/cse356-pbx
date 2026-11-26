@@ -7,6 +7,7 @@ import type { ContractRouterClient } from "@orpc/contract";
 import type { Actor } from "@pbx/contracts";
 import type { billingRpc, identityRpc, pbxRpc, provisioningRpc } from "@pbx/contracts/api";
 import { equalSecrets, OPERATOR_SESSION_COOKIE, requiredEnv, sessionToken } from "./http.ts";
+import { logger } from "./log.ts";
 
 export {
   OPERATOR_SESSION_COOKIE,
@@ -59,8 +60,13 @@ export async function requireOperator(headers: Headers): Promise<void> {
 
 export const identityClient = (): ContractRouterClient<typeof identityRpc> =>
   internalClient("IDENTITY_URL");
-export const billingClient = (): ContractRouterClient<typeof billingRpc> =>
-  internalClient("BILLING_URL", 30_000);
+/**
+ * Billing calls that reach the payment gateway take up to 30 seconds. Lookups that sit on a
+ * request path (`status`, `entitlements`) pass `billingLookupTimeout` instead.
+ */
+export const billingClient = (timeout = 30_000): ContractRouterClient<typeof billingRpc> =>
+  internalClient("BILLING_URL", timeout);
+export const billingLookupTimeout = 3000;
 export const pbxClient = (): ContractRouterClient<typeof pbxRpc> => internalClient("PBX_URL");
 export const provisioningClient = (): ContractRouterClient<typeof provisioningRpc> =>
   internalClient("PROVISIONING_URL");
@@ -86,19 +92,28 @@ function internalClient<T extends NestedClient<Record<never, never>>>(
  * Each request's session and payment checks are calls to other services, and every call risks a
  * lost packet on the cluster network. Successful answers are reused for 10 seconds, so a logout,
  * role change, or lapse takes effect on other services within that time. Concurrent requests share
- * one lookup, and failures are not kept.
+ * one lookup, and failed session lookups are not kept.
  */
 const cache = { max: 10_000, ttl: 10_000 };
 const sessions = new LRUCache<string, Actor>({
   ...cache,
   fetchMethod: (token) => identityClient().introspect({ token }),
 });
-// Only paid statuses are kept: "pending" must clear as soon as a business pays.
+// Only paid statuses are kept: "pending" must clear as soon as a business pays. A paid business
+// never returns to "pending", so when Billing does not answer, its last known paid status stands
+// for another TTL. With no known status the lookup error propagates; lru-cache's
+// allowStaleOnFetchRejection would resolve undefined instead, which reads as "pending" (402).
 const paidStatuses = new LRUCache<string, string>({
   ...cache,
-  fetchMethod: async (businessId) => {
-    const { status } = await billingClient().status({ businessId });
-    return status === "pending" ? undefined : status;
+  fetchMethod: async (businessId, known) => {
+    try {
+      const { status } = await billingClient(billingLookupTimeout).status({ businessId });
+      return status === "pending" ? undefined : status;
+    } catch (error) {
+      if (known === undefined) throw error;
+      logger.warn({ err: error, businessId }, "billing_status_stale");
+      return known;
+    }
   },
 });
 const billingStatus = async (businessId: string) =>

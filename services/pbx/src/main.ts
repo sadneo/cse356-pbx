@@ -7,6 +7,7 @@ import { pbxApi, pbxRpc } from "@pbx/contracts/api";
 import { database, type Transaction } from "@pbx/runtime/database";
 import {
   billingClient,
+  billingLookupTimeout,
   identityClient,
   paidActor,
   provisioningClient,
@@ -363,7 +364,7 @@ const router = implementer.router({
       const sipPassword = randomBytes(24).toString("base64url");
       const created = await db.transaction(async (tx) => {
         await lockBusiness(tx, context.actor.businessId);
-        const { extensionLimit } = await billingClient().entitlements({
+        const { extensionLimit } = await billingClient(billingLookupTimeout).entitlements({
           businessId: context.actor.businessId,
         });
         const [existing] = await tx
