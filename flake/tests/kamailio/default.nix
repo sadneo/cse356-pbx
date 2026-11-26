@@ -492,10 +492,11 @@ pkgs.testers.runNixOSTest (
                       latencies.append(time.monotonic() - sent_at)
                   print(f"REGISTER latency while the database is unreachable: {[round(latency, 2) for latency in latencies]}")
                   # A failed write holds its hash slot's lock for its query timeouts and reconnects:
-                  # measured about 6 s on the edge that took the registration and about 12 s on the
-                  # peer, whose replicated upsert is two queries. A REGISTER may wait for one failed
-                  # write, never for the whole outage or for several writes in a row.
-                  assert max(latencies) < 15, latencies
+                  # about 6 s per failed write, about 12 s for a process's first upsert after it
+                  # starts (db_postgres also looks up the table's constraint). These REGISTERs all go
+                  # to the first edge, whose lookup is done, so a REGISTER waits for at most one
+                  # failed write (about 6.2 s plus SIPp's 0.8 s); two in a row would exceed 10 s.
+                  assert max(latencies) < 10, latencies
                   time.sleep(max(0, cut_at + 20 - time.monotonic()))
               finally:
                   for rule in cut:
@@ -511,6 +512,9 @@ pkgs.testers.runNixOSTest (
               # for it exists. Such rows are listed for the record and cleared; later subtests need none.
               leftover = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT ruid, contact, callid, expires, last_modified FROM kamailio.location WHERE username='phone_t'\"").strip().splitlines()
               print(f"LEFTOVER ROWS {len(leftover)}: {' ; '.join(leftover)}")
+              # Only contacts registered during the cut can have such a row; any other row would be a
+              # stored contact that left memory without its delete.
+              assert all(re.search(r"\|sip:phone_t@[^|]*:601[1-5];", row) for row in leftover), leftover
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \"DELETE FROM kamailio.location WHERE username='phone_t'\"")
 
           with subtest("udp-contacts-survive-edge-restart"):
