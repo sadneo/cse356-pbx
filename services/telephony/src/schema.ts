@@ -6,7 +6,6 @@ import {
   pgSchema,
   text,
   timestamp,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -82,7 +81,9 @@ export const sipDirectory = telephony.table(
     revision: integer("revision").notNull(),
   },
   (table) => [
-    uniqueIndex("directory_business_number_unique")
+    // PBX owns number uniqueness. Projected events can arrive out of order, so a new extension may
+    // briefly share its number with an old one whose deletion is still in flight.
+    index("directory_business_number_idx")
       .on(table.businessId, table.number)
       .where(sql`NOT ${table.deleted}`),
     index("directory_business_idx").on(table.businessId),

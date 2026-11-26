@@ -251,6 +251,11 @@ in
           url = "https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.2/cluster-operator.yml";
           hash = "sha256-WLdL1RV2cSPDujvN0BAW6AhWXJP9pQHrTwVnm/Tcdz8=";
         };
+        # Declares RabbitMQ policies and queues as Kubernetes resources (infrastructure.nix).
+        "11-rabbitmq-topology-operator".source = pkgs.fetchurl {
+          url = "https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.20.6/messaging-topology-operator-with-certmanager.yaml";
+          hash = "sha256-HFjeT4OP5JoVbNZ7PG8A7LJ4Lu9Pb6nPlfZk/Bn0Fk8=";
+        };
         "30-pbx-config".content = {
           apiVersion = "v1";
           kind = "ConfigMap";

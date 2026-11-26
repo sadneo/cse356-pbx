@@ -28,7 +28,24 @@ let
   receiver = if discordSecretsFile == null then "blackhole" else "discord";
 
   # Alerting rules for PBX components, beside the chart's bundled Kubernetes rules.
-  ruleGroups = lib.optional (platform.postgresBackup.secretsFile != null) {
+  ruleGroups = [
+    {
+      name = "pbx-rabbitmq";
+      rules = [
+        {
+          alert = "RabbitMQDeadLetters";
+          # Each queue reports from its leader; max drops duplicates during leader changes.
+          expr = ''max by (vhost, queue) (rabbitmq_detailed_queue_messages{queue="pbx.dead"}) > 0'';
+          labels.severity = "warning";
+          annotations = {
+            summary = "Messages are waiting in the pbx.dead queue";
+            description = "{{ $value }} messages in pbx.dead were rejected 20 times by a consumer, usually one that crashes on them. Find the cause in the consumer's logs, then republish or purge them.";
+          };
+        }
+      ];
+    }
+  ]
+  ++ lib.optional (platform.postgresBackup.secretsFile != null) {
     name = "pbx-postgres-backup";
     rules = [
       {
@@ -337,7 +354,18 @@ in
           })
           (scrape "VMServiceScrape" "rabbitmq" {
             selector.matchLabels."app.kubernetes.io/name" = "rabbitmq";
-            endpoints = [ { port = "prometheus"; } ];
+            endpoints = [
+              { port = "prometheus"; }
+              # The default endpoint aggregates across queues; this one has per-queue depths.
+              {
+                port = "prometheus";
+                path = "/metrics/detailed";
+                params = {
+                  family = [ "queue_coarse_metrics" ];
+                  vhost = [ "/" ];
+                };
+              }
+            ];
           })
           (scrape "VMPodScrape" "garage" {
             # The upstream dashboard filters on job="garage"; the default job name is "pbx/garage".

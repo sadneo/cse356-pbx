@@ -22,6 +22,7 @@ let
   roles = applicationRoles // lib.optionalAttrs sipEdgeEnabled { kamailio = "pbx_kamailio"; };
 
   metadata = name: { inherit name namespace; };
+  rabbitmqClusterReference.name = "rabbitmq";
 
   traefikIngress = port: {
     from = [
@@ -39,6 +40,49 @@ let
   };
 in
 {
+  # Separate from 20-pbx-infrastructure: these kinds exist only once the topology operator runs.
+  config.services.k3s.manifests."22-pbx-rabbitmq-topology" = lib.mkIf platform.deploy {
+    content = [
+      {
+        apiVersion = "rabbitmq.com/v1beta1";
+        kind = "Queue";
+        metadata = metadata "pbx-dead";
+        spec = {
+          name = "pbx.dead";
+          type = "quorum";
+          durable = true;
+          # Keep dead letters if the resource is ever removed.
+          deletionPolicy = "retain";
+          inherit rabbitmqClusterReference;
+        };
+      }
+      # RabbitMQ 4 drops a quorum queue message after 20 failed deliveries (the default
+      # delivery-limit) unless the queue dead-letters. Services declare their queues with only
+      # x-queue-type, so this policy adds dead-lettering without changing their arguments.
+      {
+        apiVersion = "rabbitmq.com/v1beta1";
+        kind = "Policy";
+        metadata = metadata "pbx-dead-letter";
+        spec = {
+          name = "pbx-dead-letter";
+          vhost = "/";
+          pattern = "^(?!pbx\\.dead$)";
+          applyTo = "quorum_queues";
+          definition = {
+            # The default exchange routes by queue name.
+            dead-letter-exchange = "";
+            dead-letter-routing-key = "pbx.dead";
+            # A queue keeps each dead letter until pbx.dead confirms it; this strategy needs
+            # reject-publish, which only matters with a length limit, and none is set.
+            dead-letter-strategy = "at-least-once";
+            overflow = "reject-publish";
+          };
+          inherit rabbitmqClusterReference;
+        };
+      }
+    ];
+  };
+
   config.services.k3s.manifests."20-pbx-infrastructure" = lib.mkIf platform.deploy {
     content = [
       {

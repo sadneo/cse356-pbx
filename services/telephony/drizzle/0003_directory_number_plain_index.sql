@@ -1,0 +1,2 @@
+DROP INDEX "telephony"."directory_business_number_unique";--> statement-breakpoint
+CREATE INDEX "directory_business_number_idx" ON "telephony"."sip_directory" USING btree ("business_id","number") WHERE NOT "telephony"."sip_directory"."deleted";

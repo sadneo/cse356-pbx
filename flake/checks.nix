@@ -33,6 +33,13 @@
           };
         };
         discordValues = discord.services.pbx.platform.helmCharts.monitoring.values;
+        topology = enabled.services.k3s.manifests."22-pbx-rabbitmq-topology".content;
+        deadLetter = (lib.findFirst (r: r.kind == "Policy") null topology).spec;
+        deadQueue = (lib.findFirst (r: r.kind == "Queue") null topology).spec;
+        rabbitmqScrape = lib.findFirst (r: r.metadata.name == "rabbitmq") null values.extraObjects;
+        alertNames = lib.concatMap (group: map (rule: rule.alert) group.rules) (
+          enabled.services.k3s.manifests."61-pbx-alert-rules".content.spec.groups
+        );
       in
       assert !(disabled.services.pbx.platform.helmCharts ? monitoring);
       assert enabled.services.k3s.autoDeployCharts ? monitoring;
@@ -70,6 +77,13 @@
           }
         ];
       assert discord.services.k3s.manifests."07-pbx-alertmanager-discord".source == "/run/discord.yaml";
+      # Every service queue dead-letters to pbx.dead, which itself is excluded.
+      assert deadQueue.name == "pbx.dead" && deadQueue.type == "quorum";
+      assert deadLetter.definition.dead-letter-routing-key == deadQueue.name;
+      assert deadLetter.pattern == "^(?!pbx\\.dead$)";
+      assert deadLetter.applyTo == "quorum_queues";
+      assert lib.any (e: e.path or "" == "/metrics/detailed") rabbitmqScrape.spec.endpoints;
+      assert builtins.elem "RabbitMQDeadLetters" alertNames;
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.postgres-backup =
       let
@@ -104,7 +118,10 @@
       in
       assert !(disabled.services.k3s.autoDeployCharts ? plugin-barman-cloud);
       assert !(disabled.services.k3s.manifests ? "21-pbx-postgres-backup");
-      assert !(disabled.services.k3s.manifests ? "61-pbx-alert-rules");
+      assert
+        !(lib.any (
+          group: group.name == "pbx-postgres-backup"
+        ) disabled.services.k3s.manifests."61-pbx-alert-rules".content.spec.groups);
       assert !(cluster disabled ? plugins);
       assert !(builtins.elem "BACKUP_S3_BUCKET" (envNames disabled));
       assert enabled.services.k3s.autoDeployCharts ? plugin-barman-cloud;
