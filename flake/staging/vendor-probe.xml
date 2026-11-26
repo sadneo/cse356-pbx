@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Calls the fake PSTN vendor the way Kamailio's uac module does: caller ID +16315550100, then
+     the digest answer to the vendor's 401. -->
+<scenario name="PSTN vendor probe">
+  <send retrans="500"><![CDATA[
+    INVITE sip:+12125551234@[remote_ip]:[remote_port] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:+16315550100@[local_ip]>;tag=[call_number]
+    To: <sip:+12125551234@[remote_ip]:[remote_port]>
+    Call-ID: [call_id]
+    CSeq: 1 INVITE
+    Contact: <sip:+16315550100@[local_ip]:[local_port]>
+    Max-Forwards: 70
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=probe 1 1 IN IP4 [local_ip]
+    s=PSTN probe
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 0
+    a=rtpmap:0 PCMU/8000
+    a=sendrecv
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="401" auth="true" timeout="5000"/>
+  <send><![CDATA[
+    ACK sip:+12125551234@[remote_ip]:[remote_port] SIP/2.0
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 1 ACK
+    Max-Forwards: 70
+    Content-Length: 0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+    INVITE sip:+12125551234@[remote_ip]:[remote_port] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    From: <sip:+16315550100@[local_ip]>;tag=[call_number]
+    To: <sip:+12125551234@[remote_ip]:[remote_port]>
+    Call-ID: [call_id]
+    CSeq: 2 INVITE
+    Contact: <sip:+16315550100@[local_ip]:[local_port]>
+    [authentication username=vendor-user password=vendor-pass]
+    Max-Forwards: 70
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=probe 1 1 IN IP4 [local_ip]
+    s=PSTN probe
+    c=IN IP4 [local_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 0
+    a=rtpmap:0 PCMU/8000
+    a=sendrecv
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="200" rrs="true" timeout="5000"/>
+  <send><![CDATA[
+    ACK [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 2 ACK
+    Max-Forwards: 70
+    Content-Length: 0
+
+  ]]></send>
+  <pause milliseconds="1000"/>
+  <send retrans="500"><![CDATA[
+    BYE [next_url] SIP/2.0
+    Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+    [routes]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    CSeq: 3 BYE
+    Max-Forwards: 70
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200" timeout="5000"/>
+</scenario>

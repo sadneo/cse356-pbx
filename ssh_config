@@ -21,3 +21,43 @@ Host cluster-1 cluster-2 cluster-3 cluster-4 cluster-5
 	ServerAliveInterval 15
 	ServerAliveCountMax 3
 	VisualHostKey no
+
+Host staging-1
+	HostName 130.245.136.164
+
+Host staging-2
+	HostName 10.0.1.10
+
+Host staging-3
+	HostName 10.0.0.200
+
+Host staging-4
+	HostName 10.0.3.204
+
+Host staging-5
+	HostName 10.0.3.64
+
+Host staging-load
+	HostName 10.0.3.79
+
+Host staging-build
+	HostName 10.0.0.33
+
+Host staging-build2
+	HostName 10.0.2.102
+
+Host staging-2 staging-3 staging-4 staging-5 staging-load staging-build staging-build2
+	ProxyJump staging-1
+
+Host staging-1
+	# Parallel builds share one jump connection.
+	ControlMaster auto
+	ControlPath /tmp/opencode/ssh-%C
+	ControlPersist 10m
+
+Host staging-1 staging-2 staging-3 staging-4 staging-5 staging-load staging-build staging-build2
+	User root
+	ForwardAgent no
+	BatchMode yes
+	ServerAliveInterval 15
+	ServerAliveCountMax 3

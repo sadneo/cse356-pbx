@@ -6,6 +6,16 @@
     checks.kamailio-vm = pkgs.callPackage ./tests/kamailio { };
     checks.feature-calls-vm = pkgs.callPackage ./tests/features { };
     checks.garage-disk-vm = pkgs.callPackage ./tests/garage-disk { };
+    checks.staging-isolation = pkgs.callPackage ./tests/staging-isolation.nix {
+      nodes = self.colmenaHive.nodes;
+    };
+    checks.staging-slot-vm = pkgs.callPackage ./tests/staging-slot.nix { };
+    checks.staging-firewall-vm = pkgs.callPackage ./tests/staging-firewall.nix {
+      firewall = self.colmenaHive.nodes.staging-1.config.networking.firewall;
+    };
+    checks.staging-load-vm = pkgs.callPackage ./tests/staging-load.nix {
+      inherit (self.colmenaHive.nodes.staging-load._module.args) stagingTools;
+    };
     checks.monitoring =
       let
         platform =

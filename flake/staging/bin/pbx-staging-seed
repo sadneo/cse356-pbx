@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# pbx-staging-seed <n>: applies flake/staging/fixtures.sql on the Postgres primary.
+set -euo pipefail
+# shellcheck source=flake/staging/slot-lib.sh
+source "$(dirname -- "$(readlink -f -- "$0")")/../slot-lib.sh"
+require_slot
+if [[ $# != 1 || ! $1 =~ ^[0-9]+$ ]]; then
+  echo "Usage: pbx-staging-seed <n>" >&2
+  exit 2
+fi
+# shellcheck disable=SC2016 # expanded on staging-1
+pbx-run-on staging-1 'set -euo pipefail
+kubectl="k3s kubectl -n pbx"
+primary=$($kubectl get pod -l cnpg.io/cluster=postgres,cnpg.io/instanceRole=primary -o name)
+[[ -n $primary ]]
+$kubectl exec -i "$primary" -c postgres -- psql -d pbx -v ON_ERROR_STOP=1 -v n='"$1" \
+  <"/srv/wt/$slot_commit/flake/staging/fixtures.sql"
