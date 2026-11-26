@@ -129,3 +129,17 @@ test("uploads stream the file with its length, and an early rejection still repo
     server.close();
   }
 });
+
+test("recordings upload in parallel", async () => {
+  const dir = await spool(Object.fromEntries(["a", "b", "c", "d"].map((n) => [n, 60_000])));
+  let inFlight = 0,
+    peak = 0;
+  await drainSpool(dir, async () => {
+    peak = Math.max(peak, ++inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    inFlight--;
+    return 201;
+  });
+  expect(peak).toBe(4);
+  expect(await ls(dir, "recordings")).toEqual([]);
+});

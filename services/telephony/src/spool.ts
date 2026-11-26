@@ -9,6 +9,7 @@ import { mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import pMap from "p-map";
 import { logger } from "@pbx/runtime/log";
 
 export const spoolRoutes = ["recordings", "voicemail-messages", "cdr", "kamailio-cdr"] as const;
@@ -16,6 +17,9 @@ export const spoolRoutes = ["recordings", "voicemail-messages", "cdr", "kamailio
 const settleMs = 30_000;
 /** Missing mailboxes may still be on their way from PBX; other failures may be outages. */
 const retryMs = 24 * 60 * 60_000;
+/** Audio uploads in flight per route; one at a time cannot keep up with a busy FreeSWITCH. CDRs
+ * stay serial so they replay in order. */
+const audioConcurrency = 6;
 
 export type Upload = (route: string, query: string, path: string, size: number) => Promise<number>;
 
@@ -31,14 +35,14 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
       .sort();
     // Kamailio still has its newest file open; equal-width epochs keep name order by age.
     if (route === "kamailio-cdr") files.pop();
-    for (const name of files) {
+    const deliver = async (name: string) => {
       const path = join(dir, route, name);
       const { mtimeMs, size } = await stat(path);
-      if (now - mtimeMs < settleMs) continue;
+      if (now - mtimeMs < settleMs) return;
       // FreeSWITCH writes audio only as media arrives and sets the RIFF length when it closes the
       // file, so a call without media for a while looks settled before it is finished.
       if (name.endsWith(".wav") && now - mtimeMs <= retryMs && !(await wavComplete(path, size)))
-        continue;
+        return;
       const query = name.replace(/\.wav$/, "");
       const status = await upload(route, query, path, size).catch((error: unknown) => {
         logger.warn({ err: error, route }, "Spooled upload failed; retry scheduled");
@@ -50,7 +54,11 @@ export async function drainSpool(dir: string, upload: Upload, now = Date.now()) 
         await mkdir(join(dir, "failed", route), { recursive: true });
         await rename(path, join(dir, "failed", route, name));
       }
-    }
+    };
+    await pMap(files, deliver, {
+      stopOnError: false,
+      concurrency: route === "recordings" || route === "voicemail-messages" ? audioConcurrency : 1,
+    });
   }
 }
 

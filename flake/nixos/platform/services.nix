@@ -157,7 +157,7 @@ let
               securityContext = containerSecurity;
               resources = {
                 requests = {
-                  cpu = "50m";
+                  cpu = if name == "calls-media" then "250m" else "50m";
                   memory = "128Mi";
                 };
                 limits.memory = "${toString (memoryLimitMi name)}Mi";

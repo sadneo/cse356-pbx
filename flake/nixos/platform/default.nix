@@ -55,8 +55,11 @@ in
 
     replicas = lib.mkOption {
       type = lib.types.attrsOf lib.types.ints.positive;
-      default.telephony = 2;
-      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Each replica adds up to five PostgreSQL connections against max_connections = 200.";
+      default = {
+        telephony = 2;
+        calls-media = 2;
+      };
+      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Calls/media runs two to spread event consumers and recording uploads. Each replica adds up to five PostgreSQL connections (twenty for calls-media) against max_connections = 200.";
     };
 
     postgresInstances = lib.mkOption {

@@ -42,37 +42,37 @@ export async function storeAsset(
     status: "pending",
     createdByUserId: input.createdByUserId,
   });
-  return db.transaction(async (tx) => {
+  // Stream before opening the transaction so a slow upload holds no pooled connection. The sweep
+  // may remove a pending asset whose upload outlasts its 15-minute grace; the intent check below
+  // then removes the object this upload wrote.
+  const hash = createHash("sha256"),
+    wav = new WavParser();
+  let byteSize = 0,
+    durationMs = 0;
+  await store.put(
+    key,
+    input.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          wav.write(chunk);
+          hash.update(chunk);
+          byteSize += chunk.length;
+          controller.enqueue(chunk);
+        },
+        // Failing here, before the final part, keeps an invalid file out of storage.
+        flush() {
+          ({ durationMs } = wav.end());
+        },
+      }),
+    ),
+  );
+  const outcome = await db.transaction(async (tx) => {
     const [intent] = await tx
       .select({ id: audioAssets.id })
       .from(audioAssets)
       .where(and(eq(audioAssets.id, id), eq(audioAssets.status, "pending")))
       .for("update");
-    if (!intent)
-      throw new ORPCError("SERVICE_UNAVAILABLE", {
-        message: "Upload intent expired; retry the upload",
-      });
-    const hash = createHash("sha256"),
-      wav = new WavParser();
-    let byteSize = 0,
-      durationMs = 0;
-    await store.put(
-      key,
-      input.body.pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            wav.write(chunk);
-            hash.update(chunk);
-            byteSize += chunk.length;
-            controller.enqueue(chunk);
-          },
-          // Failing here, before the final part, keeps an invalid file out of storage.
-          flush() {
-            ({ durationMs } = wav.end());
-          },
-        }),
-      ),
-    );
+    if (!intent) return null;
     const sha = hash.digest("hex");
     const result = finish ? await finish(tx, id, sha) : { id, created: true };
     await tx
@@ -86,6 +86,11 @@ export async function storeAsset(
       })
       .where(eq(audioAssets.id, id));
     return result;
+  });
+  if (outcome) return outcome;
+  await store.remove(key);
+  throw new ORPCError("SERVICE_UNAVAILABLE", {
+    message: "Upload intent expired; retry the upload",
   });
 }
 export async function discardAsset(tx: Db, id: string) {
