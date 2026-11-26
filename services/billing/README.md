@@ -73,8 +73,11 @@ Prices live in `billing.price_lists`, one row per saved version; the highest ver
 every billing replica reads it per request. Rows are never updated, so the table is the price
 history. The baseline migration seeds version 1 from `initialPrices` in `src/catalog.ts`. Prices
 are per seven-day period unless noted, and the course ceilings (`doc/requirements/PROJECT.md`
-section 2) are `ceilings` beside them. Saving a price list above any ceiling fails with 400; a
-multiplier and minimum within their ceilings keep every per-prefix price within its ceiling.
+section 2) are `ceilings` beside them. Saving a price list above any ceiling fails with 400. US and
+international minutes cost a multiplier times the route's vendor rate; international minutes also
+have a minimum per minute. The US multiplier is capped so the most expensive US route stays within
+$0.06/min, and an international multiplier and minimum within their ceilings keep every
+international price within its ceiling.
 Recurring items are paid in advance; call usage is invoiced after each period unless the price list
 is prepaid (see [Prepaid usage](#prepaid-usage)). The public `/pricing`
 page and the Billing page show the same catalog API.
@@ -136,8 +139,9 @@ charge 2.9% + $0.30. `ourCosts` uses the most expensive route and provider fee f
 - Customer time is billed in 30/6 increments on answered time; vendor cost is per answered second.
 - The longest prefix across both course rate decks (`packages/contracts/src/rates/`) picks the vendor
   and rate. Telephony routes outbound calls with the same decks.
-- US minutes use the plan's shared included minutes first, then the per-minute price.
-  International and incoming toll-free time is always per minute.
+- US minutes use the plan's shared included minutes first, then cost `usMultiplier` x the route's
+  vendor rate. International minutes always cost `intlMultiplier` x the vendor rate, at least
+  `intlMinimumPerMinute`; incoming toll-free time is always a flat per-minute price.
 - The plan includes 250 US minutes per account per seven-day period. An unpaid renewal retains
   that period's allowance, so rating deducts included seconds immediately and charges only excess
   usage. Late payment settles the plan invoice without resetting the allowance or rewriting charges.
