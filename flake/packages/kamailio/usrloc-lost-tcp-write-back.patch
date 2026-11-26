@@ -1,19 +1,33 @@
-usrloc: flush lost-connection contacts through write-back expiry processing in
-the same timer pass, preserving the deletion callback used by DMQ. A contact
-whose lost connection a lookup found first gets the deletion callback from the
-timer too, and no expiry callback or statistic, as upstream; FL_DELCLB, above
-the registrar save() flags that become contact flags, marks contacts that
-already had it. An expired contact
-whose database delete fails stays in memory and a later timer run retries the
-delete, so a restart cannot reload it; FL_EXPCLB keeps its expiry callback and
-statistic to one. After any failed contact write (insert, update or delete)
-the timer process waits 1, 2, 4, ... up to 30 s, counted from the end of the
-failed query, before writing any contact again; contacts stay dirty and are
-written after the wait. A failing database costs at most one failed write per
-wait: its query timeouts plus db_postgres's reconnects, with this db_postgres
-configuration about 6 s for a single-query write and about 12 s for the
-replicated upsert, during which REGISTERs and lookups for contacts in the same
-hash slot wait.
+usrloc: remove contacts of lost TCP, TLS and WebSocket connections in
+write-back mode (db_mode 2), and back off contact writes while the database
+fails.
+
+A contact whose connection is lost goes through the write-back expiry
+processing in the same timer pass: the deletion callback runs once (dmq_usrloc
+replicates the removal), the expiry callback and statistic do not run, and the
+database row is deleted. FL_DELCLB, above the registrar save() flags that
+become contact flags, marks contacts that already had the deletion callback,
+including ones save() or a DMQ removal deleted first. FL_EXPCLB keeps the
+expiry callback and statistic to one per contact.
+
+An expired contact whose database delete fails stays in memory and a later
+timer run retries the delete, so the database row does not outlive the contact
+while this node runs. After any failed contact write (insert, update or
+delete) the timer process waits 1, 2, 4, ... up to 30 s, counted from the end
+of the failed query, before writing any contact again; contacts stay dirty and
+are written after the wait. A failing database costs at most one failed write
+per wait: its query timeouts plus db_postgres's reconnects, with this
+db_postgres configuration about 6 s for a single-query write and about 12 s
+for the replicated upsert, during which REGISTERs and lookups for contacts in
+the same hash slot wait.
+
+Upstream master fixes the removal itself in 9be741cca0 (reimplementing PR
+#5054, which was closed unmerged) and 7eae7b7e11 (PR #5101, GH #3479); neither
+is in a 6.1.x release as of 6.1.6. This patch also runs the deletion callback
+at most once per contact (master runs it again for a contact already deleted
+by save() or a DMQ removal), skips the expiry callback for a lost connection,
+and keeps a contact whose database delete fails for a retry with backoff
+(master drops it from memory and leaves the row).
 
 --- a/src/modules/registrar/registrar.h
 +++ b/src/modules/registrar/registrar.h
