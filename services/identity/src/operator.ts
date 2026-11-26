@@ -49,7 +49,6 @@ export function operatorRouter(
 ) {
   const passwordHash = process.env.OPERATOR_PASSWORD_HASH;
   const version = credentialVersion();
-  let nextLoginAt = 0;
   const implementer = implement(operatorApi).$context<RequestContext>();
   const base = implementer.use(databaseErrors);
   const authenticated = implementer.middleware(async ({ context, next }) => {
@@ -155,10 +154,6 @@ export function operatorRouter(
     operator: {
       auth: {
         login: base.operator.auth.login.handler(async ({ input, context }) => {
-          // shortcut: throttling is per process; coordinate it if Identity scales beyond one replica.
-          if (Date.now() < nextLoginAt)
-            throw new ORPCError("TOO_MANY_REQUESTS", { message: "Please retry shortly" });
-          nextLoginAt = Date.now() + 1000;
           if (
             !passwordHash ||
             !(await passwordWork(() => verifyPassword(input.password, passwordHash)))

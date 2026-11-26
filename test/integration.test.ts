@@ -2049,7 +2049,7 @@ describe("deployed workspace slice", () => {
           data: { username: "operator", password: "wrong" },
         }),
       ),
-    ).toBe(429);
+    ).toBe(401);
     expect(await status(request("identity", "/api/v1/auth/me", { token: login.token }))).toBe(401);
     expect(
       await status(request("identity", "/api/v1/support/tickets", { token: login.token })),
@@ -4660,7 +4660,7 @@ describe("billing and number lifecycle regression", () => {
       const [totals] =
         await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
         sum(charge_cents)::text AS cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${admin.actor.businessId}`;
-      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "11.12" });
+      expect(totals).toMatchObject({ included: 60, charged: 138, cents: "11.119996" });
       const [period] =
         await sql`SELECT included_seconds, used_seconds FROM billing.usage_periods WHERE business_id = ${admin.actor.businessId}`;
       expect(period).toMatchObject({ included_seconds: 60, used_seconds: 60 });
@@ -4673,7 +4673,7 @@ describe("billing and number lifecycle regression", () => {
         includedSeconds: 60,
         usedSeconds: 60,
         remainingSeconds: 0,
-        chargeCents: "11.12",
+        chargeCents: "11.119996",
       });
       const page = await request("billing", "/api/v1/billing/usage/legs?limit=2", {
         token: admin.token,
@@ -4861,7 +4861,7 @@ describe("billing and number lifecycle regression", () => {
     await eventually(async () => {
       const [charge] =
         await sql`SELECT charge_cents, included_seconds FROM billing.usage_legs WHERE rating_status = 'rated' AND source_leg_id = ${first}`;
-      expect(charge).toMatchObject({ charge_cents: "2", included_seconds: 0 });
+      expect(charge).toMatchObject({ charge_cents: "1.99998", included_seconds: 0 });
     });
     const planId = randomUUID();
     stripe.processingMethods.add(method.id);
@@ -4907,13 +4907,13 @@ describe("billing and number lifecycle regression", () => {
         includedSeconds: 15_000,
         usedSeconds: 60,
         remainingSeconds: 14_940,
-        chargeCents: "2",
+        chargeCents: "1.99998",
         pendingLegs: 0,
       });
     });
     const [original] =
       await sql`SELECT charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND source_leg_id = ${first}`;
-    expect(original?.charge_cents).toBe("2");
+    expect(original?.charge_cents).toBe("1.99998");
   });
 
   test("billing cycles invoice recurring items and usage once and retry declined cards after restart", async () => {

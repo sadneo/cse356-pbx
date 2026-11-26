@@ -57,6 +57,13 @@
       "when": 1795491441281,
       "tag": "0007_prepaid_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795656128835,
+      "tag": "0008_us_multiplier",
+      "breakpoints": true
     }
   ]
 }

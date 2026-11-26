@@ -50,11 +50,6 @@ export function PriceList({ catalog }: { catalog: PublicApiOutputs["catalog"] })
               children: `$${catalog.addOns.callRecording}`,
             },
             {
-              key: "us",
-              label: "US calls after included minutes",
-              children: `$${catalog.usage.usPerMinute} / min`,
-            },
-            {
               key: "tollFreeIn",
               label: "Incoming toll-free calls",
               children: `$${catalog.usage.incomingTollFreePerMinute} / min`,

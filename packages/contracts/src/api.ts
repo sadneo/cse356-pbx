@@ -1172,9 +1172,6 @@ export const catalogSchema = z
       .describe("Add-on prices."),
     usage: z
       .object({
-        usPerMinute: usd(
-          "Price per minute of US calls after the plan's included US minutes are used.",
-        ),
         incomingTollFreePerMinute: usd(
           "Price per minute of answered incoming calls to a toll-free number.",
         ),
@@ -1208,7 +1205,9 @@ export const catalogSchema = z
               .describe(
                 "us destinations use included US minutes; international ones (including non-US +1 countries and US territories) need the international calling add-on.",
               ),
-            pricePerMinute: usd("Customer price per minute for this prefix."),
+            pricePerMinute: usd(
+              "Customer price per minute for this prefix; US prefixes charge it after the plan's included US minutes are used.",
+            ),
           })
           .describe("Per-minute price for a destination prefix."),
       )
@@ -1242,7 +1241,7 @@ export const priceListSchema = z
     callRecording: editablePrice,
     usage: z
       .object({
-        usPerMinute: editablePrice,
+        usMultiplier: editablePrice,
         tollFreeInPerMinute: editablePrice,
         intlMultiplier: editablePrice,
         intlMinimumPerMinute: editablePrice,
@@ -1261,7 +1260,10 @@ const priceListView = z.object({
   version: z.int(),
   updatedAt: z.iso.datetime(),
   prices: priceListSchema,
-  /** Lowest price per item that does not lose money; the plan's is usPerMinute x its minutes. */
+  /**
+   * Lowest price per item that does not lose money; the plan's is usPerMinute, the highest US
+   * vendor rate, x its minutes.
+   */
   costs: z.object({
     extension: usdAmount,
     localNumber: usdAmount,
@@ -1270,6 +1272,7 @@ const priceListView = z.object({
     callRecording: usdAmount,
     usPerMinute: usdAmount,
     tollFreeInPerMinute: usdAmount,
+    usMultiplier: usdAmount,
     intlMultiplier: usdAmount,
   }),
 });
