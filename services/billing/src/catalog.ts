@@ -1,4 +1,4 @@
-import { intlPricePerMinute, type RateDecks } from "./rating.ts";
+import { intlPricePerMinute, usPricePerMinute, type RateDecks, type RateRow } from "./rating.ts";
 import { Decimal } from "./decimal.ts";
 import { minimumChargeCents } from "./period.ts";
 import {
@@ -11,7 +11,7 @@ import { rateDecks } from "@pbx/contracts/rates";
 
 export { rateDecks };
 
-/** Version 1 of billing.price_lists, seeded by drizzle/0013_operator_prices.sql. */
+/** Version 1 of billing.price_lists: seeded by drizzle/0000, converted by 0008. */
 export const initialPrices: PriceList = {
   plan: { price: "8.99", includedExtensions: 5, includedUsMinutes: 250 },
   extension: "1.99",
@@ -20,7 +20,7 @@ export const initialPrices: PriceList = {
   internationalCalling: "2.50",
   callRecording: "1.99",
   usage: {
-    usPerMinute: "0.02",
+    usMultiplier: "3.3333",
     tollFreeInPerMinute: "0.052",
     intlMultiplier: "3",
     intlMinimumPerMinute: "0.05",
@@ -72,9 +72,15 @@ export const ceilings = {
   topUpPer10Extensions: "25",
 };
 
+const highestRate = (rows: readonly RateRow[]) =>
+  rows
+    .map((row) => new Decimal(row.ratePerMinute))
+    .reduce((highest, rate) => (rate.gt(highest) ? rate : highest));
+
 /**
- * Why a price list cannot go live: above a course ceiling. Multiplier and minimum within their
- * ceilings keep every per-prefix price within max(6x vendor rate, $0.06).
+ * Why a price list cannot go live: above a course ceiling. International multiplier and minimum
+ * within their ceilings keep every per-prefix price within max(6x vendor rate, $0.06). The US
+ * multiplier is capped so the most expensive US prefix stays within $0.06.
  */
 export function priceListProblems(prices: PriceList): string[] {
   const problems: string[] = [];
@@ -92,7 +98,11 @@ export function priceListProblems(prices: PriceList): string[] {
   atMost("Toll-free number", prices.tollFreeNumber, ceilings.tollFreeNumber);
   atMost("International calling", prices.internationalCalling, ceilings.addOn);
   atMost("Call recording", prices.callRecording, ceilings.addOn);
-  atMost("US per minute", prices.usage.usPerMinute, ceilings.usPerMinute);
+  atMost(
+    "US multiplier",
+    prices.usage.usMultiplier,
+    new Decimal(ceilings.usPerMinute).div(highestRate(rateDecks.us)),
+  );
   atMost(
     "Incoming toll-free per minute",
     prices.usage.tollFreeInPerMinute,
@@ -120,14 +130,11 @@ export function priceListProblems(prices: PriceList): string[] {
 
 /**
  * The lowest price per item that does not lose money: provider cost plus card fees for numbers
- * and incoming toll-free time, the highest vendor rate for US minutes. The base plan's cost is
- * usPerMinute x its included US minutes. Card payments deposit the amount minus 2.9% + $0.30
- * (PROJECT.md section 1).
+ * and incoming toll-free time, the vendor rate for call minutes. The base plan's cost is
+ * usPerMinute, the highest US vendor rate, x its included US minutes. Card payments deposit the
+ * amount minus 2.9% + $0.30 (PROJECT.md section 1).
  */
 export function ourCosts(decks: RateDecks = rateDecks) {
-  const highestUs = decks.us
-    .map((row) => new Decimal(row.ratePerMinute))
-    .reduce((highest, rate) => (rate.gt(highest) ? rate : highest));
   const afterFees = (cost: string, fixed = "0") =>
     new Decimal(cost).plus(fixed).div("0.971").round(4, Decimal.roundUp).toFixed();
   const tollFreeIn = ["+18005550999", "+448001234567"]
@@ -139,8 +146,9 @@ export function ourCosts(decks: RateDecks = rateDecks) {
     tollFreeNumber: afterFees(numberCosts.tollFreeNumber, "0.30"),
     internationalCalling: "0",
     callRecording: "0",
-    usPerMinute: highestUs.toFixed(),
+    usPerMinute: highestRate(decks.us).toFixed(),
     tollFreeInPerMinute: afterFees(tollFreeIn.toFixed()),
+    usMultiplier: "1",
     intlMultiplier: "1",
   };
 }
@@ -152,7 +160,7 @@ export function catalogView(prices: PriceList, decks: RateDecks) {
       prefix: row.prefix,
       destination: row.destination,
       region: "us" as const,
-      pricePerMinute: prices.usage.usPerMinute,
+      pricePerMinute: usPricePerMinute(row.ratePerMinute, prices.usage),
     })),
     ...decks.intl.map((row) => ({
       prefix: row.prefix,
@@ -171,7 +179,6 @@ export function catalogView(prices: PriceList, decks: RateDecks) {
       callRecording: prices.callRecording,
     },
     usage: {
-      usPerMinute: prices.usage.usPerMinute,
       incomingTollFreePerMinute: prices.usage.tollFreeInPerMinute,
     },
     prepaid: prices.prepaid ?? null,

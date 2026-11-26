@@ -580,7 +580,7 @@ test.each(["current", "retired"] as const)(
       ).toEqual([{ rating_status: "rated" }, { rating_status: "rated" }]);
       expect(
         await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged, sum(charge_cents)::text AS charge FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId}`,
-      ).toEqual([{ included: 15_000, charged: 60, charge: "2" }]);
+      ).toEqual([{ included: 15_000, charged: 60, charge: "1.99998" }]);
       expect((await collection.get(businessId, invoiceId)).invoice.status).toBe("open");
       const before =
         await sql`SELECT id, included_seconds, charged_seconds, charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} ORDER BY id`;
@@ -707,7 +707,7 @@ test.each([
       await cycles.recover();
       expect(
         await sql`SELECT total_cents, status, paid_at < ${boundary.toISOString()}::timestamptz + interval '1 day' AS within_day FROM billing.invoices WHERE kind = 'renewal'`,
-      ).toEqual([{ total_cents: seconds ? 100 : 0, status: "paid", within_day: true }]);
+      ).toEqual([{ total_cents: seconds ? 99 : 0, status: "paid", within_day: true }]);
       expect(
         await sql`SELECT renew, retired_at IS NOT NULL AS retired FROM billing.subscription_items`,
       ).toEqual(Array.from({ length: 5 }, () => ({ renew: false, retired: true })));
@@ -1282,14 +1282,14 @@ test("forecast carries small balances until an actual invoice can be charged", a
   const scheduled = forecast.days.filter((day) => day.recurringCents !== "0");
   expect(scheduled[0]).toMatchObject({
     recurringCents: "20",
-    knownUsageCents: "1",
+    knownUsageCents: "0.99999",
     deferredCents: "20",
     expectedChargeCents: "0",
   });
   expect(scheduled[1]).toMatchObject({
     recurringCents: "20",
     knownUsageCents: "0",
-    expectedChargeCents: "61",
+    expectedChargeCents: "60",
   });
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -1302,7 +1302,7 @@ test("forecast carries small balances until an actual invoice can be charged", a
     const [cycle] =
       await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId} ORDER BY period_start DESC LIMIT 1`;
     expect((await collection.get(businessId, cycle!.invoice_id)).invoice).toMatchObject({
-      amountCents: "61",
+      amountCents: "60",
       status: "paid",
     });
   } finally {
@@ -1352,7 +1352,7 @@ test("prepaid usage is topped up, deducted as calls end, and itemized at zero on
     vi.setSystemTime(new Date(boundary - 3_000_000));
     const small = await insertUsageLeg(false, 30);
     await usage.recover();
-    expect(await balance()).toBe("3999");
+    expect(await balance()).toBe("3999.00001");
     await credit.recover();
     expect(
       await sql`SELECT count(*)::int AS n FROM billing.invoices WHERE kind = 'top_up'`,
@@ -1362,7 +1362,7 @@ test("prepaid usage is topped up, deducted as calls end, and itemized at zero on
     vi.setSystemTime(new Date(boundary - 1_000_000));
     const large = await insertUsageLeg(false, 120_000);
     await usage.recover();
-    expect(await balance()).toBe("-1");
+    expect(await balance()).toBe("-0.95999");
     stripe.declinedMethods.add(account!.payment_method_id);
     await credit.recover();
     await createCycleService(db, collection, async () => false).recover();
@@ -1373,25 +1373,25 @@ test("prepaid usage is topped up, deducted as calls end, and itemized at zero on
       { status: "open", n: 1 },
       { status: "paid", n: 1 },
     ]);
-    expect(await balance()).toBe("-1");
+    expect(await balance()).toBe("-0.95999");
 
     vi.setSystemTime(new Date(boundary + 3_600_000));
     stripe.declinedMethods.clear();
     await createCycleService(db, collection, async () => false).recover();
     const [renewal] =
       await sql`SELECT id, total_cents, usage_deducted_cents FROM billing.invoices WHERE kind = 'renewal'`;
-    expect(renewal).toMatchObject({ total_cents: 900, usage_deducted_cents: "4001" });
+    expect(renewal).toMatchObject({ total_cents: 899, usage_deducted_cents: "4000.95999" });
     const lines =
       await sql`SELECT source_ref, amount_cents, description FROM billing.invoice_lines WHERE invoice_id = ${renewal!.id} AND source_ref = ANY(${[postpaid, small, large]})`;
     expect(Object.fromEntries(lines.map((line) => [line.source_ref, line.amount_cents]))).toEqual({
-      [postpaid]: "1",
+      [postpaid]: "0.99999",
       [small]: "0",
       [large]: "0",
     });
     expect(lines.find((line) => line.source_ref === small)?.description).toContain(
-      "$0.01 deducted from prepaid credit",
+      "$0.0099999 deducted from prepaid credit",
     );
-    expect(await balance()).toBe("3999");
+    expect(await balance()).toBe("3999.04001");
   } finally {
     vi.useRealTimers();
     await sql`TRUNCATE billing.accounts CASCADE`;

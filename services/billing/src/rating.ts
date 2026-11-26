@@ -12,8 +12,8 @@ export { billableSeconds, findRoute, type RateDecks, type RateRow, type Route, t
 
 /** Customer prices in USD per minute, as decimal strings. */
 export interface Prices {
-  /** US minutes beyond the plan's shared included minutes. */
-  usPerMinute: string;
+  /** US price beyond the plan's shared included minutes is this multiple of the vendor's rate. */
+  usMultiplier: string;
   /** Answered incoming calls to a toll-free DID. */
   tollFreeInPerMinute: string;
   /** International price is this multiple of the vendor's rate ... */
@@ -30,6 +30,14 @@ function centsFor(seconds: number, ratePerMinute: string): Decimal {
 /** What a vendor charges us: per answered second, no 30/6, rounded to millionths of a cent. */
 export function costCents(answeredSeconds: number, ratePerMinute: string): string {
   return centsFor(answeredSeconds, ratePerMinute).round(6, Decimal.roundHalfUp).toString();
+}
+
+/** Customer US price per minute: a multiple of the vendor rate. */
+export function usPricePerMinute(
+  vendorRatePerMinute: string,
+  prices: Pick<Prices, "usMultiplier">,
+): string {
+  return new Decimal(vendorRatePerMinute).times(prices.usMultiplier).toString();
 }
 
 /** Customer international price per minute: a multiple of the vendor rate, with a minimum. */
@@ -134,6 +142,7 @@ export function rateLeg(input: RatingInput): Rating {
     };
   }
 
+  const price = usPricePerMinute(route.ratePerMinute, prices);
   const included = Math.min(billable, input.includedSecondsRemaining);
   const charged = billable - included;
   return {
@@ -142,8 +151,8 @@ export function rateLeg(input: RatingInput): Rating {
     includedSeconds: included,
     chargedSeconds: charged,
     costCents: cost,
-    chargeCents: centsFor(charged, prices.usPerMinute).toString(),
-    customerRatePerMinute: prices.usPerMinute,
+    chargeCents: centsFor(charged, price).toString(),
+    customerRatePerMinute: price,
     vendorRatePerMinute: route.ratePerMinute,
   };
 }

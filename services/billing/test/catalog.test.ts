@@ -12,8 +12,13 @@ import { Decimal } from "../src/decimal.ts";
 test("the price list shows customer prices by prefix from the course rate decks", () => {
   const catalog = catalogView(initialPrices, rateDecks);
   const find = (prefix: string) => catalog.destinations.find((row) => row.prefix === prefix);
-  expect(find("1")).toMatchObject({ region: "us", pricePerMinute: "0.02" });
-  expect(find("1808")).toMatchObject({ region: "us", destination: "United States - Hawaii" });
+  // US: 3.3333 x the vendor rate.
+  expect(find("1")).toMatchObject({ region: "us", pricePerMinute: "0.0199998" });
+  expect(find("1808")).toMatchObject({
+    region: "us",
+    destination: "United States - Hawaii",
+    pricePerMinute: "0.0399996",
+  });
   // Canada: 3 x $0.009 = $0.027, raised to the $0.05 minimum.
   expect(find("1204")).toMatchObject({ region: "international", pricePerMinute: "0.05" });
   expect(find("1787")).toMatchObject({ region: "international", destination: "Puerto Rico" });
@@ -35,7 +40,8 @@ test("the initial prices pass every ceiling and sit at or above our costs", () =
   const costs = ourCosts();
   for (const key of ["extension", "localNumber", "tollFreeNumber", "callRecording"] as const)
     expect(new Decimal(initialPrices[key]).gte(costs[key]), key).toBe(true);
-  expect(new Decimal(initialPrices.usage.usPerMinute).gt(costs.usPerMinute)).toBe(true);
+  for (const key of ["usMultiplier", "intlMultiplier"] as const)
+    expect(new Decimal(initialPrices.usage[key]).gt(costs[key]), key).toBe(true);
 });
 
 test("our costs are break-even prices after provider cost and card fees", () => {
@@ -52,6 +58,7 @@ test("our costs are break-even prices after provider cost and card fees", () => 
     usPerMinute: highestUs.toFixed(),
     // The UK's 0.05 provider cost / 0.971.
     tollFreeInPerMinute: "0.0515",
+    usMultiplier: "1",
     intlMultiplier: "1",
   });
 });
@@ -59,7 +66,7 @@ test("our costs are break-even prices after provider cost and card fees", () => 
 test("prices below our costs can still be saved", () => {
   const prices = structuredClone(initialPrices);
   prices.localNumber = "0.01";
-  prices.usage = { ...prices.usage, usPerMinute: "0", intlMultiplier: "0.5" };
+  prices.usage = { ...prices.usage, usMultiplier: "0", intlMultiplier: "0.5" };
   expect(priceListProblems(prices)).toEqual([]);
 });
 
@@ -69,6 +76,8 @@ test.each<[string, (prices: PriceList) => void, string]>([
   ["local number above its ceiling", (p) => (p.localNumber = "3.26"), "Local number 3.26"],
   ["add-on above its ceiling", (p) => (p.callRecording = "4.61"), "Call recording"],
   ["international multiplier above 6", (p) => (p.usage.intlMultiplier = "6.1"), "multiplier"],
+  // The priciest US prefix is $0.015/min, so 4x reaches the $0.06 ceiling.
+  ["US multiplier above 4", (p) => (p.usage.usMultiplier = "4.01"), "US multiplier 4.01"],
   [
     "prepaid top-up above 25 per 10 extensions",
     (p) => (p.prepaid = { topUpPer10Extensions: "25.01", topUpBelow: "5" }),

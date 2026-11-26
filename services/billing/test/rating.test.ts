@@ -25,8 +25,9 @@ const decks: RateDecks = {
   ],
 };
 
+// 10 x the $0.006 base US rate is 6c/min.
 const prices: Prices = {
-  usPerMinute: "0.06",
+  usMultiplier: "10",
   tollFreeInPerMinute: "0.06",
   intlMultiplier: "6",
   intlMinimumPerMinute: "0.06",
@@ -84,6 +85,16 @@ test("US legs use shared included minutes first, then fractional cents with no p
 
   // Included time is free to the customer but still costs us the vendor's per-second rate.
   expect(all).toMatchObject({ costCents: "0.61" });
+});
+
+test("US legs are priced at a multiple of the destination's vendor rate", () => {
+  // Hawaii: 10 x $0.012 = 12c/min.
+  expect(rateLeg(outgoing("+18085550100", "us", 60))).toMatchObject({
+    kind: "us",
+    chargeCents: "12",
+    customerRatePerMinute: "0.12",
+    vendorRatePerMinute: "0.0120",
+  });
 });
 
 test("rounding a rated fractional-cent charge defaults to rounding down", () => {
