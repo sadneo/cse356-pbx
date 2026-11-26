@@ -534,6 +534,31 @@ pkgs.testers.runNixOSTest (
               client.succeed("systemctl is-active --quiet crlf-keepalive")
               client.succeed("systemctl stop crlf-keepalive")
 
+          # Keepalive timing under test.
+          kamailio_cfg = open("${../../images/kamailio/kamailio.cfg}").read()
+          idle, intvl = (int(re.findall(rf"^tcp_{name}=(\d+)$", kamailio_cfg, re.M)[0]) for name in ["keepidle", "keepintvl"])
+
+          with subtest("lost-keepalive-probe-keeps-phone"):
+              _, silent = start_phone("lost-probe", "${serverIP}", "tls")
+              registered_at = time.monotonic()
+              port = re.findall(r":(\d+);", silent)[0]
+              assert edge_holds(silent) == (True, True), edge_holds(silent)
+              rules = [f"INPUT -p tcp -s ${serverIP} --sport 5061 --dport {port} -j DROP", f"OUTPUT -p tcp -d ${serverIP} --dport 5061 --sport {port} -j DROP"]
+              # The first keepalive probe and its answer are lost; the next one gets through.
+              time.sleep(registered_at + idle - 5 - time.monotonic())
+              for rule in rules:
+                  client.succeed(f"iptables -I {rule}")
+              try:
+                  time.sleep(registered_at + idle + 5 - time.monotonic())
+              finally:
+                  for rule in rules:
+                      client.succeed(f"iptables -D {rule}")
+              time.sleep(registered_at + idle + 2 * intvl + 5 - time.monotonic())
+              try:
+                  assert edge_holds(silent) == (True, True), edge_holds(silent)
+              finally:
+                  client.succeed("systemctl stop lost-probe")
+
           with subtest("dead-peer-detected"):
               _, dead = start_phone("dead-peer", "${serverIP}", "tls")
               port = re.findall(r":(\d+);", dead)[0]
@@ -545,8 +570,9 @@ pkgs.testers.runNixOSTest (
               dropped_at = time.monotonic()
               try:
                   while edge_holds(dead) != (False, False):
-                      # Keepalives detect it after 60 s idle plus three unanswered 10 s probes.
-                      assert time.monotonic() < dropped_at + 100, f"Dead peer remains: {edge_holds(dead)}"
+                      # The kernel resets the connection at the first keepalive probe after
+                      # tcp_send_timeout (TCP_USER_TIMEOUT) has passed without an answer.
+                      assert time.monotonic() < dropped_at + idle + 3 * intvl + 15, f"Dead peer remains: {edge_holds(dead)}"
                       time.sleep(1)
                   print(f"Dead peer removed {time.monotonic() - dropped_at:.0f} s after its link dropped")
               finally:
