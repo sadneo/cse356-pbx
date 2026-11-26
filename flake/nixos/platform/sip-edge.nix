@@ -114,7 +114,14 @@ let
     image = platform.imageRefs.telephony;
     args = [ "--upload-spool" ];
     envFrom = [ { configMapRef.name = "pbx-config"; } ];
-    env = [ (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token") ];
+    env = [
+      (secretEnv "INTERNAL_TOKEN" "pbx-internal" "token")
+      # V8 sizes its heap from host memory; cap it below the limit so it collects garbage first.
+      {
+        name = "NODE_OPTIONS";
+        value = "--max-old-space-size=64";
+      }
+    ];
     securityContext = containerSecurity;
     resources = {
       requests = {

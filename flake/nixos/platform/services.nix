@@ -68,6 +68,25 @@ let
           }
     );
 
+  # V8 sizes its heap from host memory, above these limits, so without a cap it skips collection
+  # until the kernel kills the container. Half the limit leaves room for the young generation,
+  # code, and buffers outside the old space.
+  memoryLimitMi =
+    name:
+    if
+      builtins.elem name [
+        "identity"
+        "calls-media"
+      ]
+    then
+      384
+    else
+      256;
+  nodeOptions = limitMi: {
+    name = "NODE_OPTIONS";
+    value = "--max-old-space-size=${toString (limitMi / 2)}";
+  };
+
   httpGet = path: {
     inherit path;
     port = "http";
@@ -127,7 +146,7 @@ let
             {
               inherit name;
               image = imageRefs.${name};
-              env = env name;
+              env = env name ++ [ (nodeOptions (memoryLimitMi name)) ];
               envFrom = [ { configMapRef.name = "pbx-config"; } ];
               ports = [
                 {
@@ -141,16 +160,7 @@ let
                   cpu = "50m";
                   memory = "128Mi";
                 };
-                limits.memory =
-                  if
-                    builtins.elem name [
-                      "identity"
-                      "calls-media"
-                    ]
-                  then
-                    "384Mi"
-                  else
-                    "256Mi";
+                limits.memory = "${toString (memoryLimitMi name)}Mi";
               };
 
               startupProbe = {
