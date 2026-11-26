@@ -4624,7 +4624,16 @@ describe("billing and number lifecycle regression", () => {
         direction: "incoming",
         did: undefined,
       },
-    ].map((input) => ({ ...input, legId: randomUUID(), sessionId: randomUUID() }));
+    ].map((input) => {
+      const legId = randomUUID();
+      // An incoming leg here is the caller's own leg, whose session is its uuid (xml.ts exports
+      // pbx_session_id=${uuid}); a leg FreeSWITCH rings carries the caller's session instead.
+      return {
+        ...input,
+        legId,
+        sessionId: input.direction === "incoming" ? legId : randomUUID(),
+      };
+    });
     try {
       await Promise.all(
         inputs.flatMap((input) =>

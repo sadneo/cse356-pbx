@@ -143,13 +143,10 @@ export function usageService(db: Database) {
         return;
       }
       let didTollFree = false;
-      // Legs FreeSWITCH rings for an incoming call inherit its direction and DID, so only the
-      // caller's own leg, the one that names the session, pays for the toll-free number.
       if (
         !leg.external &&
         leg.direction === "incoming" &&
         leg.did !== null &&
-        leg.sourceLegId === leg.sessionId &&
         leg.answeredSeconds > 0
       ) {
         const [number] = await tx
@@ -177,7 +174,12 @@ export function usageService(db: Database) {
           .orderBy(desc(subscriptionItems.effectiveAt))
           .limit(1);
         if (!number) return review("Incoming DID has no fulfilled number subscription");
-        didTollFree = number.subscription_items.product === "toll_free_number";
+        // Legs FreeSWITCH rings for an incoming call inherit its direction and DID. Only the
+        // caller's own leg, whose id names the session (pbx_session_id is the caller's uuid),
+        // pays for the toll-free number.
+        didTollFree =
+          number.subscription_items.product === "toll_free_number" &&
+          leg.sourceLegId === leg.sessionId;
       }
       await tx
         .insert(usagePeriods)
