@@ -72,7 +72,9 @@ resource limits, Secret mounts, and host firewall ports.
   encoder and G.729 uses bcg729. [A local patch](../../flake/packages/rtpengine/g723-format-params.patch)
   makes RTPEngine ignore G.723.1 format parameters, as it already does for the other codecs, so a
   phone answering `annexa=no` still matches the offered G.723.1; Annex A only toggles silence
-  suppression.
+  suppression. Opus encodes at complexity 1 instead of libopus's 10: its input is always 8 kHz
+  audio from another codec, and the lower setting cuts RTPEngine's CPU per transcoded Opus stream by
+  about a third.
 - **Hold/resume.** In-dialog offers use RTPEngine's `static-codecs` flag to preserve the receiving
   endpoint's negotiated codecs and RTP payload numbers. Each endpoint can keep its own codec while
   RTPEngine transcodes between them.
