@@ -86,11 +86,11 @@ if ! mkdir -p /var/spool/pbx/kamailio-cdr; then
   exit 1
 fi
 
-# Every node FreeSWITCH may run on starts inactive; Kamailio's OPTIONS probes mark the one that
-# answers active (dispatcher flags: 1 inactive, 8 probing).
+# Every FreeSWITCH instance starts inactive; Kamailio's OPTIONS probes mark those that answer
+# active (dispatcher flags: 1 inactive, 8 probing). Call-load dispatching counts calls per duid.
 : >/run/kamailio/dispatcher.list
 for address in ${KAM_FREESWITCH_IPS//,/ }; do
-  echo "1 sip:${address}:5080 9" >>/run/kamailio/dispatcher.list
+  echo "1 sip:${address}:5080 9 0 duid=${address}" >>/run/kamailio/dispatcher.list
 done
 
 exec "$@"
