@@ -143,10 +143,13 @@ export function usageService(db: Database) {
         return;
       }
       let didTollFree = false;
+      // Legs FreeSWITCH rings for an incoming call inherit its direction and DID, so only the
+      // caller's own leg, the one that names the session, pays for the toll-free number.
       if (
         !leg.external &&
         leg.direction === "incoming" &&
         leg.did !== null &&
+        leg.sourceLegId === leg.sessionId &&
         leg.answeredSeconds > 0
       ) {
         const [number] = await tx
