@@ -17,6 +17,7 @@ import {
   type Database,
   type Transaction,
 } from "./schema.ts";
+import { logger } from "@pbx/runtime/log";
 
 type Item = typeof subscriptionItems.$inferSelect;
 type Invoice = typeof invoices.$inferSelect;
@@ -27,6 +28,25 @@ export async function cancelSubscriptions(tx: Transaction, businessId: string) {
     .update(subscriptionItems)
     .set({ renew: false })
     .where(and(eq(subscriptionItems.businessId, businessId), isNull(subscriptionItems.retiredAt)));
+}
+
+/**
+ * Handles a departure event. A failed PBX lookup skips the event instead of failing the consumer,
+ * which would exit the process: the period close asks PBX again before it renews anything.
+ */
+export async function cancelIfDeparted(
+  tx: Transaction,
+  businessId: string,
+  hasDeparted: (businessId: string) => Promise<boolean>,
+) {
+  let departed: boolean;
+  try {
+    departed = await hasDeparted(businessId);
+  } catch (error) {
+    logger.warn({ err: error, businessId }, "departure_check_deferred");
+    return;
+  }
+  if (departed) await cancelSubscriptions(tx, businessId);
 }
 
 export function renewingSubscriptions(

@@ -38,8 +38,13 @@ export function cycleService(
   billing: ReturnType<typeof invoiceService>,
   hasDeparted: (businessId: string) => Promise<boolean>,
 ) {
-  async function close(businessId: string) {
-    await db.transaction(async (tx) => {
+  /**
+   * Closes the account's due period. Without `departed`, stops once the period is ready to close
+   * and returns "ask PBX": the caller asks outside any transaction, so the lookup holds no
+   * connection or account lock, and calls again with the answer.
+   */
+  async function close(businessId: string, departed?: boolean): Promise<"ask PBX" | undefined> {
+    return await db.transaction(async (tx) => {
       const [account] = await tx
         .select()
         .from(accounts)
@@ -65,7 +70,8 @@ export function cycleService(
       // Allow accounting to settle while keeping invoice creation within the one-hour deadline.
       if (pending?.count && Date.now() - boundary.getTime() < 55 * 60_000) return;
       // Check PBX before renewing, including departures from before the event consumer existed.
-      if (await hasDeparted(businessId)) await cancelSubscriptions(tx, businessId);
+      if (departed === undefined) return "ask PBX";
+      if (departed) await cancelSubscriptions(tx, businessId);
       const end = periodDates(account.signedUpAt, account.timezone, boundary).periodEnd;
       const items = await currentSubscriptions(tx).where(
         and(
@@ -187,6 +193,7 @@ export function cycleService(
         .update(accounts)
         .set({ nextBillingAt: end })
         .where(eq(accounts.businessId, businessId));
+      return undefined;
     });
   }
 
@@ -256,7 +263,8 @@ export function cycleService(
         .limit(100);
       for (const row of due) {
         try {
-          await close(row.businessId);
+          if (await close(row.businessId))
+            await close(row.businessId, await hasDeparted(row.businessId));
         } catch (error) {
           logger.error({ err: error, businessId: row.businessId }, "Billing period close failed");
         }
