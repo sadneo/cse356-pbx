@@ -151,7 +151,19 @@ pkgs.testers.runNixOSTest (
           host all all 127.0.0.1/32 scram-sha-256
         '';
       };
+      # Three VMs share the builder's disk; fsync stalls under its I/O pressure held RabbitMQ's
+      # quorum-queue confirms past Telephony's 5 s timeout, and Telephony exited. The test's data
+      # is disposable, so RabbitMQ keeps it in memory and PostgreSQL skips fsync.
+      services.postgresql.settings = {
+        fsync = false;
+        synchronous_commit = false;
+        full_page_writes = false;
+      };
       services.rabbitmq.enable = true;
+      virtualisation.fileSystems."/var/lib/rabbitmq" = {
+        fsType = "tmpfs";
+        options = [ "size=512m" ];
+      };
       systemd.services.garage = {
         environment = {
           GARAGE_DEFAULT_ACCESS_KEY = storage.S3_ACCESS_KEY_ID;
@@ -210,7 +222,11 @@ pkgs.testers.runNixOSTest (
           ExecStart = "${lib.getExe telephony}";
         };
       };
-      systemd.tmpfiles.rules = [ "d /run/test-kamailio 0700 1000 1000 -" ];
+      systemd.tmpfiles.rules = [
+        "d /run/test-kamailio 0700 1000 1000 -"
+        # The mount point of RabbitMQ's tmpfs belongs to root until this runs.
+        "d /var/lib/rabbitmq 0700 rabbitmq rabbitmq -"
+      ];
     };
     # A second FreeSWITCH behind the same Kamailio, Telephony, and Calls/media.
     nodes.server2 = {
