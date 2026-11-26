@@ -1,6 +1,8 @@
 <configuration name="httapi.conf" description="Telephony-driven voicemail and stored audio">
   <settings>
-    <!-- Stored audio is immutable except mailbox greetings, which may change at any time. -->
+    <!-- Mailbox greetings may change at any time. Telephony raises the TTL per URL for immutable
+         audio (services/telephony/src/media.ts). -->
+
     <param name="file-cache-ttl" value="30" />
     <param name="file-not-found-expires" value="5" />
   </settings>

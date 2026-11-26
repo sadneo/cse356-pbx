@@ -15,10 +15,19 @@ const sign = (path: string) =>
     .update(`freeswitch-media:${path}`)
     .digest("base64url");
 
+// Assets and voicemail messages never change under their id, so FreeSWITCH keeps them for a day
+// instead of revalidating every 30 s (httapi.conf.xml), which waits on calls-media mid-call.
+// Mailbox greetings change in place and keep the short global TTL.
+const immutableKinds: ReadonlySet<MediaKind> = new Set(["asset", "message"]);
+const immutableTtlSeconds = 86_400;
+
 /** `origin` is Telephony's address as FreeSWITCH reached it. */
 export function mediaUrl(origin: string, businessId: string, kind: MediaKind, id: string) {
   const path = `${businessId}/${kind}/${id}.wav`;
-  return `${origin}/internal/freeswitch/media/${sign(path)}/${path}`;
+  const url = new URL(`/internal/freeswitch/media/${sign(path)}/${path}`, origin);
+  // mod_httapi reads options from parentheses after the scheme; cache_control raises the TTL.
+  const options = immutableKinds.has(kind) ? `(cache_control=${immutableTtlSeconds})` : "";
+  return `${url.protocol}//${options}${url.host}${url.pathname}`;
 }
 
 export function verifyMedia(signature: string, businessId: string, kind: string, file: string) {
