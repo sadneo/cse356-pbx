@@ -1,14 +1,16 @@
 usrloc: flush lost-connection contacts through write-back expiry processing in
 the same timer pass, preserving the deletion callback used by DMQ. A contact
 whose lost connection a lookup found first gets the deletion callback from the
-timer too; FL_DELCLB, above the registrar save() flags that become contact
-flags, marks contacts that already had it. An expired contact
+timer too, and no expiry callback or statistic, as upstream; FL_DELCLB, above
+the registrar save() flags that become contact flags, marks contacts that
+already had it. An expired contact
 whose database delete fails stays in memory and a later timer run retries the
 delete, so a restart cannot reload it; FL_EXPCLB keeps its expiry callback and
 statistic to one. After any failed contact write (insert, update or delete)
-the timer process waits 1, 2, 4, ... up to 30 s before writing any contact
-again; contacts stay dirty and are written after the wait. A failing database
-costs at most one query timeout per wait.
+the timer process waits 1, 2, 4, ... up to 30 s, counted from the end of the
+failed query, before writing any contact again; contacts stay dirty and are
+written after the wait. A failing database costs at most one query timeout per
+wait.
 
 --- a/src/modules/registrar/registrar.h
 +++ b/src/modules/registrar/registrar.h
@@ -33,7 +35,15 @@ costs at most one query timeout per wait.
  
 --- a/src/modules/usrloc/urecord.c
 +++ b/src/modules/usrloc/urecord.c
-@@ -373,6 +373,20 @@
+@@ -31,6 +31,7 @@
+ 
+ #include "urecord.h"
+ #include <string.h>
++#include <time.h>
+ #include "../../core/mem/shm_mem.h"
+ #include "../../core/dprint.h"
+ #include "../../core/ut.h"
+@@ -373,6 +374,21 @@
   * ones in the DB.
   * \param _r processed record
   */
@@ -48,13 +58,14 @@ costs at most one query timeout per wait.
 +	if(wb_db_backoff > 30) {
 +		wb_db_backoff = 30;
 +	}
-+	wb_db_retry_at = ul_act_time + wb_db_backoff;
++	/* from now: a failed query may have taken longer than the first waits */
++	wb_db_retry_at = time(NULL) + wb_db_backoff;
 +}
 +
  static inline void wb_timer(urecord_t *_r)
  {
  	ucontact_t *ptr, *t;
-@@ -383,29 +397,33 @@
+@@ -383,29 +399,34 @@
  	ptr = _r->contacts;
  
  	while(ptr) {
@@ -71,7 +82,8 @@ costs at most one query timeout per wait.
 +				run_ul_callbacks(UL_CONTACT_DELETE, ptr);
  			}
 -			continue;
-+			ptr->flags |= FL_DELCLB;
++			/* removed, not expired: skip the expiry callback and statistic */
++			ptr->flags |= FL_DELCLB | FL_EXPCLB;
 +			ptr->expires = UL_EXPIRED_TIME;
  		}
  
@@ -103,7 +115,7 @@ costs at most one query timeout per wait.
  			}
  
  			t = ptr;
-@@ -413,15 +431,27 @@
+@@ -413,15 +434,27 @@
  
  			/* Should we remove the contact from the database ? */
  			if(st_expired_ucontact(t) == 1) {
@@ -133,7 +145,7 @@ costs at most one query timeout per wait.
  			/* Determine the operation we have to do */
  			old_state = ptr->state;
  			op = st_flush_ucontact(ptr);
-@@ -432,10 +462,13 @@
+@@ -432,10 +465,13 @@
  
  				case 1: /* insert */
  					if(db_insert_ucontact(ptr) < 0) {
@@ -149,7 +161,7 @@ costs at most one query timeout per wait.
  					}
  					break;
  
-@@ -445,9 +478,13 @@
+@@ -445,9 +481,13 @@
  					else
  						res = db_update_ucontact(ptr);
  					if(res < 0) {
@@ -165,7 +177,7 @@ costs at most one query timeout per wait.
  					}
  					break;
  			}
-@@ -656,6 +693,7 @@
+@@ -656,6 +696,7 @@
  	if(exists_ulcb_type(UL_CONTACT_DELETE)) {
  		run_ul_callbacks(UL_CONTACT_DELETE, _c);
  	}
