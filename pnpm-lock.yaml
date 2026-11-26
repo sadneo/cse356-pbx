@@ -502,6 +502,9 @@ importers:
       libphonenumber-js:
         specifier: 1.13.16
         version: 1.13.16
+      p-map:
+        specifier: 7.1.1
+        version: 7.1.1
       uuid:
         specifier: 14.0.3
         version: 14.0.3
@@ -3059,6 +3062,10 @@ packages:
         optional: true
       vite-plus:
         optional: true
+
+  p-map@7.1.1:
+    resolution: {integrity: sha512-6Lh3jQPLthYujSrlw6ccWXBGZTkoTCz27Hd92g79LH/kjAbgoEu0t442cCCNbegPSJsA0lwDX8z0bcKtkpA32g==}
+    engines: {node: '>=18'}
 
   p-queue@10.0.0:
     resolution: {integrity: sha512-P2wrCri3bhGLPo3kX7qYVXbo/5GvaVATU0DpO24CbeT53Y4z35t8JUWku04ERpXHUYB5rPMi3TkWE3fmJgx5rA==}
@@ -6038,6 +6045,8 @@ snapshots:
       '@oxlint/binding-win32-arm64-msvc': 1.92.0
       '@oxlint/binding-win32-ia32-msvc': 1.92.0
       '@oxlint/binding-win32-x64-msvc': 1.92.0
+
+  p-map@7.1.1: {}
 
   p-queue@10.0.0: {}
 

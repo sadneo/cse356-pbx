@@ -43,9 +43,11 @@ if (process.argv.includes("--configure-storage")) {
   process.exit(0);
 }
 
+// Event consumers, recording uploads, and API reads share this pool.
 const { sql, db } = await database(
   "calls_media",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
+  { max: 20 },
 );
 const { connection } = await broker();
 const legKey = (c: CallLegEnded) => `${c.source}:${c.sourceLegId}`;
