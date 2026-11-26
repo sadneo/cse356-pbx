@@ -135,11 +135,22 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
       billed = await billingClient().purchaseSubscription(purchaseInput(order));
     } catch (error) {
       if (!(error instanceof ORPCError && [402, 404, 409].includes(error.status))) throw error;
+      // checkPurchase passed before the order was placed, so the account changed since. Nobody
+      // pays for the number, so stop its provider renewal and close the order; the number can
+      // then be ordered again. A failure here throws, and the next attempt repeats both calls.
+      const stopped = await didww.setRenewal(owned.id, false);
+      if (
+        stopped.id !== owned.id ||
+        !stopped.attributes.terminated ||
+        stopped.attributes.billing_cycles_count !== 0
+      )
+        throw new ORPCError("BAD_GATEWAY", { message: "Provider did not cancel number renewal" });
       await db
         .update(numberOrders)
         .set({
-          status: "needs_review",
+          status: "provider_failed",
           lastError: `Billing rejected the routed number: ${error.message}`,
+          closedAt: new Date(),
         })
         .where(held);
       return;

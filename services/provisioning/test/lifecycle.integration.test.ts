@@ -331,18 +331,42 @@ test("a routed number is billed and activated even while its invoice is unpaid",
   });
 });
 
-test("a billing rejection after routing leaves the order for review", async () => {
+test("a billing rejection after routing stops the provider renewal and closes the order", async () => {
   const remote = await interruptedOrder();
   billing.purchaseSubscription.mockRejectedValue(
     new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" }),
   );
-  const service = numberOrderService(drizzle(sql), remote);
+  const did = (await getDid("did-fixture"))!;
+  const setRenewal = vi.fn<Provider["setRenewal"]>(async () => ({
+    ...did,
+    attributes: { ...did.attributes, terminated: true, billing_cycles_count: 0 },
+  }));
+  const service = numberOrderService(drizzle(sql), { ...remote, setRenewal });
   await service.recover();
+  expect(setRenewal).toHaveBeenCalledWith("did-fixture", false);
   expect(await service.get(businessId, orderId)).toMatchObject({
-    status: "needs_review",
+    status: "provider_failed",
+    lastError: "Billing rejected the routed number: Pay overdue invoices before purchasing",
     phoneNumber: null,
   });
+  const [order] = await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${orderId}`;
+  expect(order?.closed_at).toBeTruthy();
   expect(billing.activateNumberSubscription).not.toHaveBeenCalled();
+});
+
+test("a failed renewal stop after a billing rejection leaves the order open for retry", async () => {
+  const remote = await interruptedOrder();
+  billing.purchaseSubscription.mockRejectedValue(
+    new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" }),
+  );
+  const setRenewal = vi.fn<Provider["setRenewal"]>(async () => {
+    throw new Error("Provider unavailable");
+  });
+  const service = numberOrderService(drizzle(sql), { ...remote, setRenewal });
+  await service.recover();
+  const [order] =
+    await sql`SELECT status, closed_at, lease_owner FROM provisioning.number_orders WHERE id = ${orderId}`;
+  expect(order).toMatchObject({ status: "routing", closed_at: null, lease_owner: null });
 });
 
 test("a provider-canceled order closes without billing so the number can be ordered again", async () => {

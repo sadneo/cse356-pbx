@@ -181,13 +181,35 @@ export function subscriptionService(
     return view(row.subscription_items, row.invoices, await planRenews(db, businessId));
   }
 
-  /** Rejects a purchase that the account cannot make at `at`. */
+  /**
+   * Rejects a purchase that the account cannot make at `at`. Returns "purchased" when this request
+   * ID already bought exactly this input, so a replay succeeds without buying again.
+   */
   async function eligible(
     reader: Database | Transaction,
     input: PurchaseSubscriptionInput,
     account: ReturnType<typeof settledAccount>,
     at: Date,
-  ) {
+  ): Promise<"purchased" | undefined> {
+    const resourceRef = resourceOf(input);
+    const [existing] = await reader
+      .select()
+      .from(subscriptionItems)
+      .where(eq(subscriptionItems.id, input.requestId));
+    if (existing) {
+      if (
+        existing.businessId !== input.businessId ||
+        existing.product !== input.product ||
+        existing.quantity !== input.quantity ||
+        existing.resourceRef !== resourceRef
+      )
+        throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
+      return "purchased";
+    }
+    if (account.nextBillingAt && account.nextBillingAt.getTime() <= at.getTime())
+      throw new ORPCError("SERVICE_UNAVAILABLE", {
+        message: "Billing period renewal is pending; retry shortly",
+      });
     if (account.status === "past_due") {
       const [debt] = await reader
         .select({ id: invoices.id })
@@ -203,7 +225,6 @@ export function subscriptionService(
       if (input.product !== "plan" || debt)
         throw new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" });
     }
-    const resourceRef = resourceOf(input);
     const live = (
       await currentSubscriptions(reader).where(
         and(
@@ -232,6 +253,7 @@ export function subscriptionService(
       )
     )
       throw new ORPCError("CONFLICT", { message: "An active renewing base plan is required" });
+    return undefined;
   }
 
   async function purchase(
@@ -247,25 +269,8 @@ export function subscriptionService(
         .for("update");
       if (!stored) throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
       const account = settledAccount(stored);
-      const [existing] = await tx
-        .select()
-        .from(subscriptionItems)
-        .where(eq(subscriptionItems.id, input.requestId));
-      if (existing) {
-        if (
-          existing.businessId !== input.businessId ||
-          existing.product !== input.product ||
-          existing.quantity !== input.quantity ||
-          existing.resourceRef !== resourceRef
-        )
-          throw new ORPCError("CONFLICT", { message: "Purchase request ID has different input" });
-        return;
-      }
-      if (account.nextBillingAt && account.nextBillingAt.getTime() <= Date.now())
-        throw new ORPCError("SERVICE_UNAVAILABLE", {
-          message: "Billing period renewal is pending; retry shortly",
-        });
       const at = new Date();
+      if (await eligible(tx, input, account, at)) return;
       await tx
         .update(subscriptionItems)
         .set({ retiredAt: at })
@@ -276,7 +281,6 @@ export function subscriptionService(
             lte(subscriptionItems.periodEnd, at),
           ),
         );
-      await eligible(tx, input, account, at);
       const { prices } = await currentPrices(tx);
       const quote = subscriptionQuote(
         subscriptionPrice(prices, input.product),

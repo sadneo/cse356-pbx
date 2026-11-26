@@ -959,6 +959,31 @@ test("a purchase check matches purchase eligibility without recording anything",
   expect(await sql`SELECT id FROM billing.invoices`).toEqual(invoices);
 });
 
+test("a purchase check refuses a reused request ID and a pending renewal before anything is ordered", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const extension = {
+    businessId,
+    requestId: randomUUID(),
+    product: "extension" as const,
+    quantity: 1,
+    resourceRef: null,
+  };
+  await subscriptions.purchase(extension);
+  // The same request ID cannot be reused for a number; an exact replay still passes.
+  const number = { ...extension, product: "local_number" as const, resourceRef: "+16315550999" };
+  await expect(subscriptions.check(number)).rejects.toMatchObject({
+    code: "CONFLICT",
+    message: "Purchase request ID has different input",
+  });
+  await expect(subscriptions.check(extension)).resolves.toBeUndefined();
+  await sql`UPDATE billing.accounts SET next_billing_at = now() - interval '1 minute' WHERE business_id = ${businessId}`;
+  await expect(subscriptions.check({ ...number, requestId: randomUUID() })).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+    message: "Billing period renewal is pending; retry shortly",
+  });
+});
+
 test("purchase recovery settles a processing number payment", async () => {
   const db = drizzle(sql);
   const requestId = randomUUID();
