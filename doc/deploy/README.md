@@ -177,7 +177,8 @@ Dashboards are Nix expressions in
 that Grafana's sidecar loads; change them there, since edits saved in the Grafana UI are
 overwritten. The operations overview covers service health, container and node saturation, HTTP
 traffic, calls, and RabbitMQ. The Kamailio dashboard breaks down SIP traffic, registrations,
-dialogs, and connections per edge pod, from the metrics each Kamailio serves on port 9494 of its
+dialogs, connections, and how long INVITEs and REGISTERs wait for their first reply per edge pod,
+from the metrics each Kamailio serves on port 9494 of its
 node. The OpenStack security group must admit that port, like node-exporter's 9100, only from
 cluster peers.
 
@@ -231,8 +232,8 @@ credentials.
 
 ## SIP activation and manual registration
 
-The SIP edge runs on the nodes in `sipEdge.nodes` (`flake/nixos/default.nix`); FreeSWITCH runs on
-one of `sipEdge.freeswitchNodes`, and RTPEngine on every node in `sipEdge.mediaNodes`. keepalived on the edge
+The SIP edge runs on the nodes in `sipEdge.nodes` (`flake/nixos/default.nix`); FreeSWITCH runs
+`sipEdge.freeswitchReplicas` instances, each on its own node from `sipEdge.freeswitchNodes`, and RTPEngine on every node in `sipEdge.mediaNodes`. keepalived on the edge
 nodes holds the virtual address (`sipEdge.virtualAddress`) that the floating IP points at, so web
 and SIP traffic reach whichever edge node is active; the preferred node takes it back a minute
 after recovering. Edge nodes open UDP 5060 and TCP 5060, 5061, and 8443 in the NixOS firewall.
@@ -248,9 +249,11 @@ The edge rolls one node at a time; the restarting node gives up the virtual addr
 registrations from its peer when it returns. The peer loads calls in progress from PostgreSQL on
 their next in-dialog request, so they continue. Calls set up within 5 s before the handover may
 drop. To see which node is active, run
-`ip -br -4 addr show ens3` on each edge node. To see which FreeSWITCH node Kamailio routes to, run
-`kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list` in a Kamailio container; the active
-node shows `FLAGS: AP`.
+`ip -br -4 addr show ens3` on each edge node. To see which FreeSWITCH instances Kamailio routes to, run
+`kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list` in a Kamailio container; active
+instances show `FLAGS: AP`, and `DLGLOAD` counts the calls Kamailio sent each one. A FreeSWITCH
+rollout replaces one instance at a time, and each stopping instance takes no new calls and waits
+up to 10 minutes for its calls to end.
 
 The host-networked edge and FreeSWITCH reach PostgreSQL and the services through an explicit
 network-policy allowance. `sipEdge.nodes`, `sipEdge.freeswitchNodes`, and
