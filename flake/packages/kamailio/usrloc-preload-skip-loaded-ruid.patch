@@ -1,0 +1,32 @@
+usrloc: the database preload at startup skips a contact whose ruid is already
+in memory, so a node that receives the dmq_usrloc sync before or during its
+preload holds each contact once. The in-memory copy wins even when the row is
+newer, which needs a lost DMQ update; the phone's next registration repairs it.
+
+preload_udomain is unchanged on upstream master, and upstream has no fix for
+this duplicate; master's dmq_usrloc last-write-wins (596dd912af) covers
+replicated updates, not the preload.
+
+--- a/src/modules/usrloc/udomain.c
++++ b/src/modules/usrloc/udomain.c
+@@ -600,6 +600,20 @@
+ 					unlock_udomain(_d, &user);
+ 					goto error;
+ 				}
++			} else if(ci->ruid.len > 0) {
++				/* a replicated copy (e.g., dmq_usrloc sync) may already be
++				 * in memory; keep it, as dmq_usrloc's own ruid match does */
++				for(c = r->contacts; c; c = c->next) {
++					if(c->ruid.len == ci->ruid.len
++							&& memcmp(c->ruid.s, ci->ruid.s, ci->ruid.len) == 0)
++						break;
++				}
++				if(c) {
++					LM_DBG("contact with ruid %.*s already loaded\n",
++							ci->ruid.len, ci->ruid.s);
++					unlock_udomain(_d, &user);
++					continue;
++				}
+ 			}
+ 
+ 			if((c = mem_insert_ucontact(r, &contact, ci)) == 0) {

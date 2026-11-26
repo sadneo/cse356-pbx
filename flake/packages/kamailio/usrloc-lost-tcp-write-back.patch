@@ -1,0 +1,257 @@
+usrloc: remove contacts of lost TCP, TLS and WebSocket connections in
+write-back mode (db_mode 2), and back off contact writes while the database
+fails.
+
+A contact whose connection is lost goes through the write-back expiry
+processing in the same timer pass: the deletion callback runs once (dmq_usrloc
+replicates the removal), the expiry callback and statistic do not run, and the
+database row is deleted. FL_DELCLB, above the registrar save() flags that
+become contact flags, marks contacts that already had the deletion callback,
+including ones save() or a DMQ removal deleted first. FL_EXPCLB keeps the
+expiry callback and statistic to one per contact.
+
+An expired contact whose database delete fails stays in memory and a later
+timer run retries the delete, so the database row does not outlive the contact
+while this node runs. After any failed contact write (insert, update or
+delete) the timer process waits 1, 2, 4, ... up to 30 s, counted from the end
+of the failed query, before writing any contact again; contacts stay dirty and
+are written after the wait. Each pass after a wait resumes after the contact
+whose write failed last, so a contact whose write always fails is retried
+after a later wait without holding back the others. A failing database costs
+at most one failed write per wait: its query timeouts plus db_postgres's
+reconnects, with this db_postgres configuration about 6 s per failed write and
+about 12 s for a process's first upsert after it starts (db_postgres also
+looks up the table's constraint), during which REGISTERs and lookups for
+contacts in the same hash slot wait.
+
+Upstream master fixes the removal itself in 9be741cca0 (reimplementing PR
+#5054, which was closed unmerged) and 7eae7b7e11 (PR #5101, GH #3479); neither
+is in a 6.1.x release as of 6.1.6. This patch also runs the deletion callback
+at most once per contact (master runs it again for a contact already deleted
+by save() or a DMQ removal), skips the expiry callback for a lost connection,
+and keeps a contact whose database delete fails for a retry with backoff
+(master drops it from memory and leaves the row).
+
+--- a/src/modules/registrar/registrar.h
++++ b/src/modules/registrar/registrar.h
+@@ -58,6 +58,8 @@
+ #define REG_SAVE_NOVARIATION_FL (1 << 3) /* do not apply expire range */
+ #define REG_SAVE_PREPRPL_FL (1 << 4)	 /* prepare headers for reply */
+ #define REG_SAVE_ALL_FL ((1 << 5) - 1)
++/* save() flags become contact flags; usrloc's internal ones must stay above them */
++_Static_assert(!(REG_SAVE_ALL_FL & FL_DELCLB), "save() flags overlap FL_DELCLB");
+ 
+ #define REG_OUTBOUND_NONE 0
+ #define REG_OUTBOUND_SUPPORTED 1
+--- a/src/modules/usrloc/usrloc.h
++++ b/src/modules/usrloc/usrloc.h
+@@ -66,6 +66,7 @@
+ 	FL_DMQRPL = 1 << 1,		 /*!< DMQ replication */
+ 	FL_EXPCLB = 1 << 2,		 /*!< Expired callback executed */
+ 	FL_KASENT = 1 << 3,		 /*!< Keepalive sent to contact */
++	FL_DELCLB = 1 << 5,		 /*!< Delete callback executed */
+ 	FL_ALL = (int)0xFFFFFFFF /*!< All flags set */
+ } flags_t;
+ 
+--- a/src/modules/usrloc/urecord.c
++++ b/src/modules/usrloc/urecord.c
+@@ -31,6 +31,7 @@
+ 
+ #include "urecord.h"
+ #include <string.h>
++#include <time.h>
+ #include "../../core/mem/shm_mem.h"
+ #include "../../core/dprint.h"
+ #include "../../core/ut.h"
+@@ -373,6 +374,71 @@
+  * ones in the DB.
+  * \param _r processed record
+  */
++/* backoff for every contact write while the database fails */
++static time_t wb_db_retry_at = 0;
++static int wb_db_backoff = 0;
++
++/* wait 1, 2, 4, ... up to 30 s before the next database write */
++static inline void wb_db_failed(void)
++{
++	wb_db_backoff = wb_db_backoff ? wb_db_backoff * 2 : 1;
++	if(wb_db_backoff > 30) {
++		wb_db_backoff = 30;
++	}
++	/* from now: a failed query may have taken longer than the first waits */
++	wb_db_retry_at = time(NULL) + wb_db_backoff;
++}
++
++/* A pass that starts with the backoff over resumes after the contact whose
++ * write failed last, so a contact whose write always fails cannot hold back
++ * the ones after it; a pass that ends without a failure starts from the
++ * beginning again. A pass is one timer run, recognized by ul_act_time. */
++static time_t wb_pass_at = 0;
++static int wb_pass_open = 0;
++static int wb_pass_failed = 0;
++static int wb_pass_skipping = 0;
++static char wb_skip_ruid[128];
++static int wb_skip_len = 0; /* 0: no resume point */
++
++/* whether the timer may write contact c, which needs a database write */
++static inline int wb_db_may_write(ucontact_t *c)
++{
++	if(wb_pass_at != ul_act_time) {
++		if(wb_pass_open && !wb_pass_failed) {
++			wb_skip_len = 0;
++		}
++		wb_pass_at = ul_act_time;
++		wb_pass_open = (ul_act_time >= wb_db_retry_at);
++		wb_pass_failed = 0;
++		wb_pass_skipping = (wb_skip_len > 0);
++	}
++	if(!wb_pass_open || wb_pass_failed) {
++		return 0;
++	}
++	if(wb_pass_skipping) {
++		if(c->ruid.len == wb_skip_len
++				&& memcmp(c->ruid.s, wb_skip_ruid, wb_skip_len) == 0) {
++			wb_pass_skipping = 0; /* write the ones after it */
++		}
++		return 0;
++	}
++	return 1;
++}
++
++/* the write of c that wb_db_may_write() allowed failed */
++static inline void wb_db_write_failed(ucontact_t *c)
++{
++	wb_db_failed();
++	wb_pass_failed = 1;
++	/* a contact without a usable ruid cannot be found again: start over */
++	wb_skip_len = (c->ruid.len > 0 && c->ruid.len < (int)sizeof(wb_skip_ruid))
++						  ? c->ruid.len
++						  : 0;
++	if(wb_skip_len) {
++		memcpy(wb_skip_ruid, c->ruid.s, wb_skip_len);
++	}
++}
++
+ static inline void wb_timer(urecord_t *_r)
+ {
+ 	ucontact_t *ptr, *t;
+@@ -383,29 +449,34 @@
+ 	ptr = _r->contacts;
+ 
+ 	while(ptr) {
+-		if(ul_handle_lost_tcp && is_valid_tcpconn(ptr) && !is_tcp_alive(ptr)) {
++		if(ul_handle_lost_tcp && !(ptr->flags & FL_DELCLB)
++				&& is_valid_tcpconn(ptr) && !is_tcp_alive(ptr)) {
+ 			LM_DBG("tcp connection has been lost, deleting contact %.*s\n",
+ 					ptr->c.len, ptr->c.s);
+-			t = ptr;
+-			ptr = ptr->next;
+-			if(delete_ucontact(_r, t) < 0) {
+-				LM_ERR("failed to delete contact with lost tcp connection\n");
++			if(exists_ulcb_type(UL_CONTACT_DELETE)) {
++				run_ul_callbacks(UL_CONTACT_DELETE, ptr);
+ 			}
+-			continue;
++			/* removed, not expired: skip the expiry callback and statistic */
++			ptr->flags |= FL_DELCLB | FL_EXPCLB;
++			ptr->expires = UL_EXPIRED_TIME;
+ 		}
+ 
+ 		if(!VALID_CONTACT(ptr, ul_act_time)) {
+-			/* run callbacks for EXPIRE event */
+-			if(exists_ulcb_type(UL_CONTACT_EXPIRE)) {
+-				run_ul_callbacks(UL_CONTACT_EXPIRE, ptr);
+-			}
++			/* a contact kept for a database retry already expired once */
++			if(!(ptr->flags & FL_EXPCLB)) {
++				/* run callbacks for EXPIRE event */
++				if(exists_ulcb_type(UL_CONTACT_EXPIRE)) {
++					run_ul_callbacks(UL_CONTACT_EXPIRE, ptr);
++				}
++				ptr->flags |= FL_EXPCLB;
+ 
+-			LM_DBG("Binding '%.*s','%.*s' has expired\n", ptr->aor->len,
+-					ZSW(ptr->aor->s), ptr->c.len, ZSW(ptr->c.s));
+-			update_stat(_r->slot->d->expires, 1);
++				LM_DBG("Binding '%.*s','%.*s' has expired\n", ptr->aor->len,
++						ZSW(ptr->aor->s), ptr->c.len, ZSW(ptr->c.s));
++				update_stat(_r->slot->d->expires, 1);
+ 
+-			if(ul_close_expired_tcp && is_valid_tcpconn(ptr)) {
+-				close_connection(ptr->tcpconn_id);
++				if(ul_close_expired_tcp && is_valid_tcpconn(ptr)) {
++					close_connection(ptr->tcpconn_id);
++				}
+ 			}
+ 
+ 			t = ptr;
+@@ -413,15 +484,27 @@
+ 
+ 			/* Should we remove the contact from the database ? */
+ 			if(st_expired_ucontact(t) == 1) {
++				/* keep it in memory until a later retry */
++				if(!wb_db_may_write(t)) {
++					continue;
++				}
+ 				if(db_delete_ucontact(t) < 0) {
++					wb_db_write_failed(t);
+ 					LM_ERR("failed to delete contact from the database"
+-						   " (aor: %.*s)\n",
+-							t->aor->len, ZSW(t->aor->s));
++						   " (aor: %.*s), retrying in %d s\n",
++							t->aor->len, ZSW(t->aor->s), wb_db_backoff);
++					continue;
+ 				}
++				wb_db_backoff = 0;
+ 			}
+ 
+ 			mem_delete_ucontact(_r, t);
+ 		} else {
++			/* the contact stays dirty until a write after the backoff */
++			if(ptr->state != CS_SYNC && !wb_db_may_write(ptr)) {
++				ptr = ptr->next;
++				continue;
++			}
+ 			/* Determine the operation we have to do */
+ 			old_state = ptr->state;
+ 			op = st_flush_ucontact(ptr);
+@@ -432,10 +515,13 @@
+ 
+ 				case 1: /* insert */
+ 					if(db_insert_ucontact(ptr) < 0) {
++						wb_db_write_failed(ptr);
+ 						LM_ERR("inserting contact into database failed"
+-							   " (aor: %.*s)\n",
+-								ptr->aor->len, ZSW(ptr->aor->s));
++							   " (aor: %.*s), retrying in %d s\n",
++								ptr->aor->len, ZSW(ptr->aor->s), wb_db_backoff);
+ 						ptr->state = old_state;
++					} else {
++						wb_db_backoff = 0;
+ 					}
+ 					break;
+ 
+@@ -445,9 +531,13 @@
+ 					else
+ 						res = db_update_ucontact(ptr);
+ 					if(res < 0) {
+-						LM_ERR("updating contact in db failed (aor: %.*s)\n",
+-								ptr->aor->len, ZSW(ptr->aor->s));
++						wb_db_write_failed(ptr);
++						LM_ERR("updating contact in db failed (aor: %.*s),"
++							   " retrying in %d s\n",
++								ptr->aor->len, ZSW(ptr->aor->s), wb_db_backoff);
+ 						ptr->state = old_state;
++					} else {
++						wb_db_backoff = 0;
+ 					}
+ 					break;
+ 			}
+@@ -656,6 +746,7 @@
+ 	if(exists_ulcb_type(UL_CONTACT_DELETE)) {
+ 		run_ul_callbacks(UL_CONTACT_DELETE, _c);
+ 	}
++	_c->flags |= FL_DELCLB;
+ 
+ 	if(ul_db_mode == DB_ONLY) {
+ 		/* urecord was static restore copy */
