@@ -58,8 +58,10 @@ in
             storageClass = postgresStorageClass;
           };
           resources = {
+            # Shares nodes with RTPEngine and FreeSWITCH, which request whole CPUs; every service's
+            # queries and Kamailio's startup connections wait on the primary when the node is busy.
             requests = {
-              cpu = "200m";
+              cpu = "1";
               memory = "384Mi";
             };
             limits.memory = "1Gi";
