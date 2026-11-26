@@ -259,6 +259,9 @@ pkgs.testers.runNixOSTest (
               failures = []
               for iteration in range(20):
                   if iteration:
+                      # An ended call's dialog row outlives a stop that follows the call too closely
+                      # (delayed dialog storage), and later takeovers would find it.
+                      server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc 'SELECT count(*) FROM kamailio.dialog')\" = 0", timeout=15)
                       server.succeed("podman stop --time 30 kamailio-peer && podman rm kamailio-peer")
                   client.succeed(register + "phone_t vm-phone-password --local-port 6006")
                   server.succeed(
@@ -513,6 +516,7 @@ pkgs.testers.runNixOSTest (
               assert re.search(r"Address: sip:phone_t@[^\s]*:6006", dump), dump
               client.succeed(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc 'SELECT count(*) FROM kamailio.dialog')\" = 0", timeout=15)
               server.succeed("podman stop --time 30 kamailio-peer")
 
           def edge_holds(contact):
