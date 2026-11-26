@@ -31,7 +31,7 @@ test("oversized streaming uploads cancel their source before releasing admission
 const path = "/api/v1/audio-assets";
 function fixture(authorize = async () => {}) {
   vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
-  const app = createApp(undefined, { [path]: 3 * 1024 * 1024 }, authorize);
+  const app = createApp({ [path]: 3 * 1024 * 1024 }, authorize);
   app.post(path, async (c) => {
     await c.req.arrayBuffer();
     return c.json({ ok: true }, 201);
@@ -54,7 +54,7 @@ test("listed WAV POST accepts its cap and MIME parameters without Origin for Bea
 });
 test("WAV uploads with MIME parameters pass oRPC file validation", async () => {
   vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
-  const app = createApp(undefined, { [path]: 1024 }, async () => {});
+  const app = createApp({ [path]: 1024 }, async () => {});
   mountApi(
     app,
     os.router({
@@ -162,7 +162,7 @@ test("uploads run one at a time per process, queueing behind each other, and fai
   const wait = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const other = createApp(undefined, { [path]: 100 }, async () => {});
+  const other = createApp({ [path]: 100 }, async () => {});
   other.post(path, async () => {
     entered();
     await wait;

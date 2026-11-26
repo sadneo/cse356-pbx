@@ -460,7 +460,7 @@ const router = base.router({
   },
 });
 
-const app = createApp(sql);
+const app = createApp();
 mountApi(app, router);
 app.post("/internal/calls/authorize", async (c) => {
   requireInternal(c.req.raw.headers);

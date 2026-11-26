@@ -107,7 +107,7 @@ const internalRouter = internal
     ),
   });
 
-const app = createApp(sql);
+const app = createApp();
 mountApi(app, router);
 mountApi(app, internalRouter, "rpc");
 listen(app);

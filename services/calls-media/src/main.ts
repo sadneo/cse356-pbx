@@ -192,7 +192,6 @@ const router = base.router({
 });
 
 const app = createApp(
-  sql,
   {
     "/api/v1/audio-assets": 10 * 1024 * 1024,
     // Six hours of 8 kHz 16-bit mono is 345.6 MB.

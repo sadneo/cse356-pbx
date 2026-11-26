@@ -63,95 +63,105 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
   }
 
   async function fulfill(candidate: Order, owner: string) {
-    return db.transaction(async (tx) => {
-      // Hold the order lock through provider work, as number lifecycle reconciliation does.
-      const [order] = await tx
-        .select()
-        .from(numberOrders)
-        .where(
-          and(
-            eq(numberOrders.id, candidate.id),
-            eq(numberOrders.leaseOwner, owner),
-            gt(numberOrders.leaseUntil, new Date()),
-            inArray(numberOrders.status, ["processing", "routing"]),
-          ),
-        )
-        .for("update");
-      if (!order?.didwwOrderId) return;
-      const providerOrder = await didww.getOrder(order.didwwOrderId);
-      if (
-        providerOrder.id !== order.didwwOrderId ||
-        providerOrder.attributes.external_reference_id !== order.id
-      )
-        throw new ORPCError("BAD_GATEWAY", { message: "Provider order does not match purchase" });
-      if (providerOrder.attributes.status === "pending") return;
-      if (providerOrder.attributes.status === "canceled") {
-        if ((await didww.orderDids(order.didwwOrderId)).length) {
-          await tx
-            .update(numberOrders)
-            .set({ status: "needs_review", lastError: "Canceled provider order still owns DIDs" })
-            .where(eq(numberOrders.id, order.id));
-          return;
-        }
-        await tx
-          .update(numberOrders)
-          .set({
-            status: "provider_failed",
-            lastError: "Provider canceled the number order",
-            closedAt: new Date(),
-          })
-          .where(eq(numberOrders.id, order.id));
-        return;
-      }
-      const owned = (await didww.orderDids(order.didwwOrderId)).find(
-        (did) =>
-          did.attributes.number === order.e164 &&
-          did.relationships.order.data.id === order.didwwOrderId,
+    // Provider and Billing calls run outside any transaction so they hold no connection. The lease
+    // keeps other workers out, and every write below requires it, so a worker whose lease expired
+    // mid-call cannot undo a new owner's progress. The provider and Billing calls are idempotent
+    // for a retried order.
+    const held = and(eq(numberOrders.id, candidate.id), eq(numberOrders.leaseOwner, owner));
+    const [order] = await db
+      .select()
+      .from(numberOrders)
+      .where(
+        and(
+          held,
+          gt(numberOrders.leaseUntil, new Date()),
+          inArray(numberOrders.status, ["processing", "routing"]),
+        ),
       );
-      if (!owned) return;
-      await tx
-        .update(numberOrders)
-        .set({ status: "routing", didwwDidId: owned.id })
-        .where(
-          and(
-            eq(numberOrders.id, order.id),
-            inArray(numberOrders.status, ["processing", "routing"]),
-          ),
-        );
-      const routed = await didww.routeDid(owned.id, order.trunkId);
-      if (
-        routed.id !== owned.id ||
-        routed.attributes.number !== order.e164 ||
-        routed.relationships.order.data.id !== order.didwwOrderId ||
-        routed.relationships.voice_in_trunk.data?.id !== order.trunkId ||
-        routed.attributes.blocked ||
-        routed.attributes.terminated ||
-        routed.attributes.awaiting_registration
-      )
-        throw new ORPCError("BAD_GATEWAY", {
-          message: "Provider DID is not ready on the configured trunk",
-        });
-      // Billing charges only for a routed number; a declined card leaves an open invoice.
-      let billed: Awaited<ReturnType<ReturnType<typeof billingClient>["purchaseSubscription"]>>;
-      try {
-        billed = await billingClient().purchaseSubscription(purchaseInput(order));
-      } catch (error) {
-        if (!(error instanceof ORPCError && [402, 404, 409].includes(error.status))) throw error;
-        await tx
+    if (!order?.didwwOrderId) return;
+    const providerOrder = await didww.getOrder(order.didwwOrderId);
+    if (
+      providerOrder.id !== order.didwwOrderId ||
+      providerOrder.attributes.external_reference_id !== order.id
+    )
+      throw new ORPCError("BAD_GATEWAY", { message: "Provider order does not match purchase" });
+    if (providerOrder.attributes.status === "pending") return;
+    if (providerOrder.attributes.status === "canceled") {
+      if ((await didww.orderDids(order.didwwOrderId)).length) {
+        await db
           .update(numberOrders)
-          .set({
-            status: "needs_review",
-            lastError: `Billing rejected the routed number: ${error.message}`,
-          })
-          .where(eq(numberOrders.id, order.id));
+          .set({ status: "needs_review", lastError: "Canceled provider order still owns DIDs" })
+          .where(held);
         return;
       }
-      const activated = await billingClient().activateNumberSubscription({
-        businessId: order.businessId,
-        subscriptionId: order.id,
-        number: order.e164,
+      await db
+        .update(numberOrders)
+        .set({
+          status: "provider_failed",
+          lastError: "Provider canceled the number order",
+          closedAt: new Date(),
+        })
+        .where(held);
+      return;
+    }
+    const owned = (await didww.orderDids(order.didwwOrderId)).find(
+      (did) =>
+        did.attributes.number === order.e164 &&
+        did.relationships.order.data.id === order.didwwOrderId,
+    );
+    if (!owned) return;
+    const [routing] = await db
+      .update(numberOrders)
+      .set({ status: "routing", didwwDidId: owned.id })
+      .where(and(held, inArray(numberOrders.status, ["processing", "routing"])))
+      .returning({ id: numberOrders.id });
+    if (!routing) return;
+    const routed = await didww.routeDid(owned.id, order.trunkId);
+    if (
+      routed.id !== owned.id ||
+      routed.attributes.number !== order.e164 ||
+      routed.relationships.order.data.id !== order.didwwOrderId ||
+      routed.relationships.voice_in_trunk.data?.id !== order.trunkId ||
+      routed.attributes.blocked ||
+      routed.attributes.terminated ||
+      routed.attributes.awaiting_registration
+    )
+      throw new ORPCError("BAD_GATEWAY", {
+        message: "Provider DID is not ready on the configured trunk",
       });
-      const coverageEnd = new Date(activated.periodEnd);
+    // Billing charges only for a routed number; a declined card leaves an open invoice.
+    let billed: Awaited<ReturnType<ReturnType<typeof billingClient>["purchaseSubscription"]>>;
+    try {
+      billed = await billingClient().purchaseSubscription(purchaseInput(order));
+    } catch (error) {
+      if (!(error instanceof ORPCError && [402, 404, 409].includes(error.status))) throw error;
+      await db
+        .update(numberOrders)
+        .set({
+          status: "needs_review",
+          lastError: `Billing rejected the routed number: ${error.message}`,
+        })
+        .where(held);
+      return;
+    }
+    const activated = await billingClient().activateNumberSubscription({
+      businessId: order.businessId,
+      subscriptionId: order.id,
+      number: order.e164,
+    });
+    const coverageEnd = new Date(activated.periodEnd);
+    await db.transaction(async (tx) => {
+      const [active] = await tx
+        .update(numberOrders)
+        .set({
+          status: "active",
+          lastError: null,
+          coverageEnd,
+          billingInvoiceId: billed.billing.invoice.id,
+        })
+        .where(and(held, eq(numberOrders.status, "routing")))
+        .returning({ id: numberOrders.id });
+      if (!active) return;
       const [created] = await tx
         .insert(numbers)
         .values({
@@ -165,15 +175,6 @@ export function numberOrderService(db: Database, didww: ReturnType<typeof didwwC
         .onConflictDoNothing({ target: numbers.orderId })
         .returning();
       if (created) await tx.insert(outbox).values(numberEvent(created));
-      await tx
-        .update(numberOrders)
-        .set({
-          status: "active",
-          lastError: null,
-          coverageEnd,
-          billingInvoiceId: billed.billing.invoice.id,
-        })
-        .where(and(eq(numberOrders.id, order.id), eq(numberOrders.status, "routing")));
     });
   }
 
