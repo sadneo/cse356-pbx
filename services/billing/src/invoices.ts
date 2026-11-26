@@ -20,6 +20,16 @@ import { settledAccount } from "./account.ts";
 import { grantCredit } from "./credit.ts";
 import { logger } from "@pbx/runtime/log";
 
+/**
+ * Invoice lines the caller writes in SQL, so an invoice can itemize any number of rows without
+ * loading them. `insert` appends lines from `firstPosition` whose amounts sum to
+ * `exactAmountCents`.
+ */
+export type GeneratedLines = {
+  exactAmountCents: string;
+  insert: (invoiceId: string, firstPosition: number) => Promise<unknown>;
+};
+
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
   if (exact.lt("0") || exact.gt("99999999"))
@@ -56,13 +66,37 @@ export function invoiceService(
   let gateway: ReturnType<typeof paymentGateway> | undefined;
   const provider = () => (gateway ??= paymentGateway());
 
-  async function get(businessId: string, invoiceId: string) {
+  /** The invoice and its payment attempts, without its lines, which may number in the thousands. */
+  async function summary(businessId: string, invoiceId: string) {
     const [row] = await db
       .select()
       .from(invoices)
       .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
-    const [items, attempts] = await Promise.all([
+    const attempts = await db
+      .select({
+        id: paymentAttempts.id,
+        amountCents: paymentAttempts.amountCents,
+        status: paymentAttempts.status,
+        createdAt: paymentAttempts.createdAt,
+        finishedAt: paymentAttempts.finishedAt,
+      })
+      .from(paymentAttempts)
+      .where(eq(paymentAttempts.invoiceId, invoiceId))
+      .orderBy(desc(paymentAttempts.sequence));
+    return {
+      invoice: view(row),
+      attempts: attempts.map((attempt) => ({
+        ...attempt,
+        createdAt: attempt.createdAt.toISOString(),
+        finishedAt: attempt.finishedAt?.toISOString() ?? null,
+      })),
+    };
+  }
+
+  async function get(businessId: string, invoiceId: string) {
+    const [{ invoice, attempts }, items] = await Promise.all([
+      summary(businessId, invoiceId),
       db
         .select({
           description: invoiceLines.description,
@@ -73,34 +107,18 @@ export function invoiceService(
         .from(invoiceLines)
         .where(eq(invoiceLines.invoiceId, invoiceId))
         .orderBy(asc(invoiceLines.position)),
-      db
-        .select({
-          id: paymentAttempts.id,
-          amountCents: paymentAttempts.amountCents,
-          status: paymentAttempts.status,
-          createdAt: paymentAttempts.createdAt,
-          finishedAt: paymentAttempts.finishedAt,
-        })
-        .from(paymentAttempts)
-        .where(eq(paymentAttempts.invoiceId, invoiceId))
-        .orderBy(desc(paymentAttempts.sequence)),
     ]);
-    return {
-      invoice: view(row),
-      items,
-      attempts: attempts.map((attempt) => ({
-        ...attempt,
-        createdAt: attempt.createdAt.toISOString(),
-        finishedAt: attempt.finishedAt?.toISOString() ?? null,
-      })),
-    };
+    return { invoice, items, attempts };
   }
 
   async function finalize(
     tx: Transaction,
     input: Omit<CreateInvoiceInput, "kind"> & { kind?: CreateInvoiceInput["kind"] | "top_up" },
+    generated?: GeneratedLines,
   ) {
-    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    const hash = createHash("sha256")
+      .update(JSON.stringify(generated ? [input, generated.exactAmountCents] : input))
+      .digest("hex");
     const [stored] = await tx
       .select()
       .from(accounts)
@@ -131,7 +149,10 @@ export function invoiceService(
         sourceInvoiceId: invoice.id,
       })),
     ];
-    const totals = invoiceTotal(items.map((item) => item.amountCents));
+    const totals = invoiceTotal([
+      ...items.map((item) => item.amountCents),
+      ...(generated ? [generated.exactAmountCents] : []),
+    ]);
     const zero = new Decimal(totals.exactAmountCents).eq("0");
     const now = new Date();
     const period = periodDates(account.signedUpAt, account.timezone, now);
@@ -160,6 +181,7 @@ export function invoiceService(
     }));
     for (let offset = 0; offset < rows.length; offset += 500)
       await tx.insert(invoiceLines).values(rows.slice(offset, offset + 500));
+    await generated?.insert(input.requestId, items.length);
     if (deferred.length)
       await tx
         .update(invoices)
@@ -181,14 +203,15 @@ export function invoiceService(
     return get(input.businessId, input.requestId);
   }
 
-  async function collect(
+  type CollectOptions = { retryFailed?: boolean; authenticate?: boolean };
+  type NextAction = PublicApiOutputs["invoices"]["pay"]["nextAction"];
+
+  /** Charges an open invoice and returns any step the customer must take to finish paying it. */
+  async function charge(
     businessId: string,
     invoiceId: string,
-    {
-      retryFailed = true,
-      authenticate = false,
-    }: { retryFailed?: boolean; authenticate?: boolean } = {},
-  ): Promise<PublicApiOutputs["invoices"]["pay"]> {
+    { retryFailed = true, authenticate = false }: CollectOptions = {},
+  ): Promise<{ nextAction?: NextAction }> {
     const [original] = await db
       .select()
       .from(invoices)
@@ -202,11 +225,10 @@ export function invoiceService(
         const result = await completeSignup(businessId, original.setupIntentId);
         if (authenticate && result.nextAction?.type === "authenticate")
           return {
-            ...(await get(businessId, invoiceId)),
             nextAction: { ...result.nextAction, publishableKey: requiredEnv("STRIPE_PUBLIC_KEY") },
           };
       }
-      return get(businessId, invoiceId);
+      return {};
     }
     const claim = await db.transaction(async (tx) => {
       const [invoice] = await tx
@@ -247,7 +269,7 @@ export function invoiceService(
       if (!attempt) throw new ORPCError("INTERNAL_SERVER_ERROR");
       return { invoice, attempt, expiresAt };
     });
-    if (!claim) return get(businessId, invoiceId);
+    if (!claim) return {};
     const { attempt } = claim;
     let paymentIntentId = attempt.paymentIntentId;
     if (!paymentIntentId) {
@@ -339,7 +361,7 @@ export function invoiceService(
         }
       }
     });
-    const result = await get(businessId, invoiceId);
+    const result = await summary(businessId, invoiceId);
     if (
       authenticate &&
       result.invoice.status === "open" &&
@@ -362,7 +384,6 @@ export function invoiceService(
           .where(eq(billingCycles.invoiceId, invoiceId));
       });
       return {
-        ...result,
         nextAction: {
           type: "authenticate",
           clientSecret: intent.client_secret,
@@ -371,13 +392,24 @@ export function invoiceService(
         },
       };
     }
-    return result;
+    return {};
+  }
+
+  async function collect(
+    businessId: string,
+    invoiceId: string,
+    options?: CollectOptions,
+  ): Promise<PublicApiOutputs["invoices"]["pay"]> {
+    const { nextAction } = await charge(businessId, invoiceId, options);
+    const detail = await get(businessId, invoiceId);
+    return nextAction ? { ...detail, nextAction } : detail;
   }
 
   return {
     get,
     finalize,
     create,
+    charge,
     collect,
     async recoverPurchases() {
       const pending = await db
@@ -403,7 +435,7 @@ export function invoiceService(
         .orderBy(asc(paymentAttempts.createdAt));
       for (const row of pending) {
         try {
-          await collect(row.businessId, row.invoiceId, { retryFailed: false });
+          await charge(row.businessId, row.invoiceId, { retryFailed: false });
         } catch (error) {
           logger.error(
             { err: error, invoiceId: row.invoiceId },

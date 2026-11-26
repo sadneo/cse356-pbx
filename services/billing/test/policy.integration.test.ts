@@ -482,6 +482,63 @@ test("inline rating gives up on a locked account and leaves the leg for the scan
   ]);
 });
 
+test("a renewal itemizes each call in end order after its other lines", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  const deferredId = randomUUID();
+  await collection.create({
+    businessId,
+    requestId: deferredId,
+    items: [{ description: "Small purchase", amountCents: "10", sourceRef: null }],
+  });
+  expect((await collection.get(businessId, deferredId)).invoice.status).toBe("deferred");
+  for (const seconds of [249 * 60, 90, 30]) await insertUsageLeg(false, seconds);
+  await usageService(db).recover();
+  const calls = await sql`
+    SELECT id, charge_cents, billable_seconds, included_seconds, session_id, source_leg_id,
+      callee, ended_at
+    FROM billing.usage_legs ORDER BY ended_at, id`;
+  expect(calls).toHaveLength(3);
+  const [account] =
+    await sql`SELECT next_billing_at FROM billing.accounts WHERE business_id = ${businessId}`;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(account!.next_billing_at));
+    await cycleService(db, collection).recover();
+  } finally {
+    vi.useRealTimers();
+  }
+  const [cycle] =
+    await sql`SELECT invoice_id FROM billing.billing_cycles WHERE business_id = ${businessId}`;
+  const lines = await sql`
+    SELECT position, source_ref, source_invoice_id, description, unit_price, amount_cents
+    FROM billing.invoice_lines WHERE invoice_id = ${cycle!.invoice_id} ORDER BY position`;
+  const first = lines.length - calls.length;
+  expect(lines.map((line) => line.position)).toEqual(lines.map((_, index) => index));
+  expect(lines.slice(first)).toEqual(
+    calls.map((call, index) => ({
+      position: first + index,
+      source_ref: call.id,
+      source_invoice_id: null,
+      description: `Call ${call.session_id}, leg ${call.source_leg_id}, ${call.callee}, ended ${new Date(call.ended_at).toISOString()}: ${call.billable_seconds}s, ${call.included_seconds}s included`,
+      unit_price: new Decimal(call.charge_cents).div("100").toString(),
+      amount_cents: call.charge_cents,
+    })),
+  );
+  expect(lines.slice(0, first)).toContainEqual(
+    expect.objectContaining({ source_invoice_id: deferredId, amount_cents: "10" }),
+  );
+  expect(
+    await sql`
+      SELECT i.exact_amount_cents = sum(l.amount_cents) AS balanced
+      FROM billing.invoices i JOIN billing.invoice_lines l ON l.invoice_id = i.id
+      WHERE i.id = ${cycle!.invoice_id} GROUP BY i.id`,
+  ).toEqual([{ balanced: true }]);
+  expect(
+    await sql`SELECT count(*)::int AS n FROM billing.usage_legs WHERE invoice_id = ${cycle!.invoice_id}`,
+  ).toEqual([{ n: 3 }]);
+});
+
 test("included US minutes survive rating before the renewal scan", async () => {
   const db = drizzle(sql);
   await shiftPeriod(7);
