@@ -1,0 +1,23 @@
+--- a/src/modules/usrloc/udomain.c
++++ b/src/modules/usrloc/udomain.c
+@@ -600,6 +600,20 @@
+ 					unlock_udomain(_d, &user);
+ 					goto error;
+ 				}
++			} else if(ci->ruid.len > 0) {
++				/* a replicated copy (e.g., dmq_usrloc sync) may already be
++				 * in memory and is at least as recent as the db row */
++				for(c = r->contacts; c; c = c->next) {
++					if(c->ruid.len == ci->ruid.len
++							&& memcmp(c->ruid.s, ci->ruid.s, ci->ruid.len) == 0)
++						break;
++				}
++				if(c) {
++					LM_DBG("contact with ruid %.*s already loaded\n",
++							ci->ruid.len, ci->ruid.s);
++					unlock_udomain(_d, &user);
++					continue;
++				}
+ 			}
+ 
+ 			if((c = mem_insert_ucontact(r, &contact, ci)) == 0) {

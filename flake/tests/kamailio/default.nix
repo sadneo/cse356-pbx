@@ -251,21 +251,38 @@ pkgs.testers.runNixOSTest (
               peer = "192.168.1.20"
               server.succeed(f"ip addr add {peer}/24 dev eth1")
               server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio-peer /run/test-spool-peer")
+              def ruids(node):
+                  return re.findall(r"Ruid: (\S+)", server.succeed(f"podman exec {node} kamcmd -s unix:/run/kamailio/kamailio_ctl ul.dump"))
               # phone_t has no contacts left by other subtests. Registered on the first node before the
-              # peer starts, so the peer copies it at startup.
-              client.succeed(register + "phone_t vm-phone-password --local-port 6006")
-              server.succeed(
-                  "podman run -d --name kamailio-peer --network host --read-only "
-                  "--cap-drop ALL --security-opt no-new-privileges "
-                  "-v /run/test-kamailio-peer:/run/kamailio -v /run/test-spool-peer:/var/spool/pbx "
-                  "-v /run/test-tls:/secrets/tls:ro " + database +
-                  "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
-                  f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IPS=192.0.2.1 "
-                  "-e KAM_DMQ_NOTIFY=sip:${serverIP}:5090 ${image.imageRef}"
-              )
-              server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
-              client.wait_until_succeeds(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered", timeout=60)
-              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              # peer starts, so the peer gets it both from the database and from the DMQ sync. Repeated
+              # because the two loads race.
+              failures = []
+              for iteration in range(20):
+                  if iteration:
+                      server.succeed("podman stop --time 30 kamailio-peer && podman rm kamailio-peer")
+                  client.succeed(register + "phone_t vm-phone-password --local-port 6006")
+                  server.succeed(
+                      "podman run -d --name kamailio-peer --network host --read-only "
+                      "--cap-drop ALL --security-opt no-new-privileges "
+                      "-v /run/test-kamailio-peer:/run/kamailio -v /run/test-spool-peer:/var/spool/pbx "
+                      "-v /run/test-tls:/secrets/tls:ro " + database +
+                      "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
+                      f"-e KAM_SIP_IP={peer} -e KAM_PUBLIC_IP={peer} -e KAM_DID_IPS=192.0.2.1 "
+                      "-e KAM_DMQ_NOTIFY=sip:${serverIP}:5090 ${image.imageRef}"
+                  )
+                  server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
+                  server.wait_until_succeeds("podman exec kamailio-peer kamcmd -s unix:/run/kamailio/kamailio_ctl ul.dump | grep -q 'AoR: phone_t@'", timeout=60)
+                  # The callee fails on a second INVITE branch, so the call reaches the phone once.
+                  status, output = client.execute(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered 2>&1")
+                  server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+                  for node in ["kamailio", "kamailio-peer"]:
+                      found = ruids(node)
+                      if len(found) != len(set(found)):
+                          failures.append(f"iteration {iteration}: {node} holds a contact twice: {found}")
+                  if status != 0:
+                      failures.append(f"iteration {iteration}: call through the peer failed: {output[-2000:]}")
+              print(f"DUPRATE {len({failure.split(':')[0] for failure in failures})}/20")
+              assert not failures, "\n".join(failures)
               # Registered on the peer while both run, then called through the first node.
               client.succeed(calls + f"caller_a phone_t 6006 200 --target 105 --register-address {peer}")
               server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
