@@ -165,10 +165,12 @@ pkgs.testers.runNixOSTest (
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'DELETE FROM telephony.kamailio_subscriber'")
 
-          with subtest("SIP traffic is mirrored to the HEP capture server"):
+          with subtest("SIP traffic except registrations is mirrored to the HEP capture server"):
               server.wait_until_succeeds("grep -a -q HEP3 /tmp/hep", timeout=10)
-              server.succeed("grep -a -q 'REGISTER sip:pbx.test' /tmp/hep")
-              server.succeed("grep -a -q 'SIP/2.0 401' /tmp/hep")
+              server.succeed("grep -a -q 'OPTIONS sip:' /tmp/hep")
+              server.succeed("grep -a -q 'SIP/2.0 407' /tmp/hep")
+              server.fail("grep -a -q 'REGISTER sip:' /tmp/hep")
+              server.fail("grep -a -q 'CSeq: [0-9]* REGISTER' /tmp/hep")
 
           with subtest("disable changes apply before another registration can be accepted"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
