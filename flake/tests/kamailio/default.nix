@@ -439,6 +439,61 @@ pkgs.testers.runNixOSTest (
               wait_for_contacts([[live], [live]], time.monotonic() + 30)
               assert server.succeed(location).split() == [live], server.succeed(location)
 
+          with subtest("failed-contact-writes-back-off"):
+              server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'REVOKE INSERT, UPDATE ON kamailio.location FROM pbx_kamailio'")
+              try:
+                  before = denied_deletes()
+                  started_at = time.monotonic()
+                  _, a = start_phone("write-retry", "${serverIP}", "tcp")
+                  # Inserts back off like deletes: 20 s of failures cost each edge about five attempts.
+                  while time.monotonic() < started_at + 20:
+                      held = phone_contacts(lookups)
+                      assert all(a in contacts for contacts in held), held
+                      time.sleep(0.5)
+                  attempts = denied_deletes() - before
+                  print(f"Failed contact writes by both edges in 20 s: {attempts}")
+                  assert 2 <= attempts <= 12, f"Failed write attempts by both edges: {attempts}"
+              finally:
+                  server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'GRANT INSERT, UPDATE ON kamailio.location TO pbx_kamailio'")
+              server.wait_until_succeeds(f"{location} | grep -qxF '{a}'", timeout=35)
+              client.succeed("systemctl stop write-retry")
+              wait_for_contacts([[live], [live]], time.monotonic() + 5)
+
+              # Review Focus 1: an unreachable database (packets dropped) must not delay REGISTER.
+              # Only the usrloc timers' connections are cut; authentication keeps its own.
+              def timer_database_ports(container, directory):
+                  [pid] = re.findall(r"PID: (\d+)\s+DSC: slow timer", kamcmd(directory, "core.psx"))
+                  hosts = dict(line.split() for line in server.succeed(f"podman top {container} pid hpid").splitlines()[1:])
+                  sockets = server.succeed("ss -tnpH state established dst 127.0.0.1:5432")
+                  return re.findall(rf"127\.0\.0\.1:(\d+)\s+127\.0\.0\.1:5432\s.*pid={hosts[pid]},", sockets)
+
+              ports = timer_database_ports("kamailio", "test-kamailio") + timer_database_ports("kamailio-peer", "test-kamailio-peer")
+              assert ports, server.succeed("ss -tnpH dst 127.0.0.1:5432")
+              # New connections are dropped too, so a reconnecting timer stays cut off.
+              cut = [f"OUTPUT -p tcp -d 127.0.0.1 --dport 5432 --sport {port} -j DROP" for port in ports]
+              cut.append("OUTPUT -p tcp -d 127.0.0.1 --dport 5432 --syn -j DROP")
+              latencies = []
+              for rule in cut:
+                  server.succeed(f"iptables -I {rule}")
+              cut_at = time.monotonic()
+              try:
+                  for index in range(5):
+                      time.sleep(max(0, cut_at + 4 * index - time.monotonic()))
+                      sent_at = time.monotonic()
+                      client.succeed(register + f"phone_t vm-phone-password --local-port {6011 + index}")
+                      latencies.append(time.monotonic() - sent_at)
+                  print(f"REGISTER latency while the database is unreachable: {[round(latency, 2) for latency in latencies]}")
+                  assert max(latencies) < 5, latencies
+                  time.sleep(max(0, cut_at + 20 - time.monotonic()))
+              finally:
+                  for rule in cut:
+                      server.succeed(f"iptables -D {rule}")
+              server.wait_until_succeeds(f"test \"$({location} | grep -c ':601[1-5];')\" = 5", timeout=40)
+              for node in ["kamailio", "kamailio-peer"]:
+                  server.succeed(f"podman exec {node} kamcmd -s unix:/run/kamailio/kamailio_ctl ul.rm location phone_t@pbx.test")
+              wait_for_contacts([[], []], time.monotonic() + 10)
+              server.wait_until_succeeds(f"test -z \"$({location})\"", timeout=40)
+
           with subtest("udp-contacts-survive-edge-restart"):
               client.succeed(register + "phone_t vm-phone-password --local-port 6006")
               deadline = time.monotonic() + 5
