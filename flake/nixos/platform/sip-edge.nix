@@ -140,6 +140,9 @@ let
   hepTarget = "${homer.hepAddress}:${toString homer.hepPort}";
   # Kamailio sends RTPEngine's control protocol to each media node on this port.
   ngPort = 2223;
+  # A stopping FreeSWITCH takes no new calls and waits this long for its calls to end; calls still
+  # up after it are dropped.
+  freeswitchDrainSeconds = 600;
   # Each media node advertises its own public address, so every node gets its own DaemonSet.
   # A DaemonSet also keeps media running on a cordoned node.
   mediaDaemonSet = name: node: {
@@ -273,7 +276,7 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = cfg.nodes;
       defaultText = lib.literalExpression "config.services.pbx.platform.sipEdge.nodes";
-      description = "Private IPv4 address of each node FreeSWITCH may run on, keyed by node name. Kamailio probes every address and routes feature calls to the one that answers.";
+      description = "Private IPv4 address of each node that runs a FreeSWITCH instance, keyed by node name; each must be the node's k3s address. Kamailio probes every instance and sends each feature call to the active one with the fewest calls.";
     };
     preferredNode = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -593,25 +596,26 @@ in
           }
           {
             apiVersion = "apps/v1";
-            kind = "Deployment";
+            kind = "DaemonSet";
             metadata = {
               name = "freeswitch";
               namespace = "pbx";
             };
+            # One instance per node. A rollout stops one node's instance at a time, after it drains,
+            # and waits until Kamailio's probes can find its replacement before the next.
             spec = {
-              replicas = 1;
-              # One instance at a time: the replacement may land on the same node, which needs the
-              # old process's host ports.
-              strategy.type = "Recreate";
+              updateStrategy.rollingUpdate.maxUnavailable = 1;
+              minReadySeconds = 10;
               selector.matchLabels.app = "freeswitch";
               template = {
                 metadata.labels.app = "freeswitch";
                 # Pod traffic to the virtual address is masqueraded, which breaks Kamailio's
-                # per-dialog source checks, so FreeSWITCH uses the address of whichever node runs it.
+                # per-dialog source checks, so each instance uses its node's address.
                 spec = podSpec // {
                   affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
                     freeswitchNodeTerm
                   ];
+                  terminationGracePeriodSeconds = freeswitchDrainSeconds;
                   containers = [
                     {
                       name = "freeswitch";
@@ -637,11 +641,14 @@ in
                           (secretEnv "FS_EVENT_SOCKET_PASSWORD" "pbx-freeswitch" "eventSocketPassword")
                         ];
                       securityContext = containerSecurity;
+                      # Refuses new calls, which Kamailio sends to another instance, and waits for
+                      # the current ones to end.
+                      lifecycle.preStop.exec.command = [ "pbx-freeswitch-drain" ];
                       resources = {
                         # About 3.7 cores and 2 GiB carry 1,000 sessions; see max-sessions in
-                        # switch.conf.xml.
+                        # switch.conf.xml. The instances share the load, so each requests less.
                         requests = {
-                          cpu = "3000m";
+                          cpu = "2000m";
                           memory = "1Gi";
                         };
                         limits.memory = "4Gi";
@@ -679,8 +686,7 @@ in
               name = "freeswitch-spool";
               namespace = "pbx";
             };
-            # FreeSWITCH spools on whichever node runs it, so each such node drains its own spool,
-            # including files left behind after FreeSWITCH moved away.
+            # Each FreeSWITCH node drains its own spool, including while its FreeSWITCH restarts.
             spec = {
               selector.matchLabels.app = "freeswitch-spool";
               template = {

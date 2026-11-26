@@ -149,8 +149,11 @@ let
               # points at it, and every host port lists it as an allowed address pair.
               virtualAddress = "10.0.0.100";
               interface = "ens3";
-              # FreeSWITCH may run on any node.
-              freeswitchNodes = lib.mapAttrs (_: node: node.config.services.k3s.nodeIP) nodes;
+              # Each of these nodes runs a FreeSWITCH instance. cluster-1 holds the virtual address
+              # while healthy, so its CPU goes to Kamailio and media.
+              freeswitchNodes = lib.genAttrs [ "cluster-3" "cluster-4" "cluster-5" ] (
+                node: nodes.${node}.config.services.k3s.nodeIP
+              );
               # Every node relays media. Each public address is an OpenStack floating IP on the
               # node's port, which also carries the "tele" security group.
               mediaNodes = lib.mapAttrs (name: node: {
