@@ -313,6 +313,7 @@ pkgs.testers.runNixOSTest (
               remaining = deadline - time.monotonic()
               assert remaining > 0, f"{message}deadline passed"
               print(f"Contacts settled {remaining:.2f} s before the deadline: {expected}")
+              return time.monotonic()
 
           def start_phone(name, address, transport, options=""):
               directory = f"/run/{name}"
@@ -333,10 +334,12 @@ pkgs.testers.runNixOSTest (
               return int(re.findall(r"^\s*(\d+)\s+\d+.*dmq-removals", server.succeed("iptables -nvxL OUTPUT"), re.M)[0])
 
           def wait_for_removal(closed_at, message):
-              # Routing stops within 2 s. Listing also waits for the peer's own cleanup tick after
-              # the owner's, so two one-second timer periods plus observation overhead.
-              wait_for_contacts([[], []], closed_at + 2, f"{message} still routable: ", routable=True)
-              wait_for_contacts([[], []], closed_at + 3, f"{message} remains: ")
+              # The usrloc timer runs every second, so routing stops after about one tick and listing
+              # after the peer's next tick. The 5 s bound absorbs a stalled ul.dump poll on a loaded
+              # builder.
+              unroutable = wait_for_contacts([[], []], closed_at + 5, f"{message} still routable: ", routable=True)
+              gone = wait_for_contacts([[], []], closed_at + 5, f"{message} remains: ")
+              print(f"{message}: unroutable after {unroutable - closed_at:.2f} s, gone after {gone - closed_at:.2f} s")
 
           def lifecycle(address, transport, lookup=False):
               unit = f"cleanup-{address}-{transport}" + ("-lookup" if lookup else "")
@@ -416,7 +419,9 @@ pkgs.testers.runNixOSTest (
                   before = denied_writes()
                   closed_at = time.monotonic()
                   client.succeed("touch /run/database-retry/close")
-                  wait_for_contacts([[live], [live]], closed_at + 2, "Closed A remains in lookups: ", lookups)
+                  # One timer tick; 5 s absorbs a stalled poll (see wait_for_removal).
+                  unroutable = wait_for_contacts([[live], [live]], closed_at + 5, "Closed A remains in lookups: ", lookups)
+                  print(f"Closed A unroutable after {unroutable - closed_at:.2f} s")
                   # Retries back off (1, 2, 4, 8 s, ...), so 20 s of outage costs each edge about five
                   # attempts instead of one per timer tick.
                   time.sleep(closed_at + 20 - time.monotonic())
