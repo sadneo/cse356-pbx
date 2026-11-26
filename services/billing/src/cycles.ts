@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNull, lt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt, lte, sql } from "drizzle-orm";
 import { Decimal } from "./decimal.ts";
 import { periodDates } from "./period.ts";
 import { cancelSubscriptions } from "./subscriptions.ts";
@@ -9,13 +9,13 @@ import { subscriptionDescriptions } from "./catalog.ts";
 import {
   accounts,
   billingCycles,
+  invoiceLines,
   invoices,
   paymentAttempts,
   subscriptionItems,
   subscriptionPeriods,
   currentSubscriptions,
   usageLegs,
-  rated,
   isDue,
   type Database,
 } from "./schema.ts";
@@ -75,76 +75,92 @@ export function cycleService(
         ),
       );
       const renewing = renewingSubscriptions(items);
-      // Invoice lines need only these columns; a full row with the CDR payload exhausts the
-      // worker's memory for businesses with tens of thousands of legs.
-      const usage = (
-        await tx
-          .select({
-            id: usageLegs.id,
-            chargeCents: usageLegs.chargeCents,
-            billableSeconds: usageLegs.billableSeconds,
-            includedSeconds: usageLegs.includedSeconds,
-            sessionId: usageLegs.sessionId,
-            sourceLegId: usageLegs.sourceLegId,
-            callee: usageLegs.callee,
-            endedAt: usageLegs.endedAt,
-            prepaid: usageLegs.prepaid,
-          })
-          .from(usageLegs)
-          .where(
-            and(
-              eq(usageLegs.businessId, businessId),
-              eq(usageLegs.ratingStatus, "rated"),
-              isNull(usageLegs.invoiceId),
-              lt(usageLegs.endedAt, boundary),
-            ),
-          )
-          .orderBy(asc(usageLegs.endedAt), asc(usageLegs.id))
-      ).map(rated);
+      // Usage lines are totaled, built and inserted in SQL so a busy account's period never loads
+      // into the worker. Rating takes the same account lock, so the legs cannot change until commit.
+      const unbilled = and(
+        eq(usageLegs.businessId, businessId),
+        eq(usageLegs.ratingStatus, "rated"),
+        isNull(usageLegs.invoiceId),
+        lt(usageLegs.endedAt, boundary),
+      );
+      const [usage] = await tx
+        .select({
+          count: sql<number>`count(*)::int`,
+          chargedCents: sql<string>`trim_scale(coalesce(sum(${usageLegs.chargeCents}) FILTER (WHERE NOT ${usageLegs.prepaid}), 0))::text`,
+          deductedCents: sql<string>`trim_scale(coalesce(sum(${usageLegs.chargeCents}) FILTER (WHERE ${usageLegs.prepaid}), 0))::text`,
+        })
+        .from(usageLegs)
+        .where(unbilled);
       const invoiceId = randomUUID();
-      const lines = [
-        ...renewing.map((item) => ({
-          description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
-          amountCents: new Decimal(item.unitPrice)
-            .times(String(item.quantity))
-            .times("100")
-            .toString(),
-          sourceRef: item.id,
-        })),
-        ...usage.map((charge) => ({
-          description: `Call ${charge.sessionId}, leg ${charge.sourceLegId}, ${charge.callee}, ended ${charge.endedAt.toISOString()}: ${charge.billableSeconds}s, ${charge.includedSeconds}s included${
-            charge.prepaid
-              ? `, $${new Decimal(charge.chargeCents).div("100").toString()} deducted from prepaid credit`
-              : ""
-          }`,
-          // Prepaid credit already paid for this leg; the line itemizes it without charging it.
-          amountCents: charge.prepaid ? "0" : charge.chargeCents,
-          sourceRef: charge.id,
-        })),
-      ];
-      const deducted = usage
-        .filter((charge) => charge.prepaid)
-        .reduce((total, charge) => total.plus(charge.chargeCents), new Decimal("0"));
-      await billing.finalize(tx, {
-        kind: "renewal",
-        periodStart: boundary.toISOString(),
-        periodEnd: end.toISOString(),
-        businessId,
-        requestId: invoiceId,
-        items: lines.length
-          ? lines
-          : [
-              {
-                description: `No charges through ${boundary.toISOString()}`,
-                amountCents: "0",
-                sourceRef: null,
-              },
-            ],
-      });
-      if (deducted.gt("0"))
+      const lines = renewing.map((item) => ({
+        description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
+        amountCents: new Decimal(item.unitPrice)
+          .times(String(item.quantity))
+          .times("100")
+          .toString(),
+        sourceRef: item.id,
+      }));
+      // Prepaid credit already paid for these legs; their lines itemize them without charging them.
+      const amount = sql`CASE WHEN ${usageLegs.prepaid} THEN 0 ELSE ${usageLegs.chargeCents} END`;
+      const usageLines = {
+        exactAmountCents: usage?.chargedCents ?? "0",
+        insert: (invoice: string, first: number) =>
+          tx.insert(invoiceLines).select(
+            tx
+              .select({
+                invoiceId: sql`${invoice}::uuid`.as("invoice_id"),
+                position:
+                  sql`${first - 1}::int + row_number() OVER (ORDER BY ${usageLegs.endedAt}, ${usageLegs.id})`.as(
+                    "position",
+                  ),
+                sourceRef: sql`${usageLegs.id}::text`.as("source_ref"),
+                sourceInvoiceId: sql`null::uuid`.as("source_invoice_id"),
+                description: sql`format(
+                  'Call %s, leg %s, %s, ended %s: %ss, %ss included%s',
+                  ${usageLegs.sessionId},
+                  ${usageLegs.sourceLegId},
+                  ${usageLegs.callee},
+                  to_char(${usageLegs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                  ${usageLegs.billableSeconds},
+                  ${usageLegs.includedSeconds},
+                  CASE WHEN ${usageLegs.prepaid}
+                    THEN format(', $%s deducted from prepaid credit', trim_scale(${usageLegs.chargeCents} * 0.01))
+                    ELSE '' END
+                )`.as("description"),
+                quantity: sql`1`.as("quantity"),
+                // Multiplying keeps every digit; numeric division may round.
+                unitPrice: sql`trim_scale(${amount} * 0.01)`.as("unit_price"),
+                amountCents: sql`${amount}`.as("amount_cents"),
+              })
+              .from(usageLegs)
+              .where(unbilled),
+          ),
+      };
+      await billing.finalize(
+        tx,
+        {
+          kind: "renewal",
+          periodStart: boundary.toISOString(),
+          periodEnd: end.toISOString(),
+          businessId,
+          requestId: invoiceId,
+          items:
+            lines.length || usage?.count
+              ? lines
+              : [
+                  {
+                    description: `No charges through ${boundary.toISOString()}`,
+                    amountCents: "0",
+                    sourceRef: null,
+                  },
+                ],
+        },
+        usageLines,
+      );
+      if (new Decimal(usage?.deductedCents ?? "0").gt("0"))
         await tx
           .update(invoices)
-          .set({ usageDeductedCents: deducted.toString() })
+          .set({ usageDeductedCents: usage!.deductedCents })
           .where(eq(invoices.id, invoiceId));
       await tx
         .insert(billingCycles)
@@ -165,16 +181,8 @@ export function cycleService(
             .set({ retiredAt: boundary, renew: false })
             .where(eq(subscriptionItems.id, item.id));
       }
-      for (let offset = 0; offset < usage.length; offset += 500)
-        await tx
-          .update(usageLegs)
-          .set({ invoiceId })
-          .where(
-            inArray(
-              usageLegs.id,
-              usage.slice(offset, offset + 500).map((row) => row.id),
-            ),
-          );
+      // Same filter as the lines: the insert above has not changed which legs it matches.
+      await tx.update(usageLegs).set({ invoiceId }).where(unbilled);
       await tx
         .update(accounts)
         .set({ nextBillingAt: end })
@@ -203,7 +211,7 @@ export function cycleService(
         .returning();
       if (!claim) continue;
       try {
-        await billing.collect(row.businessId, row.invoiceId);
+        await billing.charge(row.businessId, row.invoiceId);
       } catch (error) {
         logger.error({ err: error, invoiceId: row.invoiceId }, "Scheduled collection failed");
       }
