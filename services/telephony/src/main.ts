@@ -1,11 +1,9 @@
 import { fileURLToPath } from "node:url";
 import { and, asc, eq, gt, inArray, isNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { v5 as uuidv5 } from "uuid";
-import type { CallLegEnded } from "@pbx/contracts";
 import { implement, ORPCError } from "@orpc/server";
 import { callAuthorizationSchema, e164, telephonyApi } from "@pbx/contracts/api";
-import { database, type Database, type Transaction } from "@pbx/runtime/database";
+import { database } from "@pbx/runtime/database";
 import { paidActor } from "@pbx/runtime/auth";
 import {
   createApp,
@@ -15,7 +13,7 @@ import {
   requireInternal,
   type RequestContext,
 } from "@pbx/runtime/http";
-import { broker, consume, event, startOutbox } from "@pbx/runtime/messaging";
+import { broker, consume, startOutbox } from "@pbx/runtime/messaging";
 import {
   billingAccounts,
   callerBlocklists,
@@ -24,7 +22,6 @@ import {
   kamailioCdrs,
   numberRoutes,
   numbers,
-  outbox,
   sipDirectory,
 } from "./schema.ts";
 import {
@@ -40,7 +37,8 @@ import {
 import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
 import { voicemailStep } from "./voicemail.ts";
 import { drainSpool, spoolUpload } from "./spool.ts";
-import { kamailioLeg, parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
+import { parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
+import { importKamailioCdrs, storeLeg } from "./legs.ts";
 import { authorizeExternalLeg, callerE164, routeOutbound } from "./policy.ts";
 import { logger } from "@pbx/runtime/log";
 
@@ -164,56 +162,11 @@ await consume(db, inbox, connection, "telephony.number_routes", async (tx, { id,
 });
 startOutbox(sql, "telephony", channel);
 
-// A leg's event id derives from its source identity, so a CDR delivered twice (a FreeSWITCH retry,
-// or Kamailio's database and spool) publishes once while its outbox row is kept, and consumers'
-// inboxes and source-identity keys drop later copies.
-const legNamespace = "a4a75e7d-4fb5-4929-b982-a0d36802624b";
-async function storeLeg(tx: Database | Transaction, leg: CallLegEnded) {
-  const stored = await tx
-    .insert(outbox)
-    .values({
-      ...event("call.leg.ended", leg.sessionId, 1, leg),
-      id: uuidv5(`${leg.source}:${leg.sourceLegId}`, legNamespace),
-    })
-    .onConflictDoNothing()
-    .returning({ id: outbox.id });
-  return stored.length > 0;
-}
-
-// Kamailio writes direct-call records to a table; turn them into the same events.
-async function importKamailioCdrs() {
-  await db.transaction(async (tx) => {
-    const rows = await tx
-      .select()
-      .from(kamailioCdrs)
-      .limit(100)
-      .for("update", { skipLocked: true });
-    for (const row of rows) {
-      // A direct call's callee is an extension number of the same business.
-      const direct = !row.vendor && !row.blocked;
-      const [callee] = direct
-        ? await tx
-            .select({ id: sipDirectory.id })
-            .from(sipDirectory)
-            .where(
-              and(
-                eq(sipDirectory.businessId, row.businessId),
-                eq(sipDirectory.number, row.callee),
-                eq(sipDirectory.deleted, false),
-              ),
-            )
-        : [];
-      const leg = kamailioLeg(row, callee?.id ?? null);
-      await storeLeg(tx, leg);
-      await tx.delete(kamailioCdrs).where(eq(kamailioCdrs.id, row.id));
-    }
-  });
-}
 let importing = false;
 setInterval(() => {
   if (importing) return;
   importing = true;
-  importKamailioCdrs()
+  importKamailioCdrs(db)
     .catch((error: unknown) => logger.error({ err: error }, "Kamailio call record import failed"))
     .finally(() => {
       importing = false;
