@@ -1,5 +1,5 @@
-# The staging guard and smoke test. Both staging-load and staging-build import this module, so
-# the store paths the smoke test hands to staging-load exist there.
+# The staging guard, smoke test and load harness. Both staging-load and staging-build import this
+# module, so the store paths the smoke test hands to staging-load exist there.
 { pkgs, stagingTools, ... }:
 
 let
@@ -44,11 +44,43 @@ let
           ]
           (builtins.readFile ./smoke.py)
       );
+  loadScenarios = pkgs.runCommand "pbx-load-scenarios" { } ''
+    mkdir $out
+    for scenario in ${./load/scenarios}/*.xml; do
+      sed 's/pbx\.test/${stagingTools.realm}/g' $scenario > $out/$(basename $scenario)
+    done
+  '';
+  # Runs on staging-load; slot scripts call it through pbx-run-on.
+  load =
+    pkgs.writers.writePython3Bin "pbx-load"
+      {
+        libraries = [ guard ];
+        flakeIgnore = [ "E501" ];
+      }
+      (
+        builtins.replaceStrings
+          [ "@scenarios@" "@phone@" "@sipp@" "@realm@" "@target@" ]
+          [
+            "${loadScenarios}"
+            "${./load/phone.py}"
+            (pkgs.lib.getExe pkgs.sipp)
+            stagingTools.realm
+            stagingTools.target
+          ]
+          (builtins.readFile ./load/pbx_load.py)
+      );
+  # Runs on staging-build inside a slot.
+  report = pkgs.writers.writePython3Bin "pbx-report" {
+    libraries = [ guard ];
+    flakeIgnore = [ "E501" ];
+  } (builtins.readFile ./load/pbx_report.py);
 in
 {
   environment.systemPackages = [
     guard
     smoke
+    load
+    report
     (python.withPackages (ps: [
       ps.websockets
       guard
