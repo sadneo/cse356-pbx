@@ -2049,7 +2049,7 @@ describe("deployed workspace slice", () => {
           data: { username: "operator", password: "wrong" },
         }),
       ),
-    ).toBe(429);
+    ).toBe(401);
     expect(await status(request("identity", "/api/v1/auth/me", { token: login.token }))).toBe(401);
     expect(
       await status(request("identity", "/api/v1/support/tickets", { token: login.token })),
