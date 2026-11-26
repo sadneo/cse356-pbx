@@ -3,6 +3,7 @@ let
   platform = config.services.pbx.platform;
   nodes = platform.garageNodes;
   callsMediaImage = platform.imageRefs.calls-media;
+  backup = platform.postgresBackup;
   namespace = "pbx";
   metadata = name: { inherit name namespace; };
   labels.app = "garage";
@@ -74,6 +75,14 @@ let
     };
   };
 
+  backupEnv = name: key: {
+    inherit name;
+    valueFrom.secretKeyRef = {
+      name = "pbx-postgres-backup";
+      inherit key;
+    };
+  };
+
   podSecurity = {
     runAsNonRoot = true;
     runAsUser = 1000;
@@ -130,6 +139,14 @@ let
             (secretEnv "GARAGE_ADMIN_TOKEN" "adminToken")
             (secretEnv "S3_ACCESS_KEY_ID" "accessKeyId")
             (secretEnv "S3_SECRET_ACCESS_KEY" "secretAccessKey")
+          ]
+          ++ lib.optionals (backup.secretsFile != null) [
+            {
+              name = "BACKUP_S3_BUCKET";
+              value = backup.bucket;
+            }
+            (backupEnv "BACKUP_S3_ACCESS_KEY_ID" "accessKeyId")
+            (backupEnv "BACKUP_S3_SECRET_ACCESS_KEY" "secretAccessKey")
           ];
           securityContext = containerSecurity;
         }

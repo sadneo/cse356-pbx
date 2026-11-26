@@ -21,6 +21,24 @@ let
     };
   };
   dashboard = file: builtins.toJSON (import file { inherit lib; });
+
+  # Alerting rules for PBX components, beside the chart's bundled Kubernetes rules.
+  ruleGroups = lib.optional (platform.postgresBackup.secretsFile != null) {
+    name = "pbx-postgres-backup";
+    rules = [
+      {
+        alert = "PostgresWALArchivingFailing";
+        # Both are -1 until the first attempt of their kind.
+        expr = "cnpg_pg_stat_archiver_last_failed_time > cnpg_pg_stat_archiver_last_archived_time";
+        "for" = "15m";
+        labels.severity = "warning";
+        annotations = {
+          summary = "PostgreSQL cannot archive WAL to Garage";
+          description = "{{ $labels.pod }} has failed to archive WAL since its last success. Unarchived WAL stays on the volume until it fills; check the plugin-barman-cloud sidecar logs.";
+        };
+      }
+    ];
+  };
 in
 {
   options.services.pbx.platform.monitoring.enable =
@@ -47,6 +65,19 @@ in
         // lib.optionalAttrs platform.sipEdge.enable {
           "kamailio.json" = dashboard ./dashboards/kamailio.nix;
         };
+      };
+    };
+
+    # A plain manifest, like the dashboards, so Helm leaves the {{ $labels }} templates alone.
+    services.k3s.manifests."61-pbx-alert-rules" = lib.mkIf (platform.deploy && ruleGroups != [ ]) {
+      content = {
+        apiVersion = "operator.victoriametrics.com/v1beta1";
+        kind = "VMRule";
+        metadata = {
+          name = "pbx";
+          namespace = "pbx";
+        };
+        spec.groups = ruleGroups;
       };
     };
 

@@ -24,13 +24,26 @@ type Layout = {
 };
 type Node = { id: string; hostname: string | null; isUp: boolean };
 
+type Grant = { name: string; bucket: string; key: string; secret: string };
+
+function grant(prefix: string, name: string): Grant {
+  const key = requiredEnv(`${prefix}S3_ACCESS_KEY_ID`),
+    secret = requiredEnv(`${prefix}S3_SECRET_ACCESS_KEY`),
+    bucket = requiredEnv(`${prefix}S3_BUCKET`);
+  if (!/^[A-Za-z0-9_.-]{8,}$/.test(key) || !/^[\x21-\x7e]{16,}$/.test(secret))
+    throw new Error("Invalid Garage key configuration");
+  return { name, bucket, key, secret };
+}
+
 export async function configureStorage(): Promise<void> {
   const endpoint = requiredEnv("GARAGE_ADMIN_URL"),
     token = requiredEnv("GARAGE_ADMIN_TOKEN");
-  const key = requiredEnv("S3_ACCESS_KEY_ID"),
-    secret = requiredEnv("S3_SECRET_ACCESS_KEY"),
-    bucket = requiredEnv("S3_BUCKET");
-  if (!/^[A-Za-z0-9_.-]{8,}$/.test(key) || !/^[\x21-\x7e]{16,}$/.test(secret))
+  // The optional PostgreSQL backup bucket gets its own key, so neither key can read the other's data.
+  const grants = [
+    grant("", "calls-media"),
+    ...(process.env.BACKUP_S3_BUCKET ? [grant("BACKUP_", "postgres-backup")] : []),
+  ];
+  if (new Set(grants.map((g) => g.key)).size !== grants.length)
     throw new Error("Invalid Garage key configuration");
   const expected = layoutSchema.parse(JSON.parse(requiredEnv("GARAGE_LAYOUT")));
   async function request<T>(operation: string, body?: unknown, missing = false): Promise<T | null> {
@@ -108,20 +121,22 @@ export async function configureStorage(): Promise<void> {
     await request("UpdateClusterLayout", { roles });
     await request("ApplyClusterLayout", { version: layout.version + 1 });
   }
-  if (!(await request(`GetKeyInfo?id=${encodeURIComponent(key)}`, undefined, true)))
-    await request("ImportKey", { accessKeyId: key, secretAccessKey: secret, name: "calls-media" });
   type Bucket = { id: string; keys: { accessKeyId: string; permissions: { owner: boolean } }[] };
-  const info =
-    (await request<Bucket>(
-      `GetBucketInfo?globalAlias=${encodeURIComponent(bucket)}`,
-      undefined,
-      true,
-    )) ?? (await request<Bucket>("CreateBucket", { globalAlias: bucket }));
-  if (info!.keys.some((entry) => entry.accessKeyId === key && entry.permissions.owner))
-    throw new Error("Garage key owner permissions require operator review");
-  await request("AllowBucketKey", {
-    bucketId: info!.id,
-    accessKeyId: key,
-    permissions: { read: true, write: true, owner: false },
-  });
+  for (const { name, bucket, key, secret } of grants) {
+    if (!(await request(`GetKeyInfo?id=${encodeURIComponent(key)}`, undefined, true)))
+      await request("ImportKey", { accessKeyId: key, secretAccessKey: secret, name });
+    const info =
+      (await request<Bucket>(
+        `GetBucketInfo?globalAlias=${encodeURIComponent(bucket)}`,
+        undefined,
+        true,
+      )) ?? (await request<Bucket>("CreateBucket", { globalAlias: bucket }));
+    if (info!.keys.some((entry) => entry.accessKeyId === key && entry.permissions.owner))
+      throw new Error("Garage key owner permissions require operator review");
+    await request("AllowBucketKey", {
+      bucketId: info!.id,
+      accessKeyId: key,
+      permissions: { read: true, write: true, owner: false },
+    });
+  }
 }

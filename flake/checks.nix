@@ -46,6 +46,65 @@
         ).uid == "pbx-operations";
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
+    checks.postgres-backup =
+      let
+        platform =
+          settings:
+          (inputs.nixpkgs.lib.nixosSystem {
+            system = pkgs.stdenv.hostPlatform.system;
+            modules = [
+              self.nixosModules.default
+              {
+                nixpkgs.pkgs = pkgs;
+                services.pbx.platform = settings;
+              }
+            ];
+          }).config;
+        disabled = platform { monitoring.enable = true; };
+        enabled = platform {
+          monitoring.enable = true;
+          postgresBackup.secretsFile = "/run/backup-secret.yaml";
+        };
+        find =
+          cfg: manifest: kind:
+          lib.findFirst (resource: resource.kind == kind) null cfg.services.k3s.manifests.${manifest}.content;
+        cluster = cfg: (find cfg "20-pbx-infrastructure" "Cluster").spec;
+        configureEnv =
+          cfg: (builtins.head (find cfg "25-pbx-garage" "Job").spec.template.spec.containers).env;
+        envNames = cfg: map (env: env.name) (configureEnv cfg);
+        store = (find enabled "21-pbx-postgres-backup" "ObjectStore").spec;
+        scheduled = (find enabled "21-pbx-postgres-backup" "ScheduledBackup").spec;
+        bucketEnv = lib.findFirst (env: env.name == "BACKUP_S3_BUCKET") null (configureEnv enabled);
+        rules = enabled.services.k3s.manifests."61-pbx-alert-rules".content.spec.groups;
+      in
+      assert !(disabled.services.k3s.autoDeployCharts ? plugin-barman-cloud);
+      assert !(disabled.services.k3s.manifests ? "21-pbx-postgres-backup");
+      assert !(disabled.services.k3s.manifests ? "61-pbx-alert-rules");
+      assert !(cluster disabled ? plugins);
+      assert !(builtins.elem "BACKUP_S3_BUCKET" (envNames disabled));
+      assert enabled.services.k3s.autoDeployCharts ? plugin-barman-cloud;
+      assert
+        enabled.services.pbx.platform.helmCharts.plugin-barman-cloud.targetNamespace == "cnpg-system";
+      assert
+        enabled.services.k3s.manifests."04-pbx-postgres-backup-secret".source == "/run/backup-secret.yaml";
+      assert
+        (cluster enabled).plugins == [
+          {
+            name = "barman-cloud.cloudnative-pg.io";
+            isWALArchiver = true;
+            parameters.barmanObjectName = "garage";
+          }
+        ];
+      assert store.retentionPolicy == "7d";
+      assert store.configuration.destinationPath == "s3://pbx-pg-backups/";
+      assert bucketEnv.value == "pbx-pg-backups";
+      assert lib.all (name: builtins.elem name (envNames enabled)) [
+        "BACKUP_S3_ACCESS_KEY_ID"
+        "BACKUP_S3_SECRET_ACCESS_KEY"
+      ];
+      assert scheduled.method == "plugin" && scheduled.cluster.name == "postgres";
+      assert lib.any (group: group.name == "pbx-postgres-backup") rules;
+      pkgs.runCommand "pbx-postgres-backup-check" { } "touch $out";
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);

@@ -22,6 +22,7 @@ in
     ./k3s.nix
     ./monitoring.nix
     ./node-local-dns.nix
+    ./postgres-backup.nix
     ./services.nix
     ./sip-edge.nix
   ];

@@ -15,6 +15,7 @@ function fixture({
   down = false,
   removed = false,
   owner = false,
+  backup = false,
 } = {}) {
   for (const [key, value] of Object.entries({
     GARAGE_ADMIN_URL: "http://garage.test",
@@ -25,6 +26,13 @@ function fixture({
     S3_BUCKET: "pbx-audio",
     S3_ACCESS_KEY_ID: "GK" + "a".repeat(24),
     S3_SECRET_ACCESS_KEY: "b".repeat(64),
+    ...(backup
+      ? {
+          BACKUP_S3_BUCKET: "pbx-pg-backups",
+          BACKUP_S3_ACCESS_KEY_ID: "GK" + "c".repeat(24),
+          BACKUP_S3_SECRET_ACCESS_KEY: "d".repeat(64),
+        }
+      : {}),
   }))
     vi.stubEnv(key, value);
   const role = {
@@ -36,10 +44,12 @@ function fixture({
   let roles = existing ? [role] : [];
   let changes = staged ? [role] : [];
   let version = existing || removed ? 1 : 0;
-  let key = existing,
-    bucket = existing,
-    permitted = false,
-    failOnce = interrupted;
+  const primary = "pbx-audio";
+  const keys = new Set<string>(existing ? ["GK" + "a".repeat(24)] : []);
+  const buckets = new Set<string>(existing ? [primary] : []);
+  // Access key IDs granted read and write, by bucket alias; bucket IDs are their aliases.
+  const grants = new Map<string, string[]>();
+  let failOnce = interrupted;
   vi.stubGlobal("fetch", async (url: string | URL, options?: RequestInit) => {
     const path = new URL(url).pathname;
     const body = options?.body ? JSON.parse(String(options.body)) : undefined;
@@ -70,39 +80,56 @@ function fixture({
       version = body.version;
       return Response.json({});
     }
-    if (path.endsWith("GetKeyInfo")) return Response.json({}, { status: key ? 200 : 404 });
+    const query = new URL(url).searchParams;
+    if (path.endsWith("GetKeyInfo"))
+      return Response.json({}, { status: keys.has(query.get("id")!) ? 200 : 404 });
     if (path.endsWith("ImportKey")) {
-      key = true;
+      keys.add(body.accessKeyId);
       return Response.json({});
     }
-    if (path.endsWith("GetBucketInfo"))
+    if (path.endsWith("GetBucketInfo")) {
+      const alias = query.get("globalAlias")!;
       return Response.json(
         {
-          id: "bucket-1",
+          id: alias,
           keys: [
             {
               accessKeyId: "GK" + "a".repeat(24),
-              permissions: { read: permitted, write: permitted, owner },
+              permissions: {
+                read: !!grants.get(alias)?.length,
+                write: !!grants.get(alias)?.length,
+                owner: owner && alias === primary,
+              },
             },
           ],
         },
-        { status: bucket ? 200 : 404 },
+        { status: buckets.has(alias) ? 200 : 404 },
       );
+    }
     if (path.endsWith("CreateBucket")) {
-      bucket = true;
+      buckets.add(body.globalAlias);
       if (failOnce) {
         failOnce = false;
         throw new Error("interrupted secret-response");
       }
-      return Response.json({ id: "bucket-1", keys: [] });
+      return Response.json({ id: body.globalAlias, keys: [] });
     }
     if (path.endsWith("AllowBucketKey")) {
-      permitted = body.permissions.read && body.permissions.write && !body.permissions.owner;
+      if (body.permissions.read && body.permissions.write && !body.permissions.owner)
+        grants.set(body.bucketId, [...(grants.get(body.bucketId) ?? []), body.accessKeyId]);
       return Response.json({});
     }
     throw new Error("Unexpected admin operation");
   });
-  return () => ({ roles, changes, version, key, bucket, permitted });
+  return () => ({
+    roles,
+    changes,
+    version,
+    key: keys.has("GK" + "a".repeat(24)),
+    bucket: buckets.has(primary),
+    permitted: !!grants.get(primary)?.includes("GK" + "a".repeat(24)),
+    grants: Object.fromEntries([...grants].map(([alias, ids]) => [alias, [...new Set(ids)]])),
+  });
 }
 test.each([{}, { existing: true }, { staged: true }, { interrupted: true }])(
   "bootstrap is repeatable after partial completion: %j",
@@ -120,6 +147,20 @@ test.each([{}, { existing: true }, { staged: true }, { interrupted: true }])(
     });
   },
 );
+test("grants the backup bucket only to its own key", async () => {
+  const state = fixture({ backup: true });
+  await configureStorage();
+  await configureStorage();
+  expect(state().grants).toEqual({
+    "pbx-audio": ["GK" + "a".repeat(24)],
+    "pbx-pg-backups": ["GK" + "c".repeat(24)],
+  });
+});
+test("refuses a backup key equal to the application key", async () => {
+  fixture({ backup: true });
+  vi.stubEnv("BACKUP_S3_ACCESS_KEY_ID", "GK" + "a".repeat(24));
+  await expect(configureStorage()).rejects.toThrow("Invalid Garage key configuration");
+});
 test.each([
   { existing: true, mismatch: true },
   { staged: true, mismatch: true },

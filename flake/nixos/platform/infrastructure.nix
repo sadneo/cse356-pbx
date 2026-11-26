@@ -92,6 +92,15 @@ in
         // lib.optionalAttrs (postgresInstances > 1) {
           minSyncReplicas = 1;
           maxSyncReplicas = 1;
+        }
+        // lib.optionalAttrs (platform.postgresBackup.secretsFile != null) {
+          plugins = [
+            {
+              name = "barman-cloud.cloudnative-pg.io";
+              isWALArchiver = true;
+              parameters.barmanObjectName = platform.postgresBackup.objectStore;
+            }
+          ];
         };
       }
       {
