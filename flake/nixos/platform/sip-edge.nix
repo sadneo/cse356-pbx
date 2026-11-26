@@ -511,8 +511,11 @@ in
                         };
                       securityContext = containerSecurity;
                       resources = {
+                        # A saturated node shares CPU by request. A starting Kamailio opens about 30
+                        # database connections, each within a 3 s timeout, and exits if one misses it;
+                        # beside RTPEngine and FreeSWITCH, a small request starves it.
                         requests = {
-                          cpu = "50m";
+                          cpu = "500m";
                           memory = "384Mi";
                         };
                         # Above Kamailio's 512 MiB shared memory plus its per-process memory.
