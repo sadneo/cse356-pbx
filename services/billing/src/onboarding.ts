@@ -4,7 +4,7 @@ import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { and, eq, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { Temporal } from "temporal-polyfill";
-import type { Gateway, Payment, Setup } from "./gateway.ts";
+import type { Gateway, Payment, PaymentInput, Setup } from "./gateway.ts";
 import { pastDueGrace, periodContaining, proratedCents } from "./period.ts";
 import { currentPrices, pricesByVersion } from "./prices.ts";
 import { grantCredit, topUpCents } from "./credit.ts";
@@ -82,7 +82,9 @@ export class Billing {
       }
       if (!row) throw retryError();
       if (!row.gatewayCustomerId) {
-        // A persisted claim survives a crash before/after I/O; an empty lookup never licenses replay.
+        // A persisted claim marks that a create may have reached the gateway. When the lookup then
+        // finds nothing, the create is re-sent with the same idempotency key: the gateway returns
+        // the original customer if the first create did arrive, and makes it once if not.
         const claim = await this.db
           .update(accounts)
           .set({ customerCreateStartedAt: this.now() })
@@ -96,7 +98,8 @@ export class Billing {
           .returning({ businessId: accounts.businessId });
         const customer = claim.length
           ? await this.gateway.createCustomer(businessId)
-          : await this.gateway.findCustomer(businessId);
+          : ((await this.gateway.findCustomer(businessId)) ??
+            (await this.gateway.createCustomer(businessId)));
         if (!customer || customer.metadata.business_id !== businessId) throw retryError();
         await this.db
           .update(accounts)
@@ -179,6 +182,14 @@ export class Billing {
       .from(invoices)
       .where(and(signup(businessId), eq(invoices.status, "open")));
     return invoice;
+  }
+  private paymentInput(invoice: Invoice): PaymentInput {
+    return {
+      id: invoice.id,
+      gateway_customer_id: invoice.gatewayCustomerId,
+      payment_method_id: invoice.paymentMethodId,
+      total_cents: invoice.totalCents,
+    };
   }
   private stale(invoice: Invoice) {
     return (
@@ -429,8 +440,11 @@ export class Billing {
     const replacement =
       row.setupIntentId !== invoice.setupIntentId ? await this.verified(row) : null;
     if (!payment && invoice.paymentCreateStartedAt) {
-      payment = await this.gateway.findPayment(invoice.gatewayCustomerId, invoice.id);
-      if (!payment) throw retryError();
+      // As with the customer: re-send a create the gateway never recorded, with the same
+      // idempotency key, so the invoice cannot stay claimed with no payment forever.
+      payment =
+        (await this.gateway.findPayment(invoice.gatewayCustomerId, invoice.id)) ??
+        (await this.gateway.createPayment(this.paymentInput(invoice)));
       this.checkPayment(payment, invoice);
     }
     const unclaimed = and(
@@ -454,12 +468,7 @@ export class Billing {
         .where(unclaimed)
         .returning({ id: invoices.id });
       if (!claim.length) throw retryError();
-      payment = await this.gateway.createPayment({
-        id: invoice.id,
-        gateway_customer_id: invoice.gatewayCustomerId,
-        payment_method_id: invoice.paymentMethodId,
-        total_cents: invoice.totalCents,
-      });
+      payment = await this.gateway.createPayment(this.paymentInput(invoice));
       this.checkPayment(payment, invoice);
     }
     if (!invoice.paymentIntentId) {

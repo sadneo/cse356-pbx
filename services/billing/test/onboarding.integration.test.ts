@@ -24,11 +24,22 @@ class GatewayFixture implements Gateway {
   charges = 0;
   cancels = 0;
   outcome = "succeeded";
-  failure: "create_lost" | "create_absent" | "confirm_lost" | "cancel_lost" | "get" | null = null;
+  failure:
+    | "customer_absent"
+    | "create_lost"
+    | "create_absent"
+    | "confirm_lost"
+    | "cancel_lost"
+    | "get"
+    | null = null;
+  customerCreates = 0;
   barrier: (() => Promise<void>) | null = null;
   methodBarrier: (() => Promise<void>) | null = null;
   cancelBarrier: (() => Promise<void>) | null = null;
+  // Keyed like the gateway's idempotency keys: a repeated create returns the same object.
   async createCustomer(businessId: string) {
+    this.customerCreates++;
+    if (this.failure === "customer_absent") throw new Error("Network outcome unknown");
     const customer = { id: `cus_${businessId}`, metadata: { business_id: businessId } };
     this.customers.set(customer.id, customer);
     return customer;
@@ -262,7 +273,22 @@ test("lost unconfirmed create recovers by metadata without replaying creation", 
   expect(gateway.creates).toBe(1);
   expect(gateway.charges).toBe(1);
 });
-test("unknown create that never arrived cannot be replayed even after expiry", async () => {
+test("an unknown payment create that never arrived is re-sent instead of locking signup", async () => {
+  const setup = await verified();
+  gateway.failure = "create_absent";
+  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+  });
+  expect(
+    await sql`SELECT payment_create_started_at IS NOT NULL AS claimed FROM billing.invoices`,
+  ).toEqual([{ claimed: true }]);
+  gateway.failure = null;
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(gateway.creates).toBe(2);
+  expect(gateway.payments.size).toBe(1);
+  expect(gateway.charges).toBe(1);
+});
+test("an expired invoice whose payment create never arrived is replaced, not left open", async () => {
   const setup = await verified();
   gateway.failure = "create_absent";
   await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
@@ -270,12 +296,27 @@ test("unknown create that never arrived cannot be replayed even after expiry", a
   });
   gateway.failure = null;
   now = new Date("2026-11-12T20:00:00Z");
-  await expect(billing.complete(businessId, setup)).rejects.toMatchObject({
-    code: "SERVICE_UNAVAILABLE",
-  });
-  expect(gateway.creates).toBe(1);
-  expect(gateway.charges).toBe(0);
-  expect(await sql`SELECT status FROM billing.invoices`).toEqual([{ status: "open" }]);
+  expect(await billing.complete(businessId, setup)).toEqual({ status: "active" });
+  expect(gateway.charges).toBe(1);
+  expect(await sql`SELECT status FROM billing.invoices ORDER BY created_at`).toEqual([
+    { status: "void" },
+    { status: "paid" },
+  ]);
+});
+test("an unknown customer create that never arrived is re-sent instead of locking signup", async () => {
+  gateway.failure = "customer_absent";
+  await expect(billing.setup(businessId)).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+  expect(
+    await sql`SELECT customer_create_started_at IS NOT NULL AS claimed, gateway_customer_id FROM billing.accounts`,
+  ).toEqual([{ claimed: true, gateway_customer_id: null }]);
+  gateway.failure = null;
+  const setup = await billing.setup(businessId);
+  expect(setup.clientSecret).toBe("setup_secret");
+  expect(gateway.customerCreates).toBe(2);
+  expect(gateway.customers.size).toBe(1);
+  expect(await sql`SELECT gateway_customer_id FROM billing.accounts`).toEqual([
+    { gateway_customer_id: `cus_${businessId}` },
+  ]);
 });
 test("lost confirmation success settles once from GET", async () => {
   const setup = await verified();
