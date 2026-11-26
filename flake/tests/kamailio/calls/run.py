@@ -20,6 +20,8 @@ parser.add_argument("--register-address", help="the callee registers through thi
 parser.add_argument("--registered", action="store_true",
                     help="the callee already registered from its port, so only answers")
 parser.add_argument("--from-user")
+parser.add_argument("--call-id", help="the caller's Call-ID; the callee skips the forged BYE, "
+                                      "whose shell command would need to quote it")
 parser.add_argument("--rtp-failure", action="store_true")
 parser.add_argument("--transport", default="u1")
 parser.add_argument("--replaces", help="this user takes over the answered call with Replaces")
@@ -347,7 +349,8 @@ with tempfile.TemporaryDirectory() as directory:
                 "sipp", f"{args.address}:5060", "-sf", str(endpoint), "-s", args.callee,
                 "-p", args.port, "-mp", "8100", "-rtp_echo", "-m", calls, "-l", calls,
                 # Other calls cover forged BYEs; a takeover call's tags are not the scenario's own.
-                "-key", "attack_script", "/dev/null" if args.replaces else str(scenarios / "forged-bye.py"),
+                "-key", "attack_script",
+                "/dev/null" if args.replaces or args.call_id else str(scenarios / "forged-bye.py"),
                 "-timeout", f"{15 + args.takeover_pause}s", "-nostdin",
             ], cwd=directory)
         path = pathlib.Path(directory) / "caller.xml"
@@ -366,6 +369,8 @@ with tempfile.TemporaryDirectory() as directory:
         ]
         if args.callee_srtp:
             command += ["-cid_str", srtp_call]
+        if args.call_id:
+            command += ["-cid_str", args.call_id]
         if args.replaces:
             caller = subprocess.Popen(command + ["-cid_str", consultation], cwd=directory)
             # The transferee takes over once the consultation call is answered.
@@ -394,7 +399,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert result.returncode == (253 if args.rtp_failure else 0), result.returncode
         if receiver:
             assert receiver.wait(timeout=10) == 0, "Callee scenario failed"
-        if args.expected == "200" and not args.replaces:
+        if args.expected == "200" and not args.replaces and not args.call_id:
             assert (pathlib.Path(directory) / "forged-bye-passed").exists(), "Forged BYE check failed"
     finally:
         if receiver and receiver.poll() is None:
