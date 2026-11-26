@@ -26,6 +26,13 @@
           tlsSecretName = "pbx-tls";
         };
         inherit (enabled.services.pbx.platform.helmCharts.monitoring) values;
+        discord = platform {
+          monitoring = {
+            enable = true;
+            discordSecretsFile = "/run/discord.yaml";
+          };
+        };
+        discordValues = discord.services.pbx.platform.helmCharts.monitoring.values;
       in
       assert !(disabled.services.pbx.platform.helmCharts ? monitoring);
       assert enabled.services.k3s.autoDeployCharts ? monitoring;
@@ -45,6 +52,24 @@
           enabled.services.k3s.manifests."60-pbx-dashboards".content.data."pbx-operations.json"
         ).uid == "pbx-operations";
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
+      # Alertmanager deploys without the Discord Secret and routes everything to a no-op receiver.
+      assert values.alertmanager.enabled;
+      assert !(values.vmalert.spec or { } ? extraArgs);
+      assert values.alertmanager.config.route.receiver == "blackhole";
+      assert values.alertmanager.config.receivers == [ { name = "blackhole"; } ];
+      assert values.alertmanager.spec == { };
+      assert !(enabled.services.k3s.manifests ? "07-pbx-alertmanager-discord");
+      assert discordValues.alertmanager.config.route.receiver == "discord";
+      assert discordValues.alertmanager.spec.secrets == [ "pbx-alertmanager-discord" ];
+      assert
+        (lib.findFirst (r: r.name == "discord") null discordValues.alertmanager.config.receivers)
+        .discord_configs == [
+          {
+            webhook_url_file = "/etc/vm/secrets/pbx-alertmanager-discord/webhookUrl";
+            send_resolved = true;
+          }
+        ];
+      assert discord.services.k3s.manifests."07-pbx-alertmanager-discord".source == "/run/discord.yaml";
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
     checks.postgres-backup =
       let

@@ -10,9 +10,12 @@ const args = process.argv.slice(2);
 const mode = args[0];
 if (
   args.length > 1 ||
-  (mode !== undefined && !["--kamailio", "--pstn", "--cinder", "--postgres-backup"].includes(mode))
+  (mode !== undefined &&
+    !["--kamailio", "--pstn", "--cinder", "--postgres-backup", "--discord"].includes(mode))
 ) {
-  throw new Error("Usage: secrets:generate [--kamailio | --pstn | --cinder | --postgres-backup]");
+  throw new Error(
+    "Usage: secrets:generate [--kamailio | --pstn | --cinder | --postgres-backup | --discord]",
+  );
 }
 const pstnKeys = [
   "PSTN_US_USERNAME",
@@ -39,6 +42,9 @@ if (mode === "--cinder") {
   if (missing.length)
     throw new Error(`Set ${missing.join(", ")} to an OpenStack application credential`);
 }
+const discordWebhookUrl = process.env.DISCORD_WEBHOOK_URL;
+if (mode === "--discord" && !discordWebhookUrl?.startsWith("https://"))
+  throw new Error("Set DISCORD_WEBHOOK_URL to the alert channel's Discord webhook URL");
 // gcfg treats ; and # as comments in bare values, so quote every value.
 const gcfgValue = (value: string | undefined) =>
   `"${(value ?? "").replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
@@ -119,60 +125,69 @@ process.stdout.write(
     apiVersion: "v1",
     kind: "List",
     items:
-      mode === "--postgres-backup"
+      mode === "--discord"
         ? [
             {
               apiVersion: "v1",
               kind: "Secret",
-              metadata: { name: "pbx-postgres-backup", namespace: "pbx" },
-              stringData: {
-                accessKeyId: `GK${randomBytes(12).toString("hex")}`,
-                secretAccessKey: secret(),
-                // Garage's s3_region (garage.nix); Barman Cloud reads the region from a Secret.
-                region: "garage",
-              },
+              metadata: { name: "pbx-alertmanager-discord", namespace: "pbx" },
+              stringData: { webhookUrl: discordWebhookUrl },
             },
           ]
-        : mode === "--cinder"
+        : mode === "--postgres-backup"
           ? [
               {
                 apiVersion: "v1",
                 kind: "Secret",
-                metadata: { name: "cinder-csi-cloud-config", namespace: "kube-system" },
+                metadata: { name: "pbx-postgres-backup", namespace: "pbx" },
                 stringData: {
-                  "cloud.conf": [
-                    "[Global]",
-                    `auth-url=${gcfgValue(process.env.OS_AUTH_URL)}`,
-                    `region=${gcfgValue(process.env.OS_REGION_NAME)}`,
-                    `application-credential-id=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_ID)}`,
-                    `application-credential-secret=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_SECRET)}`,
-                    "[BlockStorage]",
-                    // The course cloud's Cinder only has the "nova" zone, unlike its compute zones.
-                    "ignore-volume-az=true",
-                    "",
-                  ].join("\n"),
+                  accessKeyId: `GK${randomBytes(12).toString("hex")}`,
+                  secretAccessKey: secret(),
+                  // Garage's s3_region (garage.nix); Barman Cloud reads the region from a Secret.
+                  region: "garage",
                 },
               },
             ]
-          : mode === "--pstn"
+          : mode === "--cinder"
             ? [
                 {
                   apiVersion: "v1",
                   kind: "Secret",
-                  metadata: { name: "pbx-pstn", namespace: "pbx" },
-                  stringData: Object.fromEntries(pstnKeys.map((key) => [key, process.env[key]])),
+                  metadata: { name: "cinder-csi-cloud-config", namespace: "kube-system" },
+                  stringData: {
+                    "cloud.conf": [
+                      "[Global]",
+                      `auth-url=${gcfgValue(process.env.OS_AUTH_URL)}`,
+                      `region=${gcfgValue(process.env.OS_REGION_NAME)}`,
+                      `application-credential-id=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_ID)}`,
+                      `application-credential-secret=${gcfgValue(process.env.OS_APPLICATION_CREDENTIAL_SECRET)}`,
+                      "[BlockStorage]",
+                      // The course cloud's Cinder only has the "nova" zone, unlike its compute zones.
+                      "ignore-volume-az=true",
+                      "",
+                    ].join("\n"),
+                  },
                 },
               ]
-            : mode === "--kamailio"
+            : mode === "--pstn"
               ? [
-                  databaseSecret("kamailio", "pbx_kamailio"),
                   {
                     apiVersion: "v1",
                     kind: "Secret",
-                    metadata: { name: "pbx-freeswitch", namespace: "pbx" },
-                    stringData: { eventSocketPassword: secret() },
+                    metadata: { name: "pbx-pstn", namespace: "pbx" },
+                    stringData: Object.fromEntries(pstnKeys.map((key) => [key, process.env[key]])),
                   },
                 ]
-              : items,
+              : mode === "--kamailio"
+                ? [
+                    databaseSecret("kamailio", "pbx_kamailio"),
+                    {
+                      apiVersion: "v1",
+                      kind: "Secret",
+                      metadata: { name: "pbx-freeswitch", namespace: "pbx" },
+                      stringData: { eventSocketPassword: secret() },
+                    },
+                  ]
+                : items,
   }),
 );

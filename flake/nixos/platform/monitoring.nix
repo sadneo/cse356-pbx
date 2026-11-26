@@ -22,6 +22,11 @@ let
   };
   dashboard = file: builtins.toJSON (import file { inherit lib; });
 
+  discordSecretsFile = platform.monitoring.discordSecretsFile;
+  discordSecret = "pbx-alertmanager-discord";
+  # Alerts go to Discord when its webhook is configured; otherwise nowhere.
+  receiver = if discordSecretsFile == null then "blackhole" else "discord";
+
   # Alerting rules for PBX components, beside the chart's bundled Kubernetes rules.
   ruleGroups = lib.optional (platform.postgresBackup.secretsFile != null) {
     name = "pbx-postgres-backup";
@@ -41,8 +46,14 @@ let
   };
 in
 {
-  options.services.pbx.platform.monitoring.enable =
-    lib.mkEnableOption "Grafana, VictoriaMetrics, and VictoriaLogs";
+  options.services.pbx.platform.monitoring = {
+    enable = lib.mkEnableOption "Grafana, VictoriaMetrics, and VictoriaLogs";
+    discordSecretsFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Runtime manifest for the ${discordSecret} Secret (Discord webhook URL for alerts), supplied outside the Nix store; null keeps alerts in Alertmanager without notifying anyone.";
+    };
+  };
 
   config = lib.mkIf platform.monitoring.enable {
     # node-exporter runs on the host network; scrapes from other nodes arrive masqueraded.
@@ -68,6 +79,10 @@ in
       };
     };
 
+    services.k3s.manifests."07-pbx-alertmanager-discord" = lib.mkIf (
+      platform.deploy && discordSecretsFile != null
+    ) { source = discordSecretsFile; };
+
     # A plain manifest, like the dashboards, so Helm leaves the {{ $labels }} templates alone.
     services.k3s.manifests."61-pbx-alert-rules" = lib.mkIf (platform.deploy && ruleGroups != [ ]) {
       content = {
@@ -91,12 +106,59 @@ in
         };
 
         # The bundled Kubernetes and node dashboards query series that only the default recording
-        # rules produce, and vmalert evaluates them. The rule sources also carry alerting rules;
-        # with no Alertmanager, their alerts go to the blackhole notifier.
-        alertmanager.enabled = false;
-        vmalert = {
+        # rules produce, and vmalert evaluates them. The rule sources also carry alerting rules,
+        # such as KubePodCrashLooping and KubePersistentVolumeFillingUp, which vmalert sends to
+        # Alertmanager.
+        vmalert.enabled = true;
+        alertmanager = {
           enabled = true;
-          spec.extraArgs."notifier.blackhole" = "true";
+          spec = lib.optionalAttrs (discordSecretsFile != null) { secrets = [ discordSecret ]; };
+          config = {
+            route = {
+              inherit receiver;
+              group_by = [
+                "alertname"
+                "namespace"
+              ];
+              group_wait = "30s";
+              group_interval = "5m";
+              repeat_interval = "12h";
+              routes = [
+                # Watchdog always fires to prove the pipeline works, and InfoInhibitor exists only
+                # to inhibit; info alerts are for dashboards, not notifications.
+                {
+                  matchers = [ ''alertname=~"Watchdog|InfoInhibitor"'' ];
+                  receiver = "blackhole";
+                }
+                {
+                  matchers = [ ''severity="info"'' ];
+                  receiver = "blackhole";
+                }
+              ];
+            };
+            inhibit_rules = [
+              {
+                source_matchers = [ ''severity="critical"'' ];
+                target_matchers = [ ''severity="warning"'' ];
+                equal = [
+                  "alertname"
+                  "namespace"
+                ];
+              }
+            ];
+            receivers = [
+              { name = "blackhole"; }
+            ]
+            ++ lib.optional (discordSecretsFile != null) {
+              name = "discord";
+              discord_configs = [
+                {
+                  webhook_url_file = "/etc/vm/secrets/${discordSecret}/webhookUrl";
+                  send_resolved = true;
+                }
+              ];
+            };
+          };
         };
 
         # k3s runs these inside its own process, so there are no pods to discover.
