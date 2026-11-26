@@ -449,6 +449,9 @@ pkgs.testers.runNixOSTest (
               with subtest(name):
                   client.succeed(arguments)
                   idle()
+          with subtest("a menu's hangup reaches a DID caller behind the provider's proxy"):
+              client.succeed("python3 ${./did-proxied-hangup.py} ${serverIP} ${providerIP} +16315550100")
+              idle()
           with subtest("an offline extension without a forward takes a voicemail"):
               client.succeed(call.format(caller="${./deposit-caller.xml}") + "102 --no-callee")
               idle()

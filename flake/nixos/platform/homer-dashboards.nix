@@ -7,7 +7,8 @@
 #
 # HEP capture agent ids: 1 is Kamailio (siptrace's default), 2 is FreeSWITCH (capture_id in
 # flake/images/freeswitch/entrypoint.sh), and 3 is RTPEngine (--homer-id in sip-edge.nix).
-# Kamailio relays every SIP message, so SIP queries read its copies alone.
+# Kamailio relays every SIP message, so SIP queries read its copies alone. It leaves out REGISTER
+# requests and their replies (see event_route[siptrace:msg] in flake/images/kamailio/kamailio.cfg).
 {
   lib,
   # Private addresses Kamailio sends and receives SIP on: the virtual address and the edge nodes.
@@ -384,85 +385,10 @@ let
     ];
   };
 
-  registrations = dashboard {
-    id = "pbx-registrations";
-    name = "Registrations";
-    weight = 3;
-    rows = [
-      {
-        h = 6;
-        widgets = [
-          (chart {
-            id = "replies";
-            w = 6;
-            title = "REGISTER replies per minute (excludes auth challenges)";
-            series = "reply";
-            value = "replies";
-            sql = ''
-              SELECT
-                time_bucket(INTERVAL '1 minute', timestamp) AS ts,
-                response_code || ' ' || coalesce(data_extra->>'response_reason', ''') AS reply,
-                count(*) AS replies
-              FROM hep_proto_1_registration
-              WHERE node_id = '1' AND response_code >= '200' AND response_code NOT IN ('401', '407') AND ${range}
-              GROUP BY ALL
-              ORDER BY ts
-            '';
-          })
-          (chart {
-            id = "devices";
-            w = 6;
-            title = "Devices registered per 5 minutes (distinct AORs answered 200 OK)";
-            value = "devices";
-            chartType = "area";
-            bucketMs = 300000;
-            sql = ''
-              SELECT time_bucket(INTERVAL '5 minutes', timestamp) AS ts, count(DISTINCT aor) AS devices
-              FROM hep_proto_1_registration
-              WHERE node_id = '1' AND response_code = '200' AND ${range}
-              GROUP BY ts
-              ORDER BY ts
-            '';
-          })
-        ];
-      }
-      {
-        h = 12;
-        widgets = [
-          (search "search" 3 "SIP registration search" "sip_registration" "registrations")
-          (results "registrations" 9 "Registrations")
-        ];
-      }
-      {
-        h = 10;
-        widgets = [
-          (query "failing-query" 3 "Failing devices, last hour (click Run)" "failing" ''
-            SELECT
-              aor,
-              count(*) FILTER (WHERE response_code >= '300' AND response_code NOT IN ('401', '407')) AS failures,
-              count(*) FILTER (WHERE response_code = '200') AS successes,
-              string_agg(DISTINCT response_code || ' ' || (data_extra->>'response_reason'), ', ')
-                FILTER (WHERE response_code >= '300' AND response_code NOT IN ('401', '407')) AS replies,
-              arg_max(src_ip, timestamp) FILTER (WHERE method = 'REGISTER') AS device_ip,
-              arg_max(user_agent, timestamp) FILTER (WHERE method = 'REGISTER') AS user_agent,
-              max(timestamp) FILTER (WHERE response_code >= '300' AND response_code NOT IN ('401', '407')) AS last_failure
-            FROM hep_proto_1_registration
-            WHERE node_id = '1' AND ${lastHour}
-            GROUP BY aor
-            HAVING failures > 0
-            ORDER BY failures DESC
-            LIMIT 100
-          '')
-          (results "failing" 9 "Failing devices")
-        ];
-      }
-    ];
-  };
-
   media = dashboard {
     id = "pbx-media";
     name = "Media quality";
-    weight = 4;
+    weight = 3;
     rows = [
       {
         h = 6;
@@ -555,7 +481,7 @@ let
   capture = dashboard {
     id = "pbx-capture";
     name = "Capture health";
-    weight = 5;
+    weight = 4;
     rows = [
       {
         h = 6;
@@ -573,7 +499,6 @@ let
                 count(*) AS messages
               FROM (
                 SELECT timestamp, node_id FROM hep_proto_1_call WHERE ${range}
-                UNION ALL SELECT timestamp, node_id FROM hep_proto_1_registration WHERE ${range}
                 UNION ALL SELECT timestamp, node_id FROM hep_proto_1_default WHERE ${range}
                 UNION ALL SELECT timestamp, node_id FROM hep_proto_5_default WHERE ${range}
               )
@@ -596,7 +521,6 @@ let
               SELECT time_bucket(INTERVAL '1 minute', timestamp) AS ts, method, count(*) AS requests
               FROM (
                 SELECT timestamp, method FROM hep_proto_1_call WHERE node_id = '1' AND response_code = ''' AND ${range}
-                UNION ALL SELECT timestamp, method FROM hep_proto_1_registration WHERE node_id = '1' AND response_code = ''' AND ${range}
                 UNION ALL SELECT timestamp, method FROM hep_proto_1_default WHERE node_id = '1' AND response_code = ''' AND ${range}
               )
               GROUP BY ALL
@@ -631,7 +555,6 @@ in
 [
   triage
   outcomes
-  registrations
   media
   capture
 ]
