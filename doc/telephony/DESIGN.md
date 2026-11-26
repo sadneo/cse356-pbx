@@ -105,15 +105,28 @@ resource limits, Secret mounts, and host firewall ports.
 
 ## Feature calls
 
-FreeSWITCH is its own single-replica Deployment on the host network, so edge restarts leave its
-calls alone. It may run on any node in `sipEdge.freeswitchNodes` and listens on its node's address,
-port 5080. Pod networking would not work: pod traffic to the virtual address is masqueraded to arbitrary ports, which breaks Kamailio's
-per-dialog source checks. Kamailio's `dispatcher` lists every allowed node, probes each with
-OPTIONS every 2 s, and sends feature calls to the one that answers. Kamailio sends it a call only
-for an incoming DID call, `*98`, an external destination, forward-always, a business with the
+FreeSWITCH is its own Deployment on the host network, so edge restarts leave its calls alone. It
+runs `sipEdge.freeswitchReplicas` instances, each on its own node from `sipEdge.freeswitchNodes`,
+listening on that node's address, port 5080. Pod networking would not work: pod traffic to the virtual address is masqueraded to arbitrary ports, which breaks Kamailio's
+per-dialog source checks. Kamailio's `dispatcher` lists every allowed node and probes each with
+OPTIONS every 2 s. New feature calls take turns among the instances that answer; a call's
+in-dialog requests follow its dialog to the instance that took it. Kamailio sends FreeSWITCH a call
+only for an incoming DID call, `*98`, an external destination, forward-always, a business with the
 recording add-on, or a busy, offline, or unanswered (20 s) extension. Other extension calls stay
-direct. If no node answers probes, or FreeSWITCH does not answer within 2 s, a diverted call gets
-its original busy or offline reply.
+direct.
+
+- **Failover.** An instance that sends no reply within 2 s, or refuses a call before its dialplan
+  runs (503 while paused, at `max-sessions`, or overloaded), passes the call to the next active
+  instance and leaves the rotation until a probe finds it answering again. FreeSWITCH also refuses
+  probes while paused or full. If no instance takes the call, a diverted call gets its original
+  busy or offline reply.
+- **Rollouts.** A stopping instance runs `freeswitch-drain`
+  ([drain.sh](../../flake/images/freeswitch/drain.sh)): it pauses new calls and waits up to an hour
+  for its calls to end. A replacement starts first on a spare node when one exists. An attended
+  transfer whose consultation call is on a draining instance fails, since the completing INVITE
+  must reach that instance.
+- **Capacity.** Each instance accepts up to `max-sessions` (1,500) channels, about 750 bridged
+  calls ([switch.conf.xml](../../flake/images/freeswitch/conf/autoload_configs/switch.conf.xml)).
 
 - **Trust.** Kamailio and FreeSWITCH exchange calls over Kamailio's unadvertised UDP 5070 listener
   on the virtual address; the host firewalls admit only each other. Kamailio adds trusted

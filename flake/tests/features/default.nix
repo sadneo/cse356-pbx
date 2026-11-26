@@ -52,6 +52,8 @@ pkgs.testers.runNixOSTest (
   { config, ... }:
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
+    # Plays a second FreeSWITCH node that refuses calls.
+    clientIP = config.nodes.client.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
     # The provider's second address, which refreshes sessions of calls placed from the first.
@@ -180,8 +182,10 @@ pkgs.testers.runNixOSTest (
       pkgs.python3
       pkgs.tcpdump
     ];
-    # Answering phones' RTP echo ports, and the PSTN vendor's signaling port.
+    # Answering phones' RTP echo ports, the PSTN vendor's signaling port, and the refusing
+    # FreeSWITCH node.
     nodes.client.networking.firewall.allowedUDPPorts = [
+      5080
       6000
       8000
       8100
@@ -246,8 +250,9 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=${providerIP},${providerRefreshIP} "
-          # The first FreeSWITCH node never answers, so every feature call must reach the live one.
-          "-e KAM_FREESWITCH_IPS=192.0.2.9,${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
+          # The first FreeSWITCH node never answers, and the client's answers only while it plays a
+          # refusing node, so every feature call must reach the live one.
+          "-e KAM_FREESWITCH_IPS=192.0.2.9,${clientIP},${serverIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${providerIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
           "-e PSTN_INTL_HOST=${providerIP}:6001 ${kamailio.imageRef}"
@@ -272,12 +277,15 @@ pkgs.testers.runNixOSTest (
       server.wait_for_open_port(8021, timeout=timedelta(seconds=60))
       cli = "podman exec freeswitch fs_cli -p " + shlex.quote('vm-test<&"password') + " -x "
       server.wait_until_succeeds(cli + "'sofia status' | grep -q 'internal.*RUNNING'", timeout=60)
+      def freeswitch_state(address, flags):
+          server.wait_until_succeeds(
+              "podman exec kamailio kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list "
+              f"| grep -A3 'sip:{address}:5080' | grep -q 'FLAGS: {flags}'",
+              timeout=30,
+          )
+
       # Kamailio routes feature calls once its probes find FreeSWITCH answering.
-      server.wait_until_succeeds(
-          "podman exec kamailio kamcmd -s unix:/run/kamailio/kamailio_ctl dispatcher.list "
-          "| grep -A3 'sip:${serverIP}:5080' | grep -q 'FLAGS: AP'",
-          timeout=30,
-      )
+      freeswitch_state("${serverIP}", "AP")
       with subtest("FreeSWITCH runs unprivileged"):
           assert server.succeed("podman inspect --format '{{.Config.User}}' freeswitch").strip() == "1000:1000"
           server.succeed(cli + "'module_exists mod_xml_curl' | grep -qx true")
@@ -397,6 +405,36 @@ pkgs.testers.runNixOSTest (
               server.wait_until_succeeds(f"{psql(caller_leg)} | grep -qx blocked", timeout=60)
           with subtest("an answered call through FreeSWITCH blind-transfers to another extension"):
               client.succeed(call.format(caller="${./transfer-caller.xml}") + "105 --transfer ${./transferor.xml}")
+              idle()
+          with subtest("a FreeSWITCH node that refuses a call passes it to the next node"):
+              client.succeed("touch /tmp/refused && systemd-run --unit refusing-freeswitch python3 ${./refusing-freeswitch.py} ${clientIP} /tmp/refused")
+              # Calls take turns among the active nodes, so one of a few calls of each kind reaches
+              # the refusing node. A DID call goes to FreeSWITCH from Kamailio's request route; a
+              # busy extension's call moves there from a failure route.
+              for arguments in [
+                  call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP} --did-refresh ${./did-refresh.py} ${providerRefreshIP}",
+                  direct + "103 --busy phone_c",
+              ]:
+                  for _ in range(3):
+                      # A refusal keeps the node out of new calls until its next probe.
+                      freeswitch_state("${clientIP}", "AP")
+                      refused = int(client.succeed("wc -l </tmp/refused"))
+                      client.succeed(arguments)
+                      idle()
+                      if int(client.succeed("wc -l </tmp/refused")) > refused:
+                          break
+                  else:
+                      raise AssertionError("no call reached the refusing node")
+              client.succeed("systemctl stop refusing-freeswitch")
+              freeswitch_state("${clientIP}", "IP")
+          with subtest("a draining FreeSWITCH takes no new calls"):
+              # Nothing is in progress, so the drain returns at once.
+              server.succeed("podman exec freeswitch freeswitch-drain")
+              freeswitch_state("${serverIP}", "IP")
+              client.fail(direct + "104")
+              server.succeed(cli + "'fsctl resume inbound'")
+              freeswitch_state("${serverIP}", "AP")
+              client.succeed(direct + "104")
               idle()
           with subtest("containers stop cleanly"):
               for name in ["freeswitch", "kamailio"]:

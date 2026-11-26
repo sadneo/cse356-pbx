@@ -68,6 +68,10 @@ let
   mediaAddresses = lib.mapAttrsToList (_: node: node.address) cfg.mediaNodes;
   freeswitchHost = cfg.freeswitchNodes ? ${nodeName};
   freeswitchAddresses = builtins.attrValues cfg.freeswitchNodes;
+  # A rollout starts each replacement on a spare node before the old instance drains, when one exists.
+  freeswitchSpareNode = cfg.freeswitchReplicas < builtins.length freeswitchAddresses;
+  # Calls in progress get this long to end before a stopping instance drops them.
+  freeswitchDrainSeconds = 3600;
   freeswitchNodeTerm.matchExpressions = [
     {
       key = "kubernetes.io/hostname";
@@ -273,7 +277,12 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = cfg.nodes;
       defaultText = lib.literalExpression "config.services.pbx.platform.sipEdge.nodes";
-      description = "Private IPv4 address of each node FreeSWITCH may run on, keyed by node name. Kamailio probes every address and routes feature calls to the one that answers.";
+      description = "Private IPv4 address of each node FreeSWITCH may run on, keyed by node name. Kamailio probes every address and spreads feature calls across the instances that answer.";
+    };
+    freeswitchReplicas = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1;
+      description = "Number of FreeSWITCH instances, each on its own node from freeswitchNodes.";
     };
     preferredNode = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -343,11 +352,11 @@ in
       {
         assertion =
           cfg.publicAddress != ""
-          && cfg.freeswitchNodes != { }
+          && cfg.freeswitchReplicas <= builtins.length freeswitchAddresses
           && cfg.mediaNodes != { }
           && (cfg.preferredNode == null || cfg.nodes ? ${cfg.preferredNode})
           && (replicated -> cfg.virtualAddress != null && cfg.interface != "");
-        message = "The SIP edge requires a public address, at least one FreeSWITCH node and one media node, and its preferred node must be an edge node; replicated edge nodes also need a virtual address and its interface.";
+        message = "The SIP edge requires a public address, a FreeSWITCH node for each FreeSWITCH replica, at least one media node, and its preferred node must be an edge node; replicated edge nodes also need a virtual address and its interface.";
       }
       {
         assertion = platform.tlsSecretName != null;
@@ -599,19 +608,42 @@ in
               namespace = "pbx";
             };
             spec = {
-              replicas = 1;
-              # One instance at a time: the replacement may land on the same node, which needs the
-              # old process's host ports.
-              strategy.type = "Recreate";
+              replicas = cfg.freeswitchReplicas;
+              # Without a spare node, an instance stops before its replacement starts.
+              strategy.type = "RollingUpdate";
+              strategy.rollingUpdate =
+                if freeswitchSpareNode then
+                  {
+                    maxSurge = 1;
+                    maxUnavailable = 0;
+                  }
+                else
+                  {
+                    maxSurge = 0;
+                    maxUnavailable = 1;
+                  };
+              # A replacement can wait for a node until an old instance finishes draining.
+              progressDeadlineSeconds = freeswitchDrainSeconds + 600;
               selector.matchLabels.app = "freeswitch";
               template = {
                 metadata.labels.app = "freeswitch";
                 # Pod traffic to the virtual address is masqueraded, which breaks Kamailio's
                 # per-dialog source checks, so FreeSWITCH uses the address of whichever node runs it.
                 spec = podSpec // {
-                  affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
-                    freeswitchNodeTerm
-                  ];
+                  terminationGracePeriodSeconds = freeswitchDrainSeconds;
+                  affinity = {
+                    nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms = [
+                      freeswitchNodeTerm
+                    ];
+                    # Instances share the host network, so each needs a node of its own, including
+                    # one whose old instance is still draining.
+                    podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
+                      {
+                        labelSelector.matchLabels.app = "freeswitch";
+                        topologyKey = "kubernetes.io/hostname";
+                      }
+                    ];
+                  };
                   containers = [
                     {
                       name = "freeswitch";
@@ -652,6 +684,8 @@ in
                         "-c"
                         ''[[ $(fs_cli --password="$FS_EVENT_SOCKET_PASSWORD" --execute="sofia status") == *internal*RUNNING* ]]''
                       ];
+                      # New calls go to other instances while this one finishes its calls.
+                      lifecycle.preStop.exec.command = [ (lib.getExe freeswitch.drain) ];
                       volumeMounts = [
                         spoolMount
                       ]

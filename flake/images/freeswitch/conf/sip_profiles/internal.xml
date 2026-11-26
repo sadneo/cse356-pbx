@@ -34,5 +34,7 @@
     <param name="ext-rtp-ip" value="$${fs_external_rtp_ip}" />
     <param name="ext-sip-ip" value="$${fs_external_sip_ip}" />
     <param name="sip-port" value="$${internal_sip_port}" />
+    <!-- Kamailio's probes take a paused or full instance out of rotation. -->
+    <param name="sip-options-respond-503-on-busy" value="true" />
   </settings>
 </profile>

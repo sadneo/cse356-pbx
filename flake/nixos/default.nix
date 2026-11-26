@@ -149,8 +149,10 @@ let
               # points at it, and every host port lists it as an allowed address pair.
               virtualAddress = "10.0.0.100";
               interface = "ens3";
-              # FreeSWITCH may run on any node.
+              # FreeSWITCH may run on any node. Spare nodes let a rollout start replacements while
+              # old instances drain.
               freeswitchNodes = lib.mapAttrs (_: node: node.config.services.k3s.nodeIP) nodes;
+              freeswitchReplicas = 3;
               # Every node relays media. Each public address is an OpenStack floating IP on the
               # node's port, which also carries the "tele" security group.
               mediaNodes = lib.mapAttrs (name: node: {
