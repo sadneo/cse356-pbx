@@ -47,23 +47,25 @@ resource limits, Secret mounts, and host firewall ports.
 - **Authentication.** Kamailio's digest auth reads `telephony.kamailio_subscriber`, a view of
   enabled extensions that casts fields to `varchar` for the native module. Disabled extensions
   disappear from it. Contacts live in shared memory with `usrloc db_mode=2` and reach Kamailio's own
-  schema from a 1-second timer, so registering and ringing a phone never wait on PostgreSQL. Both
-  nodes write the replicated contacts, upserting on the contact's unique `ruid`. While the database
-  fails, the timer waits 1, 2, 4, ... up to 30 s between write attempts; each failed write holds
-  REGISTERs and lookups for contacts in its hash slot for its timeouts (about 6 s, about 12 s for a
-  replicated upsert). The table only matters when an edge node starts: it loads the table, skipping
-  contacts the DMQ sync from its peer already gave it, so it holds each contact once. When every
-  edge node restarts at once they lose at most one second of changes, which phones replace when they
-  re-register. Live TCP/TLS/WSS connections stay on the node that accepted them, and clients
-  reconnect after a failover. When a phone's connection closes or is lost, its contact stops
-  receiving calls within about a second and is removed from the database and, through DMQ, from the
-  peer. TCP keepalives probe an idle connection after 15 s and every 10 s; Kamailio sets
-  `TCP_USER_TIMEOUT` from `tcp_send_timeout` (40 s), so two lost probes are tolerated and a phone
-  whose link vanishes without a FIN is dropped in about 45 s (46-51 s measured). A connection with
-  no traffic for one registration interval closes, which frees connections a phone leaves behind
-  when it reconnects from a new port. Each open TLS connection holds its state in Kamailio's shared
-  memory, sized by `-m` in the [image](../../flake/images/kamailio/default.nix). REGISTER binds both
-  From and To usernames; caller-supplied `X-PBX-*` headers are stripped.
+  schema from a 1-second timer, so registering and ringing a phone wait on PostgreSQL only while a
+  failing contact write holds their hash slot. Both nodes write the replicated contacts, upserting
+  on the contact's unique `ruid`. While the database fails, the timer waits 1, 2, 4, ... up to 30 s
+  between write attempts; each failed write holds REGISTERs and lookups for contacts in its hash
+  slot for its timeouts (about 6 s per failed write, about 12 s for a process's first upsert after
+  it starts, when db_postgres also looks up the table's constraint). The table only matters when an
+  edge node starts: it loads the table, skipping contacts the DMQ sync from its peer already gave
+  it, so it holds each contact once. When every edge node restarts at once they lose at most one
+  second of changes while the database works, which phones replace when they re-register. Live
+  TCP/TLS/WSS connections stay on the node that accepted them, and clients reconnect after a
+  failover. When a phone's connection closes or is lost, its contact stops receiving calls within
+  about a second and is removed from the database and, through DMQ, from the peer. TCP keepalives
+  probe an idle connection after 15 s and every 10 s; Kamailio sets `TCP_USER_TIMEOUT` from
+  `tcp_send_timeout` (40 s), so two lost probes are tolerated and a phone whose link vanishes
+  without a FIN is dropped in about 45 s (46-51 s measured). A connection with no traffic for one
+  registration interval closes, which frees connections a phone leaves behind when it reconnects
+  from a new port. Each open TLS connection holds its state in Kamailio's shared memory, sized by
+  `-m` in the [image](../../flake/images/kamailio/default.nix). REGISTER binds both From and To
+  usernames; caller-supplied `X-PBX-*` headers are stripped.
 - **Direct calls.** `telephony.kamailio_dial` resolves a dialed short number to an extension.
   Kamailio rings every registered contact at once, each branch with its own RTPEngine offer for its
   transport; the first to answer wins and the others are canceled.
