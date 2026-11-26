@@ -35,12 +35,22 @@ let
     runtimeInputs = [ coreutils ];
     text = builtins.readFile ./entrypoint.sh;
   };
+  # The pod's preStop hook.
+  drain = writeShellApplication {
+    name = "pbx-freeswitch-drain";
+    runtimeInputs = [
+      coreutils
+      freeswitch-custom
+    ];
+    text = builtins.readFile ./drain.sh;
+  };
   image = dockerTools.buildLayeredImage {
     inherit name;
     contents = [
       freeswitch-custom
       cacert
       entrypoint
+      drain
     ];
     extraCommands = ''
       mkdir -p etc run/freeswitch var/lib/freeswitch var/log/freeswitch var/spool/pbx
@@ -89,7 +99,7 @@ let
         "https://github.com/${(lib.importJSON ../../release.json).repository}";
     };
     passthru = {
-      inherit entrypoint;
+      inherit entrypoint drain;
       imageRef = "${name}:${image.imageTag}";
     };
   };
