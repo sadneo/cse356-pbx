@@ -35,9 +35,8 @@ let
     runtimeInputs = [ coreutils ];
     text = builtins.readFile ./entrypoint.sh;
   };
-  # The pod's preStop hook.
   drain = writeShellApplication {
-    name = "pbx-freeswitch-drain";
+    name = "freeswitch-drain";
     runtimeInputs = [
       coreutils
       freeswitch-custom

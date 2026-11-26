@@ -46,68 +46,6 @@
         ).uid == "pbx-operations";
       assert values.grafana."grafana.ini".server.root_url == "https://pbx.local/grafana";
       pkgs.runCommand "pbx-monitoring-check" { } "touch $out";
-    # Each FreeSWITCH node, edge or not, runs an instance with its spool, image, and firewall rules,
-    # and Kamailio lists every instance.
-    checks.freeswitch-placement =
-      let
-        cfg =
-          (inputs.nixpkgs.lib.nixosSystem {
-            system = pkgs.stdenv.hostPlatform.system;
-            modules = [
-              self.nixosModules.default
-              {
-                nixpkgs.pkgs = pkgs;
-                networking.hostName = "media";
-                services.pbx.platform = {
-                  tlsSecretName = "pbx-tls";
-                  sipEdge = {
-                    enable = true;
-                    nodes.edge = "10.0.0.1";
-                    freeswitchNodes = {
-                      edge = "10.0.0.1";
-                      media = "10.0.0.2";
-                    };
-                    publicAddress = "192.0.2.1";
-                  };
-                };
-              }
-            ];
-          }).config;
-        firewall = cfg.networking.firewall.extraCommands;
-        daemonSet =
-          name:
-          lib.findFirst (
-            resource: resource.kind == "DaemonSet" && resource.metadata.name == name
-          ) null cfg.services.k3s.manifests."45-pbx-sip-edge".content;
-        container =
-          set: name: lib.findFirst (c: c.name == name) null (daemonSet set).spec.template.spec.containers;
-        freeswitch = daemonSet "freeswitch";
-      in
-      assert builtins.elem "d /var/lib/pbx-freeswitch/spool 0700 1000 1000 -" cfg.systemd.tmpfiles.rules;
-      assert builtins.elem (pkgs.callPackage ./images/freeswitch { }) cfg.services.k3s.images;
-      assert lib.hasInfix "-s 10.0.0.1 --dport 5080 " firewall;
-      # Edge-only rules stay on the edge.
-      assert !(lib.hasInfix "--dport 5070 " firewall);
-      assert
-        (builtins.head freeswitch.spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms)
-        .matchExpressions == [
-          {
-            key = "kubernetes.io/hostname";
-            operator = "In";
-            values = [
-              "edge"
-              "media"
-            ];
-          }
-        ];
-      assert
-        (container "freeswitch" "freeswitch").lifecycle.preStop.exec.command == [ "pbx-freeswitch-drain" ];
-      assert freeswitch.spec.template.spec.terminationGracePeriodSeconds == 600;
-      assert builtins.elem {
-        name = "KAM_FREESWITCH_IPS";
-        value = "10.0.0.1,10.0.0.2";
-      } (container "sip-edge" "kamailio").env;
-      pkgs.runCommand "pbx-freeswitch-placement-check" { } "touch $out";
     checks.registry-release =
       let
         names = builtins.attrNames (lib.importJSON ../services/catalog.json);

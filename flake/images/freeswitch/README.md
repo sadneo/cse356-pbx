@@ -73,5 +73,11 @@ HA1 credentials and tenant context, plus feature dialplans. Directory failures r
 unknown dialplan requests fall back to the static `public` context, which rejects the call.
 `mod_json_cdr` posts each leg's CDR to `FS_CDR_URL`, spooling it when the post fails.
 
-The platform runs one instance as the `freeswitch` Deployment on a node's host network
+The platform runs the `freeswitch` Deployment on the host network, one instance per node
 ([sip-edge.nix](../../nixos/platform/sip-edge.nix)).
+
+`freeswitch-drain` ([drain.sh](drain.sh)) pauses new calls (`fsctl pause inbound`) and returns once
+no channels remain. The Deployment runs it before stopping an instance. It reads the event-socket
+password from `FS_EVENT_SOCKET_PASSWORD` or `FS_EVENT_SOCKET_PASSWORD_FILE`. While paused or at
+`max-sessions`, the SIP profile answers OPTIONS with 503, so Kamailio stops sending new calls.
+`fsctl resume inbound` undoes a drain.

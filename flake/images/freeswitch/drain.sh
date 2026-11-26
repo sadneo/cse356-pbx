@@ -1,26 +1,22 @@
 # shellcheck shell=bash
-# The pod's preStop hook. Stops FreeSWITCH taking new inbound calls, so it answers Kamailio's probes
-# and new INVITEs with 503, then waits until every channel has ended. The pod's termination grace
-# period bounds the wait.
-password=${FS_EVENT_SOCKET_PASSWORD-}
-if [[ -n ${FS_EVENT_SOCKET_PASSWORD_FILE-} ]]; then
+# Stops FreeSWITCH from taking new calls, then waits until its last channel ends. Calls in progress
+# keep placing their own legs. Kamailio sees the refusals and sends new calls to other instances.
+password=${FS_EVENT_SOCKET_PASSWORD:-}
+if [[ -z $password && -n ${FS_EVENT_SOCKET_PASSWORD_FILE:-} ]]; then
   password=$(<"$FS_EVENT_SOCKET_PASSWORD_FILE")
 fi
-cli() {
-  fs_cli --password="$password" --execute="$1" 2>&1 || true
+fs() {
+  fs_cli --password="$password" --execute="$1"
 }
 
-until [[ $(cli "fsctl pause inbound") == *+OK* ]]; do
-  sleep 1
-done
-echo "Paused new inbound calls"
-# Only an explicit zero ends the wait; a failed query counts as calls still up.
-while :; do
-  count=$(cli "show channels count")
-  count=${count//[[:space:]]/}
-  if [[ $count == 0total. ]]; then
-    break
+# A FreeSWITCH that no longer answers has nothing left to drain.
+fs 'fsctl pause inbound' >/dev/null || exit 0
+while count=$(fs 'show channels count'); do
+  # The reply is "<n> total."
+  count=${count//[^0-9]/}
+  echo "FreeSWITCH draining: ${count:-unknown} channels"
+  if [[ $count == 0 ]]; then
+    exit 0
   fi
   sleep 1
 done
-echo "Every channel has ended"

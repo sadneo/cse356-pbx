@@ -104,6 +104,8 @@ pkgs.testers.runNixOSTest (
   let
     serverIP = config.nodes.server.networking.primaryIPAddress;
     server2IP = config.nodes.server2.networking.primaryIPAddress;
+    # Plays a FreeSWITCH that refuses calls.
+    clientIP = config.nodes.client.networking.primaryIPAddress;
     # The client plays the DID provider from a second address, so its phones still authenticate.
     providerIP = "192.168.1.250";
     # The provider's second address, which refreshes sessions of calls placed from the first.
@@ -252,7 +254,10 @@ pkgs.testers.runNixOSTest (
       pkgs.tcpdump
     ];
     # Answering phones' RTP echo ports, and the PSTN vendor's signaling port.
+    # Answering phones' RTP echo ports, the PSTN vendor's signaling port, and the refusing
+    # FreeSWITCH.
     nodes.client.networking.firewall.allowedUDPPorts = [
+      5080
       6000
       8000
       8100
@@ -320,8 +325,10 @@ pkgs.testers.runNixOSTest (
           "-v /var/spool/pbx:/var/spool/pbx "
           + database + "-e SIP_REALM=pbx.test -e PUBLIC_ORIGIN=https://pbx.test "
           "-e KAM_SIP_IP=${serverIP} -e KAM_PUBLIC_IP=${serverIP} -e KAM_DID_IPS=${providerIP},${providerRefreshIP} "
-          # The first FreeSWITCH node never answers, so every feature call must reach a live one.
-          "-e KAM_FREESWITCH_IPS=192.0.2.9,${serverIP},${server2IP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
+          # The first FreeSWITCH never answers, and the client answers only while it plays a
+          # refusing one, so every feature call must reach a live one. Idle instances tie, and the
+          # last-listed one takes the call.
+          "-e KAM_FREESWITCH_IPS=192.0.2.9,${serverIP},${server2IP},${clientIP} -e KAM_TRUNK_TOKEN=vm-trunk-token "
           "-e TELEPHONY_URL=${services.TELEPHONY_URL} -e INTERNAL_TOKEN=${services.INTERNAL_TOKEN} "
           "-e PSTN_US_HOST=${providerIP}:6000 -e PSTN_US_USERNAME=vendor-user -e PSTN_US_PASSWORD=vendor-pass "
           "-e PSTN_INTL_HOST=${providerIP}:6001 ${kamailio.imageRef}"
@@ -531,6 +538,21 @@ pkgs.testers.runNixOSTest (
           with subtest("an answered call through FreeSWITCH blind-transfers to another extension"):
               client.succeed(call.format(caller="${./transfer-caller.xml}") + "105 --transfer ${./transferor.xml}")
               idle()
+          with subtest("a FreeSWITCH that refuses a call passes it to the next instance"):
+              client.succeed("touch /tmp/refused && systemd-run --unit refusing-freeswitch python3 ${./refusing-freeswitch.py} ${clientIP} /tmp/refused")
+              # A DID call goes to FreeSWITCH from Kamailio's request route; a busy extension's call
+              # moves there from a failure route.
+              for refused, arguments in enumerate([
+                  call.format(caller="${./did-caller.xml}") + "+16315550100 --source ${providerIP} --did-refresh ${./did-refresh.py} ${providerRefreshIP}",
+                  direct + "103 --busy phone_c",
+              ], 1):
+                  # A refusal keeps the instance out of new calls until its next probe.
+                  in_rotation("${clientIP}", "AP")
+                  client.succeed(arguments)
+                  idle()
+                  assert int(client.succeed("wc -l </tmp/refused")) == refused
+              client.succeed("systemctl stop refusing-freeswitch")
+              in_rotation("${clientIP}", "IP")
           with subtest("Kamailio records how long INVITEs and REGISTERs wait for their first reply"):
               metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
               for method in ["INVITE", "REGISTER"]:
@@ -575,7 +597,7 @@ pkgs.testers.runNixOSTest (
           with subtest("a draining FreeSWITCH keeps its call while new calls go to another instance"):
               first.succeed(
                   "systemd-run --unit=drain --setenv=PATH=/run/current-system/sw/bin ${pkgs.runtimeShell} -c '"
-                  "podman exec freeswitch pbx-freeswitch-drain >/tmp/drain.log 2>&1; echo $? >/tmp/drain.exit'"
+                  "podman exec freeswitch freeswitch-drain >/tmp/drain.log 2>&1; echo $? >/tmp/drain.exit'"
               )
               request = "python3 ${./fs-request.py} " + freeswitches[first] + " "
               # Probes see the pause first; then the same probe, sent by hand, shows the reply.
