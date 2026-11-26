@@ -295,9 +295,14 @@ beforeAll(async () => {
   const operatorPasswordHash = await hashPassword(operatorPassword);
   // Run only deployment artifacts, without access to workspace node_modules.
   deployed = await mkdtemp(join(tmpdir(), "pbx-integration-"));
+  // Disposable data on tmpfs: fsyncs on a busy shared disk otherwise stall publisher confirms past
+  // the 5 s timeout, and the broker then drops the publisher's connection.
   [pg, rabbit] = await Promise.all([
-    new PostgreSqlContainer("postgres:18-alpine").withDatabase("pbx").start(),
-    new RabbitMQContainer("rabbitmq:4.2-alpine").start(),
+    new PostgreSqlContainer("postgres:18-alpine")
+      .withDatabase("pbx")
+      .withTmpFs({ "/var/lib/postgresql": "rw" })
+      .start(),
+    new RabbitMQContainer("rabbitmq:4.2-alpine").withTmpFs({ "/var/lib/rabbitmq": "rw" }).start(),
   ]);
   garage = await new GenericContainer(
     "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
