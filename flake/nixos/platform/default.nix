@@ -162,6 +162,34 @@ in
     };
   };
 
+  # Manifests given as content are written as JSON, which k3s reads as YAML. nixpkgs renders them
+  # with remarshal, whose line folding can split an escaped backslash from the next character and
+  # change long strings such as embedded dashboard JSON.
+  options.services.k3s.manifests = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule (
+        { name, config, ... }: {
+          config.source = lib.mkIf (config.content != null) (
+            lib.mkForce (
+              pkgs.writeText "${name}-manifest.json" (
+                builtins.toJSON (
+                  if builtins.isList config.content then
+                    {
+                      apiVersion = "v1";
+                      kind = "List";
+                      items = config.content;
+                    }
+                  else
+                    config.content
+                )
+              )
+            )
+          );
+        }
+      )
+    );
+  };
+
   config = {
     assertions = [
       {
