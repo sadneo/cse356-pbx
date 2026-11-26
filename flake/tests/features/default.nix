@@ -66,7 +66,7 @@ let
     );
   # A FreeSWITCH host shares FreeSWITCH's spool and user with its uploader, as in the pod.
   freeswitchHost = telephonyAddress: {
-    virtualisation.podman.enable = true;
+    imports = [ ../podman.nix ];
     users.users.freeswitch = {
       isSystemUser = true;
       uid = 1000;
@@ -118,7 +118,7 @@ pkgs.testers.runNixOSTest (
       imports = [ (freeswitchHost "127.0.0.1") ];
       virtualisation = {
         cores = 2;
-        memorySize = 3072;
+        memorySize = 4096;
         diskSize = 8192;
       };
       networking.firewall = {

@@ -14,12 +14,12 @@ pkgs.testers.runNixOSTest (
   {
     name = "kamailio-listeners";
     nodes.server = {
+      imports = [ ../podman.nix ];
       virtualisation = {
         cores = 2;
-        memorySize = 1024;
+        memorySize = 2048;
         diskSize = 4096;
       };
-      virtualisation.podman.enable = true;
       networking.firewall = {
         allowedUDPPorts = [ 5060 ];
         allowedUDPPortRanges = [
