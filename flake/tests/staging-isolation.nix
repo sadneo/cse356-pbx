@@ -215,15 +215,14 @@ assert check "cluster" (
       sip.nodes == {
         ${edge} = expected.${edge};
       }
-      && sip.freeswitchNodes == {
-        ${edge} = expected.${edge};
-      }
-      && sip.mediaNodes == {
-        ${edge} = {
-          address = expected.${edge};
-          publicAddress = expected.${edge};
-        };
-      }
+      && sip.freeswitchNodes == { ${edge} = expected.${edge}; }
+      &&
+        sip.mediaNodes == {
+          ${edge} = {
+            address = expected.${edge};
+            publicAddress = expected.${edge};
+          };
+        }
       && sip.publicAddress == expected.${edge}
       && sip.virtualAddress == null
       && sip.interface == ""
