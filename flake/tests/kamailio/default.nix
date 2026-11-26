@@ -640,6 +640,9 @@ pkgs.testers.runNixOSTest (
           with subtest("disabled destinations and failed media service reject new calls"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
               client.succeed(calls + "caller_a phone_a 6000 404")
+              # phone_b last registered in the tenant-local calls, more than its 300 s registration
+              # ago once the DMQ restart loop ran, so it registers again to stay reachable.
+              client.succeed(register + "phone_b vm-phone-password --local-port 6002")
               server.succeed("podman stop rtpengine")
               client.succeed(calls + "caller_b phone_b 6002 503")
 
