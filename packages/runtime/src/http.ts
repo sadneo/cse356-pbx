@@ -65,6 +65,11 @@ export const databaseErrors = os.middleware(async ({ next }) => {
     const code =
       (error as { code?: string }).code ?? (error as { cause?: { code?: string } }).cause?.code;
     if (code === "23505") throw new ORPCError("CONFLICT", { message: "Resource already exists" });
+    // lock_timeout expired: another transaction holds the rows this request needs.
+    if (code === "55P03")
+      throw new ORPCError("SERVICE_UNAVAILABLE", {
+        message: "Resource is busy, try again shortly",
+      });
     throw error;
   }
 });

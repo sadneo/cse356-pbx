@@ -33,10 +33,24 @@ export function nextRetry(invoiceCreatedAt: Date, now: number): Date | null {
   return new Date(Math.min(at, giveUp));
 }
 
+/** Rated legs of a closed period that no invoice lists yet. */
+const unbilled = (businessId: string, boundary: Date) =>
+  and(
+    eq(usageLegs.businessId, businessId),
+    eq(usageLegs.ratingStatus, "rated"),
+    isNull(usageLegs.invoiceId),
+    lt(usageLegs.endedAt, boundary),
+  );
+
+// Legs per itemization transaction: under a second each locally, and seconds on production's
+// slower shared disks.
+const itemizeChunk = 5_000;
+
 export function cycleService(
   db: Database,
   billing: ReturnType<typeof invoiceService>,
   hasDeparted: (businessId: string) => Promise<boolean>,
+  { chunk = itemizeChunk } = {},
 ) {
   /**
    * Closes the account's due period. Without `departed`, stops once the period is ready to close
@@ -81,14 +95,8 @@ export function cycleService(
         ),
       );
       const renewing = renewingSubscriptions(items);
-      // Usage lines are totaled, built and inserted in SQL so a busy account's period never loads
-      // into the worker. Rating takes the same account lock, so the legs cannot change until commit.
-      const unbilled = and(
-        eq(usageLegs.businessId, businessId),
-        eq(usageLegs.ratingStatus, "rated"),
-        isNull(usageLegs.invoiceId),
-        lt(usageLegs.endedAt, boundary),
-      );
+      // Rating takes the same account lock, so the unbilled legs cannot change until commit; after
+      // it, rating holds back legs that end before the boundary until itemization finishes.
       const [usage] = await tx
         .select({
           count: sql<number>`count(*)::int`,
@@ -96,7 +104,7 @@ export function cycleService(
           deductedCents: sql<string>`trim_scale(coalesce(sum(${usageLegs.chargeCents}) FILTER (WHERE ${usageLegs.prepaid}), 0))::text`,
         })
         .from(usageLegs)
-        .where(unbilled);
+        .where(unbilled(businessId, boundary));
       const invoiceId = randomUUID();
       const lines = renewing.map((item) => ({
         description: `${subscriptionDescriptions[item.product]} (${item.quantity}) through ${end.toISOString()}`,
@@ -106,42 +114,6 @@ export function cycleService(
           .toString(),
         sourceRef: item.id,
       }));
-      // Prepaid credit already paid for these legs; their lines itemize them without charging them.
-      const amount = sql`CASE WHEN ${usageLegs.prepaid} THEN 0 ELSE ${usageLegs.chargeCents} END`;
-      const usageLines = {
-        exactAmountCents: usage?.chargedCents ?? "0",
-        insert: (invoice: string, first: number) =>
-          tx.insert(invoiceLines).select(
-            tx
-              .select({
-                invoiceId: sql`${invoice}::uuid`.as("invoice_id"),
-                position:
-                  sql`${first - 1}::int + row_number() OVER (ORDER BY ${usageLegs.endedAt}, ${usageLegs.id})`.as(
-                    "position",
-                  ),
-                sourceRef: sql`${usageLegs.id}::text`.as("source_ref"),
-                sourceInvoiceId: sql`null::uuid`.as("source_invoice_id"),
-                description: sql`format(
-                  'Call %s, leg %s, %s, ended %s: %ss, %ss included%s',
-                  ${usageLegs.sessionId},
-                  ${usageLegs.sourceLegId},
-                  ${usageLegs.callee},
-                  to_char(${usageLegs.endedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                  ${usageLegs.billableSeconds},
-                  ${usageLegs.includedSeconds},
-                  CASE WHEN ${usageLegs.prepaid}
-                    THEN format(', $%s deducted from prepaid credit', trim_scale(${usageLegs.chargeCents} * 0.01))
-                    ELSE '' END
-                )`.as("description"),
-                quantity: sql`1`.as("quantity"),
-                // Multiplying keeps every digit; numeric division may round.
-                unitPrice: sql`trim_scale(${amount} * 0.01)`.as("unit_price"),
-                amountCents: sql`${amount}`.as("amount_cents"),
-              })
-              .from(usageLegs)
-              .where(unbilled),
-          ),
-      };
       await billing.finalize(
         tx,
         {
@@ -161,7 +133,8 @@ export function cycleService(
                   },
                 ],
         },
-        usageLines,
+        // Calls are itemized afterwards in chunks (see `itemize`), outside this transaction.
+        usage?.count ? { exactAmountCents: usage.chargedCents } : undefined,
       );
       if (new Decimal(usage?.deductedCents ?? "0").gt("0"))
         await tx
@@ -187,14 +160,88 @@ export function cycleService(
             .set({ retiredAt: boundary, renew: false })
             .where(eq(subscriptionItems.id, item.id));
       }
-      // Same filter as the lines: the insert above has not changed which legs it matches.
-      await tx.update(usageLegs).set({ invoiceId }).where(unbilled);
       await tx
         .update(accounts)
         .set({ nextBillingAt: end })
         .where(eq(accounts.businessId, businessId));
       return undefined;
     });
+  }
+
+  /**
+   * Lists the calls of each closed period on its renewal invoice, `chunk` legs per transaction,
+   * then shows the invoice. A chunk locks only its legs, so a busy account's renewal never holds
+   * the account row for longer than the close itself. A restart resumes after the last chunk.
+   */
+  async function itemize() {
+    const pending = await db
+      .select({
+        id: invoices.id,
+        businessId: invoices.businessId,
+        boundary: invoices.periodStart,
+      })
+      .from(invoices)
+      .where(eq(invoices.itemizing, true));
+    for (const invoice of pending) {
+      try {
+        let written: number;
+        do {
+          written = await db.transaction(async (tx) => {
+            // Prepaid credit already paid for these legs; their lines list them without charging.
+            const [{ count }] = (await tx.execute(sql`
+              WITH picked AS (
+                SELECT ${usageLegs.id} FROM ${usageLegs}
+                WHERE ${unbilled(invoice.businessId, invoice.boundary)}
+                ORDER BY ${usageLegs.endedAt}, ${usageLegs.id}
+                LIMIT ${chunk}
+                FOR UPDATE
+              ), marked AS (
+                UPDATE ${usageLegs} SET invoice_id = ${invoice.id}
+                FROM picked WHERE ${usageLegs.id} = picked.id
+                RETURNING ${usageLegs}.*
+              ), first AS (
+                SELECT coalesce(max(${invoiceLines.position}) + 1, 0) AS position
+                FROM ${invoiceLines} WHERE ${invoiceLines.invoiceId} = ${invoice.id}
+              ), lines AS (
+                INSERT INTO ${invoiceLines}
+                  (invoice_id, position, source_ref, description, quantity, unit_price, amount_cents)
+                SELECT
+                  ${invoice.id}::uuid,
+                  first.position - 1 + row_number() OVER (ORDER BY marked.ended_at, marked.id),
+                  marked.id::text,
+                  format(
+                    'Call %s, leg %s, %s, ended %s: %ss, %ss included%s',
+                    marked.session_id,
+                    marked.source_leg_id,
+                    marked.callee,
+                    to_char(marked.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                    marked.billable_seconds,
+                    marked.included_seconds,
+                    CASE WHEN marked.prepaid
+                      THEN format(', $%s deducted from prepaid credit', trim_scale(marked.charge_cents * 0.01))
+                      ELSE '' END
+                  ),
+                  1,
+                  -- Multiplying keeps every digit; numeric division may round.
+                  trim_scale(CASE WHEN marked.prepaid THEN 0 ELSE marked.charge_cents END * 0.01),
+                  CASE WHEN marked.prepaid THEN 0 ELSE marked.charge_cents END
+                FROM marked, first
+                RETURNING 1
+              )
+              SELECT count(*)::int AS count FROM lines
+            `)) as unknown as [{ count: number }];
+            if (count < chunk)
+              await tx
+                .update(invoices)
+                .set({ itemizing: false })
+                .where(eq(invoices.id, invoice.id));
+            return count;
+          });
+        } while (written === chunk);
+      } catch (error) {
+        logger.error({ err: error, invoiceId: invoice.id }, "Renewal itemization failed");
+      }
+    }
   }
 
   async function collectDue() {
@@ -207,7 +254,13 @@ export function cycleService(
       })
       .from(billingCycles)
       .innerJoin(invoices, eq(invoices.id, billingCycles.invoiceId))
-      .where(and(eq(invoices.status, "open"), isDue(billingCycles.nextAttemptAt)))
+      .where(
+        and(
+          eq(invoices.status, "open"),
+          eq(invoices.itemizing, false),
+          isDue(billingCycles.nextAttemptAt),
+        ),
+      )
       .orderBy(asc(billingCycles.nextAttemptAt))
       .limit(100);
     for (const row of payable) {
@@ -254,6 +307,7 @@ export function cycleService(
   }
 
   return {
+    itemize,
     async recover() {
       const due = await db
         .select({ businessId: accounts.businessId })
@@ -269,6 +323,7 @@ export function cycleService(
           logger.error({ err: error, businessId: row.businessId }, "Billing period close failed");
         }
       }
+      await itemize();
       await collectDue();
       await billing.recoverPurchases();
     },

@@ -64,6 +64,13 @@
       "when": 1795656128835,
       "tag": "0008_us_multiplier",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795816653073,
+      "tag": "0009_invoice_itemizing",
+      "breakpoints": true
     }
   ]
 }
