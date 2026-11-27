@@ -121,7 +121,9 @@ The contract, with every route and its input and output, is `callsApi` in
   service rather than as a Garage lifecycle rule because every asset shares one key layout and
   expiring objects directly would leave rows pointing at missing audio.
 - **Playback** streams through authenticated routes with `cache-control: private, no-store`. The
-  bucket is private.
+  bucket is private. Storage reads time out only while waiting for Garage to respond; the body then
+  streams until it ends or the client disconnects, since a long recording can take minutes to
+  reach a slow client.
 - **Missing configuration.** The `S3_*` variables are read on first use (`src/storage.ts`). If any
   is missing, audio routes return 503 while startup, readiness, and call history keep working.
 - **Garage bootstrap.** `node main.mjs --configure-storage` configures Garage through its admin API

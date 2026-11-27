@@ -6,6 +6,8 @@ import type { Deps } from "./assets.ts";
 import { audioAssets } from "./schema.ts";
 import { WavParser } from "./wav.ts";
 
+const attemptMs = 5 * 60_000;
+
 /**
  * Re-encodes stored call recordings from WAV to Opus, newest first, so the retained week takes
  * a fraction of the space. The API decodes them back to the same WAV (`assetResponse`).
@@ -84,7 +86,8 @@ export async function transcodeNext(deps: Deps, audio: AudioCodec): Promise<bool
   // On failure the lease stays, so the asset is retried once releaseStaleTranscodes clears it.
   // Returning false then pauses the loop instead of failing fast through every recording.
   try {
-    const object = await deps.store.get(objectKey);
+    // Bounds the download too if storage stalls mid-body; the upload has the same limit.
+    const object = await deps.store.get(objectKey, AbortSignal.timeout(attemptMs));
     if (!object) throw new Error("Recording object is missing");
     const parser = new WavParser();
     let dataBytes = 0;
