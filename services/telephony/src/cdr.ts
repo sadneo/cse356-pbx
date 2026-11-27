@@ -166,13 +166,18 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     caller: v.pbx_caller ?? v.sip_from_user ?? "unknown",
     callee: v.pbx_callee ?? v.destination_number ?? v.sip_req_user ?? "unknown",
     // A leg FreeSWITCH placed to an extension names it; others carry the calling extension, or
-    // for incoming calls the extension that answered.
+    // for incoming calls the answering extension or the routed extension when no phone answered.
     extensionId:
-      v.pbx_leg_extension_id ?? v.pbx_extension_id ?? v.pbx_answered_extension_id ?? null,
+      v.pbx_leg_extension_id ??
+      v.pbx_extension_id ??
+      v.pbx_answered_extension_id ??
+      v.pbx_target_extension_id ??
+      null,
     extensionIds: distinct([
       v.pbx_extension_id,
       v.pbx_leg_extension_id,
       v.pbx_answered_extension_id,
+      v.pbx_target_extension_id,
     ]),
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
     external,
