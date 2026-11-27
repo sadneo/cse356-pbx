@@ -15,7 +15,7 @@ export interface ObjectStore {
 /** Six-hour recordings are ~350 MB; this matches Node's default 5-minute request timeout. */
 const putTimeoutMs = 5 * 60_000;
 
-export function objectStore(): ObjectStore {
+export function objectStore({ responseTimeoutMs = 30_000 } = {}): ObjectStore {
   let client: S3Client | undefined;
   let bucket: string;
   function configured() {
@@ -78,13 +78,13 @@ export function objectStore(): ObjectStore {
       }
     },
     async get(key, signal) {
+      // The SDK keeps the abort signal attached until the body is read, so the timeout must stop
+      // once the response starts: a long recording takes minutes to reach a slow client.
+      const response = new AbortController();
+      const timer = setTimeout(() => response.abort(), responseTimeoutMs);
       try {
-        const abortSignal = AbortSignal.any([
-          AbortSignal.timeout(30000),
-          ...(signal ? [signal] : []),
-        ]);
         const result = await configured().send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
-          abortSignal,
+          abortSignal: signal ? AbortSignal.any([response.signal, signal]) : response.signal,
         });
         if (!result.Body || result.ContentLength === undefined) throw unavailable();
         return { body: result.Body.transformToWebStream(), byteSize: result.ContentLength };
@@ -92,6 +92,8 @@ export function objectStore(): ObjectStore {
         if (signal?.aborted) throw error;
         if ((error as { name?: string }).name === "NoSuchKey") return null;
         throw unavailable(error);
+      } finally {
+        clearTimeout(timer);
       }
     },
     async remove(key) {
