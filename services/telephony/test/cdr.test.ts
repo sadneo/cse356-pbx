@@ -119,6 +119,46 @@ test("routing preserves the calling and answering extensions", () => {
   });
 });
 
+test("a forwarded incoming call keeps its original and final extensions", () => {
+  const first = "22222222-2222-4222-8222-222222222222";
+  const last = "33333333-3333-4333-8333-333333333333";
+  const leg = parseFreeSwitchCdr({
+    variables: {
+      ...variables,
+      pbx_direction: "incoming",
+      pbx_callee: "+16315550100",
+      pbx_target_extension_id: last,
+      pbx_target_extension_ids: `:${first}:${last}:${last}`,
+      pbx_answered_extension_id: last,
+    },
+  });
+  expect(leg.extensionId).toBe(last);
+  expect(new Set(leg.extensionIds)).toEqual(new Set([first, last]));
+  expect(leg.extensionIds).toHaveLength(2);
+});
+
+test("routing history fits the hop limit and still validates every extension ID", () => {
+  const targets = Array.from(
+    { length: 21 },
+    (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`,
+  );
+  const input = {
+    ...variables,
+    pbx_extension_id: id,
+    pbx_target_extension_id: targets.at(-1),
+    pbx_target_extension_ids: `:${targets.join(":")}`,
+  };
+  expect(parseFreeSwitchCdr({ variables: input }).extensionIds).toEqual([id, ...targets]);
+  expect(() =>
+    parseFreeSwitchCdr({
+      variables: {
+        ...input,
+        pbx_target_extension_ids: ":not-an-extension-id",
+      },
+    }),
+  ).toThrowError(expect.objectContaining({ status: 400 }));
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),
