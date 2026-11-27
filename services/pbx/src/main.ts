@@ -7,6 +7,7 @@ import { pbxApi, pbxRpc } from "@pbx/contracts/api";
 import { database, type Transaction } from "@pbx/runtime/database";
 import {
   billingClient,
+  billingLookupTimeout,
   identityClient,
   paidActor,
   provisioningClient,
@@ -361,11 +362,12 @@ const router = implementer.router({
       const id = randomUUID();
       const sipUsername = `e_${id.replaceAll("-", "")}`;
       const sipPassword = randomBytes(24).toString("base64url");
+      // Asked before the transaction so a slow Billing holds no connection or business lock.
+      const { extensionLimit } = await billingClient(billingLookupTimeout).entitlements({
+        businessId: context.actor.businessId,
+      });
       const created = await db.transaction(async (tx) => {
         await lockBusiness(tx, context.actor.businessId);
-        const { extensionLimit } = await billingClient().entitlements({
-          businessId: context.actor.businessId,
-        });
         const [existing] = await tx
           .select({ count: expression<number>`count(*)::int` })
           .from(extensions)
@@ -475,7 +477,7 @@ const router = implementer.router({
   },
 });
 
-const app = createApp(sql);
+const app = createApp();
 mountApi(app, router);
 const internal = implement(pbxRpc).$context<RequestContext>();
 mountApi(

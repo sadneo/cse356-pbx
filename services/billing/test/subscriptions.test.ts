@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { subscriptionQuote } from "../src/subscriptions.ts";
+import { cancelIfDeparted, subscriptionQuote } from "../src/subscriptions.ts";
+import type { Transaction } from "../src/schema.ts";
 
 test("subscription quotes use the account's local weekly boundary and aggregate quantity before rounding", () => {
   const args = ["2026-11-09T17:00:00Z", "America/New_York", "2026-11-12T17:00:00Z"] as const;
@@ -21,4 +22,19 @@ test("subscription proration uses elapsed time across daylight-saving changes", 
   expect(quote.periodStart.toISOString()).toBe("2026-10-26T04:00:00.000Z");
   expect(quote.periodEnd.toISOString()).toBe("2026-11-02T05:00:00.000Z");
   expect(quote.amountCents).toBe("324");
+});
+
+test("a failed departure lookup skips the event without touching the database", async () => {
+  const untouched = new Proxy({} as Transaction, {
+    get: () => {
+      throw new Error("The transaction must not be used");
+    },
+  });
+  const businessId = "00000000-0000-4000-8000-000000000001";
+  await expect(
+    cancelIfDeparted(untouched, businessId, async () => {
+      throw new Error("PBX timed out");
+    }),
+  ).resolves.toBeUndefined();
+  await expect(cancelIfDeparted(untouched, businessId, async () => false)).resolves.toBeUndefined();
 });

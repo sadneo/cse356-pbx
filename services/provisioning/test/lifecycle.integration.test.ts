@@ -331,18 +331,42 @@ test("a routed number is billed and activated even while its invoice is unpaid",
   });
 });
 
-test("a billing rejection after routing leaves the order for review", async () => {
+test("a billing rejection after routing stops the provider renewal and closes the order", async () => {
   const remote = await interruptedOrder();
   billing.purchaseSubscription.mockRejectedValue(
     new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" }),
   );
-  const service = numberOrderService(drizzle(sql), remote);
+  const did = (await getDid("did-fixture"))!;
+  const setRenewal = vi.fn<Provider["setRenewal"]>(async () => ({
+    ...did,
+    attributes: { ...did.attributes, terminated: true, billing_cycles_count: 0 },
+  }));
+  const service = numberOrderService(drizzle(sql), { ...remote, setRenewal });
   await service.recover();
+  expect(setRenewal).toHaveBeenCalledWith("did-fixture", false);
   expect(await service.get(businessId, orderId)).toMatchObject({
-    status: "needs_review",
+    status: "provider_failed",
+    lastError: "Billing rejected the routed number: Pay overdue invoices before purchasing",
     phoneNumber: null,
   });
+  const [order] = await sql`SELECT closed_at FROM provisioning.number_orders WHERE id = ${orderId}`;
+  expect(order?.closed_at).toBeTruthy();
   expect(billing.activateNumberSubscription).not.toHaveBeenCalled();
+});
+
+test("a failed renewal stop after a billing rejection leaves the order open for retry", async () => {
+  const remote = await interruptedOrder();
+  billing.purchaseSubscription.mockRejectedValue(
+    new ORPCError("CONFLICT", { message: "Pay overdue invoices before purchasing" }),
+  );
+  const setRenewal = vi.fn<Provider["setRenewal"]>(async () => {
+    throw new Error("Provider unavailable");
+  });
+  const service = numberOrderService(drizzle(sql), { ...remote, setRenewal });
+  await service.recover();
+  const [order] =
+    await sql`SELECT status, closed_at, lease_owner FROM provisioning.number_orders WHERE id = ${orderId}`;
+  expect(order).toMatchObject({ status: "routing", closed_at: null, lease_owner: null });
 });
 
 test("a provider-canceled order closes without billing so the number can be ordered again", async () => {
@@ -366,14 +390,14 @@ test("a superseded order worker cannot route a number after its replacement comp
   const remote = await interruptedOrder();
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const db = drizzle(sql);
-  const transaction = db.transaction.bind(db);
-  vi.spyOn(db, "transaction").mockImplementationOnce(async (work, config) => {
+  const order = await remote.getOrder("order-fixture");
+  // Pause the first worker in its first provider call, after it has checked its lease.
+  remote.getOrder.mockImplementationOnce(async () => {
     entered.resolve();
     await resume.promise;
-    return transaction(work, config);
+    return order;
   });
-  const oldWorker = numberOrderService(db, remote).recover();
+  const oldWorker = numberOrderService(drizzle(sql), remote).recover();
   try {
     await entered.promise;
     await sql`UPDATE provisioning.number_orders SET lease_until = now() - interval '1 second' WHERE id = ${orderId}`;
@@ -383,15 +407,15 @@ test("a superseded order worker cannot route a number after its replacement comp
     await oldWorker;
   }
   expect(remote.routeDid).toHaveBeenCalledTimes(1);
-  const [order] =
+  const [row] =
     await sql`SELECT status, lease_owner FROM provisioning.number_orders WHERE id = ${orderId}`;
-  expect(order).toMatchObject({ status: "active", lease_owner: null });
+  expect(row).toMatchObject({ status: "active", lease_owner: null });
   expect(
     await sql`SELECT count(*)::int AS count FROM provisioning.numbers WHERE order_id = ${orderId}`,
   ).toEqual([{ count: 1 }]);
 });
 
-test("order ownership cannot change while provider routing is in progress", async () => {
+test("provider routing holds no transaction, and a worker that lost its lease writes nothing", async () => {
   const remote = await interruptedOrder();
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -402,25 +426,22 @@ test("order ownership cannot change while provider routing is in progress", asyn
     return did;
   });
   const work = numberOrderService(drizzle(sql), remote).recover();
-  await entered.promise;
-  const replacement =
-    sql`UPDATE provisioning.number_orders SET lease_owner = ${randomUUID()} WHERE id = ${orderId} AND status = 'routing'`.then(
-      () => {},
-    );
+  const replacement = randomUUID();
   try {
-    await expect
-      .poll(async () => {
-        const [blocked] =
-          await sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE provisioning.number_orders SET lease_owner%'`;
-        return blocked!.n;
-      })
-      .toBeGreaterThan(0);
+    await entered.promise;
+    const [open] =
+      await sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'`;
+    expect(open).toEqual({ n: 0 });
+    // Another worker takes the order over while the provider call is in flight.
+    await sql`UPDATE provisioning.number_orders SET lease_owner = ${replacement}, lease_until = now() + interval '5 minutes' WHERE id = ${orderId}`;
   } finally {
     resume.resolve();
-    await Promise.all([work, replacement]);
+    await work;
   }
-  expect(remote.routeDid).toHaveBeenCalledTimes(1);
   const [order] =
     await sql`SELECT status, lease_owner FROM provisioning.number_orders WHERE id = ${orderId}`;
-  expect(order).toMatchObject({ status: "active", lease_owner: null });
+  expect(order).toMatchObject({ status: "routing", lease_owner: replacement });
+  expect(
+    await sql`SELECT count(*)::int AS count FROM provisioning.numbers WHERE order_id = ${orderId}`,
+  ).toEqual([{ count: 0 }]);
 });

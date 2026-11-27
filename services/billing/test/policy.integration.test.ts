@@ -761,6 +761,26 @@ test("a failed departure lookup leaves the period unclosed instead of charging a
   expect(await sql`SELECT count(*)::int AS n FROM billing.billing_cycles`).toEqual([{ n: 0 }]);
 });
 
+test("the period close asks PBX without holding a transaction or the account lock", async () => {
+  await shiftPeriod(7);
+  const db = drizzle(sql);
+  let asked = 0;
+  const cycles = createCycleService(db, invoiceService(db), async (id) => {
+    asked++;
+    // Fails with 55P03 if the close still held the account row.
+    await sql.begin(
+      (tx) => tx`SELECT 1 FROM billing.accounts WHERE business_id = ${id} FOR UPDATE NOWAIT`,
+    );
+    const [open] =
+      await sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'`;
+    expect(open).toEqual({ n: 0 });
+    return false;
+  });
+  await cycles.recover();
+  expect(asked).toBe(1);
+  expect(await sql`SELECT count(*)::int AS n FROM billing.billing_cycles`).toEqual([{ n: 1 }]);
+});
+
 test.each([false, true])(
   "incoming usage requires a fulfilled number: purchased=%s",
   async (purchased) => {
@@ -966,6 +986,31 @@ test("a purchase check matches purchase eligibility without recording anything",
     "An active renewing base plan is required",
   );
   expect(await sql`SELECT id FROM billing.invoices`).toEqual(invoices);
+});
+
+test("a purchase check refuses a reused request ID and a pending renewal before anything is ordered", async () => {
+  const db = drizzle(sql);
+  const subscriptions = subscriptionService(db, invoiceService(db));
+  const extension = {
+    businessId,
+    requestId: randomUUID(),
+    product: "extension" as const,
+    quantity: 1,
+    resourceRef: null,
+  };
+  await subscriptions.purchase(extension);
+  // The same request ID cannot be reused for a number; an exact replay still passes.
+  const number = { ...extension, product: "local_number" as const, resourceRef: "+16315550999" };
+  await expect(subscriptions.check(number)).rejects.toMatchObject({
+    code: "CONFLICT",
+    message: "Purchase request ID has different input",
+  });
+  await expect(subscriptions.check(extension)).resolves.toBeUndefined();
+  await sql`UPDATE billing.accounts SET next_billing_at = now() - interval '1 minute' WHERE business_id = ${businessId}`;
+  await expect(subscriptions.check({ ...number, requestId: randomUUID() })).rejects.toMatchObject({
+    code: "SERVICE_UNAVAILABLE",
+    message: "Billing period renewal is pending; retry shortly",
+  });
 });
 
 test("purchase recovery settles a processing number payment", async () => {

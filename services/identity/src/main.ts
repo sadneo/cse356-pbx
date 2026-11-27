@@ -29,10 +29,7 @@ import { businesses, sessions, supportTickets, users } from "./schema.ts";
 import { getTicket, listTickets } from "./support.ts";
 import { operatorRouter, operatorSessionValid } from "./operator.ts";
 
-const { sql, db } = await database(
-  "identity",
-  fileURLToPath(new URL("./drizzle", import.meta.url)),
-);
+const { db } = await database("identity", fileURLToPath(new URL("./drizzle", import.meta.url)));
 const publicOrigin = new URL(requiredEnv("PUBLIC_ORIGIN"));
 // Each hash uses 64 MiB and the pod limit is 384Mi, so keep this low and scale with replicas.
 const maxHashWaitMs = 5000;
@@ -256,7 +253,7 @@ const internalRouter = internal.use(trusted).router({
   }),
 });
 
-const app = createApp(sql);
+const app = createApp();
 mountApi(app, router);
 mountApi(app, operatorRouter(db, publicOrigin, passwordWork));
 mountApi(app, internalRouter, "rpc");

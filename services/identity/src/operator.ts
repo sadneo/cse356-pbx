@@ -6,6 +6,7 @@ import { generateCookie } from "hono/cookie";
 import { operatorApi } from "@pbx/contracts/api";
 import {
   billingClient,
+  billingLookupTimeout,
   OPERATOR_SESSION_COOKIE,
   SESSION_COOKIE,
   sessionToken,
@@ -105,7 +106,7 @@ export function operatorRouter(
     ]);
     // A Billing outage leaves the status blank instead of hiding the list.
     const statuses = await Promise.allSettled(
-      rows.map((row) => billingClient().status({ businessId: row.id })),
+      rows.map((row) => billingClient(billingLookupTimeout).status({ businessId: row.id })),
     );
     return {
       items: rows.map((row, index) => {

@@ -21,7 +21,7 @@ import { revenueForecast } from "./forecast.ts";
 import { Billing } from "./onboarding.ts";
 import { createGateway } from "./gateway.ts";
 import { invoiceService } from "./invoices.ts";
-import { cancelSubscriptions, subscriptionService } from "./subscriptions.ts";
+import { cancelIfDeparted, subscriptionService } from "./subscriptions.ts";
 import { usageService } from "./usage.ts";
 import { cycleService } from "./cycles.ts";
 import { creditService } from "./credit.ts";
@@ -50,11 +50,9 @@ const billing = new Billing(
 const billingInvoices = invoiceService(db, (businessId, id) => billing.complete(businessId, id));
 const subscriptions = subscriptionService(db, billingInvoices);
 const usage = usageService(db);
-const cycles = cycleService(
-  db,
-  billingInvoices,
-  async (businessId) => (await pbxClient().departureStatus({ businessId })).departed,
-);
+const hasDeparted = async (businessId: string) =>
+  (await pbxClient().departureStatus({ businessId })).departed;
+const cycles = cycleService(db, billingInvoices, hasDeparted);
 const policy = billingPolicyService(db);
 const credit = creditService(db, billingInvoices, (businessId) =>
   pbxClient().departureStatus({ businessId }),
@@ -90,10 +88,9 @@ if (worker) {
 }
 const { connection, channel } = await broker();
 startOutbox(sql, "billing", channel);
-await consume(db, inbox, connection, "billing.departures", async (tx, c) => {
-  if ((await pbxClient().departureStatus({ businessId: c.businessId })).departed)
-    await cancelSubscriptions(tx, c.businessId);
-});
+await consume(db, inbox, connection, "billing.departures", (tx, c) =>
+  cancelIfDeparted(tx, c.businessId, hasDeparted),
+);
 await consumeBatch(db, connection, "billing.legs", async (tx, legs) => {
   const inserted = await tx
     .insert(usageLegs)
@@ -255,7 +252,7 @@ const internalRouter = internal
     })),
   });
 
-const app = createApp(sql);
+const app = createApp();
 mountApi(app, router);
 mountApi(app, operatorRouter);
 mountApi(app, internalRouter, "rpc");

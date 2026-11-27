@@ -9,7 +9,6 @@ import type { StandardHandlerOptions } from "@orpc/server/standard";
 import { timingSafeEqual } from "node:crypto";
 import { gate } from "./gate.ts";
 import { logger } from "./log.ts";
-import type { Sql } from "./database.ts";
 
 export function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -76,7 +75,6 @@ class UploadBusy extends Error {}
 const uploadGate = gate(1, 64, 10_000, () => new UploadBusy());
 
 export function createApp(
-  sql?: Sql,
   uploads: Record<string, number> = {},
   authorizeUpload?: (path: string, headers: Headers) => Promise<void>,
 ) {
@@ -163,10 +161,9 @@ export function createApp(
     }
   });
   app.get("/healthz", (c) => c.json({ ok: true }));
-  app.get("/readyz", async (c) => {
-    if (sql) await sql`SELECT 1`;
-    return c.json({ ok: true });
-  });
+  // Startup connects to the database and broker before listening, so a listening process is
+  // ready. Probing the database here would let a busy pool pull the only pod out of its Service.
+  app.get("/readyz", (c) => c.json({ ok: true }));
   app.onError((error, c) => {
     if (error instanceof ORPCError && error.status < 500)
       return Response.json({ message: error.message }, { status: error.status });
