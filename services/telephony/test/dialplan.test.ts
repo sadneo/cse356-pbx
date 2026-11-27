@@ -103,6 +103,9 @@ test.each([null, "always", "busy", "noanswer", "bridge"] as const)(
     const target = steps.indexOf(`set pbx_target_extension_id=${extensionId}`);
     expect(target).toBeGreaterThanOrEqual(0);
     expect(target).toBeLessThan(steps.findIndex((step) => /^(bridge|transfer) /.test(step)));
+    expect(steps).toContain(
+      `set pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`,
+    );
   },
 );
 
@@ -116,6 +119,9 @@ test("a voicemail route records its extension before answering", () => {
   expect(steps.indexOf(`set pbx_target_extension_id=${extensionId}`)).toBeGreaterThanOrEqual(0);
   expect(steps.indexOf(`set pbx_target_extension_id=${extensionId}`)).toBeLessThan(
     steps.indexOf("answer"),
+  );
+  expect(steps).toContain(
+    `set pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`,
   );
 });
 
