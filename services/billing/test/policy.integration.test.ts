@@ -545,6 +545,34 @@ test("a renewal itemizes each call in end order after its other lines", async ()
   ).toEqual([{ n: 3 }]);
 });
 
+test("an invoice returns its first charges and pages through the rest in order", async () => {
+  const collection = invoiceService(drizzle(sql));
+  const invoiceId = randomUUID();
+  const charges = Array.from({ length: 250 }, (_, index) => ({
+    description: `Charge ${index}`,
+    amountCents: "1",
+    sourceRef: null,
+  }));
+  await collection.create({ businessId, requestId: invoiceId, items: charges });
+  const detail = await collection.get(businessId, invoiceId);
+  expect(detail.items.map((item) => item.description)).toEqual(
+    charges.slice(0, 100).map((charge) => charge.description),
+  );
+  const seen = [...detail.items];
+  let cursor = detail.nextItemsCursor;
+  while (cursor) {
+    const page = await collection.items(businessId, invoiceId, 60, cursor);
+    seen.push(...page.items);
+    cursor = page.nextCursor;
+  }
+  expect(seen).toEqual(charges.map((charge) => ({ ...charge, sourceInvoiceId: null })));
+  expect((await collection.items(businessId, invoiceId, 1000)).items).toHaveLength(250);
+  await expect(collection.items(businessId, invoiceId, 10, "not-a-cursor")).rejects.toThrow(
+    "Invalid cursor",
+  );
+  await expect(collection.items(randomUUID(), invoiceId, 10)).rejects.toThrow("Invoice not found");
+});
+
 test("included US minutes survive rating before the renewal scan", async () => {
   const db = drizzle(sql);
   await shiftPeriod(7);

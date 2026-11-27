@@ -1399,6 +1399,9 @@ const invoiceItemSchema = z
     sourceInvoiceId: id.nullable().describe("Original invoice for a carried balance."),
   })
   .describe("A fixed invoice line item.");
+/** Charges returned with an invoice; usage invoices itemize every call, so the rest are paged. */
+export const invoiceItemsFirstPage = 100;
+export const invoiceItemCursor = z.int().min(0);
 const paymentAuthentication = z
   .object({
     type: z
@@ -1420,7 +1423,17 @@ const paymentAuthentication = z
 export const invoiceDetailSchema = z
   .object({
     invoice: invoiceSchema,
-    items: z.array(invoiceItemSchema).describe("Ordered charges, including any carried balances."),
+    items: z
+      .array(invoiceItemSchema)
+      .describe(
+        `The first ${invoiceItemsFirstPage} charges in invoice order, including any carried balances. Read the rest from GET /billing/invoices/{id}/items with nextItemsCursor.`,
+      ),
+    nextItemsCursor: z
+      .string()
+      .nullable()
+      .describe(
+        "Cursor for GET /billing/invoices/{id}/items that continues after items, or null when items holds every charge.",
+      ),
     attempts: z
       .array(
         z
@@ -1764,10 +1777,42 @@ export const billingApi = {
     get: operation(
       "GET",
       "/billing/invoices/{id}",
-      "Read an invoice with its fixed line items and payment attempts. Administrator only.",
+      "Read an invoice with its first charges and its payment attempts. Page through the remaining charges with GET /billing/invoices/{id}/items. Administrator only.",
     )
       .input(z.object({ id }))
       .output(invoiceDetailSchema),
+    items: operation(
+      "GET",
+      "/billing/invoices/{id}/items",
+      "Page through an invoice's charges in invoice order, continuing from the nextItemsCursor of the invoice or the nextCursor of the previous page. Usage is itemized by call, so a renewal invoice may hold hundreds of thousands of charges. Administrator only.",
+    )
+      .input(
+        z.object({
+          id,
+          limit: z.coerce
+            .number()
+            .int()
+            .min(1)
+            .max(1000)
+            .default(100)
+            .describe("Maximum charges per page, from 1 to 1000."),
+          cursor: z
+            .string()
+            .max(100)
+            .optional()
+            .describe(
+              "Opaque cursor from nextItemsCursor or the previous page's nextCursor; omit to start at the first charge.",
+            ),
+        }),
+      )
+      .output(
+        z
+          .object({
+            items: z.array(invoiceItemSchema).describe("Charges in invoice order."),
+            nextCursor: z.string().nullable().describe("Next-page cursor, or null at the end."),
+          })
+          .describe("A page of invoice charges."),
+      ),
     pay: operation(
       "POST",
       "/billing/invoices/{id}/pay",

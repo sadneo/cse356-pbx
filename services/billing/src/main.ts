@@ -170,6 +170,11 @@ const router = implementer.router({
     get: base.invoices.get
       .use(adminOnly)
       .handler(({ input, context }) => billingInvoices.get(context.actor.businessId, input.id)),
+    items: base.invoices.items
+      .use(adminOnly)
+      .handler(({ input, context }) =>
+        billingInvoices.items(context.actor.businessId, input.id, input.limit, input.cursor),
+      ),
     pay: base.invoices.pay
       .use(adminOnly)
       .handler(({ input, context }) =>

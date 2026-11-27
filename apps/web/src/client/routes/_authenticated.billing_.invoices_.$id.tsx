@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Alert, Button, Descriptions, Table, Tag, Typography } from "antd";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
@@ -31,6 +31,21 @@ function InvoiceDetail() {
   const { id } = Route.useParams();
   const queryClient = useQueryClient();
   const detail = useQuery({ ...orpc.invoices.get.queryOptions({ input: { id } }), enabled: admin });
+  // Usage invoices itemize every call, so charges after the first page load on request.
+  const moreCursor = detail.data?.nextItemsCursor ?? null;
+  const more = useInfiniteQuery({
+    ...orpc.invoices.items.infiniteOptions({
+      input: (cursor: string) => ({ id, limit: 500, cursor }),
+      initialPageParam: moreCursor ?? "",
+      getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    }),
+    enabled: moreCursor !== null,
+  });
+  const charges = [
+    ...(detail.data?.items ?? []),
+    ...(more.data?.pages.flatMap((page) => page.items) ?? []),
+  ];
+  const hasMoreCharges = moreCursor !== null && (more.isPending || more.hasNextPage);
   const { error, submit } = useSubmission();
   const pay = () =>
     submit(async () => {
@@ -141,9 +156,9 @@ function InvoiceDetail() {
           <Table
             rowKey="position"
             size="small"
-            pagination={{ pageSize: 50, hideOnSinglePage: true, showSizeChanger: false }}
+            pagination={false}
             loading={detail.isPending}
-            dataSource={(detail.data?.items ?? []).map((item, position) => ({ ...item, position }))}
+            dataSource={charges.map((item, position) => ({ ...item, position }))}
             locale={{ emptyText: "No charges." }}
             columns={[
               {
@@ -161,6 +176,14 @@ function InvoiceDetail() {
               { title: "Amount", dataIndex: "amountCents", render: (cents: string) => usd(cents) },
             ]}
           />
+          <ErrorNotice error={more.error} />
+          {hasMoreCharges && (
+            <div>
+              <Button disabled={more.isFetching} onClick={() => void more.fetchNextPage()}>
+                Load more charges
+              </Button>
+            </div>
+          )}
           <Typography.Text type="secondary">
             Call charges keep fractions of a cent; the invoice total is rounded down once.
           </Typography.Text>
