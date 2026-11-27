@@ -4,6 +4,7 @@
   nodejs_24,
   pnpm,
   pnpmConfigHook,
+  opus-tools,
 }:
 let
   workspace = callPackage ./node-workspace.nix { };
@@ -17,6 +18,8 @@ stdenvNoCC.mkDerivation {
     nodejs_24
     pnpm
     pnpmConfigHook
+    # The Calls/media codec tests run the real encoder.
+    opus-tools
   ];
   buildPhase = ''
     runHook preBuild

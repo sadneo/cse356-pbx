@@ -29,6 +29,8 @@ import { callLegs, callSessions, inbox } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
 import { objectStore } from "./storage.ts";
+import { opusCodec } from "./opus.ts";
+import { startTranscoding } from "./transcode.ts";
 import { recordingHandlers, registerRecordingRoutes, sessionRecordings } from "./recordings.ts";
 import { mailboxUpsert, registerVoicemailRoutes, voicemailHandlers } from "./voicemail.ts";
 import { logger } from "@pbx/runtime/log";
@@ -113,7 +115,9 @@ await consumeBatch(db, connection, "calls_media.ratings", async (tx, ratings) =>
 });
 
 const base = implement(callsApi).$context<RequestContext>();
-const deps = { sql, db, store: objectStore() };
+// The image sets OPUS_TOOLS_BIN; without it (Compose) recordings stay WAV.
+const audio = process.env.OPUS_TOOLS_BIN ? opusCodec(process.env.OPUS_TOOLS_BIN) : undefined;
+const deps = { sql, db, store: objectStore(), audio };
 await consume(db, inbox, connection, "calls_media.extensions", async (tx, e) => {
   await mailboxUpsert(tx, e);
 });
@@ -211,6 +215,7 @@ registerRecordingRoutes(app, deps);
 registerVoicemailRoutes(app, deps);
 mountApi(app, router);
 startSweep(deps);
+if (audio) startTranscoding(deps, audio);
 listen(app);
 
 function legItem(row: typeof callLegs.$inferSelect) {

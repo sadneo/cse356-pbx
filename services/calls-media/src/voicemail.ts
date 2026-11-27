@@ -13,6 +13,7 @@ import { paidActor } from "@pbx/runtime/auth";
 import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
 import {
   afterCursor,
+  assetFile,
   assetResponse,
   discardAsset,
   mediaCursor,
@@ -161,7 +162,7 @@ export async function updateMessage(deps: Deps, business: string, id: string, pa
 }
 async function content(deps: Deps, business: string, id: string, signal: AbortSignal) {
   const [row] = await deps.db
-    .select({ id: audioAssets.id, objectKey: audioAssets.objectKey })
+    .select(assetFile)
     .from(voicemailMessages)
     .innerJoin(audioAssets, eq(audioAssets.id, voicemailMessages.assetId))
     .where(
@@ -173,7 +174,7 @@ async function content(deps: Deps, business: string, id: string, signal: AbortSi
       ),
     );
   if (!row) throw notFound();
-  return assetResponse(deps.store, row, signal);
+  return assetResponse(deps, row, signal);
 }
 export function voicemailHandlers(deps: Deps) {
   const base = implement(callsApi).$context<RequestContext>();
@@ -363,11 +364,11 @@ export function registerVoicemailRoutes(app: ReturnType<typeof createApp>, deps:
     const box = await mailbox(deps.db, businessId, id);
     if (!box.greetingAssetId) throw notFound();
     const [asset] = await deps.db
-      .select({ id: audioAssets.id, objectKey: audioAssets.objectKey })
+      .select(assetFile)
       .from(audioAssets)
       .where(readyGreeting(businessId, box.greetingAssetId));
     if (!asset) throw notFound();
-    return assetResponse(deps.store, asset, c.req.raw.signal);
+    return assetResponse(deps, asset, c.req.raw.signal);
   });
   app.get("/api/v1/voicemail-messages/:id/content", async (c) => {
     const who = await paidActor(c.req.raw.headers),

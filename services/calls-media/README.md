@@ -45,8 +45,9 @@ Exact columns, constraints, and indexes are in `src/schema.ts`.
   `(business_id, id)`, so two businesses that reuse a correlation ID stay separate. One call with
   forwarding or simultaneous ringing has several legs; charges belong to legs, and A-legs and
   B-legs must never be summed into one call charge.
-- **Assets.** Every stored WAV is an `audio_assets` row (`greeting`, `recording`, or `voicemail`)
-  with object key `<business_id>/<asset_id>.wav`. Domain tables reference assets through
+- **Assets.** Every stored audio file is an `audio_assets` row (`greeting`, `recording`, or
+  `voicemail`) with object key `<business_id>/<asset_id>.wav`, or
+  `<business_id>/<asset_id>.<uuid>.opus` once a recording is re-encoded. Domain tables reference assets through
   `(business_id, asset_id)` foreign keys, so an asset can only be attached within its business.
 - **Recordings and voicemail messages** reference session IDs as plain values, so audio can arrive
   before its call record. Deleting either clears the asset and keeps the row as a tombstone
@@ -101,7 +102,13 @@ The contract, with every route and its input and output, is `callsApi` in
 ## Audio storage
 
 - **Format.** Uploads must be 16-bit PCM, mono, 8 kHz WAV (`src/wav.ts`). The server validates the
-  RIFF header and never transcodes; the browser converts its recordings before upload.
+  RIFF header; the browser converts its recordings before upload.
+- **Opus at rest.** A background worker (`src/transcode.ts`) re-encodes ready call recordings,
+  newest first, to 24 kbit/s Ogg Opus with opus-tools, about 15% of the WAV size. Playback decodes
+  them back to a canonical 44-byte-header WAV of the original length (`src/opus.ts`). Each attempt
+  names the object it is writing in `transcode_key`, so a stopped attempt's object is removed and
+  the recording retried after an hour. Greetings and voicemail stay WAV because FreeSWITCH fetches
+  them directly. The worker runs only when `OPUS_TOOLS_BIN` is set, which the Nix image does.
 - **Write path.** A `pending` asset row is inserted, the object is uploaded, and the asset turns
   `ready` in the same transaction that writes the domain row. Upload bodies are buffered in memory
   up to a per-route size limit (set in `src/main.ts`).
@@ -140,8 +147,11 @@ The contract, with every route and its input and output, is `callsApi` in
    access checks in one place.
 6. **The paid recording add-on is enforced at call time.** Telephony decides whether to record
    from Billing's add-on flag; the upload route stores whatever recordings arrive.
-7. **Clients upload the required WAV format.** Validation without transcoding keeps the service
-   small and its memory use predictable.
+7. **Clients upload the required WAV format.** Validating instead of converting on upload keeps
+   the write path small and its memory use predictable.
+8. **Recordings are stored as Opus and served as WAV.** The API contract is WAV, but a week of
+   recordings as WAV outgrows the Garage disks. Decoding on download trades a little CPU per
+   playback for about a sixth of the storage.
 
 ## Limitations
 
@@ -153,4 +163,7 @@ The contract, with every route and its input and output, is `callsApi` in
   `extension.upserted` event has not arrived returns 404, and a disabled mailbox returns 409. The
   spool uploader retries 404s for a day.
 - **No per-business storage quota** exists, and voicemail has no retention limit.
+- **Re-encoded recordings are lossy.** A downloaded recording has the original length and format
+  but not the original samples. Without opus-tools (Compose by default), recordings stay WAV, and
+  serving an already re-encoded one returns 503.
 - **Garage replication is not a backup.** There is no backup and restore procedure for audio.

@@ -2,11 +2,11 @@ import { beforeAll, afterAll, afterEach, describe, expect, test, vi } from "vite
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { RabbitMQContainer, type StartedRabbitMQContainer } from "@testcontainers/rabbitmq";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 import { createServer as createHttpServer, request as proxyRequest } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -24,7 +24,15 @@ import catalog from "../services/catalog.json" with { type: "json" };
 import { wav } from "../services/calls-media/test/wav-fixture.ts";
 import { database } from "../packages/runtime/src/database.ts";
 import { broker } from "../packages/runtime/src/messaging.ts";
-import { expireRecordings, storeAsset, sweepAssets } from "../services/calls-media/src/assets.ts";
+import {
+  assetResponse,
+  expireRecordings,
+  storeAsset,
+  sweepAssets,
+} from "../services/calls-media/src/assets.ts";
+import { opusCodec } from "../services/calls-media/src/opus.ts";
+import { releaseStaleTranscodes, transcodeNext } from "../services/calls-media/src/transcode.ts";
+import { parseWav } from "../services/calls-media/src/wav.ts";
 import { objectStore } from "../services/calls-media/src/storage.ts";
 
 import type { CallLegEnded } from "../packages/contracts/src/index.ts";
@@ -1522,6 +1530,70 @@ describe("deployed workspace slice", () => {
           WHERE business_id = ${a.actor.businessId} AND status = 'ready'`,
       ).toHaveLength(1);
     } finally {
+      await client.end();
+    }
+  });
+  test("recordings re-encode to Opus at rest and still download as the same WAV", async () => {
+    const a = await signup("recording-opus@example.test");
+    const path = `/internal/recordings?businessId=${a.actor.businessId}&sessionId=${randomUUID()}&producerRecordingId=${randomUUID()}&startedAt=${recentHour()}`;
+    const upload = wav({ dataBytes: 16_002, extraChunks: [new Uint8Array(3)] });
+    const { id } = await json<{ id: string }>(producerUpload(path, upload));
+    vi.stubEnv("DATABASE_URL", required(databases, "calls-media"));
+    const { sql: client, db } = await database("calls_media", "unused");
+    vi.unstubAllEnvs();
+    for (const [key, value] of Object.entries({
+      ...storageEnv,
+      S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+    }))
+      vi.stubEnv(key, value);
+    // The store reads its settings on first use, so they stay stubbed until the end.
+    const store = objectStore();
+    const bin =
+      process.env.OPUS_TOOLS_BIN ??
+      dirname(execFileSync("sh", ["-c", "command -v opusenc"], { encoding: "utf8" }).trim());
+    const deps = { sql: client, db, store, audio: opusCodec(bin) };
+    const asset = async () =>
+      (
+        await client`SELECT a.id, a.object_key, a.codec, a.byte_size, a.transcode_key
+          FROM calls_media.audio_assets a JOIN calls_media.call_recordings r ON r.asset_id = a.id
+          WHERE r.id = ${id}`
+      )[0]!;
+    try {
+      const before = await asset();
+      // The newest recording is transcoded first, and this one was just uploaded.
+      expect(await transcodeNext(deps, deps.audio)).toBe(true);
+      const after = await asset();
+      expect(after).toMatchObject({ codec: "opus", byte_size: 16_046, transcode_key: null });
+      expect(after.object_key).toMatch(/\.opus$/);
+      expect(await store.get(before.object_key)).toBeNull();
+      const response = await assetResponse(deps, {
+        id: after.id,
+        objectKey: after.object_key,
+        codec: after.codec,
+        byteSize: after.byte_size,
+      });
+      expect(response.headers.get("content-length")).toBe("16046");
+      const played = Buffer.from(await response.arrayBuffer());
+      expect(played).toHaveLength(16_046);
+      expect(parseWav(played)).toEqual({ durationMs: 1000, dataBytes: 16_002 });
+      // The service under test has no opus-tools, so it cannot decode the new object.
+      expect(
+        await status(
+          request("calls-media", `/api/v1/recordings/${id}/content`, { token: a.token }),
+        ),
+      ).toBe(503);
+
+      // An attempt that stopped an hour ago leaves its object to the next run.
+      const leftover = `${a.actor.businessId}/${randomUUID()}.opus`;
+      await store.put(leftover, new Blob([upload]).stream());
+      await client`UPDATE calls_media.audio_assets
+        SET transcode_key = ${leftover}, transcode_started_at = now() - interval '2 hours'
+        WHERE id = ${after.id}`;
+      await releaseStaleTranscodes(deps);
+      expect(await store.get(leftover)).toBeNull();
+      expect(await asset()).toMatchObject({ object_key: after.object_key, transcode_key: null });
+    } finally {
+      vi.unstubAllEnvs();
       await client.end();
     }
   });

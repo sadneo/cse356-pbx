@@ -5,6 +5,7 @@ import { paidActor } from "@pbx/runtime/auth";
 import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
 import {
   afterCursor,
+  assetFile,
   assetResponse,
   discardAsset,
   mediaCursor,
@@ -170,11 +171,11 @@ export function registerRecordingRoutes(app: ReturnType<typeof createApp>, deps:
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new ORPCError("BAD_REQUEST");
     const [row] = await deps.db
-      .select({ id: audioAssets.id, objectKey: audioAssets.objectKey })
+      .select(assetFile)
       .from(callRecordings)
       .innerJoin(audioAssets, eq(audioAssets.id, callRecordings.assetId))
       .where(and(eq(callRecordings.id, id.data), live(who.businessId)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Recording not found" });
-    return assetResponse(deps.store, row, c.req.raw.signal);
+    return assetResponse(deps, row, c.req.raw.signal);
   });
 }
