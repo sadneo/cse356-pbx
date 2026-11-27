@@ -96,6 +96,29 @@ test("leaving a message plays the greeting and records into the upload spool", (
   );
 });
 
+test.each([null, "always", "busy", "noanswer", "bridge"] as const)(
+  "an extension route records its target before handling %s",
+  (reason) => {
+    const steps = actions(dialplanXml({ ...base, reason }, { extension }));
+    const target = steps.indexOf(`set pbx_target_extension_id=${extensionId}`);
+    expect(target).toBeGreaterThanOrEqual(0);
+    expect(target).toBeLessThan(steps.findIndex((step) => /^(bridge|transfer) /.test(step)));
+  },
+);
+
+test("a voicemail route records its extension before answering", () => {
+  const steps = actions(
+    dialplanXml(
+      { ...base, destination: "vm_102" },
+      { mailbox: { id: extensionId, number: "102", greeting: false } },
+    ),
+  );
+  expect(steps.indexOf(`set pbx_target_extension_id=${extensionId}`)).toBeGreaterThanOrEqual(0);
+  expect(steps.indexOf(`set pbx_target_extension_id=${extensionId}`)).toBeLessThan(
+    steps.indexOf("answer"),
+  );
+});
+
 test("the voicemail check hands the caller's mailbox to the httapi conversation", () => {
   const xml = dialplanXml(
     { ...base, context: "public", destination: "*98" },
