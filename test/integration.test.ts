@@ -893,12 +893,14 @@ describe("deployed workspace slice", () => {
       expect(xml).toContain("play_and_get_digits");
       return xml;
     });
-    const greetingUrl = /(http:\/\/[^ ]+\/asset\/[^ ]+\.wav)/.exec(entry)?.[1];
-    expect(greetingUrl).toBeDefined();
-    const played = await fetch(greetingUrl!);
+    // FreeSWITCH caches immutable audio for a day and strips the option before fetching.
+    const greetingMatch = /http:\/\/\(cache_control=86400\)([^ ]+\/asset\/[^ ]+\.wav)/.exec(entry);
+    expect(greetingMatch).not.toBeNull();
+    const greetingUrl = `http://${greetingMatch![1]}`;
+    const played = await fetch(greetingUrl);
     expect(played.status).toBe(200);
     expect(Buffer.from(await played.arrayBuffer())).toEqual(greeting);
-    expect(await status(fetch(greetingUrl!.replace("/asset/", "/message/")))).toBe(401);
+    expect(await status(fetch(greetingUrl.replace("/asset/", "/message/")))).toBe(401);
     // Digit 9 leaves a message for 101, whose box plays the stock prompt without a greeting.
     expect(
       await dialplan({
@@ -953,9 +955,12 @@ describe("deployed workspace slice", () => {
       ...params(greeted),
       menu: "1",
     });
-    const messageUrl = /file="(http:[^"]+\/message\/[^"]+\.wav)"/.exec(playing)?.[1];
+    const messageMatch = /file="http:\/\/\(cache_control=86400\)([^"]+\/message\/[^"]+\.wav)"/.exec(
+      playing,
+    );
+    const messageUrl = `http://${messageMatch?.[1]}`;
     expect(messageUrl).toContain(messageId);
-    expect(await status(fetch(messageUrl!))).toBe(200);
+    expect(await status(fetch(messageUrl))).toBe(200);
     await freeswitch("/internal/freeswitch/voicemail", {
       ...session,
       ...params(playing),
@@ -969,7 +974,7 @@ describe("deployed workspace slice", () => {
           }),
         ),
       ).toMatchObject({ items: [] });
-    expect(await status(fetch(messageUrl!))).toBe(404);
+    expect(await status(fetch(messageUrl))).toBe(404);
   });
 
   test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
