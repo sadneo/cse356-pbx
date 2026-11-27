@@ -177,6 +177,9 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
       v.pbx_extension_id,
       v.pbx_leg_extension_id,
       v.pbx_answered_extension_id,
+      ...(typeof v.pbx_target_extension_ids === "string"
+        ? v.pbx_target_extension_ids.split(":")
+        : []),
       v.pbx_target_extension_id,
     ]),
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
