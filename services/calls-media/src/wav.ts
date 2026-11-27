@@ -35,12 +35,12 @@ export class WavParser {
     }
   }
 
-  end(): { durationMs: number } {
+  end(): { durationMs: number; dataBytes: number } {
     if (this.riffSize === undefined) fail("Use RIFF WAVE audio");
     if (this.riffSize! + 8 !== this.total) fail("Invalid RIFF length");
     if (this.held.length || this.skip || this.inFmt) fail("Truncated WAV chunk or padding");
     if (!this.fmt || !this.dataSize) fail("WAV requires format and data chunks");
-    return { durationMs: Math.round(this.dataSize / 16) };
+    return { durationMs: Math.round(this.dataSize / 16), dataBytes: this.dataSize };
   }
 
   private step(bytes: Buffer) {
@@ -79,8 +79,26 @@ export class WavParser {
   }
 }
 
-export function parseWav(bytes: Uint8Array): { durationMs: number } {
+export function parseWav(bytes: Uint8Array) {
   const parser = new WavParser();
   parser.write(bytes);
   return parser.end();
+}
+
+/** The 44-byte header of an 8 kHz 16-bit mono PCM WAV holding `dataBytes` of samples. */
+export function wavHeader(dataBytes: number) {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(8000, 24);
+  header.writeUInt32LE(16000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataBytes, 40);
+  return header;
 }

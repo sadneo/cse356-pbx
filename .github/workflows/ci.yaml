@@ -52,7 +52,7 @@ jobs:
       - name: Run application integration tests
         run: |
           nix shell --accept-flake-config --inputs-from . nixpkgs#nodejs_24 nixpkgs#pnpm \
-            --command bash ci/integration.sh
+            nixpkgs#opus-tools --command bash ci/integration.sh
 
   publish:
     name: Publish application images

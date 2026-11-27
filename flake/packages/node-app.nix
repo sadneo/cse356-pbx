@@ -6,9 +6,12 @@
   nodejs_24,
   pnpm,
   pnpmConfigHook,
+  opus-tools,
   pname,
   workspaceName,
   directory,
+  # Extra makeWrapper arguments for the service's entry point.
+  wrapperArgs ? [ ],
 }:
 let
   workspace = callPackage ./node-workspace.nix { };
@@ -25,6 +28,8 @@ stdenvNoCC.mkDerivation {
     pnpmConfigHook
     makeBinaryWrapper
   ];
+  # The Calls/media codec tests run the real encoder.
+  nativeCheckInputs = [ opus-tools ];
   buildPhase = ''
     runHook preBuild
     pnpm --filter ${lib.escapeShellArg workspaceName} build
@@ -44,7 +49,8 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p $out/app
     cp -r ${relative}/dist/. $out/app/
-    makeWrapper ${lib.getExe nodejs_24} $out/bin/${pname} --add-flags $out/app/main.mjs
+    makeWrapper ${lib.getExe nodejs_24} $out/bin/${pname} --add-flags $out/app/main.mjs \
+      ${lib.escapeShellArgs wrapperArgs}
     runHook postInstall
   '';
   meta.mainProgram = pname;

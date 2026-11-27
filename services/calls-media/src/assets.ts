@@ -9,10 +9,15 @@ import type { database } from "@pbx/runtime/database";
 import { requireInternal, type createApp, type RequestContext } from "@pbx/runtime/http";
 import { WavParser } from "./wav.ts";
 import type { ObjectStore } from "./storage.ts";
+import type { AudioCodec } from "./opus.ts";
 import { audioAssets, callRecordings, voicemailMailboxes, voicemailMessages } from "./schema.ts";
 import { logger } from "@pbx/runtime/log";
 
-export type Deps = Awaited<ReturnType<typeof database>> & { store: ObjectStore };
+/** `audio` is absent where opus-tools is not installed; recordings then stay WAV. */
+export type Deps = Awaited<ReturnType<typeof database>> & {
+  store: ObjectStore;
+  audio?: AudioCodec | undefined;
+};
 export type Db = PgDatabase<PostgresJsQueryResultHKT>;
 export type AssetKind = "greeting" | "recording" | "voicemail";
 
@@ -99,17 +104,27 @@ export async function discardAsset(tx: Db, id: string) {
     .set({ status: "deleted", updatedAt: sql`now()` })
     .where(eq(audioAssets.id, id));
 }
+/** The columns `assetResponse` needs. */
+export const assetFile = {
+  id: audioAssets.id,
+  objectKey: audioAssets.objectKey,
+  codec: audioAssets.codec,
+  byteSize: audioAssets.byteSize,
+};
 export async function assetResponse(
-  store: ObjectStore,
-  asset: { id: string; objectKey: string },
+  { store, audio }: Pick<Deps, "store" | "audio">,
+  asset: { id: string; objectKey: string; codec: "wav" | "opus"; byteSize: number },
   signal?: AbortSignal,
 ) {
+  if (asset.codec === "opus" && !audio)
+    throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio decoding unavailable" });
   const object = await store.get(asset.objectKey, signal);
   if (!object) throw new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio storage unavailable" });
-  return new Response(object.body, {
+  const decoded = asset.codec === "opus";
+  return new Response(decoded ? audio!.decode(object.body, asset.byteSize - 44) : object.body, {
     headers: {
       "content-type": "audio/wav",
-      "content-length": String(object.byteSize),
+      "content-length": String(decoded ? asset.byteSize : object.byteSize),
       "content-disposition": `inline; filename="${asset.id}.wav"`,
       "x-content-type-options": "nosniff",
       "cache-control": "private, no-store",
@@ -243,11 +258,7 @@ export function registerAssetContent(app: ReturnType<typeof createApp>, deps: De
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new ORPCError("BAD_REQUEST");
     const asset = await greeting(deps, who.businessId, id.data);
-    return assetResponse(
-      deps.store,
-      { id: asset.id, objectKey: asset.objectKey },
-      c.req.raw.signal,
-    );
+    return assetResponse(deps, asset, c.req.raw.signal);
   }); // IVR greetings played by FreeSWITCH through Telephony.
   app.get("/internal/audio-assets/:id/content", async (c) => {
     requireInternal(c.req.raw.headers);
@@ -255,7 +266,7 @@ export function registerAssetContent(app: ReturnType<typeof createApp>, deps: De
     const id = uuid.safeParse(c.req.param("id"));
     if (!query.success || !id.success) throw new ORPCError("BAD_REQUEST");
     const asset = await greeting(deps, query.data.businessId, id.data);
-    return assetResponse(deps.store, asset, c.req.raw.signal);
+    return assetResponse(deps, asset, c.req.raw.signal);
   });
 }
 const sweepable = or(
@@ -292,7 +303,7 @@ export async function sweepAssets(deps: Deps) {
     try {
       await deps.db.transaction(async (tx) => {
         const [row] = await tx
-          .select({ objectKey: audioAssets.objectKey })
+          .select({ objectKey: audioAssets.objectKey, transcodeKey: audioAssets.transcodeKey })
           .from(audioAssets)
           .where(and(eq(audioAssets.id, id), sweepable))
           .for("update", { skipLocked: true });
@@ -322,6 +333,7 @@ export async function sweepAssets(deps: Deps) {
         if (reference) return;
         try {
           await deps.store.remove(row.objectKey);
+          if (row.transcodeKey) await deps.store.remove(row.transcodeKey);
         } catch (error) {
           logger.error({ err: error }, "audio_cleanup_failed");
           return;

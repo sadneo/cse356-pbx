@@ -54,6 +54,7 @@
               just
               nodejs_24
               openstackclient-full
+              opus-tools
               pnpm
               skopeo
             ];

@@ -89,6 +89,15 @@ export const audioAssets = callsMedia.table(
     durationMs: integer("duration_ms").notNull(),
     sha256: text("sha256").notNull(),
     status: text("status", { enum: ["pending", "ready", "deleted"] }).notNull(),
+    // Recordings arrive as WAV and are re-encoded to Opus at rest (src/transcode.ts). byte_size
+    // stays the size of the WAV the API serves.
+    codec: text("codec", { enum: ["wav", "opus"] })
+      .notNull()
+      .default("wav"),
+    // An object the transcoder wrote or replaced that is not object_key; it is removed if the
+    // transcoder stops before clearing it.
+    transcodeKey: text("transcode_key"),
+    transcodeStartedAt: timestamp("transcode_started_at", { withTimezone: true }),
     createdByUserId: uuid("created_by_user_id"),
     // Keyset cursor columns use string mode to keep Postgres microsecond precision.
     createdAt: timestamp("created_at", { withTimezone: true, mode: "string" })
@@ -103,6 +112,14 @@ export const audioAssets = callsMedia.table(
       .on(t.businessId, t.kind, t.createdAt, t.id)
       .where(sql`${t.status} = 'ready'`),
     index("assets_sweep_idx").on(t.status, t.updatedAt),
+    index("assets_transcode_idx")
+      .on(t.createdAt)
+      .where(
+        sql`${t.kind} = 'recording' AND ${t.codec} = 'wav' AND ${t.status} = 'ready' AND ${t.transcodeKey} IS NULL`,
+      ),
+    index("assets_transcode_lease_idx")
+      .on(t.transcodeStartedAt)
+      .where(sql`${t.transcodeKey} IS NOT NULL`),
   ],
 );
 

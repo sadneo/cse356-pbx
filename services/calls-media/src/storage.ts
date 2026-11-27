@@ -4,7 +4,7 @@ import { ORPCError } from "@orpc/server";
 
 export interface ObjectStore {
   /** Streams the body to storage; errors the body raises (validation, size) pass through. */
-  put(key: string, body: ReadableStream<Uint8Array>): Promise<void>;
+  put(key: string, body: ReadableStream<Uint8Array>, contentType?: string): Promise<void>;
   get(
     key: string,
     signal?: AbortSignal,
@@ -61,11 +61,11 @@ export function objectStore(): ObjectStore {
     return new ORPCError("SERVICE_UNAVAILABLE", { message: "Audio storage unavailable", cause });
   }
   return {
-    async put(key, body) {
+    async put(key, body, contentType = "audio/wav") {
       // Multipart upload holds a few 5 MB parts in memory instead of the whole object.
       const upload = new Upload({
         client: configured(),
-        params: { Bucket: bucket, Key: key, Body: body, ContentType: "audio/wav" },
+        params: { Bucket: bucket, Key: key, Body: body, ContentType: contentType },
       });
       const timer = setTimeout(() => void upload.abort(), putTimeoutMs);
       try {

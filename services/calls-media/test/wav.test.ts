@@ -3,18 +3,19 @@ import { parseWav, WavParser } from "../src/wav.ts";
 import { wav } from "./wav-fixture.ts";
 
 test("accepts finalized PCM and padded chunks in subarray views", () => {
-  expect(parseWav(wav())).toEqual({ durationMs: 1000 });
+  expect(parseWav(wav())).toEqual({ durationMs: 1000, dataBytes: 16000 });
   const bytes = wav({ extraChunks: [new Uint8Array(3)] });
-  expect(parseWav(bytes)).toEqual({ durationMs: 1000 });
+  expect(parseWav(bytes)).toEqual({ durationMs: 1000, dataBytes: 16000 });
   expect(parseWav(Buffer.concat([Buffer.alloc(7), bytes]).subarray(7))).toEqual({
     durationMs: 1000,
+    dataBytes: 16000,
   });
 });
 test("streamed bytes validate the same as a whole file, at any split", () => {
   const parser = new WavParser();
   for (const byte of wav({ extraChunks: [new Uint8Array(3)] }))
     parser.write(new Uint8Array([byte]));
-  expect(parser.end()).toEqual({ durationMs: 1000 });
+  expect(parser.end()).toEqual({ durationMs: 1000, dataBytes: 16000 });
 });
 test.each([
   ["stereo", () => wav({ channels: 2 })],

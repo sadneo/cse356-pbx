@@ -30,7 +30,11 @@ test("playback returns a stream without buffering the complete object", async ()
       return { body, byteSize: 1000000 };
     },
   };
-  const response = await assetResponse(store, { id: "test-id", objectKey: "key" }, signal);
+  const response = await assetResponse(
+    { store },
+    { id: "test-id", objectKey: "key", codec: "wav", byteSize: 0 },
+    signal,
+  );
   expect(response.headers.get("content-type")).toBe("audio/wav");
   expect(response.headers.get("content-length")).toBe("1000000");
   expect(response.headers.get("cache-control")).toBe("private, no-store");
