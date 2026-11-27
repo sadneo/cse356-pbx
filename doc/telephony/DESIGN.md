@@ -140,8 +140,9 @@ direct.
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
   through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
   Extension and voicemail routes set `pbx_target_extension_id` before dialing, forwarding, or
-  answering. CDRs include this target even when no phone answers, alongside calling and answering
-  extensions; the target is the fallback primary extension.
+  answering, and append it to `pbx_target_extension_ids` so forwarding keeps earlier targets.
+  CDRs deduplicate this history alongside calling and answering extensions, even when no phone
+  answers; the latest target is the fallback primary extension.
 - **Incoming DID calls.** The DID provider sends INVITEs from any address in `KAM_DID_IPS` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
