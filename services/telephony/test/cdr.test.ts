@@ -83,6 +83,42 @@ test("an incoming caller's leg names the extension that answered it", () => {
   ).toBe(id);
 });
 
+test.each(["0", "1700000002"])(
+  "an incoming leg keeps its routed extension without a phone answer (answer epoch %s)",
+  (answerEpoch) => {
+    const target = "22222222-2222-4222-8222-222222222222";
+    const leg = parseFreeSwitchCdr({
+      variables: {
+        ...variables,
+        pbx_direction: "incoming",
+        pbx_callee: "+16315550100",
+        pbx_target_extension_id: target,
+        answer_epoch: answerEpoch,
+        billsec: answerEpoch === "0" ? "0" : "10",
+      },
+    });
+    expect(leg).toMatchObject({ extensionId: target, extensionIds: [target] });
+  },
+);
+
+test("routing preserves the calling and answering extensions", () => {
+  const target = "22222222-2222-4222-8222-222222222222";
+  const answered = "33333333-3333-4333-8333-333333333333";
+  const input = {
+    ...variables,
+    pbx_target_extension_id: target,
+    pbx_answered_extension_id: answered,
+  };
+  expect(parseFreeSwitchCdr({ variables: { ...input, pbx_direction: "incoming" } })).toMatchObject({
+    extensionId: answered,
+    extensionIds: [answered, target],
+  });
+  expect(parseFreeSwitchCdr({ variables: { ...input, pbx_extension_id: id } })).toMatchObject({
+    extensionId: id,
+    extensionIds: [id, answered, target],
+  });
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),
@@ -191,6 +227,7 @@ test("a FreeSWITCH leg lists the calling, rung, and answering extensions once ea
       pbx_extension_id: id,
       pbx_leg_extension_id: answered,
       pbx_answered_extension_id: answered,
+      pbx_target_extension_id: answered,
     },
   });
   expect(leg.extensionIds).toEqual([id, answered]);
