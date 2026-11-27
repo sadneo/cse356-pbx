@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import { type CreateInvoiceInput, type PublicApiOutputs } from "@pbx/contracts/api";
+import {
+  type CreateInvoiceInput,
+  invoiceItemCursor,
+  invoiceItemsFirstPage,
+  type PublicApiOutputs,
+} from "@pbx/contracts/api";
 import { requiredEnv } from "@pbx/runtime/http";
 import { Decimal } from "./decimal.ts";
 import { chargeableNow, periodDates } from "./period.ts";
@@ -94,21 +99,59 @@ export function invoiceService(
     };
   }
 
+  /** Up to `limit` lines after the `cursor` position, in invoice order. */
+  async function itemPage(invoiceId: string, limit: number, cursor?: string) {
+    let after = -1;
+    if (cursor !== undefined) {
+      try {
+        after = invoiceItemCursor.parse(JSON.parse(Buffer.from(cursor, "base64url").toString()));
+      } catch {
+        throw new ORPCError("BAD_REQUEST", { message: "Invalid cursor" });
+      }
+    }
+    const rows = await db
+      .select({
+        position: invoiceLines.position,
+        description: invoiceLines.description,
+        amountCents: invoiceLines.amountCents,
+        sourceRef: invoiceLines.sourceRef,
+        sourceInvoiceId: invoiceLines.sourceInvoiceId,
+      })
+      .from(invoiceLines)
+      .where(and(eq(invoiceLines.invoiceId, invoiceId), gt(invoiceLines.position, after)))
+      .orderBy(asc(invoiceLines.position))
+      .limit(limit + 1);
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map((row) => ({
+        description: row.description,
+        amountCents: row.amountCents,
+        sourceRef: row.sourceRef,
+        sourceInvoiceId: row.sourceInvoiceId,
+      })),
+      nextCursor:
+        rows.length > limit && last
+          ? Buffer.from(JSON.stringify(last.position)).toString("base64url")
+          : null,
+    };
+  }
+
   async function get(businessId: string, invoiceId: string) {
-    const [{ invoice, attempts }, items] = await Promise.all([
+    const [{ invoice, attempts }, { items, nextCursor }] = await Promise.all([
       summary(businessId, invoiceId),
-      db
-        .select({
-          description: invoiceLines.description,
-          amountCents: invoiceLines.amountCents,
-          sourceRef: invoiceLines.sourceRef,
-          sourceInvoiceId: invoiceLines.sourceInvoiceId,
-        })
-        .from(invoiceLines)
-        .where(eq(invoiceLines.invoiceId, invoiceId))
-        .orderBy(asc(invoiceLines.position)),
+      itemPage(invoiceId, invoiceItemsFirstPage),
     ]);
-    return { invoice, items, attempts };
+    return { invoice, items, nextItemsCursor: nextCursor, attempts };
+  }
+
+  async function items(businessId: string, invoiceId: string, limit: number, cursor?: string) {
+    const [owned] = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
+    if (!owned) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
+    return itemPage(invoiceId, limit, cursor);
   }
 
   async function finalize(
@@ -407,6 +450,7 @@ export function invoiceService(
 
   return {
     get,
+    items,
     finalize,
     create,
     charge,
