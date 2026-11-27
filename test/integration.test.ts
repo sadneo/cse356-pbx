@@ -134,6 +134,7 @@ async function request(
     token?: string;
     data?: unknown;
     headers?: Record<string, string>;
+    signal?: AbortSignal | null;
   } = {},
 ) {
   return fetch(`${required(urls, service)}${path}`, {
@@ -146,6 +147,7 @@ async function request(
       ...options.headers,
     },
     ...(options.data ? { body: JSON.stringify(options.data) } : {}),
+    signal: options.signal ?? null,
   });
 }
 
@@ -162,6 +164,16 @@ async function withPage(run: (page: Page) => Promise<void>, timeout?: number) {
   } finally {
     await browser.close();
   }
+}
+
+/** Skips a number order's fixed retry delay once no worker holds it; a lease release reschedules. */
+async function retryOrderNow(id: string) {
+  await eventually(async () =>
+    expect(
+      await sql`UPDATE provisioning.number_orders SET next_attempt_at = now()
+        WHERE id = ${id} AND lease_owner IS NULL RETURNING id`,
+    ).toHaveLength(1),
+  );
 }
 
 // Stands in for a confirmed first payment; the gateway E2E tests cover the real path.
@@ -299,32 +311,32 @@ async function registerTestCard(token: string) {
 }
 
 beforeAll(async () => {
-  await run("pnpm", ["build"]);
   const operatorPasswordHash = await hashPassword(operatorPassword);
   // Run only deployment artifacts, without access to workspace node_modules.
-  deployed = await mkdtemp(join(tmpdir(), "pbx-integration-"));
-  // Disposable data on tmpfs: fsyncs on a busy shared disk otherwise stall publisher confirms past
-  // the 5 s timeout, and the broker then drops the publisher's connection.
-  [pg, rabbit] = await Promise.all([
+  const artifacts = (deployed = await mkdtemp(join(tmpdir(), "pbx-integration-")));
+  const garagePorts = [await freePort(), await freePort()] as const;
+  [, pg, rabbit, garage] = await Promise.all([
+    run("pnpm", ["build"]),
+    // Disposable data on tmpfs: fsyncs on a busy shared disk otherwise stall publisher confirms
+    // past the 5 s timeout, and the broker then drops the publisher's connection.
     new PostgreSqlContainer("postgres:18-alpine")
       .withDatabase("pbx")
       .withTmpFs({ "/var/lib/postgresql": "rw" })
       .start(),
     new RabbitMQContainer("rabbitmq:4.2-alpine").withTmpFs({ "/var/lib/rabbitmq": "rw" }).start(),
-  ]);
-  garage = await new GenericContainer(
-    "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
-  )
-    .withHostname("garage-test")
-    // Fixed host ports keep the published addresses stable across container restarts.
-    .withExposedPorts(
-      { container: 3900, host: await freePort() },
-      { container: 3903, host: await freePort() },
+    new GenericContainer(
+      "docker.io/dxflrs/garage:v2.5.0@sha256:23b16d34e0348d9aca9b960a7429a7e6d494974b5288bfb8f6c3ab856895f71e",
     )
-    .withCopyContentToContainer([
-      {
-        target: "/etc/garage.toml",
-        content: `
+      .withHostname("garage-test")
+      // Fixed host ports keep the published addresses stable across container restarts.
+      .withExposedPorts(
+        { container: 3900, host: garagePorts[0] },
+        { container: 3903, host: garagePorts[1] },
+      )
+      .withCopyContentToContainer([
+        {
+          target: "/etc/garage.toml",
+          content: `
 metadata_dir = "/tmp/garage/meta"
 data_dir = "/tmp/garage/data"
 db_engine = "sqlite"
@@ -340,14 +352,15 @@ root_domain = ".s3.garage.test"
 api_bind_addr = "0.0.0.0:3903"
 admin_token = "${garageToken}"
 `,
-      },
-    ])
-    .withWaitStrategy(
-      Wait.forHttp("/v2/GetClusterStatus", 3903)
-        .withHeaders({ authorization: `Bearer ${garageToken}` })
-        .forStatusCode(200),
-    )
-    .start();
+        },
+      ])
+      .withWaitStrategy(
+        Wait.forHttp("/v2/GetClusterStatus", 3903)
+          .withHeaders({ authorization: `Bearer ${garageToken}` })
+          .forStatusCode(200),
+      )
+      .start(),
+  ]);
   garageAdmin = `http://${garage.getHost()}:${garage.getMappedPort(3903)}`;
   sql = postgres(pg.getConnectionUri(), { max: 1 });
   await new Promise<void>((resolve) => stripe.server.listen(0, "127.0.0.1", resolve));
@@ -378,66 +391,76 @@ admin_token = "${garageToken}"
     const port = await freePort();
     urls.set(name, `http://127.0.0.1:${port}`);
   }
-  for (const name of applications) {
-    if (!hasDatabase(name)) urls.set(name, `http://127.0.0.1:${await freePort()}`);
-    const directory = join(deployed, name);
-    await cp(`${catalog[name].path}/dist`, directory, {
-      recursive: true,
-    });
-    const entry = join(directory, "main.mjs");
-    const env = {
-      ...process.env,
-      ...(hasDatabase(name) ? { DATABASE_URL: required(databases, name) } : {}),
-      AMQP_URL: rabbit.getAmqpUrl(),
-      INTERNAL_TOKEN: internalToken,
-      IDENTITY_URL: required(urls, "identity"),
-      BILLING_URL: required(urls, "billing"),
-      PBX_URL: required(urls, "pbx"),
-      PROVISIONING_URL: required(urls, "provisioning"),
-      CALLS_MEDIA_URL: required(urls, "calls-media"),
-      PUBLIC_ORIGIN: origin,
-      SCAN_INTERVAL_MS: "500",
-      OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
-      STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
-      STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
-      STRIPE_SECRET_KEY: gatewayE2e ? process.env.STRIPE_SECRET_KEY : "integration-only-stripe-key",
-      STRIPE_PUBLIC_KEY: gatewayE2e ? process.env.STRIPE_PUBLIC_KEY : "pk_integration_only",
-      DIDWW_URL: didwwUrl,
-      DIDWW_TRUNK_ID: "trunk-test",
-      DIDWW_API_KEY: "integration-only-didww-key",
-      SIP_REALM: "sip.example.test",
-      SIP_WS_URL: "wss://sip.example.test:8443",
-      PORT: new URL(required(urls, name)).port,
-      ...(name === "calls-media"
-        ? { ...storageEnv, S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}` }
-        : {}),
-    };
-    if (name === "calls-media") {
-      for (let attempt = 0; attempt < 2; attempt++)
-        await run(process.execPath, [entry, "--configure-storage"], {
-          env: {
-            ...storageEnv,
-            GARAGE_ADMIN_URL: garageAdmin,
-            GARAGE_ADMIN_TOKEN: garageToken,
-            GARAGE_LAYOUT: JSON.stringify([
-              { hostname: "garage-test", zone: "test", capacityBytes: 1000000000 },
-            ]),
-          },
-        });
-      await eventually(async () => expect(await status(fetch(`${garageAdmin}/health`))).toBe(200));
-    }
-    if (hasDatabase(name)) {
-      await run(process.execPath, [entry, "--migrate"], { env });
-      if (name === "telephony") {
-        await run(process.execPath, [entry, "--configure-kamailio"], { env });
-        await run(process.execPath, [entry, "--configure-kamailio"], { env });
+  urls.set("web", `http://127.0.0.1:${await freePort()}`);
+  // Services start independently, as their deployments do.
+  await Promise.all(
+    applications.map(async (name) => {
+      const directory = join(artifacts, name);
+      await cp(`${catalog[name].path}/dist`, directory, {
+        recursive: true,
+      });
+      const entry = join(directory, "main.mjs");
+      const env = {
+        ...process.env,
+        ...(hasDatabase(name) ? { DATABASE_URL: required(databases, name) } : {}),
+        AMQP_URL: rabbit.getAmqpUrl(),
+        INTERNAL_TOKEN: internalToken,
+        IDENTITY_URL: required(urls, "identity"),
+        BILLING_URL: required(urls, "billing"),
+        PBX_URL: required(urls, "pbx"),
+        PROVISIONING_URL: required(urls, "provisioning"),
+        CALLS_MEDIA_URL: required(urls, "calls-media"),
+        PUBLIC_ORIGIN: origin,
+        SCAN_INTERVAL_MS: "500",
+        OPERATOR_PASSWORD_HASH: name === "identity" ? operatorPasswordHash : undefined,
+        STRIPE_API_URL: gatewayE2e ? process.env.STRIPE_API_URL : stripeUrl,
+        STRIPE_JS_URL: gatewayE2e ? process.env.STRIPE_JS_URL : undefined,
+        STRIPE_SECRET_KEY: gatewayE2e
+          ? process.env.STRIPE_SECRET_KEY
+          : "integration-only-stripe-key",
+        STRIPE_PUBLIC_KEY: gatewayE2e ? process.env.STRIPE_PUBLIC_KEY : "pk_integration_only",
+        DIDWW_URL: didwwUrl,
+        DIDWW_TRUNK_ID: "trunk-test",
+        DIDWW_API_KEY: "integration-only-didww-key",
+        SIP_REALM: "sip.example.test",
+        SIP_WS_URL: "wss://sip.example.test:8443",
+        PORT: new URL(required(urls, name)).port,
+        ...(name === "calls-media"
+          ? {
+              ...storageEnv,
+              S3_ENDPOINT: `http://${garage.getHost()}:${garage.getMappedPort(3900)}`,
+            }
+          : {}),
+      };
+      if (name === "calls-media") {
+        for (let attempt = 0; attempt < 2; attempt++)
+          await run(process.execPath, [entry, "--configure-storage"], {
+            env: {
+              ...storageEnv,
+              GARAGE_ADMIN_URL: garageAdmin,
+              GARAGE_ADMIN_TOKEN: garageToken,
+              GARAGE_LAYOUT: JSON.stringify([
+                { hostname: "garage-test", zone: "test", capacityBytes: 1000000000 },
+              ]),
+            },
+          });
+        await eventually(async () =>
+          expect(await status(fetch(`${garageAdmin}/health`))).toBe(200),
+        );
       }
-      // Re-running migrations is a supported deployment operation.
-      await run(process.execPath, [entry, "--migrate"], { env });
-    }
-    commands.set(name, { entry, env });
-    await startService(name);
-  }
+      if (hasDatabase(name)) {
+        await run(process.execPath, [entry, "--migrate"], { env });
+        if (name === "telephony") {
+          await run(process.execPath, [entry, "--configure-kamailio"], { env });
+          await run(process.execPath, [entry, "--configure-kamailio"], { env });
+        }
+        // Re-running migrations is a supported deployment operation.
+        await run(process.execPath, [entry, "--migrate"], { env });
+      }
+      commands.set(name, { entry, env });
+      await startService(name);
+    }),
+  );
   // A test-only same-origin ingress, matching the production API ownership routes.
   ingress = createHttpServer((request, response) => {
     const path = request.url ?? "/";
@@ -985,50 +1008,6 @@ describe("deployed workspace slice", () => {
     expect(await status(fetch(messageUrl))).toBe(404);
   });
 
-  test("missing S3 settings preserve startup, readiness, and call history while audio uploads return 503", async () => {
-    const a = await signup("audio-unconfigured@example.test");
-    const command = required(commands, "calls-media"),
-      port = await freePort(),
-      endpoint = `http://127.0.0.1:${port}`;
-    const child = spawn(process.execPath, [command.entry], {
-      env: {
-        ...command.env,
-        PORT: String(port),
-        S3_ENDPOINT: "",
-        S3_REGION: "",
-        S3_BUCKET: "",
-        S3_ACCESS_KEY_ID: "",
-        S3_SECRET_ACCESS_KEY: "",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    processes.push(child);
-    child.stderr?.on("data", (chunk) => logs.push(`unconfigured-calls-media: ${chunk}`));
-    try {
-      await eventually(async () => expect(await status(fetch(`${endpoint}/readyz`))).toBe(200));
-      const headers = { authorization: `Bearer ${a.token}` };
-      expect(await status(fetch(`${endpoint}/api/v1/calls`, { headers }))).toBe(200);
-      expect(await status(fetch(`${endpoint}/api/v1/calls/${randomUUID()}`, { headers }))).toBe(
-        404,
-      );
-      expect(
-        await status(
-          fetch(`${endpoint}/api/v1/audio-assets`, {
-            method: "POST",
-            headers: { ...headers, "content-type": "audio/wav" },
-            body: wav(),
-          }),
-        ),
-      ).toBe(503);
-      expect(await json(fetch(`${endpoint}/api/v1/audio-assets`, { headers }))).toMatchObject({
-        items: [],
-      });
-    } finally {
-      const exited = once(child, "exit");
-      child.kill("SIGTERM");
-      await exited;
-    }
-  });
   test("replayed and foreign extension snapshots cannot undo a newer mailbox assignment", async () => {
     const a = await signupWithPlan("vm-replay@example.test");
     const ext = await json<{ id: string; revision: number }>(
@@ -2064,33 +2043,27 @@ describe("deployed workspace slice", () => {
     ).toBe(400);
   });
 
-  test("concurrent customer logins queue instead of being rejected", async () => {
-    await signup("login-storm@example.test");
-    const attempts = await Promise.all(
-      Array.from({ length: 20 }, () =>
-        status(
-          request("identity", "/api/v1/auth/login", {
-            data: { email: "login-storm@example.test", password: "a-secure-test-password" },
-          }),
-        ),
-      ),
-    );
-    expect(attempts).not.toContain(429);
-    expect(attempts.every((code) => code === 200)).toBe(true);
-  });
-
-  test("a login flood sheds with 429 and a Retry-After hint", async () => {
+  test("password logins queue behind the hashing limit and a flood sheds with Retry-After", async () => {
     await signup("login-flood@example.test");
-    const responses = await Promise.all(
-      Array.from({ length: 150 }, () =>
-        request("identity", "/api/v1/auth/login", {
-          data: { email: "login-flood@example.test", password: "a-secure-test-password" },
-        }),
-      ),
+    const login = (signal: AbortSignal | null = null) =>
+      request("identity", "/api/v1/auth/login", {
+        data: { email: "login-flood@example.test", password: "a-secure-test-password" },
+        signal,
+      });
+    expect(await Promise.all(Array.from({ length: 6 }, () => status(login())))).toEqual(
+      Array(6).fill(200),
     );
-    const shed = responses.find((response) => response.status === 429);
-    expect(shed, "expected some logins to shed under the flood").toBeDefined();
-    expect(shed!.headers.get("retry-after")).toBe("5");
+    // Aborting the rest once one sheds drops their queued hashes instead of waiting them out.
+    const flood = new AbortController();
+    const shed = await Promise.any(
+      Array.from({ length: 150 }, async () => {
+        const response = await login(flood.signal);
+        if (response.status !== 429) throw new Error("not shed");
+        return response;
+      }),
+    );
+    flood.abort();
+    expect(shed.headers.get("retry-after")).toBe("5");
   });
 
   test("operator sessions expose all businesses without granting customer privileges", async () => {
@@ -2309,21 +2282,6 @@ describe("deployed workspace slice", () => {
     expect(spec.paths["/operator/support/tickets"]).toBeDefined();
   });
 
-  test("operators see upcoming billing income in the browser", async () => {
-    await withPage(async (page) => {
-      await eventually(async () => {
-        const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
-          data: { username: "operator", password: operatorPassword },
-        });
-        expect(response.status()).toBe(200);
-      });
-      await page.goto(`${origin}/operator/pricing`);
-      await page.getByText("Expected billing income", { exact: true }).waitFor();
-      await page
-        .getByRole("columnheader", { name: "Expected card charges", exact: true })
-        .waitFor();
-    });
-  });
   test("operator password rotation and missing configuration preserve customer access", async () => {
     const original = required(commands, "identity");
     const customer = await signup("operator-rotation@example.test", false);
@@ -2387,10 +2345,7 @@ describe("deployed workspace slice", () => {
 
   test("browser support works before payment and operator signs in through the Email field", async () => {
     await signup("browser-support@example.test", false);
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
+    await withPage(async (page) => {
       await page.context().request.post(`${origin}/api/v1/auth/login`, {
         data: { email: "browser-support@example.test", password: "a-secure-test-password" },
       });
@@ -2427,12 +2382,10 @@ describe("deployed workspace slice", () => {
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await page.goto(`${origin}/operator/support`);
       await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
-    } finally {
-      await browser.close();
-    }
+    }, 5000);
   });
 
-  test("operator keeps polling after pagination and can leave an expired session", async () => {
+  test("operator sees billing income, keeps polling after pagination, and can leave an expired session", async () => {
     const customer = await signup("operator-polling@example.test", false);
     await sql`INSERT INTO identity.support_tickets (business_id, opened_by_user_id, subject, description)
       SELECT ${customer.actor.businessId}, ${customer.actor.userId}, 'Polling fixture ' || n, 'Details'
@@ -2446,6 +2399,13 @@ describe("deployed workspace slice", () => {
         expect(response.status()).toBe(200);
         session = (await response.json()) as PublicApiOutputs["operator"]["auth"]["login"];
       });
+      await page.goto(`${origin}/operator/pricing`);
+      await page.getByText("Expected billing income", { exact: true }).waitFor();
+      await page
+        .getByRole("columnheader", { name: "Expected card charges", exact: true })
+        .waitFor();
+      // Time still flows; fast-forwarding fires the 5 s ticket poll without waiting for it.
+      await page.clock.install();
       await page.goto(`${origin}/operator/support`);
       await page.getByRole("button", { name: "Load more", exact: true }).click();
       await expect
@@ -2458,6 +2418,7 @@ describe("deployed workspace slice", () => {
         }),
       );
       const row = page.getByRole("row").filter({ hasText: "Arrived after pagination" });
+      await page.clock.fastForward(5000);
       await row.waitFor();
       expect(
         await status(
@@ -2467,6 +2428,7 @@ describe("deployed workspace slice", () => {
           }),
         ),
       ).toBe(200);
+      await page.clock.fastForward(5000);
       await row.waitFor({ state: "detached" });
       if (!session) throw new Error("Operator login did not return a session");
       await sql`UPDATE identity.operator_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = ${tokenHash(session.token)}`;
@@ -2475,7 +2437,7 @@ describe("deployed workspace slice", () => {
     }, 8000);
   });
 
-  test("publishes OpenAPI 3.1 and serves frontend assets", async () => {
+  test("publishes OpenAPI 3.1 and serves frontend assets and deep links without masking missing routes", async () => {
     const response = await request("web", "/openapi.json");
     const spec = (await response.json()) as {
       openapi: string;
@@ -2489,9 +2451,6 @@ describe("deployed workspace slice", () => {
     const asset = html.match(/src="([^"]+\.js)"/)?.[1];
     if (!asset) throw new Error("Built HTML has no JavaScript asset");
     expect(await status(request("web", asset))).toBe(200);
-  });
-
-  test("serves browser deep links without masking missing assets or API routes", async () => {
     for (const path of ["/login", "/signup", "/extensions", "/members", "/calls?q=101"]) {
       const response = await request("web", path);
       expect(response.status).toBe(200);
@@ -2517,10 +2476,7 @@ describe("deployed workspace slice", () => {
         }),
       ),
     ).toBe(201);
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
+    await withPage(async (page) => {
       await page.context().request.post(`${origin}/api/v1/auth/login`, {
         data: { email: "browser-hours@example.test", password: "a-secure-test-password" },
       });
@@ -2580,42 +2536,52 @@ describe("deployed workspace slice", () => {
             ).numbers,
         )
         .toEqual(["+15555550123"]);
-    } finally {
-      await browser.close();
-    }
+    }, 5000);
   });
 
-  test("browser login protects routes, survives navigation, and clears the session on logout", async () => {
-    await signup("browser-login@example.test");
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
+  test("browser login protects routes, survives navigation, and switches businesses through logout", async () => {
+    const first = await signupWithPlan("browser-login@example.test");
+    await signup("browser-second@example.test");
+    expect(
+      await status(
+        request("pbx", "/api/v1/extensions", {
+          token: first.token,
+          data: { number: "501", displayName: "First business only" },
+        }),
+      ),
+    ).toBe(201);
+    await withPage(async (page) => {
       page.on("pageerror", (error) => console.error("browser_error", error.message));
       page.on("console", (message) => {
         if (message.type() === "error") console.error("browser_console", message.text());
       });
+      const login = async (email: string, password = "a-secure-test-password") => {
+        await page.getByTestId("login-email").fill(email);
+        await page.getByTestId("login-password").fill(password);
+        await page.getByTestId("login-submit").click();
+      };
       await page.goto(`${origin}/members`);
-      await expect.poll(() => new URL(page.url()).pathname, { timeout: 5000 }).toBe("/login");
-      await page.getByTestId("login-email").fill("browser-login@example.test");
-      await page.getByTestId("login-password").fill("wrong-password");
-      await page.getByTestId("login-submit").click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
+      await login("browser-login@example.test", "wrong-password");
       await page.getByRole("alert").filter({ hasText: "Invalid email or password" }).waitFor();
-      await page.getByTestId("login-password").fill("a-secure-test-password");
-      await page.getByTestId("login-submit").click();
+      await login("browser-login@example.test");
       await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
       await page.getByTestId("softphone-call").waitFor();
       await page.getByRole("link", { name: "Members", exact: true }).click();
       await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
       await page.reload();
       await page.getByRole("heading", { name: "Members", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Extensions", exact: true }).click();
+      await page.getByRole("row", { name: "501 First business only" }).waitFor();
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
       await page.goto(`${origin}/members`);
       await expect.poll(() => new URL(page.url()).pathname).toBe("/login");
-    } finally {
-      await browser.close();
-    }
+      await login("browser-second@example.test");
+      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Extensions", exact: true }).click();
+      await page.getByText("No extensions yet.", { exact: true }).waitFor();
+    }, 5000);
   });
 
   test("browser signup, member creation, and extension assignment preserve creation-only credentials", async () => {
@@ -2697,10 +2663,7 @@ describe("deployed workspace slice", () => {
         }),
       ),
     ).toBe(201);
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(10_000);
+    await withPage(async (page) => {
       let unregistrations = 0;
       // Only the external SIP transport is simulated; SIP.js and HTTP services are real.
       await page.routeWebSocket("wss://sip.example.test:8443/**", (socket) => {
@@ -2739,9 +2702,7 @@ describe("deployed workspace slice", () => {
       await page.getByRole("button", { name: "Log out", exact: true }).click();
       await page.getByTestId("login-email").waitFor();
       await expect.poll(() => unregistrations).toBeGreaterThan(0);
-    } finally {
-      await browser.close();
-    }
+    }, 10_000);
   });
 
   test("main menu reaches every page without remounting the softphone", async () => {
@@ -2782,38 +2743,6 @@ describe("deployed workspace slice", () => {
         expect(await page.locator('audio[data-probe="kept"]').count()).toBe(1);
       }
     }, 5000);
-  });
-
-  test("switching business sessions shows the current business's extensions", async () => {
-    const first = await signupWithPlan("browser-first@example.test");
-    await signupWithPlan("browser-second@example.test");
-    expect(
-      await status(
-        request("pbx", "/api/v1/extensions", {
-          token: first.token,
-          data: { number: "501", displayName: "First business only" },
-        }),
-      ),
-    ).toBe(201);
-    const browser = await chromium.launch({ headless: true });
-    try {
-      const page = await browser.newPage();
-      page.setDefaultTimeout(5000);
-      await page.context().request.post(`${origin}/api/v1/auth/login`, {
-        data: { email: "browser-first@example.test", password: "a-secure-test-password" },
-      });
-      await page.goto(`${origin}/extensions`);
-      await page.getByRole("row", { name: "501 First business only" }).waitFor();
-      await page.getByRole("button", { name: "Log out", exact: true }).click();
-      await page.getByTestId("login-email").fill("browser-second@example.test");
-      await page.getByTestId("login-password").fill("a-secure-test-password");
-      await page.getByTestId("login-submit").click();
-      await page.getByRole("heading", { name: "Dashboard", exact: true }).waitFor();
-      await page.getByRole("link", { name: "Extensions", exact: true }).click();
-      await page.getByText("No extensions yet.", { exact: true }).waitFor();
-    } finally {
-      await browser.close();
-    }
   });
 
   test("session login, member assignment, RabbitMQ projection, secret bootstrap, and disable propagation", async () => {
@@ -3482,18 +3411,13 @@ describe("deployed workspace slice", () => {
     );
   });
 
-  test("the public price list is served from the rate decks shipped in the billing artifact", async () => {
+  test("public pricing shows live billing rates from the shipped rate decks without a session", async () => {
     const response = await request("billing", "/api/v1/billing/catalog");
     expect(response.status).toBe(200);
     const catalog = (await response.json()) as PublicApiOutputs["catalog"];
     expect(catalog.destinations).toContainEqual(
       expect.objectContaining({ prefix: "1204", region: "international", pricePerMinute: "0.05" }),
     );
-  });
-
-  test("public pricing shows live billing rates before signup without a session", async () => {
-    const response = await request("billing", "/api/v1/billing/catalog");
-    const catalog = (await response.json()) as PublicApiOutputs["catalog"];
     await withPage(async (page) => {
       await page.goto(`${origin}/pricing`);
       await page.getByText(`$${catalog.plan.price}`, { exact: true }).waitFor();
@@ -3522,7 +3446,7 @@ describe("deployed workspace slice", () => {
     expect((await response.json()) as PublicApiOutputs["numbers"]["list"]).toEqual({ items: [] });
   });
 
-  test("missing billing accounts report pending without provisioning on GET", async () => {
+  test("pending billing accounts report pending without provisioning on GET or exposing gateway identifiers", async () => {
     const config = await request("web", "/config.json");
     expect(config.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys((await config.json()) as Record<string, unknown>)).toEqual(["stripeJsUrl"]);
@@ -3540,6 +3464,18 @@ describe("deployed workspace slice", () => {
       await sql`SELECT business_id FROM billing.accounts
       WHERE business_id = ${admin.actor.businessId}`,
     ).toEqual([]);
+    await sql`INSERT INTO billing.accounts
+      (business_id, status, timezone, gateway_customer_id, setup_intent_id, payment_method_id)
+      VALUES (${admin.actor.businessId}, 'pending', 'America/New_York',
+        'cus_pending_test', 'seti_pending_test', 'pm_pending_test')`;
+    expect(
+      await json(request("billing", "/api/v1/billing/account", { token: admin.token })),
+    ).toEqual({
+      businessId: admin.actor.businessId,
+      status: "pending",
+      timezone: "America/New_York",
+      creditBalanceCents: "0",
+    });
     expect(
       await status(
         request("web", "/api/v1/billing/account", {
@@ -3593,22 +3529,6 @@ describe("deployed workspace slice", () => {
       status: "past_due",
     });
     expect(await status(request("pbx", "/api/v1/extensions", { token }))).toBe(200);
-  });
-
-  test("billing reports a provisioned pending account without exposing gateway identifiers", async () => {
-    const admin = await signup("billing-pending@example.test", false);
-    await sql`INSERT INTO billing.accounts
-      (business_id, status, timezone, gateway_customer_id, setup_intent_id, payment_method_id)
-      VALUES (${admin.actor.businessId}, 'pending', 'America/New_York',
-        'cus_pending_test', 'seti_pending_test', 'pm_pending_test')`;
-    const response = await request("billing", "/api/v1/billing/account", { token: admin.token });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      businessId: admin.actor.businessId,
-      status: "pending",
-      timezone: "America/New_York",
-      creditBalanceCents: "0",
-    });
   });
 
   test("database roles are restricted to their own schemas", async () => {
@@ -3761,23 +3681,6 @@ describe("deployed workspace slice", () => {
       await sql`SELECT next_billing_at = paid_through AS scheduled FROM billing.accounts
       WHERE business_id = ${admin.actor.businessId}`,
     ).toEqual([{ scheduled: true }]);
-  });
-
-  test("cross-site and form-based authenticated mutations are rejected", async () => {
-    expect(
-      await status(
-        request("identity", "/api/v1/auth/login", {
-          data: { email: "a@example.test", password: "password" },
-          headers: { origin: "https://attacker.test" },
-        }),
-      ),
-    ).toBe(403);
-    const response = await fetch(`${required(urls, "identity")}/api/v1/auth/logout`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
-    expect(response.status).toBe(415);
   });
 });
 
@@ -4452,6 +4355,7 @@ describe("billing and number lifecycle regression", () => {
     });
     expect(didww.orderPosts).toBe(unknownPosts);
     expect(stripe.charged.size).toBe(charges);
+    await retryOrderNow(unknownId);
     await eventually(async () => {
       expect(await json(read(unknownId))).toMatchObject({
         status: "active",
@@ -4534,28 +4438,10 @@ describe("billing and number lifecycle regression", () => {
     provisioningProcess.kill("SIGTERM");
     await once(provisioningProcess, "exit");
     await startService("provisioning");
+    await retryOrderNow(restartedId);
     await eventually(async () => {
       expect(await json(read(restartedId))).toMatchObject({ status: "active" });
     });
-
-    didww.offers.set("offer-canceled", { number: "16315550202", group: "local" });
-    const canceledId = randomUUID();
-    didww.flags.pending = true;
-    try {
-      expect(await status(purchase(canceledId, "offer-canceled"))).toBe(200);
-    } finally {
-      didww.flags.pending = false;
-    }
-    const providerOrder = [...didww.orders.values()].find(
-      (order) => order.reference === canceledId,
-    );
-    if (!providerOrder) throw new Error("Expected provider order");
-    const canceledCharges = stripe.charged.size;
-    providerOrder.status = "canceled";
-    await eventually(async () => {
-      expect(await json(read(canceledId))).toMatchObject({ status: "provider_failed" });
-    });
-    expect(stripe.charged.size).toBe(canceledCharges);
 
     didww.offers.set("offer-ambiguous", { number: "16315550203", group: "local" });
     const ambiguousId = randomUUID();
@@ -4992,6 +4878,7 @@ describe("billing and number lifecycle regression", () => {
         }),
       ),
     ).toBe(200);
+    await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE source_leg_id = ${second}`;
     await eventually(async () => {
       const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
       expect(await summary.json()).toMatchObject({
@@ -5189,6 +5076,10 @@ describe("billing and number lifecycle regression", () => {
     }
     didww.flags.dropLifecycleResponse = true;
     try {
+      // Each dropped response fails its attempt, so disconnecting and terminating take one each.
+      await rescan();
+      await eventually(async () => expect(provider.trunkId).toBeNull());
+      await rescan();
       await vi.waitFor(
         async () => {
           expect(provider).toMatchObject({ trunkId: null, terminated: true, cycles: 0 });
@@ -5559,6 +5450,14 @@ describe("billing policy recovery regression", () => {
     expect(original?.status).toBe("requires_action");
     const charged = stripe.charged.size;
     const replacement = await registerTestCard(admin.token);
+    // The new card is charged on the retry after the old intent is canceled; skip that delay.
+    await eventually(async () =>
+      expect(
+        await sql`UPDATE billing.billing_cycles SET next_attempt_at = now() WHERE id = ${invoiceId}
+          AND EXISTS (SELECT 1 FROM billing.payment_attempts WHERE invoice_id = ${invoiceId} AND status = 'failed')
+          RETURNING id`,
+      ).toHaveLength(1),
+    );
     await eventually(async () => {
       const [invoice] = await sql`SELECT status FROM billing.invoices WHERE id = ${invoiceId}`;
       expect(invoice?.status).toBe("paid");

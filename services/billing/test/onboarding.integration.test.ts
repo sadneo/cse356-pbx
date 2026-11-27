@@ -211,15 +211,6 @@ test("a cancelled base plan stops coverage at its period end despite empty renew
     await sql`SELECT status, paid_through FROM billing.accounts WHERE business_id = ${businessId}`,
   ).toEqual([{ status: "past_due", paid_through: ended?.paid_through }]);
 });
-test("GET missing account is read-only pending", async () => {
-  expect(await billing.account(businessId)).toEqual({
-    businessId,
-    status: "pending",
-    timezone: "America/New_York",
-    creditBalanceCents: "0",
-  });
-  expect(await sql`SELECT * FROM billing.accounts`).toHaveLength(0);
-});
 test("setup reload reuses its customer and setup while explicit replacement preserves the saved card", async () => {
   const first = await billing.setup(businessId);
   expect(await billing.setup(businessId)).toEqual(first);

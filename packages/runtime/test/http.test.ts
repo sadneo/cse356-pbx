@@ -40,18 +40,6 @@ function fixture(authorize = async () => {}) {
   return app;
 }
 
-test("listed WAV POST accepts its cap and MIME parameters without Origin for Bearer clients", async () => {
-  const app = fixture();
-  expect(
-    (
-      await app.request(path, {
-        method: "POST",
-        headers: { "content-type": "audio/wav; charset=binary", authorization: "Bearer test" },
-        body: new Uint8Array(3 * 1024 * 1024),
-      })
-    ).status,
-  ).toBe(201);
-});
 test("WAV uploads with MIME parameters pass oRPC file validation", async () => {
   vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example");
   const app = createApp({ [path]: 1024 }, async () => {});
@@ -71,72 +59,58 @@ test("WAV uploads with MIME parameters pass oRPC file validation", async () => {
   });
   expect(response.status).toBe(200);
 });
-test("listed upload rejects known and chunked oversize and releases admission", async () => {
-  const app = fixture();
-  for (const headers of [{ "content-length": String(4 * 1024 * 1024) }, {}]) {
-    expect(
-      (
-        await app.request(path, {
-          method: "POST",
-          headers: { "content-type": "audio/wav", ...headers },
-          body: new Uint8Array(4 * 1024 * 1024),
-        })
-      ).status,
-    ).toBe(413);
-  }
-  expect(
-    (
-      await app.request(path, {
-        method: "POST",
-        headers: { "content-type": "audio/wav" },
-        body: "wav",
-      })
-    ).status,
-  ).toBe(201);
-});
-test("unlisted paths retain JSON-only mutations and the 1 MiB cap", async () => {
-  const app = fixture();
-  expect(
-    (
-      await app.request("/api/v1/other", {
-        method: "POST",
-        headers: { "content-type": "audio/wav" },
-        body: "wav",
-      })
-    ).status,
-  ).toBe(415);
-  expect(
-    (
-      await app.request("/api/v1/other", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: new Uint8Array(1.5 * 1024 * 1024),
-      })
-    ).status,
-  ).toBe(413);
-});
-test("upload rejects cross-site origins and HTML form content types", async () => {
-  const app = fixture();
-  expect(
-    (
-      await app.request(path, {
-        method: "POST",
-        headers: { "content-type": "audio/wav", origin: "https://evil.example" },
-        body: "wav",
-      })
-    ).status,
-  ).toBe(403);
-  for (const type of [
+const mib = 1024 * 1024;
+const wav = { "content-type": "audio/wav" };
+// Cases share the process-wide upload slot, so a rejection that kept it would stall the last case.
+test.each<[string, string, RequestInit, number]>([
+  [
+    "a listed upload rejects a declared oversize",
+    path,
+    { headers: { ...wav, "content-length": String(4 * mib) }, body: new Uint8Array(4 * mib) },
+    413,
+  ],
+  [
+    "a listed upload rejects a chunked oversize",
+    path,
+    { headers: wav, body: new Uint8Array(4 * mib) },
+    413,
+  ],
+  [
+    "a listed upload rejects cross-site origins",
+    path,
+    { headers: { ...wav, origin: "https://evil.example" }, body: "wav" },
+    403,
+  ],
+  ...[
     "text/plain",
     "multipart/form-data",
     "application/x-www-form-urlencoded",
     "application/octet-stream",
     "application/json",
-  ])
-    expect(
-      (await app.request(path, { method: "POST", headers: { "content-type": type }, body: "wav" }))
-        .status,
-    ).toBe(415);
+  ].map((type): [string, string, RequestInit, number] => [
+    `a listed upload rejects ${type}`,
+    path,
+    { headers: { "content-type": type }, body: "wav" },
+    415,
+  ]),
+  ["unlisted paths stay JSON-only", "/api/v1/other", { headers: wav, body: "wav" }, 415],
+  [
+    "unlisted paths keep the 1 MiB cap",
+    "/api/v1/other",
+    { headers: { "content-type": "application/json" }, body: new Uint8Array(1.5 * mib) },
+    413,
+  ],
+  [
+    "after those rejections, a listed WAV POST accepts its cap and MIME parameters without Origin for Bearer clients",
+    path,
+    {
+      headers: { "content-type": "audio/wav; charset=binary", authorization: "Bearer test" },
+      body: new Uint8Array(3 * mib),
+    },
+    201,
+  ],
+])("%s", async (_, url, init, expected) => {
+  expect((await fixture().request(url, { method: "POST", ...init })).status).toBe(expected);
 });
 test("authentication precedes buffering even for large upload bodies", async () => {
   const app = fixture(async () => {
@@ -191,75 +165,43 @@ test("uploads run one at a time per process, queueing behind each other, and fai
   expect((await second).status).toBe(201);
 });
 
-function jsonApp() {
-  return createApp().on(["POST", "DELETE"], "/api/v1/action", (c) => c.json({ ok: true }));
-}
-
-test.each(["POST", "DELETE"])("bodyless %s accepts a missing Content-Type", async (method) => {
-  for (const body of [null, new Uint8Array()]) {
-    const response = await jsonApp().request("/api/v1/action", { method, body });
-    expect(response.status).toBe(200);
-  }
-});
-
-test("a request body still requires application/json", async () => {
-  expect(
-    (await jsonApp().request("/api/v1/action", { method: "POST", body: new Uint8Array([1]) }))
-      .status,
-  ).toBe(415);
-  expect(
-    (
-      await jsonApp().request("/api/v1/action", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-      })
-    ).status,
-  ).toBe(200);
-});
-
-test.each(["text/plain", "application/x-www-form-urlencoded", "multipart/form-data"])(
-  "bodyless form-compatible Content-Type %s remains rejected",
-  async (contentType) => {
-    expect(
-      (
-        await jsonApp().request("/api/v1/action", {
-          method: "POST",
-          headers: { "content-type": contentType },
-        })
-      ).status,
-    ).toBe(415);
-  },
-);
-
-test.each(["POST", "DELETE"])("bodyless %s still checks the request origin", async (method) => {
-  expect(
-    (
-      await jsonApp().request("/api/v1/action", {
-        method,
-        headers: { origin: "https://attacker.test" },
-      })
-    ).status,
-  ).toBe(403);
-  expect(
-    (
-      await jsonApp().request("/api/v1/action", {
-        method,
-        headers: { origin: "https://pbx.example.test" },
-      })
-    ).status,
-  ).toBe(200);
-});
-
-test("a body without Content-Type still obeys the request size limit", async () => {
-  expect(
-    (
-      await jsonApp().request("/api/v1/action", {
-        method: "POST",
-        body: new Uint8Array(1024 * 1024 + 1),
-      })
-    ).status,
-  ).toBe(413);
+type JsonCase = [string, RequestInit, number];
+test.each<JsonCase>([
+  ...["POST", "DELETE"].flatMap((method): JsonCase[] => [
+    [`a bodyless ${method} needs no Content-Type`, { method }, 200],
+    [`an empty ${method} needs no Content-Type`, { method, body: new Uint8Array() }, 200],
+    [
+      `a bodyless ${method} still rejects a cross-site origin`,
+      { method, headers: { origin: "https://attacker.test" } },
+      403,
+    ],
+    [
+      `a bodyless ${method} accepts the public origin`,
+      { method, headers: { origin: "https://pbx.example.test" } },
+      200,
+    ],
+  ]),
+  ["a request body requires application/json", { method: "POST", body: new Uint8Array([1]) }, 415],
+  [
+    "a JSON request body is accepted",
+    { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+    200,
+  ],
+  ...["text/plain", "application/x-www-form-urlencoded", "multipart/form-data"].map(
+    (type): JsonCase => [
+      `a bodyless form-compatible ${type} is rejected`,
+      { method: "POST", headers: { "content-type": type } },
+      415,
+    ],
+  ),
+  [
+    "a body without Content-Type obeys the request size limit",
+    { method: "POST", body: new Uint8Array(1024 * 1024 + 1) },
+    413,
+  ],
+])("JSON routes: %s", async (_, init, expected) => {
+  const app = createApp().on(["POST", "DELETE"], "/api/v1/action", (c) => c.json({ ok: true }));
+  expect((await app.request("/api/v1/action", init)).status).toBe(expected);
 });
 
 test("internal routes accept the token as Bearer or as FreeSWITCH Basic credentials", () => {
