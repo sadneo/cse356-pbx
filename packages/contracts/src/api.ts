@@ -773,10 +773,11 @@ export const callLegSchema = z
       ),
     extensionIds: z
       .array(id)
-      .max(10)
+      // 20 route hops, a final rejected target, and calling/rung/answering extensions.
+      .max(24)
       .default([])
       .describe(
-        "Extensions on this leg: calling, rung, answering, and routed (including voicemail). Searching by extension matches any of them.",
+        "Distinct extensions on this leg: calling, rung, answering, and every routed destination (including forwarding and voicemail). Searching by extension matches any of them.",
       ),
     did: z
       .string()
