@@ -36,7 +36,9 @@ const worker = process.argv.includes("--worker");
 const { sql, db } = await database(
   "billing",
   fileURLToPath(new URL("./drizzle", import.meta.url)),
-  { max: worker ? 9 : 5 },
+  // A period close holds an account row for minutes; requests that need it fail with 503 instead
+  // of holding pool connections until it commits.
+  { max: worker ? 9 : 5, lockTimeout: 2_000 },
 );
 const runScan = scanRunner(sql);
 const billing = new Billing(
@@ -109,16 +111,9 @@ await consumeBatch(db, connection, "billing.legs", async (tx, legs) => {
         })),
     )
     .onConflictDoNothing({ target: [usageLegs.source, usageLegs.sourceLegId] })
-    .returning({ id: usageLegs.id });
+    .returning({ id: usageLegs.id, businessId: usageLegs.businessId });
   // Rate right away; a leg left pending by an error or busy account goes to the scan.
-  return async () => {
-    for (const { id } of inserted)
-      await usage
-        .rate(id, "2s")
-        .catch((error: unknown) =>
-          logger.warn({ err: error, usageLegId: id }, "usage_rating_deferred"),
-        );
-  };
+  return () => usage.rateEach(inserted);
 });
 
 const implementer = implement(billingApi).$context<RequestContext>();

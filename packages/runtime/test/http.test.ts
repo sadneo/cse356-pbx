@@ -3,7 +3,7 @@ import { ORPCError, os } from "@orpc/server";
 import { DrizzleQueryError } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
-import { createApp, mountApi, requireInternal } from "../src/http.ts";
+import { createApp, databaseErrors, mountApi, requireInternal } from "../src/http.ts";
 import { logger } from "../src/log.ts";
 
 beforeEach(() => vi.stubEnv("PUBLIC_ORIGIN", "https://pbx.example.test"));
@@ -236,6 +236,24 @@ test("unexpected procedure errors are logged and expected client errors are not"
     { err: expect.objectContaining({ message: "boom" }), path: "broken" },
     "procedure_failed",
   );
+  log.mockRestore();
+});
+test("a lock wait that times out answers 503 and a duplicate key answers 409", async () => {
+  const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+  const failing = (code: string) =>
+    os.use(databaseErrors).handler(() => {
+      throw new DrizzleQueryError("select 1", [], Object.assign(new Error(), { code }));
+    });
+  const app = createApp();
+  mountApi(
+    app,
+    os.router({
+      locked: failing("55P03").route({ path: "/locked" }),
+      duplicate: failing("23505").route({ path: "/duplicate" }),
+    }),
+  );
+  expect((await app.request("/api/v1/locked", { method: "POST" })).status).toBe(503);
+  expect((await app.request("/api/v1/duplicate", { method: "POST" })).status).toBe(409);
   log.mockRestore();
 });
 test("database errors are logged without bound query parameters or row values", () => {

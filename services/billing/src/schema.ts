@@ -113,6 +113,9 @@ export const invoices = billing.table(
     creditCents: numeric("credit_cents").notNull().default("0"),
     // Prepaid usage listed on the invoice at zero charge.
     usageDeductedCents: numeric("usage_deducted_cents").notNull().default("0"),
+    // A renewal whose per-call lines are still being written in chunks after its period closed.
+    // Readers and collection skip it until every line is in place.
+    itemizing: boolean("itemizing").notNull().default(false),
   },
   (table) => [
     uniqueIndex("invoices_signup_unique")
@@ -126,6 +129,7 @@ export const invoices = billing.table(
       .where(sql`${table.status} = 'open'`),
     check("invoices_period_check", sql`${table.periodEnd} > ${table.periodStart}`),
     check("invoices_total_check", sql`${table.totalCents} >= 0`),
+    check("invoices_itemizing_check", sql`NOT ${table.itemizing} OR ${table.kind} = 'renewal'`),
   ],
 );
 

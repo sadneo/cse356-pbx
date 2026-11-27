@@ -307,8 +307,13 @@ the accounting settlement window above, to attempt collection within one day of 
 Card declines, required authentication, gateway outages, and balances below the $0.50 gateway
 minimum can delay payment. Late accounting is included in a later invoice.
 
-The account cursor, coverage changes, invoice, and usage references commit together under an account
-lock. Period uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
+The account cursor, coverage changes, and invoice with its final total commit together under the
+account lock. The call lines are written afterwards in chunks of legs, each chunk its own transaction
+without the account lock, so closing an account with hundreds of thousands of calls holds the lock
+for seconds. Until the last chunk commits, the invoice is `itemizing`: invoice lists, reads, payment,
+and scheduled collection skip it, and rating holds back late legs from the closed period so the
+listed calls and the total stay fixed. A restart resumes after the last committed chunk. Period
+uniqueness prevents duplicate closes. Scheduled collection claims a retry time before
 calling the gateway and resumes after restarts using existing PaymentIntent reconciliation. Timing
 is defined in `src/cycles.ts`. Provider renewal is owned by Provisioning.
 
@@ -404,11 +409,15 @@ Completion or failure releases the lock; ending the database session also releas
 session can overlap with work already in progress, so row locks, durable claims, unique constraints,
 and gateway idempotency remain necessary.
 
-The `billing.legs` consumer rates each new leg right after its intake transaction commits, before
-acknowledging the message. That rating gives up after a two-second wait for the account lock. Any
-error is logged and the leg stays pending for the usage scan, so a failing leg never blocks the
-queue or restarts the consumer. Legs waiting on a period close or plan payment are also retried by
-the scan.
+Billing's database connections set a two-second `lock_timeout` (`src/main.ts`), so a request never
+holds a pool connection while it waits on rows another transaction holds. An API request whose lock
+wait times out answers 503. Migrations wait for locks as long as they need.
+
+The `billing.legs` consumer rates each new leg right after its intake transaction commits and the
+message is acknowledged. When an account's lock wait times out, the consumer and the usage scan push
+that account's pending legs back a few seconds and move on to other accounts. Other errors are logged
+and the leg stays pending for the usage scan, so a failing leg never blocks the queue or restarts the
+consumer. Legs waiting on a plan payment or an itemizing renewal are also retried by the scan.
 
 ## Tests
 

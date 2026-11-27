@@ -26,14 +26,11 @@ import { grantCredit } from "./credit.ts";
 import { logger } from "@pbx/runtime/log";
 
 /**
- * Invoice lines the caller writes in SQL, so an invoice can itemize any number of rows without
- * loading them. `insert` appends lines from `firstPosition` whose amounts sum to
- * `exactAmountCents`.
+ * Lines the caller appends after the invoice commits, in chunks, so an invoice can itemize any
+ * number of rows without one long transaction. Their amounts sum to `exactAmountCents`; the
+ * invoice stays `itemizing` until the caller has written them.
  */
-export type GeneratedLines = {
-  exactAmountCents: string;
-  insert: (invoiceId: string, firstPosition: number) => Promise<unknown>;
-};
+export type PendingLines = { exactAmountCents: string };
 
 export function invoiceTotal(amounts: string[]) {
   const exact = amounts.reduce((total, amount) => total.plus(amount), new Decimal("0"));
@@ -61,6 +58,14 @@ function view(row: typeof invoices.$inferSelect) {
   };
 }
 
+/** The business's invoice, unless it is a renewal still itemizing its calls. */
+const shown = (businessId: string, invoiceId: string) =>
+  and(
+    eq(invoices.id, invoiceId),
+    eq(invoices.businessId, businessId),
+    eq(invoices.itemizing, false),
+  );
+
 export function invoiceService(
   db: Database,
   completeSignup?: (
@@ -73,10 +78,7 @@ export function invoiceService(
 
   /** The invoice and its payment attempts, without its lines, which may number in the thousands. */
   async function summary(businessId: string, invoiceId: string) {
-    const [row] = await db
-      .select()
-      .from(invoices)
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
+    const [row] = await db.select().from(invoices).where(shown(businessId, invoiceId));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
     const attempts = await db
       .select({
@@ -149,7 +151,7 @@ export function invoiceService(
     const [owned] = await db
       .select({ id: invoices.id })
       .from(invoices)
-      .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)));
+      .where(shown(businessId, invoiceId));
     if (!owned) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
     return itemPage(invoiceId, limit, cursor);
   }
@@ -157,10 +159,10 @@ export function invoiceService(
   async function finalize(
     tx: Transaction,
     input: Omit<CreateInvoiceInput, "kind"> & { kind?: CreateInvoiceInput["kind"] | "top_up" },
-    generated?: GeneratedLines,
+    pending?: PendingLines,
   ) {
     const hash = createHash("sha256")
-      .update(JSON.stringify(generated ? [input, generated.exactAmountCents] : input))
+      .update(JSON.stringify(pending ? [input, pending.exactAmountCents] : input))
       .digest("hex");
     const [stored] = await tx
       .select()
@@ -194,7 +196,7 @@ export function invoiceService(
     ];
     const totals = invoiceTotal([
       ...items.map((item) => item.amountCents),
-      ...(generated ? [generated.exactAmountCents] : []),
+      ...(pending ? [pending.exactAmountCents] : []),
     ]);
     const zero = new Decimal(totals.exactAmountCents).eq("0");
     const now = new Date();
@@ -214,6 +216,7 @@ export function invoiceService(
       paymentMethodId: account.paymentMethodId,
       status: zero ? "paid" : chargeableNow(totals.amountCents) ? "open" : "deferred",
       paidAt: zero ? new Date() : null,
+      itemizing: pending !== undefined,
     });
     const rows = items.map((item, position) => ({
       ...item,
@@ -224,7 +227,6 @@ export function invoiceService(
     }));
     for (let offset = 0; offset < rows.length; offset += 500)
       await tx.insert(invoiceLines).values(rows.slice(offset, offset + 500));
-    await generated?.insert(input.requestId, items.length);
     if (deferred.length)
       await tx
         .update(invoices)
@@ -279,7 +281,8 @@ export function invoiceService(
         .from(invoices)
         .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
         .for("update");
-      if (!invoice) throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
+      if (!invoice || invoice.itemizing)
+        throw new ORPCError("NOT_FOUND", { message: "Invoice not found" });
       if (invoice.status !== "open") return null;
       const [purchase] = await tx
         .select({ periodEnd: subscriptionItems.periodEnd })
@@ -492,7 +495,7 @@ export function invoiceService(
       const rows = await db
         .select()
         .from(invoices)
-        .where(eq(invoices.businessId, businessId))
+        .where(and(eq(invoices.businessId, businessId), eq(invoices.itemizing, false)))
         .orderBy(desc(invoices.createdAt), desc(invoices.id))
         .limit(limit + 1)
         .offset(offset);

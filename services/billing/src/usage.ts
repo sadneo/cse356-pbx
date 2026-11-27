@@ -70,17 +70,20 @@ function accepted(rows: Awaited<ReturnType<typeof plans>>) {
   )?.subscription_items;
 }
 
+/** The connection's lock_timeout expired while waiting for a row another transaction holds. */
+function lockTimedOut(error: unknown) {
+  const { code, cause } = error as { code?: string; cause?: { code?: string } };
+  return (code ?? cause?.code) === "55P03";
+}
+
 export function usageService(db: Database) {
-  /** `lockTimeout` (e.g. "2s") gives up on a busy account instead of waiting for its lock. */
-  async function rate(id: string, lockTimeout?: string) {
+  async function rate(id: string) {
     const [candidate] = await db
       .select({ businessId: usageLegs.businessId })
       .from(usageLegs)
       .where(eq(usageLegs.id, id));
     if (!candidate) return;
     await db.transaction(async (tx) => {
-      if (lockTimeout)
-        await tx.execute(sql`SELECT set_config('lock_timeout', ${lockTimeout}, true)`);
       const [account] = await tx
         .select()
         .from(accounts)
@@ -88,7 +91,20 @@ export function usageService(db: Database) {
         .for("update");
       const [row] = await tx.select().from(usageLegs).where(eq(usageLegs.id, id)).for("update");
       if (!row || row.ratingStatus !== "pending") return;
-      if (!account?.signedUpAt) {
+      // A renewal still itemizing has fixed its calls and total; a late leg from its period waits
+      // and goes on the next invoice.
+      const [itemizing] = await tx
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.businessId, row.businessId),
+            eq(invoices.itemizing, true),
+            gt(invoices.periodStart, row.endedAt),
+          ),
+        )
+        .limit(1);
+      if (!account?.signedUpAt || itemizing) {
         await tx
           .update(usageLegs)
           .set({ nextRatingAt: new Date(Date.now() + 5_000) })
@@ -262,89 +278,116 @@ export function usageService(db: Database) {
     });
   }
 
-  async function recover() {
-    const due = await db
-      .select({ id: usageLegs.id })
-      .from(usageLegs)
-      .where(and(eq(usageLegs.ratingStatus, "pending"), isDue(usageLegs.nextRatingAt)))
-      .orderBy(asc(usageLegs.nextRatingAt), asc(usageLegs.id))
-      .limit(100);
-    for (const row of due) {
+  /**
+   * Rates legs in order. When an account stays locked past the lock timeout (a period close holds
+   * it for minutes), its pending legs move behind other accounts' legs instead of each waiting out
+   * the timeout.
+   */
+  async function rateEach(legs: { id: string; businessId: string }[]) {
+    const busy = new Set<string>();
+    for (const leg of legs) {
+      if (busy.has(leg.businessId)) continue;
       try {
-        await rate(row.id);
+        await rate(leg.id);
       } catch (error) {
-        logger.error({ err: error, usageLegId: row.id }, "Usage rating failed");
-        await db
-          .update(usageLegs)
-          .set({ nextRatingAt: new Date(Date.now() + 5_000) })
-          .where(and(eq(usageLegs.id, row.id), eq(usageLegs.ratingStatus, "pending")));
+        const pending = eq(usageLegs.ratingStatus, "pending");
+        const retryAt = new Date(Date.now() + 5_000);
+        if (lockTimedOut(error)) {
+          busy.add(leg.businessId);
+          logger.warn({ businessId: leg.businessId }, "usage_rating_deferred");
+          await db
+            .update(usageLegs)
+            .set({ nextRatingAt: retryAt })
+            .where(and(eq(usageLegs.businessId, leg.businessId), pending));
+        } else {
+          logger.error({ err: error, usageLegId: leg.id }, "Usage rating failed");
+          await db
+            .update(usageLegs)
+            .set({ nextRatingAt: retryAt })
+            .where(and(eq(usageLegs.id, leg.id), pending));
+        }
       }
     }
   }
 
+  async function recover() {
+    await rateEach(
+      await db
+        .select({ id: usageLegs.id, businessId: usageLegs.businessId })
+        .from(usageLegs)
+        .where(and(eq(usageLegs.ratingStatus, "pending"), isDue(usageLegs.nextRatingAt)))
+        .orderBy(asc(usageLegs.nextRatingAt), asc(usageLegs.id))
+        .limit(100),
+    );
+  }
+
   return {
     rate,
+    rateEach,
     recover,
+    // One snapshot gives consistent totals without waiting on rating or a period close.
     summary: async (businessId: string) =>
-      db.transaction(async (tx) => {
-        const [account] = await tx
-          .select()
-          .from(accounts)
-          .where(eq(accounts.businessId, businessId))
-          .for("update");
-        if (!account?.signedUpAt)
-          throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
-        const at = new Date();
-        const period = periodDates(account.signedUpAt, account.timezone, at);
-        const [balance] = await tx
-          .select()
-          .from(usagePeriods)
-          .where(
-            and(
-              eq(usagePeriods.businessId, businessId),
-              eq(usagePeriods.periodStart, period.periodStart),
-            ),
-          );
-        const plan = accepted(await plans(tx, businessId, at));
-        const included = balance?.planSubscriptionId
-          ? balance.includedSeconds
-          : (plan?.includedUsMinutes ?? 0) * 60;
-        const used = balance?.usedSeconds ?? 0;
-        const [totals] = await tx
-          .select({ chargeCents: sql<string>`coalesce(sum(${usageLegs.chargeCents}), 0)::text` })
-          .from(usageLegs)
-          .where(
-            and(
-              eq(usageLegs.businessId, businessId),
-              // A leg's period contains its end, so this bound lets the scan start at the period.
-              gte(usageLegs.endedAt, period.periodStart),
-              eq(usageLegs.periodStart, period.periodStart),
-            ),
-          );
-        const [unresolved] = await tx
-          .select({
-            pendingLegs: sql<number>`count(*) filter (where ${usageLegs.ratingStatus} = 'pending')::int`,
-            reviewLegs: sql<number>`count(*) filter (where ${usageLegs.ratingStatus} = 'needs_review')::int`,
-          })
-          .from(usageLegs)
-          .where(
-            and(
-              eq(usageLegs.businessId, businessId),
-              gte(usageLegs.endedAt, period.periodStart),
-              lt(usageLegs.endedAt, period.periodEnd),
-            ),
-          );
-        return {
-          periodStart: period.periodStart.toISOString(),
-          periodEnd: period.periodEnd.toISOString(),
-          includedSeconds: included,
-          usedSeconds: used,
-          remainingSeconds: Math.max(0, included - used),
-          chargeCents: new Decimal(totals?.chargeCents ?? "0").toString(),
-          pendingLegs: unresolved?.pendingLegs ?? 0,
-          reviewLegs: unresolved?.reviewLegs ?? 0,
-        };
-      }),
+      db.transaction(
+        async (tx) => {
+          const [account] = await tx
+            .select()
+            .from(accounts)
+            .where(eq(accounts.businessId, businessId));
+          if (!account?.signedUpAt)
+            throw new ORPCError("NOT_FOUND", { message: "Billing account not provisioned" });
+          const at = new Date();
+          const period = periodDates(account.signedUpAt, account.timezone, at);
+          const [balance] = await tx
+            .select()
+            .from(usagePeriods)
+            .where(
+              and(
+                eq(usagePeriods.businessId, businessId),
+                eq(usagePeriods.periodStart, period.periodStart),
+              ),
+            );
+          const plan = accepted(await plans(tx, businessId, at));
+          const included = balance?.planSubscriptionId
+            ? balance.includedSeconds
+            : (plan?.includedUsMinutes ?? 0) * 60;
+          const used = balance?.usedSeconds ?? 0;
+          const [totals] = await tx
+            .select({ chargeCents: sql<string>`coalesce(sum(${usageLegs.chargeCents}), 0)::text` })
+            .from(usageLegs)
+            .where(
+              and(
+                eq(usageLegs.businessId, businessId),
+                // A leg's period contains its end, so this bound lets the scan start at the period.
+                gte(usageLegs.endedAt, period.periodStart),
+                eq(usageLegs.periodStart, period.periodStart),
+              ),
+            );
+          const [unresolved] = await tx
+            .select({
+              pendingLegs: sql<number>`count(*) filter (where ${usageLegs.ratingStatus} = 'pending')::int`,
+              reviewLegs: sql<number>`count(*) filter (where ${usageLegs.ratingStatus} = 'needs_review')::int`,
+            })
+            .from(usageLegs)
+            .where(
+              and(
+                eq(usageLegs.businessId, businessId),
+                gte(usageLegs.endedAt, period.periodStart),
+                lt(usageLegs.endedAt, period.periodEnd),
+              ),
+            );
+          return {
+            periodStart: period.periodStart.toISOString(),
+            periodEnd: period.periodEnd.toISOString(),
+            includedSeconds: included,
+            usedSeconds: used,
+            remainingSeconds: Math.max(0, included - used),
+            chargeCents: new Decimal(totals?.chargeCents ?? "0").toString(),
+            pendingLegs: unresolved?.pendingLegs ?? 0,
+            reviewLegs: unresolved?.reviewLegs ?? 0,
+          };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     list: async (businessId: string, limit: number, offset: number) => {
       const rows = await db
         .select({

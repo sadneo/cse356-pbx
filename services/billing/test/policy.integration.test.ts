@@ -14,7 +14,7 @@ import { cancelSubscriptions, subscriptionService } from "../src/subscriptions.t
 import { cycleService as createCycleService } from "../src/cycles.ts";
 import { billingPolicyService } from "../src/policy.ts";
 import { usageService } from "../src/usage.ts";
-import { usageLegs } from "../src/schema.ts";
+import { usageLegs, type Database } from "../src/schema.ts";
 import { Temporal } from "temporal-polyfill";
 import { revenueForecast } from "../src/forecast.ts";
 import { creditService } from "../src/credit.ts";
@@ -459,10 +459,8 @@ test("restarting a cancelled account without any debt", async () => {
   expect(await sql`SELECT status FROM billing.accounts`).toEqual([{ status: "active" }]);
 });
 
-test("inline rating gives up on a locked account and leaves the leg for the scan", async () => {
-  const db = drizzle(sql);
-  const usage = usageService(db);
-  const id = await insertUsageLeg();
+/** Holds the account row as a period close does until the returned function is called. */
+async function holdAccount() {
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   let locked!: () => void;
@@ -473,19 +471,56 @@ test("inline rating gives up on a locked account and leaves the leg for the scan
     await held;
   });
   await lockTaken;
-  try {
-    await expect(usage.rate(id, "100ms")).rejects.toMatchObject({ cause: { code: "55P03" } });
-  } finally {
+  return async () => {
     release();
     await holder;
+  };
+}
+
+/** A client whose lock waits give up quickly, as Billing's do. */
+async function withLockTimeout<T>(work: (db: Database) => Promise<T>) {
+  const impatient = postgres(pg.getConnectionUri(), {
+    max: 2,
+    onnotice: () => {},
+    connection: { lock_timeout: 100 },
+  });
+  try {
+    return await work(drizzle(impatient));
+  } finally {
+    await impatient.end();
   }
-  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
-    { rating_status: "pending" },
-  ]);
-  await usage.recover();
-  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${id}`).toEqual([
-    { rating_status: "rated" },
-  ]);
+}
+
+test("rating moves a locked account's legs behind other work and rates them once it frees", async () => {
+  const legs = [
+    { id: await insertUsageLeg(), businessId },
+    { id: await insertUsageLeg(), businessId },
+  ];
+  const release = await holdAccount();
+  try {
+    await withLockTimeout((db) => usageService(db).rateEach(legs));
+  } finally {
+    await release();
+  }
+  expect(
+    await sql`SELECT rating_status, next_rating_at > now() AS deferred FROM billing.usage_legs`,
+  ).toEqual(legs.map(() => ({ rating_status: "pending", deferred: true })));
+  await sql`UPDATE billing.usage_legs SET next_rating_at = now()`;
+  await usageService(drizzle(sql)).recover();
+  expect(await sql`SELECT rating_status FROM billing.usage_legs`).toEqual(
+    legs.map(() => ({ rating_status: "rated" })),
+  );
+});
+
+test("the usage summary answers while a period close holds the account", async () => {
+  const release = await holdAccount();
+  try {
+    await expect(
+      withLockTimeout((db) => usageService(db).summary(businessId)),
+    ).resolves.toMatchObject({ usedSeconds: 0 });
+  } finally {
+    await release();
+  }
 });
 
 test("a renewal itemizes each call in end order after its other lines", async () => {
@@ -510,7 +545,8 @@ test("a renewal itemizes each call in end order after its other lines", async ()
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(new Date(account!.next_billing_at));
-    await cycleService(db, collection).recover();
+    // Two calls per chunk: the third lands in a second chunk.
+    await createCycleService(db, collection, async () => false, { chunk: 2 }).recover();
   } finally {
     vi.useRealTimers();
   }
@@ -571,6 +607,66 @@ test("an invoice returns its first charges and pages through the rest in order",
     "Invalid cursor",
   );
   await expect(collection.items(randomUUID(), invoiceId, 10)).rejects.toThrow("Invoice not found");
+});
+
+test("a renewal stays hidden while it itemizes and resumes without the account lock", async () => {
+  const db = drizzle(sql);
+  const collection = invoiceService(db);
+  for (let i = 0; i < 3; i++) await insertUsageLeg();
+  await usageService(db).recover();
+  const [account] = await sql`SELECT next_billing_at FROM billing.accounts`;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(account!.next_billing_at));
+    await cycleService(db, collection).recover();
+  } finally {
+    vi.useRealTimers();
+  }
+  const [cycle] = await sql`SELECT invoice_id FROM billing.billing_cycles`;
+  const invoiceId = cycle!.invoice_id as string;
+  const complete =
+    await sql`SELECT * FROM billing.invoice_lines WHERE invoice_id = ${invoiceId} ORDER BY position`;
+  // A restart after the first call's chunk: the last two calls are not listed yet.
+  const unlisted = complete.slice(-2);
+  await sql`UPDATE billing.invoices SET itemizing = true WHERE id = ${invoiceId}`;
+  await sql`DELETE FROM billing.invoice_lines WHERE invoice_id = ${invoiceId} AND position >= ${unlisted[0]!.position}`;
+  await sql`UPDATE billing.usage_legs SET invoice_id = NULL WHERE id::text IN ${sql(unlisted.map((line) => line.source_ref))}`;
+
+  const { items } = await collection.list(businessId, 10, 0);
+  expect(items.map((invoice) => invoice.id)).not.toContain(invoiceId);
+  await expect(collection.get(businessId, invoiceId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  await expect(collection.items(businessId, invoiceId, 10)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  await expect(collection.collect(businessId, invoiceId)).rejects.toMatchObject({
+    code: "NOT_FOUND",
+  });
+  // This call ended before the closed period's boundary but was not rated in time for it.
+  const late = await insertUsageLeg();
+  await usageService(db).recover();
+  expect(await sql`SELECT rating_status FROM billing.usage_legs WHERE id = ${late}`).toEqual([
+    { rating_status: "pending" },
+  ]);
+
+  const release = await holdAccount();
+  try {
+    await withLockTimeout((impatient) =>
+      createCycleService(impatient, invoiceService(impatient), async () => false, {
+        chunk: 1,
+      }).itemize(),
+    );
+  } finally {
+    await release();
+  }
+  expect(
+    await sql`SELECT * FROM billing.invoice_lines WHERE invoice_id = ${invoiceId} ORDER BY position`,
+  ).toEqual(complete);
+  expect((await collection.get(businessId, invoiceId)).invoice.id).toBe(invoiceId);
+  await sql`UPDATE billing.usage_legs SET next_rating_at = now() WHERE id = ${late}`;
+  await usageService(db).recover();
+  expect(
+    await sql`SELECT rating_status, invoice_id FROM billing.usage_legs WHERE id = ${late}`,
+  ).toEqual([{ rating_status: "rated", invoice_id: null }]);
 });
 
 test("included US minutes survive rating before the renewal scan", async () => {
