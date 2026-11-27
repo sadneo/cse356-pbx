@@ -103,7 +103,7 @@ class Phone:
                 )
 
     def ping(self):
-        # RFC 5626 keepalive: the edge answers a double CRLF with a single one.
+        # RFC 5626: the edge answers a double CRLF with a single one.
         self.send("\r\n\r\n")
         self.connection.settimeout(15)
         pong = self.connection.recv(16)
@@ -118,7 +118,7 @@ def marker(name, text=""):
 
 
 def wait(name):
-    # Long enough for a phone to outlive the edge's idle connection lifetime.
+    # Longer than the edge's idle connection lifetime.
     deadline = time.monotonic() + 900
     ping = time.monotonic() + (args.crlf or 0)
     while not (args.directory / name).exists():
@@ -162,7 +162,7 @@ try:
                 "Content-Length: 0", "", "",
             ]))
         elif message.startswith("ACK "):
-            # Keep collecting briefly so extra branches cannot hide behind the first ACK.
+            # Keep listening briefly for extra branches.
             acknowledged = True
     assert len(branches) == 1, branches
     marker("passed", repr(branches))

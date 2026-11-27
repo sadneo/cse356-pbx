@@ -162,7 +162,7 @@ pkgs.testers.runNixOSTest (
               client.succeed(register + "unknown vm-phone-password --expected 401")
               client.succeed(register + "phone_a vm-phone-password --aor phone_b --expected 403")
               client.succeed(register + "phone_a vm-phone-password --from-user phone_b --expected 403")
-              # SIPp closes its stream connections; both UDP contacts remain durable.
+              # SIPp closes its stream connections, leaving the two UDP contacts.
               server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc \"SELECT count(*) FROM kamailio.location WHERE username='phone_a'\")\" = 2", timeout=90)
               contacts = "2"
               server.fail("PGPASSWORD=vm-test-database-password psql -h 127.0.0.1 -U pbx_kamailio -d pbx -c 'SELECT * FROM telephony.sip_directory'")
@@ -253,14 +253,12 @@ pkgs.testers.runNixOSTest (
               server.succeed("install -d -m 0700 -o 1000 -g 1000 /run/test-kamailio-peer /run/test-spool-peer")
               def ruids(node):
                   return re.findall(r"Ruid: (\S+)", server.succeed(f"podman exec {node} kamcmd -s unix:/run/kamailio/kamailio_ctl ul.dump"))
-              # phone_t has no contacts left by other subtests. Registered on the first node before the
-              # peer starts, so the peer gets it both from the database and from the DMQ sync. Repeated
-              # because the two loads race.
+              # Registered before the peer starts, so the peer loads it from both the database and the
+              # DMQ sync. Repeated because the two loads race.
               failures = []
               for iteration in range(20):
                   if iteration:
-                      # An ended call's dialog row outlives a stop that follows the call too closely
-                      # (delayed dialog storage), and later takeovers would find it.
+                      # A stop right after a call can leave its dialog row for later takeovers.
                       server.wait_until_succeeds("test \"$(sudo -u postgres psql -d pbx -Atc 'SELECT count(*) FROM kamailio.dialog')\" = 0", timeout=15)
                       server.succeed("podman stop --time 30 kamailio-peer && podman rm kamailio-peer")
                   client.succeed(register + "phone_t vm-phone-password --local-port 6006")
@@ -275,7 +273,6 @@ pkgs.testers.runNixOSTest (
                   )
                   server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
                   server.wait_until_succeeds("podman exec kamailio-peer kamcmd -s unix:/run/kamailio/kamailio_ctl ul.dump | grep -q 'AoR: phone_t@'", timeout=60)
-                  # The callee fails on a second INVITE branch, so the call reaches the phone once.
                   status, output = client.execute(f"python3 ${./calls/run.py} {peer} ${./calls} ${../sip/register.py} ${../sip/register.xml} ${../sipp/busy.xml} caller_a phone_t 6006 200 --target 105 --registered 2>&1")
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
                   for node in ["kamailio", "kamailio-peer"]:
@@ -284,7 +281,6 @@ pkgs.testers.runNixOSTest (
                           failures.append(f"iteration {iteration}: {node} holds a contact twice: {found}")
                   if status != 0:
                       failures.append(f"iteration {iteration}: call through the peer failed: {output[-2000:]}")
-              print(f"DUPRATE {len({failure.split(':')[0] for failure in failures})}/20")
               assert not failures, "\n".join(failures)
               # Registered on the peer while both run, then called through the first node.
               client.succeed(calls + f"caller_a phone_t 6006 200 --target 105 --register-address {peer}")
@@ -296,11 +292,11 @@ pkgs.testers.runNixOSTest (
               return server.succeed(f"${image.kamailio}/sbin/kamcmd -s unix:/run/{directory}/kamailio_ctl {command}")
 
           def phone_contacts(command="ul.dump", routable=False):
-              # One round trip observes both edges, keeping observation delay out of the deadlines.
+              # One round trip for both edges keeps polling delay out of the deadlines.
               dumps = server.succeed(" && echo EDGE && ".join(
                   f"${image.kamailio}/sbin/kamcmd -s unix:/run/{directory}/kamailio_ctl {command}" for directory in nodes
               )).split("EDGE\n")
-              # A removed contact stays listed as "deleted" until that edge's next cleanup tick.
+              # A removed contact is listed as "deleted" until the next timer tick.
               return [
                   [address for address, expires in re.findall(r"Address: (sip:phone_t@\S+)\s+Expires: (\S+)", dump) if not (routable and expires == "deleted")]
                   for dump in dumps
@@ -310,10 +306,6 @@ pkgs.testers.runNixOSTest (
               while phone_contacts(command, routable) != expected:
                   assert time.monotonic() < deadline, f"{message}{phone_contacts(command, routable)}"
                   time.sleep(0.05)
-              remaining = deadline - time.monotonic()
-              assert remaining > 0, f"{message}deadline passed"
-              print(f"Contacts settled {remaining:.2f} s before the deadline: {expected}")
-              return time.monotonic()
 
           def start_phone(name, address, transport, options=""):
               directory = f"/run/{name}"
@@ -322,35 +314,32 @@ pkgs.testers.runNixOSTest (
               return directory, client.succeed(f"cat {directory}/a").strip()
 
           def slow_timer(signal):
-              """Signals the first edge's slow timer process, which runs usrloc's cleanup timer."""
+              """Signals the first edge's usrloc timer process."""
               [pid] = re.findall(r"PID: (\d+)\s+DSC: slow timer", kamcmd("test-kamailio", "core.psx"))
               hosts = dict(line.split() for line in server.succeed("podman top kamailio pid hpid").splitlines()[1:])
               server.succeed(f"kill -{signal} {hosts[pid]}")
 
-          # Counts DMQ contact removals between the edges, in either direction.
+          # Counts DMQ contact removals between the edges.
           removals = "OUTPUT -p udp --dport 5090 -m string --algo bm --string '{\"action\":2,' -m comment --comment dmq-removals"
 
           def removals_sent():
               return int(re.findall(r"^\s*(\d+)\s+\d+.*dmq-removals", server.succeed("iptables -nvxL OUTPUT"), re.M)[0])
 
           def wait_for_removal(closed_at, message):
-              # The usrloc timer runs every second, so routing stops after about one tick and listing
-              # after the peer's next tick. The 5 s bound absorbs a stalled ul.dump poll on a loaded
-              # builder.
-              unroutable = wait_for_contacts([[], []], closed_at + 5, f"{message} still routable: ", routable=True)
-              gone = wait_for_contacts([[], []], closed_at + 5, f"{message} remains: ")
-              print(f"{message}: unroutable after {unroutable - closed_at:.2f} s, gone after {gone - closed_at:.2f} s")
+              # Removal takes about one 1 s timer tick per edge; 5 s allows for slow polls.
+              wait_for_contacts([[], []], closed_at + 5, f"{message} still routable: ", routable=True)
+              wait_for_contacts([[], []], closed_at + 5, f"{message} remains: ")
 
           def lifecycle(address, transport, lookup=False):
               unit = f"cleanup-{address}-{transport}" + ("-lookup" if lookup else "")
               directory, a = start_phone(unit, address, transport)
               wait_for_contacts([[a], [a]], time.monotonic() + 5)
-              # Foreign contacts must outlive several local cleanup ticks while A is open.
+              # Neither edge's timer may drop a contact whose connection is on the other edge.
               time.sleep(2)
               assert phone_contacts() == [[a], [a]], phone_contacts()
               if lookup:
                   server.succeed(f"iptables -I {removals}")
-                  # A held timer lets the call's lookup find the lost connection before cleanup does.
+                  # Stop the timer so the call's lookup finds the lost connection first.
                   slow_timer("STOP")
               closed_at = time.monotonic()
               client.succeed(f"touch {directory}/close")
@@ -364,13 +353,11 @@ pkgs.testers.runNixOSTest (
                       slow_timer("CONT")
               wait_for_removal(closed_at, "Closed A before B registers")
               if lookup:
-                  # Later cleanup ticks must not repeat the removal, and the peer must not echo it.
                   time.sleep(3)
                   sent = removals_sent()
                   server.succeed(f"iptables -D {removals}")
                   assert sent == 1, f"DMQ removals sent: {sent}"
               client.succeed(f"test -f {directory}/closed; test ! -f {directory}/b; touch {directory}/reconnect")
-              # A phone that failed to reconnect never writes b; fail fast instead of the 900 s default.
               client.wait_until_succeeds(f"test -f {directory}/b", timeout=120)
               b = client.succeed(f"cat {directory}/b").strip()
               assert a != b, (a, b)
@@ -410,7 +397,7 @@ pkgs.testers.runNixOSTest (
               while [sorted(contacts) for contacts in phone_contacts()] != [both, both] or server.succeed(location).split() != both:
                   assert time.monotonic() < deadline, (phone_contacts(), server.succeed(location))
                   time.sleep(0.05)
-              # The peer also writes its copy, so both edges need the database delete.
+              # Let the peer write its copy too.
               time.sleep(2)
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'REVOKE DELETE ON kamailio.location FROM pbx_kamailio'")
               try:
@@ -419,31 +406,26 @@ pkgs.testers.runNixOSTest (
                   before = denied_writes()
                   closed_at = time.monotonic()
                   client.succeed("touch /run/database-retry/close")
-                  # One timer tick; 5 s absorbs a stalled poll (see wait_for_removal).
-                  unroutable = wait_for_contacts([[live], [live]], closed_at + 5, "Closed A remains in lookups: ", lookups)
-                  print(f"Closed A unroutable after {unroutable - closed_at:.2f} s")
-                  # Retries back off (1, 2, 4, 8 s, ...), so 20 s of outage costs each edge about five
-                  # attempts instead of one per timer tick.
+                  wait_for_contacts([[live], [live]], closed_at + 5, "Closed A remains in lookups: ", lookups)
+                  # With backoff, 20 s costs each edge about five attempts.
                   time.sleep(closed_at + 20 - time.monotonic())
                   attempts = denied_writes() - before
                   assert 2 <= attempts <= 12, f"Failed delete attempts by both edges: {attempts}"
-                  # A is still an expired entry with its row in place.
+                  # A stays in memory, unroutable, with its row in place.
                   assert [sorted(contacts) for contacts in phone_contacts()] == [both, both], phone_contacts()
                   assert phone_contacts(lookups) == [[live], [live]], phone_contacts(lookups)
                   assert server.succeed(location).split() == both, server.succeed(location)
               finally:
                   server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'GRANT DELETE ON kamailio.location TO pbx_kamailio'")
-              # The next retry comes at most 30 s (the backoff cap) after the last failure.
               wait_for_contacts([[live], [live]], time.monotonic() + 35)
               assert server.succeed(location).split() == [live], server.succeed(location)
-              # Retries neither repeat the removal nor make the peer echo it.
               sent = removals_sent()
               server.succeed(f"iptables -D {removals}")
               assert sent == 1, f"DMQ removals sent: {sent}"
               client.succeed("systemctl stop database-retry")
               server.succeed("podman restart kamailio-peer")
               server.wait_for_open_port(5060, addr=peer, timeout=timedelta(seconds=60))
-              # Startup loads the database and synchronizes from the first edge; neither brings A back.
+              # Neither the database load nor the DMQ sync brings A back.
               wait_for_contacts([[live], [live]], time.monotonic() + 30)
               assert server.succeed(location).split() == [live], server.succeed(location)
 
@@ -453,13 +435,11 @@ pkgs.testers.runNixOSTest (
                   before = denied_writes()
                   started_at = time.monotonic()
                   _, a = start_phone("write-retry", "${serverIP}", "tcp")
-                  # Inserts back off like deletes: 20 s of failures cost each edge about five attempts.
                   while time.monotonic() < started_at + 20:
                       held = phone_contacts(lookups)
                       assert all(a in contacts for contacts in held), held
                       time.sleep(0.5)
                   attempts = denied_writes() - before
-                  print(f"Failed contact writes by both edges in 20 s: {attempts}")
                   assert 2 <= attempts <= 12, f"Failed write attempts by both edges: {attempts}"
               finally:
                   server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c 'GRANT INSERT, UPDATE ON kamailio.location TO pbx_kamailio'")
@@ -467,8 +447,8 @@ pkgs.testers.runNixOSTest (
               client.succeed("systemctl stop write-retry")
               wait_for_contacts([[live], [live]], time.monotonic() + 5)
 
-              # Review Focus 1: an unreachable database (packets dropped) must not delay REGISTER.
-              # Only the usrloc timers' connections are cut; authentication keeps its own.
+              # An unreachable database must not stall REGISTER. Only the usrloc timers' connections
+              # are cut; authentication keeps its own.
               def timer_database_ports(container, directory):
                   [pid] = re.findall(r"PID: (\d+)\s+DSC: slow timer", kamcmd(directory, "core.psx"))
                   hosts = dict(line.split() for line in server.succeed(f"podman top {container} pid hpid").splitlines()[1:])
@@ -477,7 +457,6 @@ pkgs.testers.runNixOSTest (
 
               ports = timer_database_ports("kamailio", "test-kamailio") + timer_database_ports("kamailio-peer", "test-kamailio-peer")
               assert ports, server.succeed("ss -tnpH dst 127.0.0.1:5432")
-              # New connections are dropped too, so a reconnecting timer stays cut off.
               cut = [f"OUTPUT -p tcp -d 127.0.0.1 --dport 5432 --sport {port} -j DROP" for port in ports]
               cut.append("OUTPUT -p tcp -d 127.0.0.1 --dport 5432 --syn -j DROP")
               latencies = []
@@ -490,12 +469,7 @@ pkgs.testers.runNixOSTest (
                       sent_at = time.monotonic()
                       client.succeed(register + f"phone_t vm-phone-password --local-port {6011 + index} --timeout 20")
                       latencies.append(time.monotonic() - sent_at)
-                  print(f"REGISTER latency while the database is unreachable: {[round(latency, 2) for latency in latencies]}")
-                  # A failed write holds its hash slot's lock for its query timeouts and reconnects:
-                  # about 6 s per failed write, about 12 s for a process's first upsert after it
-                  # starts (db_postgres also looks up the table's constraint). These REGISTERs all go
-                  # to the first edge, whose lookup is done, so a REGISTER waits for at most one
-                  # failed write (about 6.2 s plus SIPp's 0.8 s); two in a row would exceed 10 s.
+                  # A failed write holds its hash slot for about 6 s; waiting on two would exceed 10 s.
                   assert max(latencies) < 10, latencies
                   time.sleep(max(0, cut_at + 20 - time.monotonic()))
               finally:
@@ -505,15 +479,11 @@ pkgs.testers.runNixOSTest (
               for node in ["kamailio", "kamailio-peer"]:
                   server.succeed(f"podman exec {node} kamcmd -s unix:/run/kamailio/kamailio_ctl ul.rm location phone_t@pbx.test")
               wait_for_contacts([[], []], time.monotonic() + 2, "Removed contacts still routable: ", routable=True)
-              # A stored contact leaves memory with its database delete, which waits out the
-              # backoff left by the outage (at most 30 s).
+              # Deletes wait out the backoff left by the outage (at most 30 s).
               wait_for_contacts([[], []], time.monotonic() + 35)
-              # A contact whose write failed during the cut can leave memory as unstored while a row
-              # for it exists. Such rows are listed for the record and cleared; later subtests need none.
+              # A write that timed out during the cut may still have stored its row, so only contacts
+              # registered then may leave one behind.
               leftover = server.succeed("sudo -u postgres psql -d pbx -Atc \"SELECT ruid, contact, callid, expires, last_modified FROM kamailio.location WHERE username='phone_t'\"").strip().splitlines()
-              print(f"LEFTOVER ROWS {len(leftover)}: {' ; '.join(leftover)}")
-              # Only contacts registered during the cut can have such a row; any other row would be a
-              # stored contact that left memory without its delete.
               assert all(re.search(r"\|sip:phone_t@[^|]*:601[1-5];", row) for row in leftover), leftover
               server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -c \"DELETE FROM kamailio.location WHERE username='phone_t'\"")
 
@@ -523,25 +493,22 @@ pkgs.testers.runNixOSTest (
               plain = "Contact: <sip:[service]@[local_ip]:[local_port];transport=[transport]>"
               # location.instance holds 255 characters, so every write of this contact fails.
               long = "<urn:x:" + "a" * 300 + ">"
-              # Both edges write again once the part 2 outage's backoff has run out.
+              # Wait for the previous outage's backoff to run out.
               client.succeed(register + "phone_t vm-phone-password --local-port 6029")
               server.wait_until_succeeds(f"{rows} | grep -q ':6029;'", timeout=40)
               client.succeed("cat > /tmp/long-instance.xml <<'XML'\n" + open("${../sip/register.xml}").read().replace(plain, f"{plain};+sip.instance=\"{long}\"") + "XML")
               client.succeed("python3 ${../sip/register.py} ${serverIP} /tmp/long-instance.xml phone_t vm-phone-password --local-port 6030")
-              # phone_t contacts registered after the bad one follow it in the timer's walk; contacts
-              # of other users land in other hash slots.
+              # Contacts after the bad one, in its record and in other hash slots.
               good = [("phone_t", 6031 + index) for index in range(4)] + [(user, 6035 + index) for index, user in enumerate(users[1:])]
               for user, port in good:
                   client.succeed(register + f"{user} vm-phone-password --local-port {port}")
-              written_at = time.monotonic()
-              deadline = written_at + 15
+              deadline = time.monotonic() + 15
               while True:
                   stored = server.succeed(rows)
                   if all(f":{port};" in stored for _, port in good):
                       break
                   assert time.monotonic() < deadline, f"Contacts held back by a failing write: {stored}"
                   time.sleep(0.5)
-              print(f"Contacts behind a failing write stored after {time.monotonic() - written_at:.2f} s")
               assert ":6030;" not in stored, stored
               assert any(":6030;" in contact for contact in phone_contacts()[0]), phone_contacts()
               for user in users:
@@ -566,7 +533,6 @@ pkgs.testers.runNixOSTest (
               server.succeed("podman stop --time 30 kamailio-peer")
 
           def edge_holds(contact):
-              """Whether the first edge has the contact and the TCP connection from its port."""
               port = re.findall(r":(\d+);", contact)[0]
               connections = re.findall(r"src_port: (\d+)", kamcmd("test-kamailio", "core.tcp_list"))
               return contact in kamcmd("test-kamailio", "ul.dump"), port in connections
@@ -576,11 +542,9 @@ pkgs.testers.runNixOSTest (
               _, crlf = start_phone("crlf-keepalive", "${serverIP}", "tls", "--crlf 30 --expires 600")
               time.sleep(120)
               assert edge_holds(crlf) == (True, True), edge_holds(crlf)
-              # The phone received every pong.
               client.succeed("systemctl is-active --quiet crlf-keepalive")
               client.succeed("systemctl stop crlf-keepalive")
 
-          # Keepalive timing under test.
           kamailio_cfg = open("${../../images/kamailio/kamailio.cfg}").read()
           idle, intvl = (int(re.findall(rf"^tcp_{name}=(\d+)$", kamailio_cfg, re.M)[0]) for name in ["keepidle", "keepintvl"])
 
@@ -616,11 +580,8 @@ pkgs.testers.runNixOSTest (
               dropped_at = time.monotonic()
               try:
                   while edge_holds(dead) != (False, False):
-                      # The kernel resets the connection at the first keepalive probe after
-                      # tcp_send_timeout (TCP_USER_TIMEOUT) has passed without an answer.
                       assert time.monotonic() < dropped_at + idle + 3 * intvl + 15, f"Dead peer remains: {edge_holds(dead)}"
                       time.sleep(1)
-                  print(f"Dead peer removed {time.monotonic() - dropped_at:.0f} s after its link dropped")
               finally:
                   client.succeed("systemctl stop dead-peer")
                   for rule in rules:
@@ -677,8 +638,7 @@ pkgs.testers.runNixOSTest (
           with subtest("disabled destinations and failed media service reject new calls"):
               server.succeed("sudo -u postgres psql -d pbx -c \"UPDATE telephony.sip_directory SET enabled=false WHERE sip_username='phone_a'\"")
               client.succeed(calls + "caller_a phone_a 6000 404")
-              # phone_b last registered in the tenant-local calls, more than its 300 s registration
-              # ago once the DMQ restart loop ran, so it registers again to stay reachable.
+              # phone_b's earlier registration has expired by now.
               client.succeed(register + "phone_b vm-phone-password --local-port 6002")
               server.succeed("podman stop rtpengine")
               client.succeed(calls + "caller_b phone_b 6002 503")
