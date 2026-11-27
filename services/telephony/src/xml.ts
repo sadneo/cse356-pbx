@@ -249,7 +249,12 @@ export function dialplanXml(call: CallContext, target: DialTarget | undefined): 
         ? firstStep(call, target !== undefined && "external" in target)
         : []),
       action("set", `pbx_hops=${call.hops + 1}`),
-      ...(extensionId ? [action("set", `pbx_target_extension_id=${extensionId}`)] : []),
+      ...(extensionId
+        ? [
+            action("set", `pbx_target_extension_id=${extensionId}`),
+            action("set", `pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`),
+          ]
+        : []),
       ...actions,
     ],
   );
