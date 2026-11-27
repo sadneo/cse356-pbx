@@ -249,11 +249,9 @@ export function dialplanXml(call: CallContext, target: DialTarget | undefined): 
         ? firstStep(call, target !== undefined && "external" in target)
         : []),
       action("set", `pbx_hops=${call.hops + 1}`),
+      // Each extension or voicemail hop is appended, so the call record names every destination.
       ...(extensionId
-        ? [
-            action("set", `pbx_target_extension_id=${extensionId}`),
-            action("set", `pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`),
-          ]
+        ? [action("set", `pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`)]
         : []),
       ...actions,
     ],

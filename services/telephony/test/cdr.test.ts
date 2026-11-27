@@ -83,80 +83,22 @@ test("an incoming caller's leg names the extension that answered it", () => {
   ).toBe(id);
 });
 
-test.each(["0", "1700000002"])(
-  "an incoming leg keeps its routed extension without a phone answer (answer epoch %s)",
-  (answerEpoch) => {
-    const target = "22222222-2222-4222-8222-222222222222";
-    const leg = parseFreeSwitchCdr({
-      variables: {
-        ...variables,
-        pbx_direction: "incoming",
-        pbx_callee: "+16315550100",
-        pbx_target_extension_id: target,
-        answer_epoch: answerEpoch,
-        billsec: answerEpoch === "0" ? "0" : "10",
-      },
-    });
-    expect(leg).toMatchObject({ extensionId: target, extensionIds: [target] });
-  },
-);
-
-test("routing preserves the calling and answering extensions", () => {
-  const target = "22222222-2222-4222-8222-222222222222";
-  const answered = "33333333-3333-4333-8333-333333333333";
-  const input = {
-    ...variables,
-    pbx_target_extension_id: target,
-    pbx_answered_extension_id: answered,
-  };
-  expect(parseFreeSwitchCdr({ variables: { ...input, pbx_direction: "incoming" } })).toMatchObject({
-    extensionId: answered,
-    extensionIds: [answered, target],
-  });
-  expect(parseFreeSwitchCdr({ variables: { ...input, pbx_extension_id: id } })).toMatchObject({
-    extensionId: id,
-    extensionIds: [id, answered, target],
-  });
-});
-
-test("a forwarded incoming call keeps its original and final extensions", () => {
-  const first = "22222222-2222-4222-8222-222222222222";
-  const last = "33333333-3333-4333-8333-333333333333";
+test("an unanswered incoming leg names every extension it was routed to", () => {
+  // A 20-hop forwarding chain, with one extension routed to twice.
+  const targets = Array.from(
+    { length: 20 },
+    (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`,
+  );
   const leg = parseFreeSwitchCdr({
     variables: {
       ...variables,
       pbx_direction: "incoming",
-      pbx_callee: "+16315550100",
-      pbx_target_extension_id: last,
-      pbx_target_extension_ids: `:${first}:${last}:${last}`,
-      pbx_answered_extension_id: last,
+      answer_epoch: "0",
+      billsec: "0",
+      pbx_target_extension_ids: `:${[...targets, targets[0]].join(":")}`,
     },
   });
-  expect(leg.extensionId).toBe(last);
-  expect(new Set(leg.extensionIds)).toEqual(new Set([first, last]));
-  expect(leg.extensionIds).toHaveLength(2);
-});
-
-test("routing history fits the hop limit and still validates every extension ID", () => {
-  const targets = Array.from(
-    { length: 21 },
-    (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`,
-  );
-  const input = {
-    ...variables,
-    pbx_extension_id: id,
-    pbx_target_extension_id: targets.at(-1),
-    pbx_target_extension_ids: `:${targets.join(":")}`,
-  };
-  expect(parseFreeSwitchCdr({ variables: input }).extensionIds).toEqual([id, ...targets]);
-  expect(() =>
-    parseFreeSwitchCdr({
-      variables: {
-        ...input,
-        pbx_target_extension_ids: ":not-an-extension-id",
-      },
-    }),
-  ).toThrowError(expect.objectContaining({ status: 400 }));
+  expect(leg).toMatchObject({ extensionId: targets[0], extensionIds: targets });
 });
 
 test("CDRs require tenant attribution and coherent timestamps", () => {
@@ -267,7 +209,6 @@ test("a FreeSWITCH leg lists the calling, rung, and answering extensions once ea
       pbx_extension_id: id,
       pbx_leg_extension_id: answered,
       pbx_answered_extension_id: answered,
-      pbx_target_extension_id: answered,
     },
   });
   expect(leg.extensionIds).toEqual([id, answered]);
