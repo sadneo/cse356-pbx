@@ -75,7 +75,11 @@ runner.
   Provisioning, or Billing are down. Cross-service reads otherwise go through explicit internal RPCs.
 - **Messaging.** `packages/runtime/src/messaging.ts` delivers events through a transactional outbox
   and inbox over RabbitMQ, at least once. Consumers deduplicate by event ID and ignore snapshots
-  older than the revision they hold, so superseded snapshots can be skipped safely.
+  older than the revision they hold, so superseded snapshots can be skipped safely. Replicas
+  consume a queue concurrently, so two snapshots of a new aggregate can insert the same row at
+  once; `consume` retries a transaction that fails with a unique violation, which then takes the
+  `ON CONFLICT` path. Any other handler error exits the process and leaves the event for
+  redelivery.
 - **Tenancy and SIP.** All businesses share one immutable SIP realm with globally unique SIP
   usernames; short extension numbers resolve inside the caller's business
   ([addenda](doc/requirements/AGENTS.md)). Phones and browsers use standard SIP digest. PBX returns

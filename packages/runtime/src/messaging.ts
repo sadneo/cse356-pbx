@@ -192,6 +192,27 @@ function pruneInbox(db: Database, inbox: ReturnType<typeof messagingTables>["inb
   setInterval(() => void prune(), pruneInterval).unref();
 }
 
+const uniqueViolationAttempts = 3;
+
+/**
+ * Replicas consume a queue concurrently, so two snapshots of a new aggregate can insert the same
+ * row at once. ON CONFLICT resolves that only on its target index; every other unique index on the
+ * table raises a unique violation instead. That error arrives after the other transaction commits,
+ * so running the transaction again takes the ON CONFLICT path.
+ */
+export async function retryUniqueViolations<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const code =
+        (error as { code?: string }).code ?? (error as { cause?: { code?: string } }).cause?.code;
+      if (code !== "23505" || attempt >= uniqueViolationAttempts) throw error;
+      logger.warn({ err: error, attempt }, "event_unique_violation_retried");
+    }
+  }
+}
+
 export async function consume<Q extends keyof typeof subscriptions>(
   db: Database,
   inbox: ReturnType<typeof messagingTables>["inbox"],
@@ -226,16 +247,18 @@ export async function consume<Q extends keyof typeof subscriptions>(
         channel.ack(message);
         return;
       }
-      const afterCommit = await db.transaction(async (tx) => {
-        const inserted = await tx
-          .insert(inbox)
-          .values({ id: value.id })
-          .onConflictDoNothing()
-          .returning({ id: inbox.id });
-        return inserted.length
-          ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
-          : undefined;
-      });
+      const afterCommit = await retryUniqueViolations(() =>
+        db.transaction(async (tx) => {
+          const inserted = await tx
+            .insert(inbox)
+            .values({ id: value.id })
+            .onConflictDoNothing()
+            .returning({ id: inbox.id });
+          return inserted.length
+            ? await handle(tx, value.payload as EventPayloads[(typeof subscriptions)[Q]])
+            : undefined;
+        }),
+      );
       if (typeof afterCommit === "function") {
         try {
           await afterCommit();
