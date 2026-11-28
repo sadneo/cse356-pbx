@@ -1,7 +1,11 @@
 import argparse
+import os
 import pathlib
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 from xml.dom import minidom
 
@@ -23,6 +27,9 @@ parser.add_argument("--from-user")
 parser.add_argument("--call-id", help="the caller's Call-ID; the callee skips the forged BYE, "
                                       "whose shell command would need to quote it")
 parser.add_argument("--rtp-failure", action="store_true")
+parser.add_argument("--stray-rtp", action="store_true",
+                    help="another socket sends RTP to every relay port mid-call; the echo check "
+                         "fails if the relay forwards it")
 parser.add_argument("--transport", default="u1")
 parser.add_argument("--replaces", help="this user takes over the answered call with Replaces")
 parser.add_argument("--replaces-expected", default="200")
@@ -52,14 +59,17 @@ def append_actions(scenario, node, xml):
         action.appendChild(scenario.importNode(child, True))
 
 
-def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False, opus=False, reinvite=False):
+def caller_scenario(expected, replaces=None, g723=False, answer_pcmu=False, opus=False, reinvite=False,
+                    talk_ms=3000):
     """caller.xml expecting `expected`, optionally taking over a call with a Replaces header.
 
     With `answer_pcmu`, the caller also offers DTMF events, as FreeSWITCH does, and the answer must
-    still offer its PCMU. Audio through G.723.1 returns altered, so that call sends none.
+    still offer its PCMU. Audio through G.723.1 returns altered, so that call sends none. The
+    answered call carries audio for `talk_ms` before the BYE.
     """
     scenario = minidom.parse(str(scenarios / "caller.xml"))
     root = scenario.documentElement
+    root.getElementsByTagName("pause")[0].setAttribute("milliseconds", str(talk_ms))
     if g723 or answer_pcmu or opus:
         for node in root.getElementsByTagName("nop"):
             root.removeChild(node)
@@ -293,6 +303,21 @@ def srtp_callee_scenario(register_scenario):
     return scenario.toxml(encoding="UTF-8")
 
 
+def send_stray_rtp(address):
+    """Sends PCMU noise from one socket to every even relay port for two seconds.
+
+    It starts once the relay has had its 3 seconds to learn each stream's peer, so a relay that
+    forwards packets from any source delivers the noise into the call's echo check.
+    """
+    time.sleep(5)
+    stray = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for sequence in range(100):
+        header = struct.pack("!BBHII", 0x80, 0, sequence, sequence * 160, 0x5EED5EED)
+        for port in range(20000, 20200, 2):
+            stray.sendto(header + os.urandom(160), (address, port))
+        time.sleep(0.02)
+
+
 # The SRTP callee's REGISTER and the caller's INVITE share this Call-ID. It is unique per run so
 # that repeated SRTP calls do not reuse an earlier dialog.
 srtp_call = f"srtp-callee-{time.time_ns()}@pbx.test"
@@ -356,7 +381,9 @@ with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory) / "caller.xml"
         path.write_bytes(caller_scenario(
             args.expected, g723=args.g723, answer_pcmu=args.callee_g723,
-            opus=args.opus, reinvite=args.reinvite))
+            opus=args.opus, reinvite=args.reinvite, talk_ms=9000 if args.stray_rtp else 3000))
+        if args.stray_rtp:
+            threading.Thread(target=send_stray_rtp, args=(args.address,), daemon=True).start()
         # SIPp counts an echo arriving later than the next 20 ms send as an error, which CPU contention causes.
         command = [
             "sipp", f"{args.address}:5060", "-sf", str(path), "-s", args.target,

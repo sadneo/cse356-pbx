@@ -17,6 +17,10 @@ let
     "--timeout=60"
     "--silent-timeout=120"
     "--delete-delay=0"
+    # Learns each stream's peer from the packets matching the SDP address and port, so a stray
+    # stream that reaches a fresh port first is not mistaken for the peer. Kamailio's
+    # strict-source flag then drops everything else.
+    "--endpoint-learning=heuristic"
     # Clears offers whose answer or delete never arrived, which otherwise hold codec state for an
     # hour. Unanswered calls ring for well under this.
     "--offer-timeout=300"
