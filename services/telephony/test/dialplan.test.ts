@@ -96,6 +96,20 @@ test("leaving a message plays the greeting and records into the upload spool", (
   );
 });
 
+test("extension and voicemail routes record their extension before connecting", () => {
+  const record = `set pbx_target_extension_ids=\${pbx_target_extension_ids}:${extensionId}`;
+  const dialed = actions(dialplanXml({ ...base, reason: "bridge" }, { extension }));
+  const bridge = dialed.findIndex((step) => step.startsWith("bridge "));
+  expect(dialed.slice(0, bridge)).toContain(record);
+  const mailbox = actions(
+    dialplanXml(
+      { ...base, destination: "vm_101" },
+      { mailbox: { id: extensionId, number: "101", greeting: false } },
+    ),
+  );
+  expect(mailbox.slice(0, mailbox.indexOf("answer"))).toContain(record);
+});
+
 test("the voicemail check hands the caller's mailbox to the httapi conversation", () => {
   const xml = dialplanXml(
     { ...base, context: "public", destination: "*98" },

@@ -157,6 +157,11 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
   const endedAt = epoch(v.end_epoch, true)!;
   if (endedAt < startedAt || (answeredAt && (answeredAt < startedAt || answeredAt > endedAt)))
     throw new ORPCError("BAD_REQUEST", { message: "Invalid call timestamp ordering" });
+  // Extensions and voicemail boxes the dialplan routed this call to, oldest first (see xml.ts).
+  const targets =
+    typeof v.pbx_target_extension_ids === "string"
+      ? v.pbx_target_extension_ids.split(":").filter(Boolean)
+      : [];
   const parsed = callLegSchema.safeParse({
     source: "freeswitch",
     sourceLegId: callId.data,
@@ -166,13 +171,18 @@ export function parseFreeSwitchCdr(input: Record<string, unknown>): CallLegEnded
     caller: v.pbx_caller ?? v.sip_from_user ?? "unknown",
     callee: v.pbx_callee ?? v.destination_number ?? v.sip_req_user ?? "unknown",
     // A leg FreeSWITCH placed to an extension names it; others carry the calling extension, or
-    // for incoming calls the extension that answered.
+    // for incoming calls the answering extension or the routed extension when no phone answered.
     extensionId:
-      v.pbx_leg_extension_id ?? v.pbx_extension_id ?? v.pbx_answered_extension_id ?? null,
+      v.pbx_leg_extension_id ??
+      v.pbx_extension_id ??
+      v.pbx_answered_extension_id ??
+      targets.at(-1) ??
+      null,
     extensionIds: distinct([
       v.pbx_extension_id,
       v.pbx_leg_extension_id,
       v.pbx_answered_extension_id,
+      ...targets,
     ]),
     did: typeof v.pbx_did === "string" ? v.pbx_did : null,
     external,

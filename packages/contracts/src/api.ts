@@ -769,14 +769,15 @@ export const callLegSchema = z
     extensionId: id
       .nullable()
       .describe(
-        "The extension this leg rang, or for other legs the calling extension; null when neither is known.",
+        "The extension this leg rang, otherwise the calling or answering extension. An incoming leg no phone answered names the last extension or voicemail box it was routed to.",
       ),
     extensionIds: z
       .array(id)
-      .max(10)
+      // 20 route hops, a final rejected target, and calling/rung/answering extensions.
+      .max(24)
       .default([])
       .describe(
-        "Every extension on this leg: the calling extension, the extension it rang, and the extension that answered it. Searching by extension matches any of them.",
+        "Every extension on this leg: the calling extension, the extension it rang, the extension that answered it, and each extension or voicemail box it was routed to. Searching by extension matches any of them.",
       ),
     did: z
       .string()

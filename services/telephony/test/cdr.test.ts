@@ -83,6 +83,24 @@ test("an incoming caller's leg names the extension that answered it", () => {
   ).toBe(id);
 });
 
+test("an unanswered incoming leg names every extension it was routed to", () => {
+  // A 20-hop forwarding chain, with one extension routed to twice.
+  const targets = Array.from(
+    { length: 20 },
+    (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`,
+  );
+  const leg = parseFreeSwitchCdr({
+    variables: {
+      ...variables,
+      pbx_direction: "incoming",
+      answer_epoch: "0",
+      billsec: "0",
+      pbx_target_extension_ids: `:${[...targets, targets[0]].join(":")}`,
+    },
+  });
+  expect(leg).toMatchObject({ extensionId: targets[0], extensionIds: targets });
+});
+
 test("CDRs require tenant attribution and coherent timestamps", () => {
   expect(() =>
     parseFreeSwitchCdr({ variables: { ...variables, pbx_business_id: undefined } }),

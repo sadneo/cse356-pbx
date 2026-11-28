@@ -139,6 +139,9 @@ direct.
 - **Dialplan.** FreeSWITCH fetches each step from Telephony ([xml.ts](../../services/telephony/src/xml.ts)).
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
   through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
+  Each extension or voicemail hop appends its extension to `pbx_target_extension_ids` before
+  dialing or answering. The call record lists every routed extension, so a forwarded or unanswered
+  call is found under each of them, and names the last one when no phone answered.
 - **Incoming DID calls.** The DID provider sends INVITEs from any address in `KAM_DID_IPS` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
