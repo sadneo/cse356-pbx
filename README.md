@@ -65,7 +65,7 @@ release promotion and the existing cluster, and [the service guide](doc/add-serv
 adding a deployable.
 
 The [CI runner guide](doc/ci-runner.md) covers provisioning and maintaining the self-hosted Ubuntu
-runner, and [the staging guide](doc/staging.md) covers rebuilding the staging environment.
+runner, and [the staging guide](doc/staging.md) covers bringing up the staging environment.
 
 ## Design decisions
 

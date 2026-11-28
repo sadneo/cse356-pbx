@@ -1,7 +1,8 @@
 # Staging environment
 
-Staging is a second copy of the platform on Clanode, used for load tests and for checking candidate
-commits before production. It has no running VMs at the moment; this guide covers how to rebuild it.
+Staging is a second copy of the platform on Clanode, brought up on demand for load tests and for
+checking candidate commits before production, and torn down afterward. This guide covers how to
+bring it up.
 
 The staging configuration lives on the `scale/staging-pr` branch, not on `main`. The relevant files
 on that branch are:
@@ -32,8 +33,8 @@ Only staging-1 has a floating IP; every other host is reached through it with `P
 
 ## State outside the configuration
 
-The NixOS configuration covers everything except the steps below. Each must be redone by hand on new
-VMs.
+The NixOS configuration covers everything except the steps below. Each must be done by hand on every
+bring-up.
 
 **Builders (staging-build, staging-build2)**
 
@@ -80,7 +81,7 @@ open.
 Garage data, the k3s join token, Kubernetes volumes and the TLS certificates are recreated by the
 configuration and need no backup.
 
-## Rebuild order
+## Bring-up order
 
 1. Create the VMs and ports, then confirm `ssh -F ssh_config staging-<n>` works from a laptop on
    the `scale/staging-pr` branch.
