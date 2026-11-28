@@ -238,6 +238,17 @@ pkgs.testers.runNixOSTest (
               assert quoted == f"{call_id}|102|101|200", quoted
               assert server.succeed(others) == before, before
 
+          with subtest("RTP from a source other than the call's peer stays out of the call"):
+              import re
+              client.succeed(calls + "caller_a phone_a 6000 200 --stray-rtp")
+              server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              # The caller sends from port 8000 and the callee echoes everything back, so the relay
+              # sends the caller what it received from it. Forwarded stray packets, and their
+              # echoes, add at least 100 to the packets it sends.
+              stats = re.findall(r"<> +\S+:8000 *, SSRC \w+, in (\d+) p, .* out (\d+) p", server.succeed("podman logs rtpengine 2>&1"))
+              received, sent = map(int, stats[-1])
+              assert received > 300 and sent - received < 50, stats[-1]
+
           with subtest("metrics report registration, call, and capacity counters"):
               metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
               values = dict(line.split()[:2] for line in metrics.splitlines() if line and not line.startswith("#"))
