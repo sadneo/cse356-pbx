@@ -182,7 +182,8 @@ let
               imagePullPolicy = "Never";
               # Kamailio's offers pick "pub" for phones and "priv" for FreeSWITCH.
               args =
-                lib.remove "--listen-ng=127.0.0.1:${toString ngPort}" media.defaultArgs
+                lib.subtractLists [ "--listen-ng=127.0.0.1:${toString ngPort}" "--table=-1" ] media.defaultArgs
+                ++ media.kernelArgs
                 ++ [
                   "--listen-ng=${node.address}:${toString ngPort}"
                   "--interface=pub/${node.address}!${node.publicAddress}"
@@ -197,7 +198,16 @@ let
                   "--homer-id=3"
                 ];
               readinessProbe.exec.command = media.readinessCommand;
-              securityContext = containerSecurity;
+              # Root with CAP_NET_ADMIN manages the nftables rule for in-kernel forwarding.
+              securityContext = containerSecurity // {
+                runAsNonRoot = false;
+                runAsUser = 0;
+                runAsGroup = 0;
+                capabilities = {
+                  drop = [ "ALL" ];
+                  add = [ "NET_ADMIN" ];
+                };
+              };
               resources = {
                 requests = {
                   # About 3 cores relay ~300 concurrent calls, nearly all transcoded. An accurate
@@ -367,6 +377,14 @@ in
     systemd.tmpfiles.rules =
       lib.optional edge "d ${edgeSpoolPath} 0700 1000 1000 -"
       ++ lib.optional freeswitchHost "d ${freeswitchSpoolPath} 0700 1000 1000 -";
+
+    # RTPEngine forwards streams that need no transcoding in the kernel.
+    boot.extraModulePackages = lib.optional mediaHost (
+      config.boot.kernelPackages.callPackage ../../packages/rtpengine/kernel-module.nix {
+        rtpengine = media.daemon;
+      }
+    );
+    boot.kernelModules = lib.optional mediaHost "nft_rtpengine";
 
     # The standby binds the virtual address before keepalived assigns it.
     boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = lib.mkIf edge 1;

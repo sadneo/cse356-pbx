@@ -62,11 +62,7 @@ stdenv.mkDerivation (finalAttrs: {
   # G723 and transcoding drops the audio. Annex A only toggles silence suppression.
   patches = [ ./g723-format-params.patch ];
   postPatch = "patchShebangs utils";
-  # shortcut: userspace forwarding; add kernel forwarding when tested.
-  makeFlags = [
-    "without_nftables=yes"
-    "RTPENGINE_VERSION=${finalAttrs.version}"
-  ];
+  makeFlags = [ "RTPENGINE_VERSION=${finalAttrs.version}" ];
   enableParallelBuilding = true;
   buildPhase = ''
     runHook preBuild

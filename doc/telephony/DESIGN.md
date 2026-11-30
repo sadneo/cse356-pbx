@@ -207,9 +207,15 @@ and picks an instance by a hash of the Call-ID over the instances that answer. B
 therefore pick the same instance for a call, and a failed instance is skipped for new calls. Each
 instance has two interfaces: `pub` on the node's address, advertising its floating IP over the UDP
 range in the platform module, and `priv` on the node's address for legs to FreeSWITCH. Kamailio
-picks them with `direction=` flags in `route[MEDIA_POLICY]`. Forwarding and transcoding run in
-userspace. FreeSWITCH uses plain RTP toward RTPEngine on 16384-19999, open only to the media
-nodes.
+picks them with `direction=` flags in `route[MEDIA_POLICY]`. FreeSWITCH uses plain RTP toward
+RTPEngine on 16384-19999, open only to the media nodes.
+
+Streams that need no transcoding, about half of all packets under grader load, are forwarded in the
+kernel by RTPEngine's `nft_rtpengine` module, which each media node loads at boot. Transcoded
+streams run in userspace. RTPEngine installs its forwarding rule in its own `inet filter` nftables
+table, apart from the `ip filter` table that iptables-nft manages for the NixOS firewall and
+kube-proxy, so its container runs as root with only `NET_ADMIN`. Without the module it relays
+everything in userspace; its log shows "Kernelizing media stream" for each stream the kernel takes.
 
 The standby binds the virtual address before holding it (`net.ipv4.ip_nonlocal_bind`). FreeSWITCH
 uses `Recreate`, which interrupts its calls. Kamailio loads its certificate at startup, so a
@@ -245,8 +251,8 @@ renewed certificate needs an edge restart.
   Valkey instance for it.
 - Feature execution reads current configuration at each step; pinning a call to the configuration
   revision it started with is not implemented.
-- Automatic certificate reload, RTPEngine kernel forwarding, and capacity sizing from load tests, including
-  transcoding CPU per call.
+- Automatic certificate reload and capacity sizing from load tests, including transcoding CPU per
+  call.
 
 ## References
 
