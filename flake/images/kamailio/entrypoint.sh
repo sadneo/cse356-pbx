@@ -25,7 +25,7 @@ export PSTN_US_USERNAME="${PSTN_US_USERNAME-}" PSTN_US_PASSWORD="${PSTN_US_PASSW
 export PSTN_INTL_USERNAME="${PSTN_INTL_USERNAME-}" PSTN_INTL_PASSWORD="${PSTN_INTL_PASSWORD-}"
 
 export KAM_NODE_IP="${KAM_NODE_IP:-$KAM_SIP_IP}"
-# RTPEngine instances Kamailio spreads calls across.
+# RTPEngine instances Kamailio spreads calls across, each optionally `=<weight>` (default 1).
 export KAM_RTPENGINE_IPS="${KAM_RTPENGINE_IPS:-127.0.0.1}"
 
 # Values become native Kamailio preprocessor definitions, rather than shell templates.
@@ -35,7 +35,7 @@ for name in KAM_SIP_IP KAM_PUBLIC_IP KAM_NODE_IP; do
     exit 1
   fi
 done
-for name in KAM_DID_IPS KAM_FREESWITCH_IPS KAM_RTPENGINE_IPS; do
+for name in KAM_DID_IPS KAM_FREESWITCH_IPS; do
   if [[ ! ${!name} =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(,[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)*$ ]]; then
     echo "$name must be a comma-separated list of IPv4 addresses" >&2
     exit 1
@@ -44,9 +44,15 @@ done
 # A comma-separated list of addresses becomes one anchored regex, with dots matched literally.
 did_re="${KAM_DID_IPS//./[.]}"
 export KAM_DID_RE="^(${did_re//,/|})\$"
+if [[ ! $KAM_RTPENGINE_IPS =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(=[1-9][0-9]*)?(,[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(=[1-9][0-9]*)?)*$ ]]; then
+  echo "KAM_RTPENGINE_IPS must be a comma-separated list of IPv4 addresses, each optionally =<weight>" >&2
+  exit 1
+fi
 rtpengine_sock=""
 for address in ${KAM_RTPENGINE_IPS//,/ }; do
-  rtpengine_sock+="${rtpengine_sock:+ }udp:${address}:2223"
+  weight=""
+  [[ $address == *=* ]] && weight="=${address#*=}"
+  rtpengine_sock+="${rtpengine_sock:+ }udp:${address%%=*}:2223${weight}"
 done
 export KAM_RTPENGINE_SOCK="$rtpengine_sock"
 if [[ ! $SIP_REALM =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! $PUBLIC_ORIGIN =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]]; then

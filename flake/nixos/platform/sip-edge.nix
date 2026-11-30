@@ -253,6 +253,11 @@ in
               type = lib.types.str;
               description = "Public IPv4 address that reaches the node, advertised to phones in SDP.";
             };
+            weight = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 1;
+              description = "Relative share of new calls this node's RTPEngine receives.";
+            };
           };
         }
       );
@@ -261,7 +266,7 @@ in
         publicAddress = cfg.publicAddress;
       }) cfg.nodes;
       defaultText = lib.literalExpression "the edge nodes, advertising the SIP public address";
-      description = "Nodes that run RTPEngine, keyed by node name. Kamailio spreads calls across every RTPEngine that answers, by a hash of the Call-ID, so each node needs its own public address.";
+      description = "Nodes that run RTPEngine, keyed by node name. Kamailio spreads calls across every RTPEngine that answers, by a hash of the Call-ID weighted by `weight`, so each node needs its own public address.";
     };
     virtualAddress = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -497,7 +502,9 @@ in
                           KAM_PUBLIC_IP = cfg.publicAddress;
                           KAM_DID_IPS = lib.concatStringsSep "," cfg.didAddresses;
                           KAM_FREESWITCH_IPS = lib.concatStringsSep "," freeswitchAddresses;
-                          KAM_RTPENGINE_IPS = lib.concatStringsSep "," mediaAddresses;
+                          KAM_RTPENGINE_IPS = lib.concatStringsSep "," (
+                            lib.mapAttrsToList (_: node: "${node.address}=${toString node.weight}") cfg.mediaNodes
+                          );
                           # Resolves to every edge node, including those still starting.
                           KAM_DMQ_NOTIFY = "sip:sip-edge-dmq.pbx.svc.cluster.local:${toString dmqPort}";
                           SIP_REALM = platform.sipRealm;
