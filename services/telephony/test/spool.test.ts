@@ -143,3 +143,30 @@ test("recordings upload in parallel", async () => {
   expect(peak).toBe(4);
   expect(await ls(dir, "recordings")).toEqual([]);
 });
+
+test("a recordings backlog does not hold up voicemail", async () => {
+  const dir = await spool(
+    Object.fromEntries(["a", "b", "c", "d", "e", "f", "g"].map((n) => [n, 60_000])),
+  );
+  await mkdir(join(dir, "voicemail-messages"));
+  const message = join(dir, "voicemail-messages", "message.wav");
+  await writeFile(message, wav("message"));
+  const at = new Date(Date.now() - 60_000);
+  await utimes(message, at, at);
+  let recordingsDone = 0,
+    recordingsDoneAtVoicemail = -1;
+  let release = () => {};
+  const recordingsHeld = new Promise<void>((resolve) => (release = resolve));
+  await drainSpool(dir, async (route) => {
+    if (route === "voicemail-messages") {
+      recordingsDoneAtVoicemail = recordingsDone;
+      release();
+    } else {
+      await recordingsHeld;
+      recordingsDone++;
+    }
+    return 201;
+  });
+  expect(recordingsDoneAtVoicemail).toBe(0);
+  expect(await ls(dir, "voicemail-messages")).toEqual([]);
+});
