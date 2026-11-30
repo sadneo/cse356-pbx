@@ -25,6 +25,14 @@ let
     # hour. Unanswered calls ring for well under this.
     "--offer-timeout=300"
   ];
+  # Forwards streams that need no transcoding in the kernel, through the nft_rtpengine module (see
+  # ../../packages/rtpengine/kernel-module.nix). The daemon installs its nftables rule in its own
+  # `inet filter` table, apart from the `ip filter` table iptables-nft manages, and needs root with
+  # CAP_NET_ADMIN to do so. Without the module it logs an error and relays everything in userspace.
+  kernelArgs = [
+    "--table=0"
+    "--nftables-family=inet"
+  ];
   image = dockerTools.buildLayeredImage {
     inherit name;
     contents = [
@@ -46,7 +54,7 @@ let
         "https://github.com/${(lib.importJSON ../../release.json).repository}";
     };
     passthru = {
-      inherit defaultArgs;
+      inherit daemon defaultArgs kernelArgs;
       readinessCommand = [
         "${netcat}/bin/nc"
         "-z"

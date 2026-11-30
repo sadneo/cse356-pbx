@@ -5,6 +5,7 @@ let
   media = pkgs.callPackage ../../images/rtpengine { };
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   telephony = pkgs.callPackage ../../../services/telephony/package.nix { };
+  mediaArgs = lib.remove "--table=-1" media.defaultArgs ++ media.kernelArgs;
 in
 pkgs.testers.runNixOSTest (
   { config, ... }:
@@ -13,8 +14,14 @@ pkgs.testers.runNixOSTest (
   in
   {
     name = "kamailio-listeners";
-    nodes.server = {
+    nodes.server = { config, ... }: {
       imports = [ ../podman.nix ];
+      boot.extraModulePackages = [
+        (config.boot.kernelPackages.callPackage ../../packages/rtpengine/kernel-module.nix {
+          rtpengine = media.daemon;
+        })
+      ];
+      boot.kernelModules = [ "nft_rtpengine" ];
       virtualisation = {
         cores = 2;
         memorySize = 2048;
@@ -85,7 +92,7 @@ pkgs.testers.runNixOSTest (
       server.succeed("sudo -u postgres psql -d pbx -v ON_ERROR_STOP=1 -f ${./database.sql}")
       server.succeed("podman load -i ${image}")
       server.succeed("podman load -i ${media}")
-      server.succeed("podman run -d --name rtpengine --network host --read-only --cap-drop ALL --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs media.defaultArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
+      server.succeed("podman run -d --name rtpengine --network host --read-only --user 0 --cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges ${media.imageRef} ${lib.escapeShellArgs mediaArgs} --interface=pub/${serverIP} --interface=priv/${serverIP} --port-min=20000 --port-max=20199")
       server.wait_for_open_port(9900, addr="127.0.0.1")
       # No FreeSWITCH answers at KAM_FREESWITCH_IPS, so diverted calls end with their own status.
       database = (
@@ -217,6 +224,10 @@ pkgs.testers.runNixOSTest (
               ]:
                   client.succeed(calls + arguments)
                   server.wait_until_succeeds("echo 'list numsessions' | nc -N 127.0.0.1 9900 | grep -qx 'Current sessions total: 0'")
+              # The PCMU calls need no transcoding, so the kernel module relays their media.
+              logs = server.succeed("podman logs rtpengine 2>&1")
+              assert "Kernelizing media stream" in logs, logs
+              assert "KERNEL FORWARDING" not in logs and "NFTABLES" not in logs, logs
 
           with subtest("direct calls leave one call record per dialog"):
               # Answered and cancelled dialogs. Busy and offline calls divert to FreeSWITCH, which
