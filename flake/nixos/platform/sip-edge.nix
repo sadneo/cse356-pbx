@@ -443,7 +443,11 @@ in
         extraConfig = "preempt_delay 60";
         unicastSrcIp = cfg.nodes.${nodeName};
         unicastPeers = keepalivedPeers;
-        virtualIps = [ { addr = "${virtualAddress}/32"; } ];
+        # flannel takes the first non-deprecated address on the interface and prefers permanent ones,
+        # so a k3s start while this node holds the address would tunnel pod traffic from it and lose
+        # the pod network when the address moves. Deprecating it keeps flannel on the node address.
+        # The module has no option for preferred_lft and copies addr into the line verbatim.
+        virtualIps = [ { addr = "${virtualAddress}/32 preferred_lft 0"; } ];
         trackScripts = [ "sip_edge" ];
       };
     };
