@@ -316,13 +316,13 @@ function route(call: CallContext, target: DialTarget): Action[] {
   const legs = (
     members: { number: string; seconds?: number; extensionId?: string | undefined }[],
     separator: "," | "|",
-    forwarded: boolean,
   ) =>
-    // Kamailio files PSTN legs under the session and the calling extension.
+    // Kamailio files PSTN legs under the session and the calling extension, and never forwards
+    // or diverts these legs: FreeSWITCH handles their busy and no-answer outcomes itself.
     "{sip_h_X-PBX-Trunk=${pbx_trunk_token}," +
     `sip_h_X-PBX-Business=${call.businessId},sip_h_X-PBX-Session=\${pbx_session_id}${
       call.extension ? `,sip_h_X-PBX-Extension=${call.extension.id}` : ""
-    }${forwarded ? ",sip_h_X-PBX-Forwarded=1" : ""}}` +
+    },sip_h_X-PBX-Forwarded=1}` +
     members
       .map(({ number, seconds, extensionId }) => {
         // Each leg's call record names whom it rang, and an extension that answers is also
@@ -350,7 +350,7 @@ function route(call: CallContext, target: DialTarget): Action[] {
         ? [action("set", `effective_caller_id_number=${call.extension.number}`)]
         : []),
       action("set", "hangup_after_bridge=true"),
-      action("bridge", legs([{ number: target.external }], ",", true)),
+      action("bridge", legs([{ number: target.external }], ",")),
     ];
   if ("blocked" in target) return blocked;
 
@@ -404,9 +404,12 @@ function route(call: CallContext, target: DialTarget): Action[] {
 
   if ("extension" in target) {
     const extension = target.extension;
-    if (call.reason === "bridge" || (!call.reason && extension.simultaneousNumbers.length > 0)) {
+    // Forwarded legs ring even with forward-always set, as Kamailio does for direct calls.
+    const reason = call.reason ?? (!call.forwarded && extension.forwardAlways ? "always" : null);
+    if (!reason || reason === "bridge") {
       // FreeSWITCH rings the devices and external numbers together and handles busy and
-      // no-answer itself.
+      // no-answer itself, so the call keeps its channel and session through any forward. Its
+      // legs tell Kamailio not to divert them.
       const members = [
         { number: extension.number, extensionId: extension.id },
         ...extension.simultaneousNumbers.map((number) => ({ number })),
@@ -415,30 +418,21 @@ function route(call: CallContext, target: DialTarget): Action[] {
         action("set", "continue_on_fail=true"),
         action("set", "hangup_after_bridge=true"),
         action("set", `call_timeout=${noAnswerSeconds}`),
-        action("bridge", legs(members, ",", true)),
+        action("bridge", legs(members, ",")),
         action("set", "pbx_divert=${originate_disposition}"),
         action("transfer", `${extension.number} ${business}`),
       ];
     }
-    if (call.reason) {
-      const forward = {
-        always: extension.forwardAlways,
-        busy: extension.forwardBusy,
-        noanswer: extension.forwardNoAnswer,
-      }[call.reason];
-      // Forwarding chains end in the last extension's voicemail.
-      return [
-        action("set", "pbx_forwarded=true"),
-        action("unset", "pbx_divert"),
-        transfer((!call.forwarded && forward) || `vm:${extension.number}`, "NORMAL_CLEARING"),
-      ];
-    }
+    const forward = {
+      always: extension.forwardAlways,
+      busy: extension.forwardBusy,
+      noanswer: extension.forwardNoAnswer,
+    }[reason];
+    // Forwarding chains end in the last extension's voicemail.
     return [
-      action("set", "hangup_after_bridge=true"),
-      action(
-        "bridge",
-        legs([{ number: extension.number, extensionId: extension.id }], ",", call.forwarded),
-      ),
+      action("set", "pbx_forwarded=true"),
+      action("unset", "pbx_divert"),
+      transfer((!call.forwarded && forward) || `vm:${extension.number}`, "NORMAL_CLEARING"),
     ];
   }
 
@@ -460,7 +454,6 @@ function route(call: CallContext, target: DialTarget): Action[] {
             extensionId: target.extensionIds?.[member.number],
           })),
           config.strategy === "simultaneous" ? "," : "|",
-          true,
         ),
       ),
       transfer(config.noAnswerDestination, "NO_ANSWER"),
