@@ -58,8 +58,9 @@ in
       default = {
         telephony = 2;
         calls-media = 2;
+        billing = 3;
       };
-      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Calls/media runs two to spread event consumers and recording uploads. Each replica adds up to five PostgreSQL connections (twenty for calls-media) against max_connections = 200.";
+      description = "Replica count per application Deployment (default 1). Telephony serves call setup for Kamailio and FreeSWITCH, so it keeps one replica up during rollouts. Calls/media runs two to spread event consumers and recording uploads. Billing runs three because each replica rates call legs one at a time, about 400 a minute, and peak traffic produces about 850. Each replica adds up to five PostgreSQL connections (twenty for calls-media) against max_connections = 200.";
     };
 
     postgresInstances = lib.mkOption {
