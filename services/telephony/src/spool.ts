@@ -23,43 +23,51 @@ const audioConcurrency = 6;
 
 export type Upload = (route: string, query: string, path: string, size: number) => Promise<number>;
 
+/** Drains every route at once, so a backlog of recordings never holds up voicemail or CDRs. */
 export async function drainSpool(dir: string, upload: Upload, now = Date.now()) {
-  for (const route of spoolRoutes) {
-    const files = (
-      await readdir(join(dir, route)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") logger.error({ err: error, route }, "Spool read failed");
-        return [];
-      })
-    )
-      .filter((file) => /\.(wav|json|jsonl)$/.test(file))
-      .sort();
-    // Kamailio still has its newest file open; equal-width epochs keep name order by age.
-    if (route === "kamailio-cdr") files.pop();
-    const deliver = async (name: string) => {
-      const path = join(dir, route, name);
-      const { mtimeMs, size } = await stat(path);
-      if (now - mtimeMs < settleMs) return;
-      // FreeSWITCH writes audio only as media arrives and sets the RIFF length when it closes the
-      // file, so a call without media for a while looks settled before it is finished.
-      if (name.endsWith(".wav") && now - mtimeMs <= retryMs && !(await wavComplete(path, size)))
-        return;
-      const query = name.replace(/\.wav$/, "");
-      const status = await upload(route, query, path, size).catch((error: unknown) => {
-        logger.warn({ err: error, route }, "Spooled upload failed; retry scheduled");
-        return 0;
-      });
-      if (status >= 200 && status < 300) await unlink(path);
-      else if (!(status === 0 || status === 404 || status >= 500) || now - mtimeMs > retryMs) {
-        logger.error({ route, status }, "Spooled upload rejected");
-        await mkdir(join(dir, "failed", route), { recursive: true });
-        await rename(path, join(dir, "failed", route, name));
-      }
-    };
-    await pMap(files, deliver, {
-      stopOnError: false,
-      concurrency: route === "recordings" || route === "voicemail-messages" ? audioConcurrency : 1,
+  await Promise.all(spoolRoutes.map((route) => drainRoute(dir, route, upload, now)));
+}
+
+async function drainRoute(
+  dir: string,
+  route: (typeof spoolRoutes)[number],
+  upload: Upload,
+  now: number,
+) {
+  const files = (
+    await readdir(join(dir, route)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") logger.error({ err: error, route }, "Spool read failed");
+      return [];
+    })
+  )
+    .filter((file) => /\.(wav|json|jsonl)$/.test(file))
+    .sort();
+  // Kamailio still has its newest file open; equal-width epochs keep name order by age.
+  if (route === "kamailio-cdr") files.pop();
+  const deliver = async (name: string) => {
+    const path = join(dir, route, name);
+    const { mtimeMs, size } = await stat(path);
+    if (now - mtimeMs < settleMs) return;
+    // FreeSWITCH writes audio only as media arrives and sets the RIFF length when it closes the
+    // file, so a call without media for a while looks settled before it is finished.
+    if (name.endsWith(".wav") && now - mtimeMs <= retryMs && !(await wavComplete(path, size)))
+      return;
+    const query = name.replace(/\.wav$/, "");
+    const status = await upload(route, query, path, size).catch((error: unknown) => {
+      logger.warn({ err: error, route }, "Spooled upload failed; retry scheduled");
+      return 0;
     });
-  }
+    if (status >= 200 && status < 300) await unlink(path);
+    else if (!(status === 0 || status === 404 || status >= 500) || now - mtimeMs > retryMs) {
+      logger.error({ route, status }, "Spooled upload rejected");
+      await mkdir(join(dir, "failed", route), { recursive: true });
+      await rename(path, join(dir, "failed", route, name));
+    }
+  };
+  await pMap(files, deliver, {
+    stopOnError: false,
+    concurrency: route === "recordings" || route === "voicemail-messages" ? audioConcurrency : 1,
+  });
 }
 
 async function wavComplete(path: string, size: number) {
