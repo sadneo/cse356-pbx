@@ -60,14 +60,16 @@ in
           resources = {
             # Shares nodes with RTPEngine and FreeSWITCH, which request whole CPUs; every service's
             # queries and Kamailio's startup connections wait on the primary when the node is busy.
+            # The limit also covers the page cache, so it bounds how much of the database stays in
+            # memory; call history searches read from disk when it doesn't fit.
             requests = {
               cpu = "1";
-              memory = "384Mi";
+              memory = "2Gi";
             };
-            limits.memory = "1Gi";
+            limits.memory = "4Gi";
           };
           postgresql.parameters = {
-            shared_buffers = "128MB";
+            shared_buffers = "1GB";
             # Each Kamailio SIP worker holds about two connections (auth and SQL), on both edge nodes.
             max_connections = "200";
             # Most WAL is full-page images, which compress well.
