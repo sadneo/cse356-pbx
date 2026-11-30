@@ -164,9 +164,20 @@ let
               freeswitchReplicas = 3;
               # Every node relays media. Each public address is an OpenStack floating IP on the
               # node's port, which also carries the "tele" security group.
+              # 16-vCPU nodes take twice the media of the 8-vCPU ones.
               mediaNodes = lib.mapAttrs (name: node: {
                 address = node.config.services.k3s.nodeIP;
                 publicAddress = mediaPublicAddresses.${name};
+                weight =
+                  if
+                    builtins.elem name [
+                      "cluster-6"
+                      "cluster-7"
+                    ]
+                  then
+                    2
+                  else
+                    1;
               }) nodes;
               preferredNode = "cluster-1";
               # Host-network processes reach pods on other nodes from the node's Flannel address,
