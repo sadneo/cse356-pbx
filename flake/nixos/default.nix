@@ -9,6 +9,8 @@ let
     cluster-3 = "130.245.168.238";
     cluster-4 = "130.245.168.215";
     cluster-5 = "130.245.168.233";
+    cluster-6 = "130.245.168.218";
+    cluster-7 = "130.245.170.33";
   };
   mkHive =
     preloadImages:
@@ -151,9 +153,14 @@ let
               interface = "ens3";
               # cluster-1 holds the virtual address while healthy, so its CPU goes to Kamailio and
               # media. The fourth node lets a rollout start a replacement while an instance drains.
-              freeswitchNodes = lib.genAttrs [ "cluster-2" "cluster-3" "cluster-4" "cluster-5" ] (
-                node: nodes.${node}.config.services.k3s.nodeIP
-              );
+              freeswitchNodes = lib.genAttrs [
+                "cluster-2"
+                "cluster-3"
+                "cluster-4"
+                "cluster-5"
+                "cluster-6"
+                "cluster-7"
+              ] (node: nodes.${node}.config.services.k3s.nodeIP);
               freeswitchReplicas = 3;
               # Every node relays media. Each public address is an OpenStack floating IP on the
               # node's port, which also carries the "tele" security group.
@@ -184,6 +191,14 @@ let
       cluster-5.services.k3s = {
         role = "agent";
         nodeIP = "10.0.1.120";
+      };
+      cluster-6.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.2.41";
+      };
+      cluster-7.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.2.168";
       };
     };
 
