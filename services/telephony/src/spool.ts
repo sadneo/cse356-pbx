@@ -9,6 +9,7 @@ import { mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import pMap from "p-map";
 import { logger } from "@pbx/runtime/log";
 
@@ -26,6 +27,25 @@ export type Upload = (route: string, query: string, path: string, size: number) 
 /** Drains every route at once, so a backlog of recordings never holds up voicemail or CDRs. */
 export async function drainSpool(dir: string, upload: Upload, now = Date.now()) {
   await Promise.all(spoolRoutes.map((route) => drainRoute(dir, route, upload, now)));
+}
+
+/** Drains each route in its own loop until `signal` aborts. A pass over a large recordings backlog
+ * can take hours, so files reaching other routes meanwhile go out on those routes' next passes. */
+export async function runSpool(
+  dir: string,
+  upload: Upload,
+  { intervalMs = 10_000, signal }: { intervalMs?: number; signal?: AbortSignal } = {},
+) {
+  await Promise.all(
+    spoolRoutes.map(async (route) => {
+      while (!signal?.aborted) {
+        await drainRoute(dir, route, upload, Date.now()).catch((error: unknown) =>
+          logger.error({ err: error, route }, "Spool upload pass failed"),
+        );
+        await sleep(intervalMs, undefined, { signal }).catch(() => {});
+      }
+    }),
+  );
 }
 
 async function drainRoute(
@@ -58,7 +78,7 @@ async function drainRoute(
       return 0;
     });
     if (status >= 200 && status < 300) await unlink(path);
-    else if (!(status === 0 || status === 404 || status >= 500) || now - mtimeMs > retryMs) {
+    else if (!retryable(status) || now - mtimeMs > retryMs) {
       logger.error({ route, status }, "Spooled upload rejected");
       await mkdir(join(dir, "failed", route), { recursive: true });
       await rename(path, join(dir, "failed", route, name));
@@ -69,6 +89,10 @@ async function drainRoute(
     concurrency: route === "recordings" || route === "voicemail-messages" ? audioConcurrency : 1,
   });
 }
+
+/** No response, a mailbox not projected yet, a timeout, or a receiver that is down or overloaded. */
+const retryable = (status: number) =>
+  status === 0 || status === 404 || status === 408 || status === 429 || status >= 500;
 
 async function wavComplete(path: string, size: number) {
   const file = await open(path);
