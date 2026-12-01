@@ -46,6 +46,7 @@ in
         }
         // lib.optionalAttrs platform.sipEdge.enable {
           "kamailio.json" = dashboard ./dashboards/kamailio.nix;
+          "media.json" = dashboard ./dashboards/media.nix;
         };
       };
     };
