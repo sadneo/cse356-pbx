@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { fc, test } from "@fast-check/vitest";
+import { expect } from "vitest";
 import { authorizeExternalLeg, callerE164, dialedE164, routeOutbound } from "../src/policy.ts";
 
 const external = { external: true };
@@ -86,12 +87,37 @@ test("outbound calls route by the vendor rate decks and need billing and a calle
   });
 });
 
-test("outbound numbers are dialed only in the accepted US and international forms", () => {
-  expect(dialedE164("2125550199")).toBe("+12125550199");
-  expect(dialedE164("12125550199")).toBe("+12125550199");
-  expect(dialedE164("+442071234567")).toBe("+442071234567");
-  expect(dialedE164("011442071234567")).toBe("+442071234567");
-  // Nine digits, or eleven not starting with 1, are none of the accepted forms.
-  for (const dialed of ["441234567", "44207123456", "+0123456789", "011"])
-    expect(dialedE164(dialed)).toBeNull();
+const digits = (length: number) => fc.stringMatching(new RegExp(`^\\d{${length}}$`));
+
+test.prop([digits(10)])("US numbers dial as 10 digits or 1 + 10 digits", (national) => {
+  const e164 = dialedE164(national);
+  expect([`+1${national}`, null]).toContain(e164);
+  expect(dialedE164(`1${national}`)).toBe(e164);
+  expect(dialedE164(`+1${national}`)).toBe(e164);
+});
+
+test.prop([fc.stringMatching(/^\d{1,16}$/)])(
+  "the 011 prefix dials the same as +, and other digit strings are not numbers",
+  (number) => {
+    // 011 and seven digits is a US number instead.
+    if (number.length !== 7) expect(dialedE164(`011${number}`)).toBe(dialedE164(`+${number}`));
+    if (!/^1?\d{10}$/.test(number) && !number.startsWith("011"))
+      expect(dialedE164(number)).toBeNull();
+  },
+);
+
+test.prop([fc.stringMatching(/^\+?\d{0,16}$/)])(
+  "dialed numbers come back as E.164 that dials and identifies callers unchanged",
+  (dialed) => {
+    const e164 = dialedE164(dialed);
+    if (e164 === null) return;
+    expect(e164).toMatch(/^\+[1-9]\d{5,14}$/);
+    expect(dialedE164(e164)).toBe(e164);
+    expect(callerE164(e164)).toBe(e164);
+  },
+);
+
+test("a trunk 0 dialed after the country code is dropped", () => {
+  expect(dialedE164("+4402071234567")).toBe("+442071234567");
+  expect(dialedE164("0114402071234567")).toBe("+442071234567");
 });

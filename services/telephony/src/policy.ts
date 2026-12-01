@@ -47,7 +47,8 @@ export function dialedE164(dialed: string): string | null {
         ? `+${dialed.slice(3)}`
         : dialed;
   if (!/^\+[1-9]\d{5,14}$/.test(international)) return null;
-  return parsePhoneNumberFromString(international)?.isPossible() ? international : null;
+  const number = parsePhoneNumberFromString(international);
+  return number?.isPossible() ? number.number : null;
 }
 
 /**

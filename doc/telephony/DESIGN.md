@@ -156,7 +156,8 @@ direct.
   in Billing's account snapshot.
 - **Outbound PSTN.** An extension's external call goes to FreeSWITCH, which bridges it back through
   Kamailio. Before every PSTN leg, Kamailio asks Telephony (`/internal/calls/outbound`), which
-  accepts the course dialing forms, picks the vendor by the longest prefix in the shared rate decks
+  accepts the course dialing forms and normalizes them to E.164 (dropping a trunk `0` dialed after
+  the country code), picks the vendor by the longest prefix in the shared rate decks
   (`packages/contracts/src/rates`), applies the past-due and international add-on checks, and
   presents the business's lowest live number as caller ID. Kamailio answers the vendor's digest
   challenge. A refused leg is recorded as `blocked`.

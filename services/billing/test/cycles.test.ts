@@ -1,23 +1,18 @@
-import { expect, test } from "vitest";
+import { fc, test } from "@fast-check/vitest";
+import { expect } from "vitest";
 import { nextRetry } from "../src/cycles.ts";
 
 const hour = 3_600_000;
 const created = new Date("2026-11-11T05:00:00Z");
-const after = (hours: number) => created.getTime() + hours * hour;
-const retryAfter = (hours: number) => {
-  const next = nextRetry(created, after(hours));
-  return next && (next.getTime() - created.getTime()) / hour;
-};
+// Hours after the invoice at which failed renewals retry: 1h, then 3h, 12h, 24h, 72h, 168h later,
+// and once more at the two-week cutoff.
+const schedule = [1, 4, 16, 40, 112, 280, 336];
 
-test("failed renewals retry at 1h, 4h, 16h, 40h, 112h and 280h, then once at two weeks", () => {
-  expect([0, 1, 4, 16, 40, 112, 280].map((at) => retryAfter(at))).toEqual([
-    1, 4, 16, 40, 112, 280, 336,
-  ]);
-  expect(retryAfter(0.5)).toBe(1);
-  expect(retryAfter(200)).toBe(280);
-});
-
-test("renewals stop retrying automatically after two weeks", () => {
-  expect(retryAfter(336)).toBeNull();
-  expect(retryAfter(1000)).toBeNull();
-});
+test.prop([fc.integer({ min: 0, max: 400 * hour })])(
+  "failed renewals retry at the next scheduled point and stop after two weeks",
+  (elapsed) => {
+    const next = nextRetry(created, created.getTime() + elapsed);
+    const expected = schedule.find((at) => at * hour > elapsed);
+    expect(next && (next.getTime() - created.getTime()) / hour).toBe(expected ?? null);
+  },
+);

@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { fc, test } from "@fast-check/vitest";
+import { expect } from "vitest";
 import { Decimal } from "../src/decimal.ts";
 import {
   billableSeconds,
@@ -44,23 +45,31 @@ function outgoing(callee: string, vendor: "us" | "intl", answeredSeconds: number
   };
 }
 
-test("answered time bills in 30/6 increments", () => {
-  expect([0, 1, 12, 30, 31, 40, 61, 90].map(billableSeconds)).toEqual([
-    0, 30, 30, 30, 36, 42, 66, 90,
-  ]);
+test.prop([fc.nat(100_000)])("answered time bills in 30/6 increments", (answered) => {
+  const billed = billableSeconds(answered);
+  if (answered === 0) return void expect(billed).toBe(0);
+  expect(billed).toBeGreaterThanOrEqual(Math.max(30, answered));
+  expect(billed % 6).toBe(0);
+  expect(billed === 30 || billed - answered < 6).toBe(true);
 });
 
-test("the longest prefix across both decks picks the vendor, and unlisted destinations have no route", () => {
-  expect(findRoute(decks, "+12125550100")).toMatchObject({ vendor: "us", prefix: "1" });
-  expect(findRoute(decks, "+18085550100")).toMatchObject({ vendor: "us", prefix: "1808" });
-  expect(findRoute(decks, "+12045550100")).toMatchObject({ vendor: "intl", prefix: "1204" });
-  expect(findRoute(decks, "+17875550100")).toMatchObject({
-    vendor: "intl",
-    destination: "Puerto Rico",
-  });
-  expect(findRoute(decks, "+4915112345678")).toMatchObject({ prefix: "4915" });
-  expect(findRoute(decks, "+84912345678")).toBeNull();
+// Short prefixes over a few digits, so random numbers often match several rows.
+const row = fc.record({
+  prefix: fc.stringMatching(/^[1-3]{1,4}$/),
+  destination: fc.string(),
+  ratePerMinute: fc.constant("0.01"),
 });
+const rows = fc.array(row, { maxLength: 8 });
+
+test.prop([fc.record({ us: rows, intl: rows }), fc.stringMatching(/^[1-3]{0,8}$/)])(
+  "the longest prefix across both decks picks the vendor, and unlisted destinations have no route",
+  (decks, digits) => {
+    const route = findRoute(decks, `+${digits}`);
+    const longest = [...decks.us, ...decks.intl].filter((row) => digits.startsWith(row.prefix));
+    expect(route?.prefix.length ?? 0).toBe(Math.max(0, ...longest.map((row) => row.prefix.length)));
+    if (route) expect(decks[route.vendor].map((row) => row.prefix)).toContain(route.prefix);
+  },
+);
 
 test("vendor cost is per answered second without 30/6", () => {
   // 61s at $0.006/min = 0.61 cents; 30/6 would have made it 66s.
@@ -70,22 +79,25 @@ test("vendor cost is per answered second without 30/6", () => {
   expect(costCents(1, "0.0110")).toBe("0.018333");
 });
 
-test("US legs use shared included minutes first, then fractional cents with no per-call rounding", () => {
-  const all = rateLeg({ ...outgoing("+12125550100", "us", 61), includedSecondsRemaining: 600 });
-  expect(all).toMatchObject({
-    kind: "us",
-    includedSeconds: 66,
-    chargedSeconds: 0,
-    chargeCents: "0",
-  });
-
-  const split = rateLeg({ ...outgoing("+12125550100", "us", 61), includedSecondsRemaining: 30 });
-  // 66 billable seconds: 30 included, 36 charged = 0.6 min x 6c = 3.6c.
-  expect(split).toMatchObject({ includedSeconds: 30, chargedSeconds: 36, chargeCents: "3.6" });
-
-  // Included time is free to the customer but still costs us the vendor's per-second rate.
-  expect(all).toMatchObject({ costCents: "0.61" });
-});
+test.prop([fc.nat(10_000), fc.nat(1_000).map((minutes) => minutes * 6)])(
+  "US legs use shared included minutes first, then fractional cents with no per-call rounding",
+  (answered, remaining) => {
+    const rating = rateLeg({
+      ...outgoing("+12125550100", "us", answered),
+      includedSecondsRemaining: remaining,
+    });
+    if (rating.kind !== "us") return void expect(answered).toBe(0);
+    const { includedSeconds, chargedSeconds, billableSeconds } = rating;
+    expect(includedSeconds + chargedSeconds).toBe(billableSeconds);
+    expect(includedSeconds).toBeLessThanOrEqual(remaining);
+    // Charged time only once the included minutes are used up.
+    if (chargedSeconds > 0) expect(includedSeconds).toBe(remaining);
+    // 6c/min, unrounded.
+    expect(rating.chargeCents).toBe(new Decimal(String(chargedSeconds)).div("10").toString());
+    // Included time is free to the customer but still costs us the vendor's per-second rate.
+    expect(rating.costCents).toBe(costCents(answered, "0.0060"));
+  },
+);
 
 test("US legs are priced at a multiple of the destination's vendor rate", () => {
   // Hawaii: 10 x $0.012 = 12c/min.
