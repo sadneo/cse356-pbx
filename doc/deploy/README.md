@@ -177,7 +177,7 @@ Dashboards are Nix expressions in
 that Grafana's sidecar loads; change them there, since edits saved in the Grafana UI are
 overwritten. The operations overview covers service health, container and node saturation, HTTP
 traffic, calls, and RabbitMQ. The Kamailio dashboard breaks down SIP traffic, registrations,
-dialogs, connections, and how long INVITEs and REGISTERs wait for their first reply per edge pod,
+dialogs, connections, and how long each edge pod takes to relay or answer INVITEs and REGISTERs,
 from the metrics each Kamailio serves on port 9494 of its
 node. The OpenStack security group must admit that port, like node-exporter's 9100, only from
 cluster peers.
