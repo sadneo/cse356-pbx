@@ -208,6 +208,9 @@ pkgs.testers.runNixOSTest (
                   "caller_b phone_b 6002 200",
                   "caller_a phone_a 6000 486",
                   "caller_a phone_a 6000 487",
+                  # Unanswered phones on either transport stop ringing at the no-answer timeout.
+                  "caller_a phone_a 6000 408 --no-answer",
+                  "caller_a phone_a 6000 408 --no-answer --callee-tls",
                   "caller_a phone_a 6000 404 --target 103",
                   "caller_a phone_a 6000 404 --target phone_b",
                   "caller_a phone_a 6000 480 --target 102",
