@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { drainSpool, spoolUpload } from "../src/spool.ts";
+import { drainSpool, runSpool, spoolUpload } from "../src/spool.ts";
 
 // A RIFF header whose length FreeSWITCH has set (or, unfinished, left at 0), then the name.
 const wav = (name: string, finished = true) => {
@@ -27,8 +27,15 @@ const ls = async (dir: string, path: string) =>
 
 test("accepted uploads leave the spool, retryable ones stay, and rejected ones move aside", async () => {
   const minute = 60_000;
-  const dir = await spool({ ok: minute, again: minute, busy: minute, bad: minute, fresh: 1_000 });
-  const statuses: Record<string, number> = { ok: 201, again: 200, busy: 503, bad: 409 };
+  const dir = await spool({
+    ok: minute,
+    again: minute,
+    busy: minute,
+    slow: minute,
+    bad: minute,
+    fresh: 1_000,
+  });
+  const statuses: Record<string, number> = { ok: 201, again: 200, busy: 503, slow: 408, bad: 409 };
   const sent: string[] = [];
   await drainSpool(dir, async (route, query, path) => {
     sent.push(`${route}?${query}`);
@@ -36,7 +43,7 @@ test("accepted uploads leave the spool, retryable ones stay, and rejected ones m
     return statuses[query]!;
   });
   expect(sent).not.toContain("recordings?fresh");
-  expect(await ls(dir, "recordings")).toEqual(["busy.wav", "fresh.wav"]);
+  expect(await ls(dir, "recordings")).toEqual(["busy.wav", "fresh.wav", "slow.wav"]);
   expect(await ls(dir, "failed/recordings")).toEqual(["bad.wav"]);
 });
 
@@ -169,4 +176,34 @@ test("a recordings backlog does not hold up voicemail", async () => {
   });
   expect(recordingsDoneAtVoicemail).toBe(0);
   expect(await ls(dir, "voicemail-messages")).toEqual([]);
+});
+
+test("voicemail spooled during a long recordings pass goes out before that pass ends", async () => {
+  const dir = await spool({ held: 60_000 });
+  await mkdir(join(dir, "voicemail-messages"));
+  const stop = new AbortController();
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let delivered = () => {};
+  const voicemailDelivered = new Promise<void>((resolve) => (delivered = resolve));
+  const running = runSpool(
+    dir,
+    async (route) => {
+      if (route === "recordings") await held;
+      else delivered();
+      return 201;
+    },
+    { intervalMs: 5, signal: stop.signal },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const message = join(dir, "voicemail-messages", "message.wav");
+  await writeFile(message, wav("message"));
+  const at = new Date(Date.now() - 60_000);
+  await utimes(message, at, at);
+  await voicemailDelivered;
+  release();
+  stop.abort();
+  await running;
+  expect(await ls(dir, "voicemail-messages")).toEqual([]);
+  expect(await ls(dir, "recordings")).toEqual([]);
 });

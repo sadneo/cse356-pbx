@@ -36,7 +36,7 @@ import {
 } from "./xml.ts";
 import { hasGreeting, mailbox, mediaContent, mediaKinds, mediaUrl, verifyMedia } from "./media.ts";
 import { voicemailStep } from "./voicemail.ts";
-import { drainSpool, spoolUpload } from "./spool.ts";
+import { runSpool, spoolUpload } from "./spool.ts";
 import { parseFreeSwitchCdr, parseKamailioSpool } from "./cdr.ts";
 import { importKamailioCdrs, storeLeg } from "./legs.ts";
 import { authorizeExternalLeg, callerE164, routeOutbound } from "./policy.ts";
@@ -49,12 +49,7 @@ if (process.argv.includes("--upload-spool")) {
     requiredEnv("TELEPHONY_URL"),
     requiredEnv("INTERNAL_TOKEN"),
   );
-  for (;;) {
-    await drainSpool(spoolDir, upload).catch((error: unknown) =>
-      logger.error({ err: error }, "Spool upload pass failed"),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
-  }
+  await runSpool(spoolDir, upload);
 }
 const { sql, db } = await database(
   "telephony",
