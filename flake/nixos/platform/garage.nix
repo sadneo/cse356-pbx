@@ -361,12 +361,15 @@ in
                     };
                     periodSeconds = 5;
                   };
+                  # The memory limit includes page cache. The SQLite metadata (db plus WAL, a few GB)
+                  # must stay cached, or every lookup reads the volume, which saturates its IOPS cap
+                  # and stalls RPC pings and writes.
                   resources = {
                     requests = {
-                      cpu = "50m";
-                      memory = "96Mi";
+                      cpu = "100m";
+                      memory = "1Gi";
                     };
-                    limits.memory = "256Mi";
+                    limits.memory = "4Gi";
                   };
                   securityContext = containerSecurity;
                 }
