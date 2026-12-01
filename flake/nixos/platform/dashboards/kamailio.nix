@@ -19,10 +19,10 @@ let
     ''sum by (${label}) (label_replace(rate({__name__=~"${nameRe}", pod=~"$pod"}[$__rate_interval]) keep_metric_names, "${label}", "$1", "__name__", "${nameRe}"))'';
 
   perPod = name: legend: target "sum by (pod) (${rate name})" "{{pod}} ${legend}";
-  # Seconds from an INVITE or REGISTER arriving to its first reply; xhttp_prom prints bucket bounds
-  # with six decimals.
-  firstReply =
-    series: by: "sum by (${by}) (rate(kamailio_sip_first_reply_seconds_${series}[$__rate_interval]))";
+  # Seconds from an INVITE or REGISTER arriving until Kamailio relays it or sends a final reply;
+  # xhttp_prom prints bucket bounds with six decimals.
+  handling =
+    series: by: "sum by (${by}) (rate(kamailio_sip_handling_seconds_${series}[$__rate_interval]))";
   gaugePerPod = name: legend: target "sum by (pod) (${sel name})" "{{pod}} ${legend}";
 in
 {
@@ -92,19 +92,19 @@ in
       h = 9;
       panels = [
         (timeseries {
-          title = "% of SIP answers over 2 s";
-          description = "INVITEs and REGISTERs whose first reply (100 Trying, a challenge, or a final reply) left Kamailio more than 2 s after the request arrived. Retransmissions and stateless replies are not counted.";
+          title = "% of SIP requests handled over 2 s";
+          description = "INVITEs and REGISTERs that Kamailio relayed, challenged, or answered more than 2 s after they arrived. The immediate 100 Trying, retransmissions, and stateless replies are not counted.";
           unit = "percent";
           targets = [
-            (target "100 * (1 - ${firstReply ''bucket{le="2.000000", pod=~"$pod"}'' "method"} / ${firstReply ''count{pod=~"$pod"}'' "method"})" "{{method}}")
+            (target "100 * (1 - ${handling ''bucket{le="2.000000", pod=~"$pod"}'' "method"} / ${handling ''count{pod=~"$pod"}'' "method"})" "{{method}}")
           ];
         })
         (timeseries {
-          title = "SIP first reply time (p95)";
-          description = "95th percentile of the time from an INVITE or REGISTER arriving to its first reply.";
+          title = "SIP handling time (p95)";
+          description = "95th percentile of the time from an INVITE or REGISTER arriving until Kamailio relays it or answers it.";
           unit = "s";
           targets = [
-            (target "histogram_quantile(0.95, ${firstReply ''bucket{pod=~"$pod"}'' "method, le"})" "{{method}}")
+            (target "histogram_quantile(0.95, ${handling ''bucket{pod=~"$pod"}'' "method, le"})" "{{method}}")
           ];
         })
       ];

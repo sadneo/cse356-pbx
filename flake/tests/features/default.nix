@@ -556,12 +556,12 @@ pkgs.testers.runNixOSTest (
                   assert int(client.succeed("wc -l </tmp/refused")) == refused
               client.succeed("systemctl stop refusing-freeswitch")
               in_rotation("${clientIP}", "IP")
-          with subtest("Kamailio records how long INVITEs and REGISTERs wait for their first reply"):
+          with subtest("Kamailio records how long it takes to relay or answer INVITEs and REGISTERs"):
               metrics = server.succeed("curl -sf http://${serverIP}:9494/metrics")
               for method in ["INVITE", "REGISTER"]:
-                  count = re.search(rf'^kamailio_sip_first_reply_seconds_count{{method="{method}"}} (\d+)', metrics, re.MULTILINE)
+                  count = re.search(rf'^kamailio_sip_handling_seconds_count{{method="{method}"}} (\d+)', metrics, re.MULTILINE)
                   assert count and int(count[1]) > 0, metrics
-                  within = re.search(rf'^kamailio_sip_first_reply_seconds_bucket{{method="{method}", le="2.000000"}} (\d+)', metrics, re.MULTILINE)
+                  within = re.search(rf'^kamailio_sip_handling_seconds_bucket{{method="{method}", le="2.000000"}} (\d+)', metrics, re.MULTILINE)
                   assert within and int(within[1]) > 0, metrics
           idle()
           assert all(destination["DLGLOAD"] == "0" for destination in dispatcher().values()), dispatcher()
