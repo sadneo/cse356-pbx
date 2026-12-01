@@ -3097,25 +3097,26 @@ describe("deployed workspace slice", () => {
     const businessId = actor.businessId;
     const sessions = Array.from({ length: 30 }, () => randomUUID());
     const end = Date.now();
-    // More legs than one batch holds, each delivered twice, spread over shared sessions.
+    // More legs than one batch holds, each delivered twice, spread over shared sessions. Answered
+    // external legs reach billing as well as call history.
     const legs: CallLegEnded[] = Array.from({ length: 150 }, (_, index) => ({
       source: "kamailio",
       sourceLegId: randomUUID(),
       sessionId: sessions[index % sessions.length]!,
       businessId,
-      direction: "internal",
+      direction: "outgoing",
       caller: "101",
-      callee: "102",
+      callee: "+12015550123",
       extensionId: null,
       extensionIds: [],
       did: null,
-      external: false,
-      vendor: null,
+      external: true,
+      vendor: "us",
       startedAt: new Date(end - 60_000 - index * 1000).toISOString(),
-      answeredAt: null,
+      answeredAt: new Date(end - 50_000 - index * 1000).toISOString(),
       endedAt: new Date(end - index * 1000).toISOString(),
-      answeredSeconds: 0,
-      outcome: "no_answer",
+      answeredSeconds: 50,
+      outcome: "answered",
     }));
     vi.stubEnv("AMQP_URL", rabbit.getAmqpUrl());
     const { connection, channel } = await broker();
@@ -3128,7 +3129,7 @@ describe("deployed workspace slice", () => {
         new Promise<void>((resolve, reject) =>
           channel.publish(
             "pbx.events",
-            "call.leg.ended",
+            "call.leg.ended.chargeable",
             Buffer.from(JSON.stringify(body)),
             { persistent: true },
             (error) => (error ? reject(error) : resolve()),
@@ -4632,7 +4633,9 @@ describe("billing and number lifecycle regression", () => {
         const [counts] =
           await sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE rating_status = 'rated')::int AS rated,
           count(*) FILTER (WHERE rating_status = 'needs_review')::int AS review FROM billing.usage_legs WHERE business_id = ${admin.actor.businessId}`;
-        expect(counts).toMatchObject({ total: 10, rated: 8, review: 2 });
+        // Billing keeps only legs it charged or must review: it never receives the unanswered,
+        // internal, and DID-less incoming legs, and drops the local-number leg it rated free.
+        expect(counts).toMatchObject({ total: 6, rated: 4, review: 2 });
       });
       const [totals] =
         await sql`SELECT sum(included_seconds)::int AS included, sum(charged_seconds)::int AS charged,
@@ -4643,7 +4646,7 @@ describe("billing and number lifecycle regression", () => {
       expect(period).toMatchObject({ included_seconds: 60, used_seconds: 60 });
       const [events] =
         await sql`SELECT count(*)::int AS count FROM billing.outbox WHERE type = 'call.leg.rated' AND payload->'leg'->>'businessId' = ${admin.actor.businessId}`;
-      expect(events?.count).toBe(8);
+      expect(events?.count).toBe(5);
       const summary = await request("billing", "/api/v1/billing/usage", { token: admin.token });
       expect(summary.status).toBe(200);
       expect(await summary.json()).toMatchObject({
@@ -4673,6 +4676,9 @@ describe("billing and number lifecycle regression", () => {
         });
         expect(history.items.find((item) => item.sourceLegId === inputs[5]!.legId)).toMatchObject({
           chargeCents: null,
+        });
+        expect(history.items.find((item) => item.sourceLegId === inputs[8]!.legId)).toMatchObject({
+          chargeCents: "0",
         });
       });
       expect(await status(request("billing", "/api/v1/billing/usage"))).toBe(401);
@@ -4791,16 +4797,22 @@ describe("billing and number lifecycle regression", () => {
     expect(
       await sql`SELECT id FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`,
     ).toHaveLength(0);
-    await publish(free);
+    // A leg billing cannot charge enters call history at no charge and never reaches billing.
+    const internal = { ...free, sourceLegId: randomUUID(), sessionId: randomUUID() };
+    await publish(internal);
     await eventually(async () => {
-      const [row] =
-        await sql`SELECT rating_status, payload FROM billing.usage_legs WHERE source_leg_id = ${free.sourceLegId}`;
-      // A rated leg drops its copy of the event; the rated event carries it on.
-      expect(row).toEqual({ rating_status: "rated", payload: null });
+      expect(
+        await sql`SELECT cost_cents, charge_cents FROM calls_media.call_legs WHERE source_leg_id = ${internal.sourceLegId}`,
+      ).toEqual([{ cost_cents: "0", charge_cents: "0" }]);
     });
-    const rows =
-      await sql`SELECT charge_cents FROM calls_media.call_legs WHERE source_leg_id = ${free.sourceLegId}`;
-    expect(rows).toEqual([{ charge_cents: "0" }]);
+    await eventually(async () => {
+      const [pending] =
+        await sql`SELECT count(*)::int AS count FROM telephony.outbox WHERE aggregate_id = ${internal.sessionId} AND NOT published`;
+      expect(pending?.count).toBe(0);
+    });
+    expect(
+      await sql`SELECT id FROM billing.usage_legs WHERE source_leg_id = ${internal.sourceLegId}`,
+    ).toHaveLength(0);
   });
 
   test("usage waits for plan payment and grants included time without rewriting earlier charges", async () => {

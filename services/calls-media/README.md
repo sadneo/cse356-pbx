@@ -14,9 +14,9 @@ Call records
   Kamailio direct calls -> telephony.kamailio_cdrs -> Telephony importer
     (insert failed: spool -> uploader -> POST /internal/kamailio/cdr) -^
   Telephony: validate, dedupe, receipt + outbox in one transaction
-    -> RabbitMQ pbx.events "call.leg.ended"
-         -> calls_media.legs   Calls/media: inbox + session upsert + leg insert, one transaction
-         -> billing.legs       Billing: rates the leg, publishes "call.leg.rated"
+    -> RabbitMQ pbx.events "call.leg.ended", routing key call.leg.ended.{chargeable,free}
+         -> calls_media.legs   Calls/media: session upsert + leg insert, one transaction
+         -> billing.legs       Billing (chargeable only): rates the leg, publishes "call.leg.rated"
               -> calls_media.ratings   Calls/media: stores the leg if missing, sets cost/charge
 
 Mailboxes
@@ -33,6 +33,9 @@ Audio
   Calls/media and Billing happens afterwards.
 - Billing consumes `call.leg.ended` itself, so call accounting keeps working while Calls/media is
   down. Either `call.leg.ended` or `call.leg.rated` may arrive first; both store the leg.
+- `mayCharge` (`packages/contracts`) picks the routing key: answered external legs and the caller's
+  leg of an answered incoming DID call are chargeable. Billing never sees a free leg, so Calls/media
+  stores it with zero cost and charge.
 - How FreeSWITCH reaches voicemail and stored audio is described in the
   [telephony design](../../doc/telephony/DESIGN.md). The spool and uploader are in `services/telephony/src/spool.ts`.
 
