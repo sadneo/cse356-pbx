@@ -121,7 +121,7 @@ in
     };
     retentionDays = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 7;
+      default = 1;
       description = "Days of captured messages Homer keeps.";
     };
   };
@@ -159,7 +159,9 @@ in
           accessModes = [ "ReadWriteOnce" ];
           # Network volumes let the pod reschedule onto any node.
           storageClassName = "csi-cinder-sc-delete";
-          resources.requests.storage = "20Gi";
+          # A busy day captures ~11 GB of SIP and RTCP; this leaves room for the retained day plus
+          # the current one.
+          resources.requests.storage = "30Gi";
         };
       }
       {

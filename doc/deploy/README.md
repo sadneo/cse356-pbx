@@ -183,7 +183,7 @@ node. The OpenStack security group must admit that port, like node-exporter's 91
 cluster peers.
 
 Homer ([homer.nix](../../flake/nixos/platform/homer.nix)) stores the SIP messages Kamailio and
-FreeSWITCH send, and RTPEngine's RTCP quality reports, for 7 days. They reach its HEP Service at the
+FreeSWITCH send, and RTPEngine's RTCP quality reports, for 1 day. They reach its HEP Service at the
 fixed address `10.43.0.60:9060`, which admits HEP only from the edge, FreeSWITCH, and media node
 addresses and `sipEdge.extraSourceAddresses`. Homer has no public route; `just homer` tunnels its
 UI over SSH to `http://localhost:8080`. On its first start with an empty volume, Homer prints a
@@ -222,7 +222,11 @@ ssh cluster-2 'k3s kubectl get pvc -n pbx'
 ```
 
 Check that all Garage nodes are healthy, resync queues drain, and claims bind to the intended local
-volumes. Verify an S3 write/read/delete using the calls-media credentials without printing them.
+volumes. Garage's memory limit also bounds its page cache, which must hold the SQLite metadata
+(`/srv/garage/meta`, a database plus its WAL). When the metadata outgrows the limit, lookups read the
+volume and hit its IOPS cap, peers time out each other's pings, and writes fail for lack of quorum.
+Compare `du -sh /srv/garage/meta` with the limit in
+[garage.nix](../../flake/nixos/platform/garage.nix) when resizing. Verify an S3 write/read/delete using the calls-media credentials without printing them.
 Garage replication tolerates a replica failure; backup/restore and permanent node-loss recovery
 require separate verification.
 
