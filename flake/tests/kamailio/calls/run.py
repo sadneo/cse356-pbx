@@ -53,8 +53,9 @@ parser.add_argument("--takeover-pause", type=int, default=0, metavar="SECONDS",
 args = parser.parse_args()
 scenarios = pathlib.Path(args.scenarios)
 pause_ms = args.takeover_pause * 1000
-# Kamailio gives up on an unanswered extension after NO_ANSWER_MS (20 s); SIPp waits past it.
-ring_ms = 30000
+# Kamailio gives up on an unanswered extension after NO_ANSWER_MS (20 s). tm's default 30 s
+# fr_timer must not be what ends it, as it did for TLS branches (kamailio#1966).
+ring_ms = 25000
 sipp_timeout = 40 if args.no_answer else 15 + args.takeover_pause
 
 def append_actions(scenario, node, xml):
