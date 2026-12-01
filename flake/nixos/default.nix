@@ -31,11 +31,6 @@ let
         let
           bootstrapNode = "cluster-1";
           bootstrap = name == bootstrapNode;
-          garageNodes = [
-            "cluster-1"
-            "cluster-2"
-            "cluster-3"
-          ];
         in
         {
           imports = [
@@ -131,11 +126,14 @@ let
             inherit preloadImages;
             postgresInstances = 3;
             rabbitmqReplicas = 3;
-            inherit garageNodes;
+            # Cinder volumes garage-1, garage-2, and garage-3, in that order.
+            garageVolumes = [
+              "ac8ea111-9a92-49fd-8c3c-cfafdd1248e5"
+              "cfaf1444-478f-44c7-b954-1aeb265860d0"
+              "9fcff15b-6d00-4764-8b3d-16ab79b4a953"
+            ];
             monitoring.enable = true;
             homer.enable = true;
-            # Only Garage nodes have the extra volume; the mount blocks boot without it.
-            garageDisk = lib.mkIf (builtins.elem name garageNodes) "/dev/vdb";
             cinderCsiSecretsFile = "/var/lib/pbx-platform/cinder-csi-secret.yaml";
             postgresStorageClass = "csi-cinder-sc-delete";
             rabbitmqStorageClass = "csi-cinder-sc-delete";

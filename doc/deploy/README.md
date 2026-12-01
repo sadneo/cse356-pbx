@@ -204,31 +204,42 @@ sidecar image is preloaded on every node, so deploy every node before Homer can 
 
 ## Garage storage
 
-The Garage node list and disk devices are configured in `flake/nixos/default.nix`. Each Garage node
-mounts its dedicated disk at `/srv/garage`; pre-bound local volumes keep metadata and data on that
-node. The disk service formats devices with no recognized signature and preserves existing
-filesystems. Verify disk identities and contents before activation. Provision the disk mounts on
-every Garage node before installing the shared Garage manifests on `cluster-1`.
+Each Garage replica keeps its metadata (`meta/`) and blocks (`data/`) on its own ext4 Cinder volume,
+mounted at `/var/lib/garage`. `garageVolumes` in `flake/nixos/default.nix` lists the volume IDs in
+StatefulSet ordinal order, and [garage.nix](../../flake/nixos/platform/garage.nix) pre-binds one
+PersistentVolume to each pod's claim. The Cinder CSI driver attaches the volume wherever the pod
+schedules, and no two replicas share a node. The `garage-cinder` class has no provisioner, so a
+claim that misses its volume stays pending instead of starting a replica on a blank disk. The
+volumes are kept (`Retain`) when their PersistentVolumes are deleted.
 
-Preserve the existing `pbx-garage` Secret. The bootstrap Job configures the cluster layout, audio bucket, and application
-key. A changed Job specification receives a new name. Verify the workload and bootstrap together:
+The Garage StatefulSet uses `OnDelete`: a changed pod spec takes effect only when its pod is
+deleted. Delete one pod at a time and wait for `garage status` to show all nodes healthy before
+the next, since losing two replicas stops writes.
+
+To grow the volumes, raise each claim (`k3s kubectl patch pvc storage-garage-N -n pbx`), then raise
+`volumeSize` and `dataSize` in garage.nix to match. The garage-configure Job refuses to change an
+existing layout, so stage a new capacity by hand first: `garage layout assign -c <N>GiB <id>` for
+each node, then `garage layout apply --version <next>`.
+
+Preserve the existing `pbx-garage` Secret. The bootstrap Job configures the cluster layout, audio
+bucket, and application key. A changed Job specification receives a new name. Verify the workload
+and bootstrap together:
 
 ```sh
-ssh cluster-2 'k3s kubectl rollout status statefulset/garage -n pbx --timeout=10m'
+ssh cluster-2 'k3s kubectl wait --for=condition=Ready pod -l app=garage -n pbx --timeout=10m'
 ssh cluster-2 'k3s kubectl wait --for=condition=Complete job -l app=garage-configure -n pbx --timeout=10m'
 ssh cluster-2 'k3s kubectl exec -n pbx garage-0 -- /garage status'
 ssh cluster-2 'k3s kubectl exec -n pbx garage-0 -- /garage layout show'
 ssh cluster-2 'k3s kubectl get pvc -n pbx'
 ```
 
-Check that all Garage nodes are healthy, resync queues drain, and claims bind to the intended local
-volumes. Garage's memory limit also bounds its page cache, which must hold the SQLite metadata
-(`/srv/garage/meta`, a database plus its WAL). When the metadata outgrows the limit, lookups read the
-volume and hit its IOPS cap, peers time out each other's pings, and writes fail for lack of quorum.
-Compare `du -sh /srv/garage/meta` with the limit in
-[garage.nix](../../flake/nixos/platform/garage.nix) when resizing. Verify an S3 write/read/delete using the calls-media credentials without printing them.
-Garage replication tolerates a replica failure; backup/restore and permanent node-loss recovery
-require separate verification.
+Check that all Garage nodes are healthy and their resync queues drain. Garage's memory limit also
+bounds its page cache, which must hold the SQLite metadata (`meta/`, a database plus its WAL). When
+the metadata outgrows the limit, lookups read the volume and hit its IOPS cap, peers time out each
+other's pings, and writes fail for lack of quorum. Compare the size of `meta/` with the limit in
+garage.nix when resizing. Verify an S3 write/read/delete using the calls-media credentials without
+printing them. Garage replication tolerates a replica failure; backup/restore and permanent
+node-loss recovery require separate verification.
 
 PR and main-branch CI run `nix flake check` (including the SIP VM suites) and the application
 integration suite. These tests provide their own fixtures and need no live-cluster secrets or course
@@ -364,8 +375,8 @@ installs it on joining nodes.
 
 The floating IP/DNS and OpenStack security groups must already be configured. Only expose the
 intended public ports; restrict control-plane, etcd, kubelet, and Flannel access to cluster peers.
-PostgreSQL, RabbitMQ, Grafana, VictoriaMetrics, VictoriaLogs, and Homer use Cinder volumes and
-can reschedule across nodes; Garage uses dedicated local volumes. RabbitMQ runs one replica per
+PostgreSQL, RabbitMQ, Garage, Grafana, VictoriaMetrics, VictoriaLogs, and Homer use Cinder volumes
+and can reschedule across nodes. RabbitMQ runs one replica per
 node (required pod anti-affinity), because quorum queues need two of three members to survive a
 node loss. Quorum queues fsync on every publish and ack, so RabbitMQ needs low-latency storage; the
 root-disk `local-path` class is too slow. Backup/restore and node-loss recovery require separate verification.

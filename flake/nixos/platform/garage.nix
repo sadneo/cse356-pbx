@@ -1,47 +1,38 @@
 { config, lib, ... }:
 let
   platform = config.services.pbx.platform;
-  nodes = platform.garageNodes;
+  volumes = platform.garageVolumes;
   callsMediaImage = platform.imageRefs.calls-media;
   namespace = "pbx";
   metadata = name: { inherit name namespace; };
   labels.app = "garage";
-  replicas = builtins.length nodes;
-  storageClass = "garage-local";
-  # Below the 150 GiB volume: Garage keeps accepting writes past its layout capacity.
+  replicas = builtins.length volumes;
+  # Has no provisioner, so a claim that misses its volume stays pending instead of getting a blank one.
+  storageClass = "garage-cinder";
+  # The Cinder volume size in GiB. Raise it after growing the volumes so the manifest matches.
+  volumeSize = 150;
+  # Below the volume size: Garage keeps accepting writes past its layout capacity.
   dataSize = 140;
-  # Fixed at their original sizes: a StatefulSet can't change volumeClaimTemplates, and Garage
-  # sizes itself from the layout rather than the claims.
-  claimSizes = {
-    meta = "1Gi";
-    data = "90Gi";
-  };
 
-  # Pre-bound to the StatefulSet's claims so garage-N always uses the disk on nodes[N].
-  volume = index: node: part: {
+  # Pre-bound to the StatefulSet's claim, so garage-N always mounts volumes[N] wherever it runs.
+  # Retain keeps the Cinder volume when the PersistentVolume is deleted.
+  volume = index: id: {
     apiVersion = "v1";
     kind = "PersistentVolume";
-    metadata.name = "garage-${part}-${toString index}";
+    metadata.name = "garage-${toString index}";
     spec = {
-      capacity.storage = claimSizes.${part};
+      capacity.storage = "${toString volumeSize}Gi";
       accessModes = [ "ReadWriteOnce" ];
       persistentVolumeReclaimPolicy = "Retain";
       storageClassName = storageClass;
-      local.path = "/srv/garage/${part}";
-      nodeAffinity.required.nodeSelectorTerms = [
-        {
-          matchExpressions = [
-            {
-              key = "kubernetes.io/hostname";
-              operator = "In";
-              values = [ node ];
-            }
-          ];
-        }
-      ];
+      csi = {
+        driver = "cinder.csi.openstack.org";
+        volumeHandle = id;
+        fsType = "ext4";
+      };
       claimRef = {
         inherit namespace;
-        name = "${part}-garage-${toString index}";
+        name = "storage-garage-${toString index}";
       };
     };
   };
@@ -81,6 +72,8 @@ let
     runAsUser = 1000;
     runAsGroup = 1000;
     fsGroup = 1000;
+    # The kubelet relabels every block file only when the volume root's group or mode differs.
+    fsGroupChangePolicy = "OnRootMismatch";
     seccompProfile.type = "RuntimeDefault";
   };
   containerSecurity = {
@@ -89,22 +82,16 @@ let
     capabilities.drop = [ "ALL" ];
   };
 
-  volumeClaim = name: size: {
-    metadata.name = name;
-    spec = {
-      accessModes = [ "ReadWriteOnce" ];
-      storageClassName = storageClass;
-      resources.requests.storage = size;
-    };
-  };
-
   configure = {
     backoffLimit = 20;
     template.metadata.labels.app = "garage-configure";
     template.spec = {
       restartPolicy = "OnFailure";
       automountServiceAccountToken = false;
-      securityContext = removeAttrs podSecurity [ "fsGroup" ];
+      securityContext = removeAttrs podSecurity [
+        "fsGroup"
+        "fsGroupChangePolicy"
+      ];
       containers = [
         {
           name = "configure";
@@ -147,18 +134,10 @@ in
         kind = "StorageClass";
         metadata.name = storageClass;
         provisioner = "kubernetes.io/no-provisioner";
-        volumeBindingMode = "WaitForFirstConsumer";
+        allowVolumeExpansion = true;
       }
     ]
-    ++ builtins.concatLists (
-      builtins.genList (
-        index:
-        map (volume index (builtins.elemAt nodes index)) [
-          "meta"
-          "data"
-        ]
-      ) replicas
-    )
+    ++ lib.imap0 volume volumes
     ++ [
       {
         apiVersion = "v1";
@@ -301,6 +280,8 @@ in
           inherit replicas;
           serviceName = "garage-nodes";
           podManagementPolicy = "Parallel";
+          # Losing two replicas at once stops writes, so pods restart only when deleted one at a time.
+          updateStrategy.type = "OnDelete";
           selector.matchLabels = labels;
           template = {
             metadata = {
@@ -310,13 +291,25 @@ in
             spec = {
               serviceAccountName = "garage";
               securityContext = podSecurity;
-              # Each node is its own zone, so replicas must land on different servers.
-              affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
-                {
-                  labelSelector.matchLabels = labels;
-                  topologyKey = "kubernetes.io/hostname";
-                }
-              ];
+              # Each node is its own zone, so replicas must land on different servers. FreeSWITCH
+              # nodes run hottest, and Garage stalls when starved.
+              affinity.podAntiAffinity = {
+                requiredDuringSchedulingIgnoredDuringExecution = [
+                  {
+                    labelSelector.matchLabels = labels;
+                    topologyKey = "kubernetes.io/hostname";
+                  }
+                ];
+                preferredDuringSchedulingIgnoredDuringExecution = [
+                  {
+                    weight = 100;
+                    podAffinityTerm = {
+                      labelSelector.matchLabels.app = "freeswitch";
+                      topologyKey = "kubernetes.io/hostname";
+                    };
+                  }
+                ];
+              };
               containers = [
                 {
                   name = "garage";
@@ -346,12 +339,8 @@ in
                       subPath = "garage.toml";
                     }
                     {
-                      name = "meta";
-                      mountPath = "/var/lib/garage/meta";
-                    }
-                    {
-                      name = "data";
-                      mountPath = "/var/lib/garage/data";
+                      name = "storage";
+                      mountPath = "/var/lib/garage";
                     }
                   ];
                   readinessProbe = {
@@ -383,8 +372,14 @@ in
             };
           };
           volumeClaimTemplates = [
-            (volumeClaim "meta" claimSizes.meta)
-            (volumeClaim "data" claimSizes.data)
+            {
+              metadata.name = "storage";
+              spec = {
+                accessModes = [ "ReadWriteOnce" ];
+                storageClassName = storageClass;
+                resources.requests.storage = "${toString volumeSize}Gi";
+              };
+            }
           ];
         };
       }

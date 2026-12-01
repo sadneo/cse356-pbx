@@ -14,7 +14,6 @@ in
 {
   imports = [
     ./cinder-csi.nix
-    ./garage-disk.nix
     ./garage.nix
     ./helm-charts.nix
     ./homer.nix
@@ -81,18 +80,10 @@ in
       description = "RabbitMQ members; use three for quorum queue availability.";
     };
 
-    garageNodes = lib.mkOption {
+    garageVolumes = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [
-        (
-          if config.services.k3s.nodeName == null then
-            config.networking.hostName
-          else
-            config.services.k3s.nodeName
-        )
-      ];
-      defaultText = lib.literalExpression "[ <this node's k3s name> ]";
-      description = "k3s node names that each run one Garage replica, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
+      default = [ ];
+      description = "IDs of the ext4-formatted Cinder volumes that hold each Garage replica's metadata and data, in StatefulSet ordinal order; the length is the replication factor (1 or 3).";
     };
 
     postgresStorageClass = lib.mkOption {
@@ -213,11 +204,13 @@ in
         message = "The promoted PBX release must support this node's architecture.";
       }
       {
-        assertion = builtins.elem (builtins.length cfg.garageNodes) [
-          1
-          3
-        ];
-        message = "Garage needs one or three nodes.";
+        assertion =
+          !cfg.deploy
+          || builtins.elem (builtins.length cfg.garageVolumes) [
+            1
+            3
+          ];
+        message = "Garage needs one or three volumes.";
       }
     ];
 
