@@ -63,6 +63,9 @@ async def main():
             )
             await websocket.send(message)
             response = await asyncio.wait_for(websocket.recv(), timeout=5)
+            # Kamailio answers an INVITE with 100 Trying before it authenticates.
+            while isinstance(response, str) and response.startswith("SIP/2.0 1"):
+                response = await asyncio.wait_for(websocket.recv(), timeout=5)
             assert isinstance(response, str), response
             assert response.startswith(f"SIP/2.0 {expected} "), response
 
