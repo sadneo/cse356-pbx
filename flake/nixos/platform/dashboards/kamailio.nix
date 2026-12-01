@@ -26,7 +26,7 @@ let
   gaugePerPod = name: legend: target "sum by (pod) (${sel name})" "{{pod}} ${legend}";
 in
 {
-  title = "Kamailio";
+  title = "PBX / Kamailio";
   uid = "kamailio";
   tags = [
     "sip"

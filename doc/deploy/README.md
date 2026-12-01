@@ -182,6 +182,10 @@ from the metrics each Kamailio serves on port 9494 of its
 node. The OpenStack security group must admit that port, like node-exporter's 9100, only from
 cluster peers.
 
+The Media dashboard lists call parties whose audio flowed only one way, from RTPEngine's
+end-of-call packet counts in VictoriaLogs. Look a ticket's call up there by time, then follow its
+Call-ID in Homer.
+
 Homer ([homer.nix](../../flake/nixos/platform/homer.nix)) stores the SIP messages Kamailio and
 FreeSWITCH send, and RTPEngine's RTCP quality reports, for 1 day. They reach its HEP Service at the
 fixed address `10.43.0.60:9060`, which admits HEP only from the edge, FreeSWITCH, and media node
