@@ -147,7 +147,7 @@ Keep `garage-K-pre-csi` for about a day, then
 ## Status
 
 - [x] Branch written and rendered (`nix eval` of the manifest checked)
-- [ ] `nix flake check`
+- [x] `nix flake check`
 - [ ] Phase 0
 - [ ] Phase 1
 - [ ] Phase 2: garage-2 / garage-1 / garage-0
