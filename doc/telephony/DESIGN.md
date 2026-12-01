@@ -176,7 +176,9 @@ direct.
   `--upload-spool` process per directory (a sidecar in `sip-edge`, the `freeswitch-spool`
   DaemonSet for FreeSWITCH, which also drains files left after FreeSWITCH moved) delivers them and
   deletes each file once accepted
-  ([spool.ts](../../services/telephony/src/spool.ts)). File names carry the upload metadata and must
+  ([spool.ts](../../services/telephony/src/spool.ts)). Each route drains in its own loop, so a
+  recordings backlog never delays voicemail or CDRs. No response, 404, 408, 429, and 5xx are
+  retried for a day; other rejections move the file to `failed/<route>/`. File names carry the upload metadata and must
   fit in 255 bytes, so recordings omit their source leg and voicemail omits its session.
   FreeSWITCH writes audio only while media flows and sets the WAV length when it closes the file, so
   the uploader waits for that length, for up to a day, instead of judging by the file's age alone.
