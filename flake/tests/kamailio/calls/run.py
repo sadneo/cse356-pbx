@@ -391,7 +391,7 @@ with tempfile.TemporaryDirectory() as directory:
                     args.register_scenario, args.callee, "vm-phone-password", "--local-port", args.port,
                 ], check=True, timeout=20)
             endpoint = {"200": scenarios / "callee.xml", "486": args.busy_scenario,
-                        "487": scenarios / "cancel.xml"}[args.expected]
+                        "487": scenarios / "cancel.xml"}.get(args.expected)
             if args.expected == "200":
                 endpoint = pathlib.Path(directory) / "callee.xml"
                 endpoint.write_text(callee_scenario())
