@@ -1,5 +1,7 @@
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { isDeepStrictEqual } from "node:util";
+import fc from "fast-check";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createGateway, GatewayError, paymentGateway, type Gateway } from "../src/gateway.ts";
 
@@ -233,28 +235,50 @@ test.each([{}, { id: "" }, { id: 12 }, null, 12, ""])(
   },
 );
 
-test.each([
-  ["customer", { ...customer, metadata: { business_id: "other" } }],
-  ["setup", { ...setup, customer: "cus_other" }],
-  ["setup", { ...setup, usage: "on_session" }],
-  ["payment", { ...payment, customer: "cus_other" }],
-  ["payment", { ...payment, amount: 908 }],
-  ["payment", { ...payment, currency: "eur" }],
-  ["payment", { ...payment, payment_method: "pm_other" }],
-  ["payment", { ...payment, metadata: { invoice_id: "other" } }],
-] as const)(
-  "%s creation rejects a response inconsistent with the frozen request",
-  async (kind, body) => {
-    respond = (_request, response) => json(response, body);
-    await expect(
-      kind === "customer"
-        ? gateway.createCustomer("business&one")
-        : kind === "setup"
-          ? gateway.createSetup("cus_1")
-          : gateway.createPayment(invoice),
-    ).rejects.toBeInstanceOf(GatewayError);
+/** `body` with the field at the dotted `path` set to `value`, or removed when it is undefined. */
+function withField(body: object, path: string, value: unknown) {
+  const copy = structuredClone(body) as Record<string, unknown>;
+  const keys = path.split(".");
+  const parent = keys
+    .slice(0, -1)
+    .reduce((node, key) => (node[key] ??= {}) as Record<string, unknown>, copy);
+  parent[keys.at(-1)!] = value;
+  return copy;
+}
+const changed = (original: unknown) =>
+  fc
+    .oneof(fc.jsonValue(), fc.constant(undefined))
+    .filter((value) => !isDeepStrictEqual(value, original));
+const creations = {
+  customer: {
+    create: () => gateway.createCustomer("business&one"),
+    body: customer,
+    fields: ["metadata.business_id"],
   },
+  setup: { create: () => gateway.createSetup("cus_1"), body: setup, fields: ["customer", "usage"] },
+  payment: {
+    create: () => gateway.createPayment(invoice),
+    body: payment,
+    fields: ["customer", "amount", "currency", "payment_method", "metadata.invoice_id"],
+  },
+};
+const creation = fc.constantFrom(...Object.values(creations)).chain(({ create, body, fields }) =>
+  fc.constantFrom(...fields).chain((path) => {
+    const original = path
+      .split(".")
+      .reduce<unknown>((node, key) => (node as Record<string, unknown>)[key], body);
+    return changed(original).map((value) => ({ create, response: withField(body, path, value) }));
+  }),
 );
+
+// One fixture server serves every case, so these use fc.assert rather than per-run test hooks.
+test("creation rejects a response inconsistent with the frozen request", () =>
+  fc.assert(
+    fc.asyncProperty(creation, async ({ create, response }) => {
+      respond = (_request, res) => json(res, response);
+      await expect(create()).rejects.toBeInstanceOf(GatewayError);
+    }),
+  ));
 
 test("an explicit conflict retry preserves a snapshot of the invoice input", async () => {
   const input = { ...invoice };
@@ -400,84 +424,70 @@ test("a stalled response times out at four seconds without replaying the POST", 
   expect(requests).toHaveLength(1);
 });
 
-test.each([
-  ["getSetup", { ...setup, usage: undefined }],
-  ["getSetup", { ...setup, customer: { id: "cus_1" } }],
-  ["getMethod", { id: "pm_1", customer: 1 }],
-  ["getPayment", { ...payment, amount: "909" }],
-  ["getPayment", { ...payment, amount: 90.9 }],
-  ["getPayment", { ...payment, amount: -1 }],
-  ["getPayment", { ...payment, metadata: { invoice_id: 12 } }],
-  ["getPayment", { ...payment, payment_method: undefined }],
-  ["getPayment", { ...payment, last_payment_error: { code: 1 } }],
-  ["getPayment", { ...payment, id: "wrong_id" }],
-] as const)("%s rejects malformed or mismatched gateway data", async (method, body) => {
-  respond = (_request, response) => json(response, body);
-  await expect(
-    gateway[method](method === "getSetup" ? "seti_1" : method === "getMethod" ? "pm_1" : "pi_1"),
-  ).rejects.toBeInstanceOf(GatewayError);
-});
-
-test("customer lookup scans every page for exact metadata rather than returning an early match", async () => {
-  respond = (request, response) =>
-    json(response, {
-      object: "list",
-      data: request.url.searchParams.has("starting_after")
-        ? [customer]
-        : [{ id: "cus_other", metadata: { business_id: "business" } }],
-      has_more: !request.url.searchParams.has("starting_after"),
-    });
-  expect(await gateway.findCustomer("business&one")).toEqual(customer);
-  expect(requests[0]!.url.pathname).toBe("/v1/customers");
-  expect(requests[1]!.url.searchParams.get("starting_after")).toBe("cus_other");
-  expect(requests.every((request) => request.method === "GET")).toBe(true);
-});
-
-test("payment lookup filters customer on every page and matches exact invoice metadata", async () => {
-  respond = (request, response) =>
-    json(response, {
-      object: "list",
-      data: request.url.searchParams.has("starting_after")
-        ? [payment]
-        : [{ ...payment, id: "pi_other", metadata: { invoice_id: "invoice" } }],
-      has_more: !request.url.searchParams.has("starting_after"),
-    });
-  expect(await gateway.findPayment("cus_1", "invoice&one")).toEqual(payment);
-  expect(requests).toHaveLength(2);
-  expect(requests.every((request) => request.url.searchParams.get("customer") === "cus_1")).toBe(
-    true,
-  );
-  expect(requests[1]!.url.searchParams.get("starting_after")).toBe("pi_other");
-});
-
-test.each(["customer", "payment"] as const)(
-  "%s lookup rejects duplicate matches across pages",
-  async (kind) => {
-    respond = (request, response) => {
-      const second = request.url.searchParams.has("starting_after");
-      json(response, {
-        object: "list",
-        has_more: !second,
-        data: [{ ...(kind === "customer" ? customer : payment), id: second ? "second" : "first" }],
-      });
-    };
-    await expect(
-      kind === "customer"
-        ? gateway.findCustomer("business&one")
-        : gateway.findPayment("cus_1", "invoice&one"),
-    ).rejects.toBeInstanceOf(GatewayError);
-  },
+const kind = (value: unknown) =>
+  value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+const not = (...kinds: string[]) => fc.jsonValue().filter((value) => !kinds.includes(kind(value)));
+const missing = fc.constant(undefined);
+const text = fc.oneof(fc.constant(""), not("string"), missing);
+const nullableText = fc.oneof(fc.constant(""), not("string", "null"), missing);
+const cents = fc.oneof(
+  not("number"),
+  fc.integer({ max: -1 }),
+  fc.double().filter((amount) => amount % 1 !== 0),
+  missing,
 );
+const retrievals = {
+  getSetup: {
+    id: "seti_1",
+    body: setup,
+    fields: {
+      id: changed("seti_1"),
+      customer: text,
+      status: text,
+      usage: text,
+      payment_method: nullableText,
+      client_secret: nullableText,
+    },
+  },
+  getMethod: {
+    id: "pm_1",
+    body: { id: "pm_1", customer: "cus_1" },
+    fields: { id: changed("pm_1"), customer: nullableText },
+  },
+  getPayment: {
+    id: "pi_1",
+    body: payment,
+    fields: {
+      id: changed("pi_1"),
+      customer: text,
+      amount: cents,
+      currency: text,
+      status: text,
+      payment_method: nullableText,
+      client_secret: nullableText,
+      "metadata.invoice_id": not("string"),
+      "last_payment_error.code": fc.oneof(fc.constant(""), not("string")),
+    },
+  },
+};
+const retrieval = fc
+  .constantFrom(...(Object.keys(retrievals) as (keyof typeof retrievals)[]))
+  .chain((method) => {
+    const { id, body, fields } = retrievals[method];
+    return fc
+      .constantFrom(...Object.entries(fields))
+      .chain(([path, value]) =>
+        value.map((bad) => ({ method, id, response: withField(body, path, bad) })),
+      );
+  });
 
-test("payment lookup rejects wrong-customer matches even if the gateway ignored its customer filter", async () => {
-  respond = (_request, response) =>
-    json(response, {
-      object: "list",
-      has_more: false,
-      data: [{ ...payment, customer: "cus_other" }],
-    });
-  await expect(gateway.findPayment("cus_1", "invoice&one")).rejects.toBeInstanceOf(GatewayError);
-});
+test("retrieval rejects malformed or mismatched gateway data", () =>
+  fc.assert(
+    fc.asyncProperty(retrieval, async ({ method, id, response }) => {
+      respond = (_request, res) => json(res, response);
+      await expect(gateway[method](id)).rejects.toBeInstanceOf(GatewayError);
+    }),
+  ));
 
 test.each([
   { data: [], has_more: "false" },

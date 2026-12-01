@@ -17,12 +17,14 @@
     "operator:set-password": "tsx scripts/operator-password.ts"
   },
   "devDependencies": {
+    "@fast-check/vitest": "0.6.0",
     "@testcontainers/postgresql": "12.2.1",
     "@testcontainers/rabbitmq": "12.2.1",
     "@types/amqplib": "0.10.8",
     "@types/big.js": "7.0.0",
     "@types/node": "24.19.2",
     "drizzle-kit": "0.31.11",
+    "fast-check": "4.11.0",
     "oxlint": "1.92.0",
     "playwright": "1.64.1",
     "postgres": "4.1.0",

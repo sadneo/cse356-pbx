@@ -34,6 +34,10 @@ nix fmt
 nix flake check
 ```
 
+Unit tests state rules as [fast-check](https://fast-check.dev/) properties where the rule can be
+written independently of the code, such as invariants, a spec's table of values, or a round trip.
+Rules that can only be restated as the code's own formula or branches stay as worked examples.
+
 Application integration tests build the deployment artifacts, start disposable PostgreSQL,
 RabbitMQ, and Garage containers through Docker, and exercise HTTP and browser flows against fake
 payment and DID providers. Their browser registrar is simulated; real SIP coverage comes from the VM
