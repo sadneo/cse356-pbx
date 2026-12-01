@@ -12,7 +12,9 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import {
+  bindings,
   eventSchema,
+  routingKey,
   subscriptions,
   type Event,
   type EventPayloads,
@@ -78,9 +80,9 @@ export async function broker() {
     process.exit(1);
   });
   await channel.assertExchange(exchange, "topic", { durable: true });
-  for (const [queue, routingKey] of Object.entries(subscriptions)) {
+  for (const [queue, type] of Object.entries(subscriptions)) {
     await channel.assertQueue(queue, { durable: true, arguments: { "x-queue-type": "quorum" } });
-    await channel.bindQueue(queue, exchange, routingKey);
+    await channel.bindQueue(queue, exchange, bindings[queue as keyof typeof subscriptions] ?? type);
     await channel.assertQueue(`${queue}.failed`, {
       durable: true,
       arguments: { "x-queue-type": "quorum" },
@@ -152,7 +154,7 @@ export function startOutbox(
           // Messages go out in row order; their confirms are awaited together.
           await Promise.all(
             rows.map((row) =>
-              publish(channel, row.type, {
+              publish(channel, routingKey(row.type, row.payload), {
                 id: row.id,
                 type: row.type,
                 contractVersion: 1,

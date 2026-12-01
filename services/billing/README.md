@@ -43,8 +43,10 @@ Schema `billing`, role `pbx_billing`.
   it lists at zero charge.
 - `subscription_items` and `subscription_periods`: product prices, allowances, renewal preferences, and invoiced coverage.
 - `payment_attempts`: durable collection attempts, each with its fixed amount, customer, and card.
-- `usage_legs` and `usage_periods`: all completed legs with each rated leg's immutable charge and
-  whether it was prepaid, and shared included seconds.
+- `usage_legs` and `usage_periods`: completed legs billing may charge, with each rated leg's
+  immutable charge and whether it was prepaid, and shared included seconds. Billing receives only
+  legs that pass `mayCharge` (`packages/contracts`) and deletes a leg once it rates it free, so
+  invoices and usage reports list only usage, including calls covered by included minutes.
 - `billing_cycles`: closed periods and durable collection schedules.
 
 ## Money

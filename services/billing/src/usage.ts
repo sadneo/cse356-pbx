@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
 import { event } from "@pbx/runtime/messaging";
+import { mayCharge } from "@pbx/contracts";
 import { callLegSchema, numberSubscriptionProducts } from "@pbx/contracts/api";
 import { rateDecks, tollFreeInCostPerMinute } from "./catalog.ts";
 import { pricesAt } from "./prices.ts";
@@ -159,12 +160,7 @@ export function usageService(db: Database) {
         return;
       }
       let didTollFree = false;
-      if (
-        !leg.external &&
-        leg.direction === "incoming" &&
-        leg.did !== null &&
-        leg.answeredSeconds > 0
-      ) {
+      if (!leg.external && leg.did !== null && mayCharge(leg)) {
         const [number] = await tx
           .select()
           .from(subscriptionItems)
@@ -190,12 +186,7 @@ export function usageService(db: Database) {
           .orderBy(desc(subscriptionItems.effectiveAt))
           .limit(1);
         if (!number) return review("Incoming DID has no fulfilled number subscription");
-        // Legs FreeSWITCH rings for an incoming call inherit its direction and DID. Only the
-        // caller's own leg, whose id names the session (pbx_session_id is the caller's uuid),
-        // pays for the toll-free number.
-        didTollFree =
-          number.subscription_items.product === "toll_free_number" &&
-          leg.sourceLegId === leg.sessionId;
+        didTollFree = number.subscription_items.product === "toll_free_number";
       }
       await tx
         .insert(usagePeriods)
@@ -247,26 +238,30 @@ export function usageService(db: Database) {
             eq(usagePeriods.periodStart, period.periodStart),
           ),
         );
-      await tx
-        .update(usageLegs)
-        // The rated event carries the leg; the columns keep what reports read.
-        .set({
-          ratingStatus: "rated",
-          ratingError: null,
-          payload: null,
-          ...period,
-          kind: result.kind,
-          billableSeconds: result.billableSeconds,
-          includedSeconds: included,
-          chargedSeconds: charged,
-          customerRatePerMinute: result.customerRatePerMinute,
-          vendorRatePerMinute: result.vendorRatePerMinute,
-          costCents: result.costCents,
-          chargeCents: result.chargeCents,
-          prepaid,
-          ratedAt: new Date(),
-        })
-        .where(eq(usageLegs.id, id));
+      // A free leg is no usage: invoices and reports list only legs that may be charged, so its
+      // row goes once the rated event records its zero charge in call history.
+      if (result.kind === "free") await tx.delete(usageLegs).where(eq(usageLegs.id, id));
+      else
+        await tx
+          .update(usageLegs)
+          // The rated event carries the leg; the columns keep what reports read.
+          .set({
+            ratingStatus: "rated",
+            ratingError: null,
+            payload: null,
+            ...period,
+            kind: result.kind,
+            billableSeconds: result.billableSeconds,
+            includedSeconds: included,
+            chargedSeconds: charged,
+            customerRatePerMinute: result.customerRatePerMinute,
+            vendorRatePerMinute: result.vendorRatePerMinute,
+            costCents: result.costCents,
+            chargeCents: result.chargeCents,
+            prepaid,
+            ratedAt: new Date(),
+          })
+          .where(eq(usageLegs.id, id));
       await tx.insert(outbox).values(
         event("call.leg.rated", leg.sessionId, 1, {
           usageId: id,

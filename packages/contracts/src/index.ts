@@ -26,6 +26,24 @@ export function billableSeconds(answeredSeconds: CallLegEnded["answeredSeconds"]
   if (answeredSeconds <= 30) return 30;
   return Math.ceil(answeredSeconds / 6) * 6;
 }
+/**
+ * Whether billing may charge for the leg: an answered placed external leg, or the caller's own leg
+ * of an answered incoming call to a DID, which pays when the DID is toll-free. Every other leg is
+ * free, so billing never receives it.
+ */
+export function mayCharge(
+  leg: Pick<
+    CallLegEnded,
+    "answeredSeconds" | "external" | "direction" | "did" | "sourceLegId" | "sessionId"
+  >,
+): boolean {
+  if (leg.answeredSeconds === 0) return false;
+  if (leg.external) return true;
+  // Legs FreeSWITCH rings for an incoming call inherit its direction and DID; only the caller's
+  // own leg, whose id names the session, pays for a toll-free number.
+  return leg.direction === "incoming" && leg.did !== null && leg.sourceLegId === leg.sessionId;
+}
+
 export const callLegRatedSchema = z.object({
   usageId: z.uuid(),
   leg: callLegSchema,
@@ -133,6 +151,15 @@ export type EventPayloads = {
   [K in EventType]: Extract<Event, { type: K }>["payload"];
 };
 
+/**
+ * The routing key an event is published with. Leg events carry whether billing may charge them, so
+ * billing's queue receives only those legs.
+ */
+export function routingKey(type: string, payload: unknown): string {
+  if (type !== "call.leg.ended") return type;
+  return `${type}.${mayCharge(payload as CallLegEnded) ? "chargeable" : "free"}`;
+}
+
 // Declare durable queues before publishers start, including when consumers are not yet deployed.
 export const subscriptions = {
   "telephony.extensions": "extension.upserted",
@@ -147,3 +174,9 @@ export const subscriptions = {
   "billing.legs": "call.leg.ended",
   "billing.departures": "business.departed",
 } as const;
+
+/** Binding keys of queues that receive only some routing keys of their event type. */
+export const bindings: Partial<Record<keyof typeof subscriptions, string>> = {
+  "calls_media.legs": "call.leg.ended.*",
+  "billing.legs": "call.leg.ended.chargeable",
+};

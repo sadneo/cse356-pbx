@@ -24,7 +24,7 @@ import {
   type RequestContext,
 } from "@pbx/runtime/http";
 import { broker, consume, consumeBatch } from "@pbx/runtime/messaging";
-import { billableSeconds, type CallLegEnded } from "@pbx/contracts";
+import { billableSeconds, mayCharge, type CallLegEnded } from "@pbx/contracts";
 import { callLegs, callSessions, inbox } from "./schema.ts";
 import { configureStorage } from "./configure-storage.ts";
 import { assetHandlers, registerAssetContent, startSweep } from "./assets.ts";
@@ -89,6 +89,8 @@ async function storeLegs(tx: Transaction, legs: CallLegEnded[]) {
           startedAt: new Date(c.startedAt),
           answeredAt: c.answeredAt === null ? null : new Date(c.answeredAt),
           endedAt: new Date(c.endedAt),
+          // Billing never rates a leg it cannot charge, so its zero charge is known now.
+          ...(mayCharge(c) ? {} : { costCents: "0", chargeCents: "0" }),
         })),
     )
     .onConflictDoNothing({ target: [callLegs.source, callLegs.sourceLegId] });
