@@ -14,7 +14,7 @@ let
   oneWay = ''"--------- Port" -"(RTCP)" | extract_regexp "\\[(?P<call>[^\\]]+)\\]: \\[core\\] -+ Port +(?P<local>[0-9.:]+) <> +(?P<remote>[0-9.:]+), SSRC [0-9a-f]+, in (?P<in_p>[0-9]+) p,.* out (?P<out_p>[0-9]+) p" | filter (in_p:0 out_p:>250) or (out_p:0 in_p:>250)'';
 in
 {
-  title = "Media";
+  title = "PBX / Media";
   uid = "media";
   tags = [
     "sip"
