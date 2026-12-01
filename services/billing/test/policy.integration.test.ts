@@ -792,12 +792,13 @@ test("an answered toll-free call is charged once, on the caller's leg and not th
   const caller = await insertUsageLeg(true, 60, number);
   const rung = await insertUsageLeg(true, 60, number, caller);
   await usageService(db).recover();
+  // The rung leg rates free, so billing drops it once its rated event is out.
   expect(
-    await sql`SELECT id, kind, charge_cents FROM billing.usage_legs WHERE rating_status = 'rated' AND business_id = ${businessId} ORDER BY id = ${caller} DESC`,
-  ).toEqual([
-    { id: caller, kind: "toll_free_in", charge_cents: "5.2" },
-    { id: rung, kind: "free", charge_cents: "0" },
-  ]);
+    await sql`SELECT id, kind, charge_cents FROM billing.usage_legs WHERE business_id = ${businessId}`,
+  ).toEqual([{ id: caller, kind: "toll_free_in", charge_cents: "5.2" }]);
+  expect(
+    await sql`SELECT payload->>'chargeCents' AS charge FROM billing.outbox WHERE type = 'call.leg.rated' AND payload->>'usageId' = ${rung}`,
+  ).toEqual([{ charge: "0" }]);
 });
 
 test("included minutes work when renewal runs first", async () => {
@@ -864,9 +865,10 @@ test.each([
       expect(
         await sql`SELECT renew, retired_at IS NOT NULL AS retired FROM billing.subscription_items`,
       ).toEqual(Array.from({ length: 5 }, () => ({ renew: false, retired: true })));
+      // An unanswered leg rates free and leaves billing; an answered one is billed.
       expect(
         await sql`SELECT invoice_id IS NOT NULL AS billed FROM billing.usage_legs WHERE rating_status = 'rated' AND id = ${legId}`,
-      ).toEqual([{ billed: true }]);
+      ).toEqual(seconds ? [{ billed: true }] : []);
     } finally {
       vi.useRealTimers();
     }
