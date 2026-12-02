@@ -1,0 +1,33 @@
+--- a/src/switch_core_media.c
++++ b/src/switch_core_media.c
+@@ -6527,7 +6527,6 @@
+ 				} else {
+ 					switch_ivr_broadcast(switch_core_session_get_uuid(b_session), stream,
+ 										 SMF_ECHO_ALEG | SMF_LOOP | SMF_PRIORITY);
+-					switch_yield(250000);
+ 				}
+ 			}
+ 
+@@ -6565,8 +6564,6 @@
+ 				}
+ 			}
+ 
+-			switch_yield(250000);
+-
+ 			if (b_channel && (switch_channel_test_flag(session->channel, CF_BYPASS_MEDIA_AFTER_HOLD) ||
+ 							  switch_channel_test_flag(b_channel, CF_BYPASS_MEDIA_AFTER_HOLD) || bypass_after_hold_a || bypass_after_hold_b)) {
+ 				/* try to stay out from media stream */
+@@ -6599,6 +6596,13 @@
+ 					switch_channel_clear_flag(session->channel, CF_SUSPEND);
+ 					switch_channel_clear_flag(session->channel, CF_HOLD);
+ 				} else {
++					/* Hold music queued by the hold may still be starting on the other leg: queued, or
++					   reading its lead frames. Stopping does nothing until it has started, so wait for
++					   it, or it would keep playing after the resume. */
++					if (!switch_channel_test_flag(b_channel, CF_BROADCAST) &&
++						(switch_channel_test_flag(b_channel, CF_EVENT_LOCK_PRI) || switch_core_session_private_event_count(b_session))) {
++						switch_channel_wait_for_flag(b_channel, CF_BROADCAST, SWITCH_TRUE, 1000, NULL);
++					}
+ 					switch_channel_stop_broadcast(b_channel);
+ 					switch_channel_wait_for_flag(b_channel, CF_BROADCAST, SWITCH_FALSE, 5000, NULL);
+ 				}

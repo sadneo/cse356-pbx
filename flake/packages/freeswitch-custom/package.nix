@@ -1,6 +1,6 @@
 { freeswitch }:
 
-freeswitch.override {
+(freeswitch.override {
   modules =
     m: with m; [
       loggers.console
@@ -25,4 +25,12 @@ freeswitch.override {
       formats.tone_stream
       say.en
     ];
-}
+}).overrideAttrs
+  (old: {
+    patches = (old.patches or [ ]) ++ [
+      # FreeSWITCH sleeps 250 ms before answering a hold or resume re-INVITE, to keep a resume from
+      # missing hold music that has not started yet. The patch waits only while the music is
+      # still starting.
+      ./hold-without-sleep.patch
+    ];
+  })

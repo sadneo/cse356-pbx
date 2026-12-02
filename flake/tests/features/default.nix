@@ -513,6 +513,9 @@ pkgs.testers.runNixOSTest (
               # leg above and this one both name 102.
               dialed = "SELECT count(*) FROM telephony.outbox WHERE payload->>'external' = 'true' AND payload->>'caller' = '102' AND payload->>'direction' = 'outgoing'"
               server.wait_until_succeeds(f"[ \"$({psql(dialed)})\" = 2 ]", timeout=60)
+          with subtest("FreeSWITCH answers holds and resumes promptly and stops hold music on resume"):
+              client.succeed(call.format(caller="${./hold-caller.xml}") + "2125551234 --vendor-source ${providerIP} --vendor ${./vendor.xml}")
+              idle()
           with subtest("an external call survives FreeSWITCH retransmitting while Kamailio awaits routing"):
               # Every packet to Telephony waits 600 ms, so Kamailio's routing request outlasts
               # FreeSWITCH's 500 ms INVITE retransmission; the vendor's challenge must still be answered.
