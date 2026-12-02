@@ -8,8 +8,8 @@ let
   labels.app = "garage";
   replicas = builtins.length nodes;
   storageClass = "garage-local";
-  # Below the 150 GiB volume: Garage keeps accepting writes past its layout capacity.
-  dataSize = 140;
+  # Below the 200 GiB volume: Garage keeps accepting writes past its layout capacity.
+  dataSize = 190;
   # Fixed at their original sizes: a StatefulSet can't change volumeClaimTemplates, and Garage
   # sizes itself from the layout rather than the claims.
   claimSizes = {
