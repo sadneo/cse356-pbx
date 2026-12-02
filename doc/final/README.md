@@ -48,20 +48,20 @@ flowchart LR
   PHONE[Desk phones<br>UDP / TLS] -->|SIP| KAM
   BROWSER[Browser] -->|HTTPS| WEB[Website + API gateway]
   BROWSER -->|SIP over WSS| KAM
-  BROWSER -->|Stripe.js card entry| STRIPE
+  BROWSER -->|"Stripe.js card entry"| STRIPE
   DID -->|incoming INVITE| KAM
   KAM[Kamailio x2<br>shared virtual IP] -->|offer / answer| RTP[RTPEngine<br>every node]
   KAM -->|feature calls| FS[FreeSWITCH x3]
   KAM -->|outbound| VEND
   FS -->|dialplan XML, authorization| TEL[Telephony]
   FS -->|spooled CDRs, recordings, voicemail| TEL
-  WEB --> ID[Identity] & PBX[PBX] & CM[Calls/media] & BILL[Billing] & PROV[Provisioning]
-  PBX -. config snapshots .-> MQ[(RabbitMQ)]
-  BILL -. account status .-> MQ
-  PROV -. number routes .-> MQ
+  WEB --> ID[Identity] & PBX[PBX] & CM["Calls/media"] & BILL[Billing] & PROV[Provisioning]
+  PBX -.->|"config snapshots"| MQ[(RabbitMQ)]
+  BILL -.->|"account status"| MQ
+  PROV -.->|"number routes"| MQ
   MQ -.-> TEL
-  TEL -. call.leg.ended .-> MQ
-  MQ -. legs .-> CM & BILL
+  TEL -.->|"call.leg.ended"| MQ
+  MQ -.->|"legs"| CM & BILL
   BILL -->|charges| STRIPE
   PROV -->|orders, trunks| DID
   CM --> S3[(Garage)]
