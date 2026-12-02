@@ -77,7 +77,11 @@ resource limits, Secret mounts, and host firewall ports.
   about a third.
 - **Hold/resume.** In-dialog offers use RTPEngine's `static-codecs` flag to preserve the receiving
   endpoint's negotiated codecs and RTP payload numbers. Each endpoint can keep its own codec while
-  RTPEngine transcodes between them.
+  RTPEngine transcodes between them. FreeSWITCH answers a hold itself and plays hold music to the
+  other party. Stock FreeSWITCH sleeps 250 ms before answering each hold and resume, so that a
+  resume never tries to stop music that has not started yet. [A local
+  patch](../../flake/packages/freeswitch-custom/hold-without-sleep.patch) waits only while that
+  music is still starting, so both are answered in tens of milliseconds.
 - **TLS phone media.** Phones on TLS get SDES-SRTP limited to `AES_CM_128_HMAC_SHA1_80`, the suite
   RFC 4568 requires of every endpoint. Some desk phones answer with crypto tag 1 whatever tag their
   chosen suite had, and RTPEngine rejects an answer whose tag mismatches the offer, leaving the call
@@ -237,8 +241,8 @@ renewed certificate needs an edge restart.
   hold/resume with both callee transports. The Opus cases check signaling rather than decoded audio.
 - [Feature-call VM suite](../../flake/tests/features/default.nix): real SIPp calls through Kamailio,
   FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage covering forwarding, ring groups, DID
-  routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers, and
-  vendor calls, with an unreachable FreeSWITCH node listed ahead of the live one.
+  routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers,
+  vendor calls, and hold/resume timing and hold music through FreeSWITCH, with an unreachable FreeSWITCH node listed ahead of the live one.
 
 ## Remaining work
 
