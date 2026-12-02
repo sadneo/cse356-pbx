@@ -293,6 +293,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     caller: encodeURIComponent(
       (calling?.number ?? caller ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
     ),
+    callerE164: caller,
     extension: calling ? { id: calling.id, number: calling.number } : null,
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),

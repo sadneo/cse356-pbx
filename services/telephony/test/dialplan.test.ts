@@ -16,6 +16,7 @@ const base: CallContext = {
   recording: false,
   timezone: "America/New_York",
   caller: "102",
+  callerE164: null,
   extension: null,
   now: new Date("2026-11-13T12:00:00Z"),
   media: (kind, id) => `http://telephony/${kind}/${id}.wav`,
@@ -139,6 +140,16 @@ test.each(["101", "*98"])(
     expect(xml).toContain(`export pbx_extension_id=${menuId}`);
   },
 );
+
+test("an external caller is recorded in E.164 when it can be normalized", () => {
+  const incoming = { ...base, context: "public", did: "+16315550100" };
+  expect(
+    actions(dialplanXml({ ...incoming, callerE164: "+16315553325" }, { extension })),
+  ).toContain("export pbx_caller=+16315553325");
+  expect(actions(dialplanXml(incoming, { extension }))).toContain(
+    "export pbx_caller=${caller_id_number}",
+  );
+});
 
 test("first steps export accounting variables and record only for recording businesses", () => {
   const first = { ...base, context: "public", reason: "bridge" as const };
