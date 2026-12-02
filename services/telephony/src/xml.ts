@@ -219,8 +219,6 @@ export type DialTarget =
     }
   | { mailbox: { id: string; number: string; greeting: boolean } }
   | { voicemail: { mailboxId: string; httapiUrl: string } }
-  /** A number route's destination. */
-  | { routed: string }
   /** An incoming caller on the business's blocklist. */
   | { blocked: true };
 
@@ -302,23 +300,23 @@ function firstStep(call: CallContext, external: boolean): Action[] {
   ];
 }
 
+/**
+ * The dialplan destination number for a configured destination: an extension number, a voicemail
+ * box (vm:<number>), an external number, or a feature id.
+ */
+export const dialplanDestination = (destination: string) =>
+  /^\+?\d+$/.test(destination)
+    ? destination
+    : destination.startsWith("vm:")
+      ? `vm_${destination.slice(3)}`
+      : `feature_${destination}`;
+
 function route(call: CallContext, target: DialTarget): Action[] {
   if (call.hops >= maxHops) return [action("hangup", "EXCHANGE_ROUTING_ERROR")];
   const business = `XML business_${call.businessId}`;
-  // Destinations are extension numbers, voicemail boxes (vm:<number>), external numbers, or
-  // feature ids.
   const transfer = (destination: string | null, cause: string) =>
     destination
-      ? action(
-          "transfer",
-          `${
-            /^\+?\d+$/.test(destination)
-              ? destination
-              : destination.startsWith("vm:")
-                ? `vm_${destination.slice(3)}`
-                : `feature_${destination}`
-          } ${business}`,
-        )
+      ? action("transfer", `${dialplanDestination(destination)} ${business}`)
       : action("hangup", cause);
   const legs = (
     members: { number: string; seconds?: number; extensionId?: string | undefined }[],
@@ -349,7 +347,6 @@ function route(call: CallContext, target: DialTarget): Action[] {
       })
       .join(separator);
 
-  if ("routed" in target) return [transfer(target.routed, "CALL_REJECTED")];
   // Kamailio routes the leg to a vendor and applies the business's billing checks.
   if ("external" in target)
     return [
