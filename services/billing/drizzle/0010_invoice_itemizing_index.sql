@@ -1,0 +1,1 @@
+CREATE INDEX "invoices_itemizing_idx" ON "billing"."invoices" USING btree ("id") WHERE "billing"."invoices"."itemizing";
