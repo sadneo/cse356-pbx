@@ -171,6 +171,7 @@ let
                 weight =
                   if
                     builtins.elem name [
+                      "cluster-5"
                       "cluster-6"
                       "cluster-7"
                     ]
