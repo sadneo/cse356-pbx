@@ -66,15 +66,16 @@ finished them.
 | Monitoring: metrics, then logs and SIP capture                           | -                  | 11-20 (#54), 11-25 (#79)                                         |
 | Handle the 5x load increase (event batching, media on every node)        | -                  | 11-23 to 11-27                                                   |
 | Handle the 3x concurrency increase and 11-30 outage                      | -                  | 11-30 to 12-01                                                   |
+| Peak load: connection limits, hold latency, storage capacity             | -                  | 12-02 to 12-04 (#136, #140, #143)                                |
 | Final documentation                                                      | 12-07              | TODO                                                             |
 
-We missed go-live by about two days. The API was working by 11-14 10:00, but problems with
-registration, payment, and the grading adapter kept customers from completing signup until 11-15
-03:30. [TODO: confirm the cause of the 11-14 to 11-15 delay.]
+We missed go-live by about a day: the API was working by 11-14 10:00. Customers arrived later
+still, at 11-15 03:30, because of a bug in the course's API adapter: it kept using an old version
+of our API description instead of the new versions we submitted.
 
 ## Contributions
 
-Pull request counts are merged PRs as of 12-01.
+Pull request counts are merged PRs as of 12-04.
 
 ### Isaac Samsky
 
@@ -83,7 +84,7 @@ Pull request counts are merged PRs as of 12-01.
 - **Leadership:** Researched Kamailio, FreeSWITCH, and Asterisk and proposed the SIP architecture;
   chose the TypeScript stack (Hono, oRPC, Drizzle, React with TanStack). Led incident response and
   most production fixes after go-live.
-- **Major contributions (88 PRs):**
+- **Major contributions (93 PRs):**
   - Nix flake, build tooling, and NixOS/k3s/Colmena deployment (#3), CI and image publishing.
   - Telephony on the cluster (#6); call features through FreeSWITCH: forwarding, ring groups, IVR
     (#17), DID routing (#24), business hours and blocklists (#26), outbound PSTN calls and transfers
@@ -92,13 +93,15 @@ Pull request counts are merged PRs as of 12-01.
     forwarding (#122), the cluster expansions (#87, #121).
   - The scaling work in [SCALING.md](SCALING.md): event batching (#68, #69, #71), Kamailio memory
     and connection limits (#60, #72), billing renewals and invoices (#113, #115), recording
-    storage (#107, #111), database tuning (#82, #126), and free-leg routing (#127).
+    storage (#107, #111), database tuning (#82, #126), free-leg routing (#127), Kamailio's TLS connection
+    limit (#140), and Garage capacity (#143).
+  - Hold and resume latency: a FreeSWITCH patch removing a 250 ms sleep (#136).
   - Test infrastructure: VM tests, integration-test speedups, property-based tests (#128).
 
 ### Hyeseong Bak
 
 - **Responsibilities:** Billing, number provisioning, database schema.
-- **Major contributions (14 PRs):**
+- **Major contributions (16 PRs):**
   - The first end-to-end prototype (11-04): Kamailio, RTPEngine, and FreeSWITCH images, SIPp tests,
     a dashboard, Stripe and DIDWW clients.
   - Billing service: call-leg rating with exact decimals, price list, billing periods, proration
@@ -107,8 +110,9 @@ Pull request counts are merged PRs as of 12-01.
   - Provisioning service with number search (#10).
   - Website billing and phone-number pages (#22).
   - OpenAPI descriptions for every field, needed for the grading adapter.
-  - Operator flash sales and revenue forecast (#46, #48); concurrent login hashing (#62);
-    extension attribution across forwarding and voicemail (#112).
+  - Operator flash sales and revenue forecast (#46, #48, restored in #141); concurrent login
+    hashing (#62); extension attribution across forwarding and voicemail (#112); external callers
+    stored in E.164 (#137).
 - **Reviews:** reviewed more pull requests than anyone else (19 reviews).
 
 ### Aidan Le
@@ -135,8 +139,10 @@ Pull request counts are merged PRs as of 12-01.
 points from the history:]
 
 - Splitting into services early let three people build in parallel during the week before go-live,
-  but the go-live target was too tight for integration: the API worked a day late and customers
-  arrived two days late.
+  but the go-live target was too tight for integration: the API worked a day late.
+- Reliability decided whether customers stayed. After the failures of 11-23 to 11-25, the number of
+  businesses placing calls fell from 58 to 19 in a day. Fixing the causes brought it back to 54
+  by 12-03, but earlier capacity planning would have avoided the loss.
 - Holding no meetings after go-live and relaxing ownership meant one person carried most incident
   work. A rotation or a shared on-call checklist would have spread that load.
 - Monitoring arrived a week after go-live. Earlier dashboards would have shown the 11-23 load

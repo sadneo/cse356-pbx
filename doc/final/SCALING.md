@@ -26,20 +26,26 @@ CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 | 11-28 |  26,325 |                    23 |              22 |                 19 / 40 |        3.2 GB |
 | 11-29 | 104,503 |                    28 |              33 |                 26 / 40 |        3.7 GB |
 | 11-30 | 251,481 |                    28 |              98 |                 55 / 72 |        4.7 GB |
-| 12-01 | 239,378 |                    31 |              62 |                 52 / 72 |        5.5 GB |
+| 12-01 | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
+| 12-02 | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
+| 12-03 | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
 
 ```mermaid
 xychart-beta
   title "Calls per day (thousands, US Eastern)"
-  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01"]
-  y-axis "Calls (k)" 0 --> 260
-  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 239.4]
+  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01", "12-02", "12-03"]
+  y-axis "Calls (k)" 0 --> 300
+  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4]
 ```
 
 Two jumps shaped the work: about 5x on 11-23, when the first per-call bottlenecks appeared, and about
 3x in concurrent calls on 11-30 (from roughly 680 to 1,750-2,300 active dialogs), which saturated
-CPU across the cluster. On 12-01 the cluster carried about 2,100 concurrent calls on 72 vCPUs at
-62% CPU.
+CPU across the cluster. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on
+80 vCPUs, peaking near 70% CPU.
+
+The businesses column shows what failures cost. After the outages and high failure rates of
+11-23 to 11-25, the number of businesses placing calls fell from 58 to 19 on 11-26 as customers
+left. Once the fixes below landed, it recovered to 54 by 12-03 while daily tickets fell to 22.
 
 ## How we found bottlenecks
 
@@ -62,13 +68,15 @@ is wrong". A burst of one category told us which path to look at. We then used:
 
 ### SIP signaling (Kamailio)
 
-| Evidence                                                                                                                                                                                                     | Change                                                                                                                          | Effect                                                   |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Calls stuck and new calls failing; logs showed "could not allocate shared memory". The 32 MiB pool was full, so Kamailio dropped requests, including BYEs, and FreeSWITCH held the orphaned calls for hours. | Shared memory 32 -> 128 MiB; dialogs expire at 6 h; FreeSWITCH hangs up legs after 2 min without RTP (#60).                     | Stuck calls stopped.                                     |
-| Edge held ~670 TLS connections, only 379 belonging to live registrations; shared memory full again, TLS handshakes failing.                                                                                  | Close idle connections after one registration interval (660 s instead of 3,605 s), cap TLS buffers, 512 MiB pool (#72).         | Shared-memory errors stopped.                            |
-| 65% of new INVITEs got their first reply after more than 1 s; the 5060 socket dropped ~260k packets in 40 min. Both UDP workers were blocked waiting on a CPU-starved RTPEngine (~130 ms average replies).   | 8 UDP workers on 5060; keep the virtual IP off the FreeSWITCH node (#78). Then move media off the edge entirely (next section). | SIP stopped waiting on media CPU.                        |
-| Bursts of failed holds and 480s, each after one "timeout waiting reply from RTPEngine". A capture showed ~0.4% of control packets lost between VMs; two losses in a row disabled an RTPEngine for 60 s.      | Retry every 300 ms up to 5 times; recheck a disabled instance after 10 s (#103).                                                | One lost packet no longer fails every call on that node. |
-| "No audio" tickets traced in Homer to lost 200 OK or ACK packets whose retransmissions Kamailio silently dropped (1 of ~60 relayed in a 40 s window).                                                        | Relay 2xx retransmissions (#109).                                                                                               | Calls survive a single lost 200 OK.                      |
+| Evidence                                                                                                                                                                                                     | Change                                                                                                                          | Effect                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Calls stuck and new calls failing; logs showed "could not allocate shared memory". The 32 MiB pool was full, so Kamailio dropped requests, including BYEs, and FreeSWITCH held the orphaned calls for hours. | Shared memory 32 -> 128 MiB; dialogs expire at 6 h; FreeSWITCH hangs up legs after 2 min without RTP (#60).                     | Stuck calls stopped.                                       |
+| Edge held ~670 TLS connections, only 379 belonging to live registrations; shared memory full again, TLS handshakes failing.                                                                                  | Close idle connections after one registration interval (660 s instead of 3,605 s), cap TLS buffers, 512 MiB pool (#72).         | Shared-memory errors stopped.                              |
+| 65% of new INVITEs got their first reply after more than 1 s; the 5060 socket dropped ~260k packets in 40 min. Both UDP workers were blocked waiting on a CPU-starved RTPEngine (~130 ms average replies).   | 8 UDP workers on 5060; keep the virtual IP off the FreeSWITCH node (#78). Then move media off the edge entirely (next section). | SIP stopped waiting on media CPU.                          |
+| Bursts of failed holds and 480s, each after one "timeout waiting reply from RTPEngine". A capture showed ~0.4% of control packets lost between VMs; two losses in a row disabled an RTPEngine for 60 s.      | Retry every 300 ms up to 5 times; recheck a disabled instance after 10 s (#103).                                                | One lost packet no longer fails every call on that node.   |
+| "No audio" tickets traced in Homer to lost 200 OK or ACK packets whose retransmissions Kamailio silently dropped (1 of ~60 relayed in a 40 s window).                                                        | Relay 2xx retransmissions (#109).                                                                                               | Calls survive a single lost 200 OK.                        |
+| Homer timing: holds and resumes took ~270-300 ms at p50 against ~16 ms for other re-INVITEs. FreeSWITCH sleeps 250 ms in its hold code, a 2008 workaround for hold music starting late.                      | Patch out the sleep and wait for the music to start instead; a VM test requires answers within 200 ms (#136).                   | Hold and resume latency no longer includes a fixed 250 ms. |
+| 12-02: TLS phones refused with "maximum number of connections exceeded: 1024/1024"; every TLS phone holds its own connection.                                                                                | Limit 2048 (shared memory used ~150 MiB of 512 MiB at 1024), and make it changeable without a restart (#140).                   | TLS registrations accepted again.                          |
 
 ### Media (RTPEngine)
 
@@ -81,6 +89,7 @@ between two phones must be transcoded, and transcoding costs CPU per call.
 | `perf` on four media nodes: Opus encoding 7-15% of RTPEngine CPU at libopus's default complexity 10, for 8 kHz audio.               | Opus complexity 1 (#91).                                                                                                                          | ~37% less CPU in an Opus transcoding benchmark.           |
 | Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                               | Estimated 20-25% less RTPEngine CPU; not yet measured.    |
 | 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                              | 12-01 peak at 62% CPU with headroom.                      |
+| 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                             | cluster-4 fell to 55%.                                    |
 
 ### Feature calls (FreeSWITCH)
 
@@ -113,12 +122,13 @@ At 23k legs/hour on 11-23, this path fell behind first.
 
 ### Media storage (spool, Calls/media, Garage)
 
-| Evidence                                                                                                                                                                    | Change                                                                                     | Effect                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| Recordings arrived 40-45 min late: each FreeSWITCH node uploaded one at a time (~7/min vs ~17/min arriving), and uploads held a database connection for the whole transfer. | 6 uploads at a time per node; stream before the transaction; pool 20, two replicas (#107). | Upload lag cleared.                      |
-| A week of WAV recordings (~21 GB/day) would outgrow the 150 GB volumes.                                                                                                     | Store as Opus at ~15% of the size, serve as WAV (#111).                                    | Storage fits retention.                  |
-| 12-01: Garage at 256 MiB could not cache its metadata; its volume hit the ~770 IOPS cap and uploads stopped for ~5 hours.                                                   | 1 GiB request, 4 GiB limit (#129).                                                         | Uploads resumed.                         |
-| Voicemail reached the website ~4.5 h late because it waited behind the recordings backlog.                                                                                  | Each spool route drains independently; retry timeouts (#124, #130).                        | Voicemail no longer waits on recordings. |
+| Evidence                                                                                                                                                                                                                                 | Change                                                                                                                  | Effect                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Recordings arrived 40-45 min late: each FreeSWITCH node uploaded one at a time (~7/min vs ~17/min arriving), and uploads held a database connection for the whole transfer.                                                              | 6 uploads at a time per node; stream before the transaction; pool 20, two replicas (#107).                              | Upload lag cleared.                                      |
+| A week of WAV recordings (~21 GB/day) would outgrow the 150 GB volumes.                                                                                                                                                                  | Store as Opus at ~15% of the size, serve as WAV (#111).                                                                 | Storage fits retention.                                  |
+| 12-01: Garage at 256 MiB could not cache its metadata; its volume hit the ~770 IOPS cap and uploads stopped for ~5 hours.                                                                                                                | 1 GiB request, 4 GiB limit (#129).                                                                                      | Uploads resumed.                                         |
+| Voicemail reached the website ~4.5 h late because it waited behind the recordings backlog.                                                                                                                                               | Each spool route drains independently; retry timeouts (#124, #130).                                                     | Voicemail no longer waits on recordings.                 |
+| 12-02 to 12-04: Garage volumes 95-97% full, and the cloud refused to grow them further. 68k recordings (234 GB as WAV) had never been re-encoded, and the sweeper deleted at most 1,200 expired objects an hour against 2,000+ expiring. | Volumes grown to 200 GiB (#140); Opus at complexity 0, ~55% less CPU per recording; sweep until nothing is left (#143). | Re-encoding catches up on the backlog; not yet measured. |
 
 ### API
 
@@ -151,6 +161,11 @@ elsewhere:
 - **Event volume drives database size.** Each leg was written to the outbox, two inboxes, call
   history, and billing. Batching cut the commit rate, and routing free legs past Billing cut the
   rows written per leg.
+- **A database failover stalls every service.** On 12-02 a node reboot moved the Postgres primary,
+  and CloudNativePG promoted a replica in about 20 s. Every service kept its pooled connections to
+  the old address and hung until the kernel gave up on them about 15.5 minutes later; their
+  readiness probes kept passing. Calls fell from ~120 legs/min to ~5 for 16 minutes, because
+  Telephony could not authorize calls or accept call records.
 - **Billing stays off the call path.** Telephony authorizes calls from a local projection of
   Billing's policy, so Billing's outages caused API errors but never dropped calls.
 
@@ -164,10 +179,16 @@ elsewhere:
   pinned to a node still depends on that node's path.
 - **Failover.** A node holding the SIP virtual IP that fails loses dialogs set up in the last 5 s,
   and calls with media on a failed node lose audio.
+- **Dead database connections.** Services do not detect pooled connections to a failed Postgres
+  primary, so a 20 s failover becomes a ~16-minute outage. A query timeout that drops the
+  connection, or a readiness check that queries the database with a timeout, would fix it.
+- **Post-dial delay through FreeSWITCH.** A direct extension call rings in ~15 ms; a call through
+  FreeSWITCH takes ~100 ms at p50 and up to ~260 ms at p95, mostly in dialplan requests to Telephony.
+  Answering a DID call with one dialplan request instead of three is in review (#139).
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
   arrive, and we have not found the limit.
-- **Database growth.** Even after the free-leg change, call history grows ~0.4 GB/day on 10 GiB
-  volumes.
+- **Database growth.** After the free-leg change the database still grew ~0.55-0.7 GB/day from 12-01
+  to 12-04, above the ~0.4 GB/day we expected. It reached 7.2 GB on 10 GiB volumes on 12-04.
 - **Consistency.** At-least-once events mean call history and charges can lag a call by seconds to
   minutes under load. Kamailio writes dialogs to the database every 5 s instead of synchronously,
   because synchronous writes added ~165 ms to every answer (#85).

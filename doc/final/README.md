@@ -33,7 +33,7 @@ Two companion documents cover the rest:
 | Garage                  | S3-compatible object storage                  | Recordings, voicemail, greetings                                                              |
 | Monitoring              | VictoriaMetrics, Grafana, VictoriaLogs, Homer | Metrics, logs, SIP and RTCP capture                                                           |
 
-Everything runs on seven OpenStack VMs (five with 8 vCPUs, two with 16) as one k3s cluster whose
+Everything runs on seven OpenStack VMs (four with 8 vCPUs, three with 16) as one k3s cluster whose
 nodes are configured with NixOS. [doc/deploy](../deploy/README.md) lists the nodes and their roles.
 
 ### How the parts interact
@@ -263,6 +263,10 @@ in parallel can exhaust memory.
   path for plain bridges would free most of that.
 - The Calls/media process grows about 25 MB/h under load and restarts every 9-10 hours; the cause
   is not yet found.
+- Services keep pooled connections to a failed Postgres primary until the kernel times them out
+  (~15.5 min), so a 20 s failover stalls calls for ~16 minutes.
+- Calls through FreeSWITCH take ~100-260 ms longer to start ringing than direct calls, mostly in
+  dialplan requests to Telephony.
 - After a storage outage, recordings drain only about twice as fast as they arrive.
 - Billing rates legs one transaction per leg after each batch; rating inside the batch would raise
   throughput per replica.
