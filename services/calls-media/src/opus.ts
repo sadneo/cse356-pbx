@@ -22,10 +22,12 @@ const maxStderr = 4096;
 export function opusCodec(bin: string): AudioCodec {
   return {
     // Recordings are calls; without --speech, steady tones are coded as music at about 40 kbit/s.
+    // Complexity 0 takes about half the CPU of the default 10 for files about 12% larger, so a
+    // busy day's recordings are re-encoded before they pile up as WAV.
     encode: (wav) =>
       run(
         join(bin, "opusenc"),
-        ["--quiet", "--speech", "--bitrate", String(bitrateKbps), "-", "-"],
+        ["--quiet", "--speech", "--comp", "0", "--bitrate", String(bitrateKbps), "-", "-"],
         wav,
       ),
     decode(ogg, dataBytes) {
