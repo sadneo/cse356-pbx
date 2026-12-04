@@ -74,7 +74,9 @@
 
   ]]></send>
   <!-- A resume right after the hold, while FreeSWITCH is still starting hold music for the
-       vendor. The echo check below fails if the music keeps playing after the resume. -->
+       vendor. The echo check below fails if the music keeps playing after the resume.
+       FreeSWITCH answers once the music has started and stopped again, which can take seconds
+       on a loaded test host; the resume below, with the music already playing, must be prompt. -->
   <send retrans="500"><![CDATA[
     INVITE [next_url] SIP/2.0
     Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
@@ -134,7 +136,7 @@
     a=sendrecv
   ]]></send>
   <recv response="100" optional="true"/>
-  <recv response="200" timeout="2000"/>
+  <recv response="200" timeout="6000"/>
   <send><![CDATA[
     ACK [next_url] SIP/2.0
     Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
