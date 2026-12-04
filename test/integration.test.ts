@@ -2279,6 +2279,32 @@ describe("deployed workspace slice", () => {
     const projected = await json<PublicApiOutputs["operatorBilling"]["forecast"]>(forecast(token));
     expect(projected.days).toHaveLength(14);
     expect(projected.timezone).toBe("America/New_York");
+    // A half-price sale covering the whole week is active now.
+    const regular = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
+    const toggle = await call(token, {
+      expectedVersion: regular.version,
+      prices: {
+        ...original,
+        flashSale: {
+          enabled: true,
+          multiplier: "0.5",
+          windows: [{ days: [1, 2, 3, 4, 5, 6, 7], start: "00:00", end: "24:00" }],
+        },
+      },
+    });
+    expect(toggle.status).toBe(200);
+    const scheduled = (await toggle.json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    try {
+      expect(scheduled.flashSale).toMatchObject({ enabled: true, active: true });
+      const advertised = await json<PublicApiOutputs["catalog"]>(
+        request("billing", "/api/v1/billing/catalog"),
+      );
+      expect(advertised.flashSale).toMatchObject({ active: true, regularPrices: original });
+      expect(Number(advertised.extension)).toBeCloseTo(Number(original.extension) / 2, 4);
+      expect(advertised.prepaid).toEqual(original.prepaid ?? null);
+    } finally {
+      expect(await status(save(original, scheduled.version))).toBe(200);
+    }
     expect(
       await status(request("identity", "/api/v1/operator/auth/logout", { token, data: {} })),
     ).toBe(200);

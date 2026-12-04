@@ -179,7 +179,12 @@ const router = implementer.router({
 
   catalog: base.catalog.handler(async () => {
     const live = await currentPrices(db);
-    return catalogView(live.prices, rateDecks);
+    return {
+      ...catalogView(live.prices, rateDecks),
+      ...(live.flashSale.enabled
+        ? { flashSale: { ...live.flashSale, regularPrices: live.regularPrices } }
+        : {}),
+    };
   }),
   account: base.account
     .use(authenticated)
