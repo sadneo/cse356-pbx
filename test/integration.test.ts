@@ -2271,6 +2271,37 @@ describe("deployed workspace slice", () => {
     const projected = await json<PublicApiOutputs["operatorBilling"]["forecast"]>(forecast(token));
     expect(projected.days).toHaveLength(14);
     expect(projected.timezone).toBe("America/New_York");
+    const regular = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
+    const toggle = await call(token, {
+      expectedVersion: regular.version,
+      prices: original,
+      flashSaleEnabled: true,
+    });
+    expect(toggle.status).toBe(200);
+    const scheduled = (await toggle.json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    try {
+      expect(scheduled.flashSale).toMatchObject({ enabled: true, timezone: "America/New_York" });
+      const advertised = await json<PublicApiOutputs["catalog"]>(
+        request("billing", "/api/v1/billing/catalog"),
+      );
+      expect(advertised.flashSale).toMatchObject({
+        enabled: true,
+        active: scheduled.flashSale.active,
+        regularPrices: original,
+      });
+      expect(advertised.plan.price).toBe(scheduled.flashSale.active ? "0" : original.plan.price);
+    } finally {
+      expect(
+        await status(
+          call(token, {
+            expectedVersion: scheduled.version,
+            prices: original,
+            flashSaleEnabled: false,
+            flashSaleWindows: regular.flashSale.windows,
+          }),
+        ),
+      ).toBe(200);
+    }
     expect(
       await status(request("identity", "/api/v1/operator/auth/logout", { token, data: {} })),
     ).toBe(200);
@@ -2282,6 +2313,52 @@ describe("deployed workspace slice", () => {
     expect(spec.paths["/operator/support/tickets"]).toBeDefined();
   });
 
+  test("operators save sale windows and see upcoming billing income in the browser", async () => {
+    await withPage(async (page) => {
+      await eventually(async () => {
+        const response = await page.context().request.post(`${origin}/api/v1/operator/auth/login`, {
+          data: { username: "operator", password: operatorPassword },
+        });
+        expect(response.status()).toBe(200);
+      });
+      const settingsUrl = `${origin}/api/v1/operator/billing/prices`;
+      const original = await (await page.context().request.get(settingsUrl)).json();
+      try {
+        await page.goto(`${origin}/operator/pricing`);
+        await page.getByText("Expected billing income", { exact: true }).waitFor();
+        await page
+          .getByRole("columnheader", { name: "Expected card charges", exact: true })
+          .waitFor();
+        await page.getByLabel("Sale start 1", { exact: true }).fill("00:00");
+        await page.getByLabel("Sale end 1", { exact: true }).fill("24:00");
+        await page.getByRole("switch", { name: "Enable scheduled flash sale" }).click();
+        await page.getByRole("button", { name: "Save sale schedule", exact: true }).click();
+        await expect
+          .poll(
+            async () =>
+              (await (await page.context().request.get(`${origin}/api/v1/billing/catalog`)).json())
+                .plan.price,
+          )
+          .toBe("0");
+        await page.reload();
+        expect(await page.getByLabel("Sale start 1", { exact: true }).inputValue()).toBe("00:00");
+        await page.goto(`${origin}/pricing`);
+        await page.getByText(/00:00-24:00/).waitFor();
+        await page.getByText("$0", { exact: true }).first().waitFor();
+      } finally {
+        const current = await (await page.context().request.get(settingsUrl)).json();
+        const restored = await page.context().request.put(settingsUrl, {
+          data: {
+            expectedVersion: current.version,
+            prices: original.prices,
+            flashSaleEnabled: original.flashSale.enabled,
+            flashSaleWindows: original.flashSale.windows,
+          },
+        });
+        expect(restored.status()).toBe(200);
+      }
+    });
+  });
   test("operator password rotation and missing configuration preserve customer access", async () => {
     const original = required(commands, "identity");
     const customer = await signup("operator-rotation@example.test", false);
