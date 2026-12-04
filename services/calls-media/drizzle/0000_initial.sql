@@ -8,6 +8,9 @@ CREATE TABLE "calls_media"."audio_assets" (
 	"duration_ms" integer NOT NULL,
 	"sha256" text NOT NULL,
 	"status" text NOT NULL,
+	"codec" text DEFAULT 'wav' NOT NULL,
+	"transcode_key" text,
+	"transcode_started_at" timestamp with time zone,
 	"created_by_user_id" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -25,6 +28,7 @@ CREATE TABLE "calls_media"."call_legs" (
 	"caller" text NOT NULL,
 	"callee" text NOT NULL,
 	"extension_id" uuid,
+	"extension_ids" uuid[] DEFAULT '{}' NOT NULL,
 	"did" text,
 	"external" boolean NOT NULL,
 	"vendor" text,
@@ -116,14 +120,18 @@ ALTER TABLE "calls_media"."call_recordings" ADD CONSTRAINT "call_recordings_busi
 ALTER TABLE "calls_media"."voicemail_mailboxes" ADD CONSTRAINT "voicemail_mailboxes_business_id_greeting_asset_id_audio_assets_business_id_id_fk" FOREIGN KEY ("business_id","greeting_asset_id") REFERENCES "calls_media"."audio_assets"("business_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "calls_media"."voicemail_messages" ADD CONSTRAINT "voicemail_messages_business_id_mailbox_id_voicemail_mailboxes_business_id_id_fk" FOREIGN KEY ("business_id","mailbox_id") REFERENCES "calls_media"."voicemail_mailboxes"("business_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "calls_media"."voicemail_messages" ADD CONSTRAINT "voicemail_messages_business_id_asset_id_audio_assets_business_id_id_fk" FOREIGN KEY ("business_id","asset_id") REFERENCES "calls_media"."audio_assets"("business_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "assets_business_kind_created_idx" ON "calls_media"."audio_assets" USING btree ("business_id","kind","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "calls_media"."audio_assets"."status" = 'ready';--> statement-breakpoint
+CREATE INDEX "assets_business_kind_created_idx" ON "calls_media"."audio_assets" USING btree ("business_id","kind","created_at","id") WHERE "calls_media"."audio_assets"."status" = 'ready';--> statement-breakpoint
 CREATE INDEX "assets_sweep_idx" ON "calls_media"."audio_assets" USING btree ("status","updated_at");--> statement-breakpoint
-CREATE INDEX "legs_business_ended_idx" ON "calls_media"."call_legs" USING btree ("business_id","ended_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "assets_transcode_idx" ON "calls_media"."audio_assets" USING btree ("created_at") WHERE "calls_media"."audio_assets"."kind" = 'recording' AND "calls_media"."audio_assets"."codec" = 'wav' AND "calls_media"."audio_assets"."status" = 'ready' AND "calls_media"."audio_assets"."transcode_key" IS NULL;--> statement-breakpoint
+CREATE INDEX "assets_transcode_lease_idx" ON "calls_media"."audio_assets" USING btree ("transcode_started_at") WHERE "calls_media"."audio_assets"."transcode_key" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "legs_business_ended_idx" ON "calls_media"."call_legs" USING btree ("business_id","ended_at","id");--> statement-breakpoint
 CREATE INDEX "legs_session_idx" ON "calls_media"."call_legs" USING btree ("business_id","session_id");--> statement-breakpoint
 CREATE INDEX "legs_caller_search_idx" ON "calls_media"."call_legs" USING gin ("caller" gin_trgm_ops);--> statement-breakpoint
 CREATE INDEX "legs_callee_search_idx" ON "calls_media"."call_legs" USING gin ("callee" gin_trgm_ops);--> statement-breakpoint
-CREATE INDEX "recordings_business_started_idx" ON "calls_media"."call_recordings" USING btree ("business_id","started_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "calls_media"."call_recordings"."deleted_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "legs_extensions_idx" ON "calls_media"."call_legs" USING gin ("extension_ids");--> statement-breakpoint
+CREATE INDEX "recordings_business_started_idx" ON "calls_media"."call_recordings" USING btree ("business_id","started_at","id") WHERE "calls_media"."call_recordings"."deleted_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "recordings_session_idx" ON "calls_media"."call_recordings" USING btree ("business_id","session_id");--> statement-breakpoint
+CREATE INDEX "recordings_expiry_idx" ON "calls_media"."call_recordings" USING btree ("started_at") WHERE "calls_media"."call_recordings"."deleted_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "outbox_pending_idx" ON "calls_media"."outbox" USING btree ("occurred_at","id") WHERE not "calls_media"."outbox"."published";--> statement-breakpoint
 CREATE INDEX "mailboxes_business_idx" ON "calls_media"."voicemail_mailboxes" USING btree ("business_id");--> statement-breakpoint
-CREATE INDEX "messages_mailbox_folder_received_idx" ON "calls_media"."voicemail_messages" USING btree ("mailbox_id","folder","received_at" DESC NULLS LAST,"id" DESC NULLS LAST);
+CREATE INDEX "messages_mailbox_folder_received_idx" ON "calls_media"."voicemail_messages" USING btree ("mailbox_id","folder","received_at","id");

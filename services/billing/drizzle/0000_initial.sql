@@ -1,7 +1,6 @@
 CREATE TYPE "billing"."account_status" AS ENUM('pending', 'active', 'past_due');--> statement-breakpoint
-CREATE TYPE "billing"."compensation_status" AS ENUM('pending', 'completed', 'needs_review');--> statement-breakpoint
-CREATE TYPE "billing"."invoice_kind" AS ENUM('signup', 'renewal', 'purchase');--> statement-breakpoint
-CREATE TYPE "billing"."invoice_status" AS ENUM('open', 'deferred', 'paid', 'carried_forward', 'credited', 'void');--> statement-breakpoint
+CREATE TYPE "billing"."invoice_kind" AS ENUM('signup', 'renewal', 'purchase', 'top_up');--> statement-breakpoint
+CREATE TYPE "billing"."invoice_status" AS ENUM('open', 'deferred', 'paid', 'carried_forward', 'void');--> statement-breakpoint
 CREATE TYPE "billing"."payment_status" AS ENUM('pending', 'requires_action', 'succeeded', 'failed');--> statement-breakpoint
 CREATE TYPE "billing"."subscription_product" AS ENUM('plan', 'extension', 'international_calling', 'call_recording', 'local_number', 'toll_free_number');--> statement-breakpoint
 CREATE TABLE "billing"."accounts" (
@@ -22,6 +21,7 @@ CREATE TABLE "billing"."accounts" (
 	"recording" boolean DEFAULT false NOT NULL,
 	"international" boolean DEFAULT false NOT NULL,
 	"revision" integer DEFAULT 1 NOT NULL,
+	"credit_cents" numeric DEFAULT '0' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "accounts_gateway_customer_id_unique" UNIQUE("gateway_customer_id"),
 	CONSTRAINT "accounts_setup_intent_id_unique" UNIQUE("setup_intent_id")
@@ -36,19 +36,6 @@ CREATE TABLE "billing"."billing_cycles" (
 	"next_attempt_at" timestamp with time zone DEFAULT now(),
 	CONSTRAINT "billing_cycles_invoice_id_unique" UNIQUE("invoice_id"),
 	CONSTRAINT "billing_cycles_business_period_unique" UNIQUE("business_id","period_start")
-);
---> statement-breakpoint
-CREATE TABLE "billing"."compensations" (
-	"purchase_id" uuid PRIMARY KEY NOT NULL,
-	"business_id" uuid NOT NULL,
-	"invoice_id" uuid,
-	"amount_cents" numeric DEFAULT '0' NOT NULL,
-	"status" "billing"."compensation_status" DEFAULT 'pending' NOT NULL,
-	"refund_id" text,
-	"refund_requested_at" timestamp with time zone,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"completed_at" timestamp with time zone,
-	CONSTRAINT "compensations_refund_id_unique" UNIQUE("refund_id")
 );
 --> statement-breakpoint
 CREATE TABLE "billing"."inbox" (
@@ -82,8 +69,6 @@ CREATE TABLE "billing"."invoices" (
 	"total_cents" integer NOT NULL,
 	"request_hash" text,
 	"exact_amount_cents" numeric DEFAULT '0' NOT NULL,
-	"credited_amount_cents" numeric DEFAULT '0' NOT NULL,
-	"collection_blocked" boolean DEFAULT false NOT NULL,
 	"carried_to_invoice_id" uuid,
 	"status" "billing"."invoice_status" NOT NULL,
 	"gateway_customer_id" text NOT NULL,
@@ -93,9 +78,13 @@ CREATE TABLE "billing"."invoices" (
 	"payment_create_started_at" timestamp with time zone,
 	"paid_at" timestamp with time zone,
 	"price_list_version" integer,
+	"credit_cents" numeric DEFAULT '0' NOT NULL,
+	"usage_deducted_cents" numeric DEFAULT '0' NOT NULL,
+	"itemizing" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "invoices_payment_intent_id_unique" UNIQUE("payment_intent_id"),
 	CONSTRAINT "invoices_period_check" CHECK ("billing"."invoices"."period_end" > "billing"."invoices"."period_start"),
-	CONSTRAINT "invoices_total_check" CHECK ("billing"."invoices"."total_cents" >= 0)
+	CONSTRAINT "invoices_total_check" CHECK ("billing"."invoices"."total_cents" >= 0),
+	CONSTRAINT "invoices_itemizing_check" CHECK (NOT "billing"."invoices"."itemizing" OR "billing"."invoices"."kind" = 'renewal')
 );
 --> statement-breakpoint
 CREATE TABLE "billing"."outbox" (
@@ -158,23 +147,6 @@ CREATE TABLE "billing"."subscription_periods" (
 	CONSTRAINT "subscription_periods_subscription_id_period_start_pk" PRIMARY KEY("subscription_id","period_start")
 );
 --> statement-breakpoint
-CREATE TABLE "billing"."usage_charges" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"business_id" uuid NOT NULL,
-	"period_start" timestamp with time zone NOT NULL,
-	"period_end" timestamp with time zone NOT NULL,
-	"kind" text NOT NULL,
-	"billable_seconds" integer NOT NULL,
-	"included_seconds" integer NOT NULL,
-	"charged_seconds" integer NOT NULL,
-	"customer_rate_per_minute" numeric NOT NULL,
-	"vendor_rate_per_minute" numeric NOT NULL,
-	"cost_cents" numeric NOT NULL,
-	"charge_cents" numeric NOT NULL,
-	"invoice_id" uuid,
-	"rated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
---> statement-breakpoint
 CREATE TABLE "billing"."usage_legs" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"business_id" uuid NOT NULL,
@@ -197,7 +169,21 @@ CREATE TABLE "billing"."usage_legs" (
 	"rating_error" text,
 	"next_rating_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "usage_leg_source_identity_unique" UNIQUE("source","source_leg_id")
+	"period_start" timestamp with time zone,
+	"period_end" timestamp with time zone,
+	"kind" text,
+	"billable_seconds" integer,
+	"included_seconds" integer,
+	"charged_seconds" integer,
+	"customer_rate_per_minute" numeric,
+	"vendor_rate_per_minute" numeric,
+	"cost_cents" numeric,
+	"charge_cents" numeric,
+	"invoice_id" uuid,
+	"prepaid" boolean DEFAULT false NOT NULL,
+	"rated_at" timestamp with time zone,
+	CONSTRAINT "usage_leg_source_identity_unique" UNIQUE("source","source_leg_id"),
+	CONSTRAINT "usage_legs_rated_charge" CHECK (num_nulls("billing"."usage_legs"."period_start", "billing"."usage_legs"."period_end", "billing"."usage_legs"."kind", "billing"."usage_legs"."billable_seconds", "billing"."usage_legs"."included_seconds", "billing"."usage_legs"."charged_seconds", "billing"."usage_legs"."customer_rate_per_minute", "billing"."usage_legs"."vendor_rate_per_minute", "billing"."usage_legs"."cost_cents", "billing"."usage_legs"."charge_cents", "billing"."usage_legs"."rated_at") = CASE WHEN "billing"."usage_legs"."rating_status" = 'rated' THEN 0 ELSE 11 END)
 );
 --> statement-breakpoint
 CREATE TABLE "billing"."usage_periods" (
@@ -212,8 +198,6 @@ CREATE TABLE "billing"."usage_periods" (
 --> statement-breakpoint
 ALTER TABLE "billing"."billing_cycles" ADD CONSTRAINT "billing_cycles_business_id_accounts_business_id_fk" FOREIGN KEY ("business_id") REFERENCES "billing"."accounts"("business_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."billing_cycles" ADD CONSTRAINT "billing_cycles_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "billing"."compensations" ADD CONSTRAINT "compensations_business_id_accounts_business_id_fk" FOREIGN KEY ("business_id") REFERENCES "billing"."accounts"("business_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "billing"."compensations" ADD CONSTRAINT "compensations_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."invoice_lines" ADD CONSTRAINT "invoice_lines_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."invoice_lines" ADD CONSTRAINT "invoice_lines_source_invoice_id_invoices_id_fk" FOREIGN KEY ("source_invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."invoices" ADD CONSTRAINT "invoices_business_id_accounts_business_id_fk" FOREIGN KEY ("business_id") REFERENCES "billing"."accounts"("business_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -223,9 +207,7 @@ ALTER TABLE "billing"."subscription_items" ADD CONSTRAINT "subscription_items_bu
 ALTER TABLE "billing"."subscription_items" ADD CONSTRAINT "subscription_items_initial_invoice_id_invoices_id_fk" FOREIGN KEY ("initial_invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."subscription_periods" ADD CONSTRAINT "subscription_periods_subscription_id_subscription_items_id_fk" FOREIGN KEY ("subscription_id") REFERENCES "billing"."subscription_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."subscription_periods" ADD CONSTRAINT "subscription_periods_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "billing"."usage_charges" ADD CONSTRAINT "usage_charges_id_usage_legs_id_fk" FOREIGN KEY ("id") REFERENCES "billing"."usage_legs"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "billing"."usage_charges" ADD CONSTRAINT "usage_charges_business_id_accounts_business_id_fk" FOREIGN KEY ("business_id") REFERENCES "billing"."accounts"("business_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "billing"."usage_charges" ADD CONSTRAINT "usage_charges_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "billing"."usage_legs" ADD CONSTRAINT "usage_legs_invoice_id_invoices_id_fk" FOREIGN KEY ("invoice_id") REFERENCES "billing"."invoices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."usage_periods" ADD CONSTRAINT "usage_periods_business_id_accounts_business_id_fk" FOREIGN KEY ("business_id") REFERENCES "billing"."accounts"("business_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "billing"."usage_periods" ADD CONSTRAINT "usage_periods_plan_subscription_id_subscription_items_id_fk" FOREIGN KEY ("plan_subscription_id") REFERENCES "billing"."subscription_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "accounts_next_billing_idx" ON "billing"."accounts" USING btree ("next_billing_at") WHERE "billing"."accounts"."next_billing_at" IS NOT NULL;--> statement-breakpoint
@@ -236,7 +218,7 @@ CREATE UNIQUE INDEX "invoices_renewal_period_unique" ON "billing"."invoices" USI
 CREATE INDEX "invoices_open_idx" ON "billing"."invoices" USING btree ("created_at") WHERE "billing"."invoices"."status" = 'open';--> statement-breakpoint
 CREATE INDEX "outbox_pending_idx" ON "billing"."outbox" USING btree ("occurred_at","id") WHERE not "billing"."outbox"."published";--> statement-breakpoint
 CREATE UNIQUE INDEX "subscription_items_live_resource_unique" ON "billing"."subscription_items" USING btree ("business_id","product","resource_ref") WHERE "billing"."subscription_items"."retired_at" IS NULL;--> statement-breakpoint
-CREATE INDEX "usage_charges_period_idx" ON "billing"."usage_charges" USING btree ("business_id","period_start");--> statement-breakpoint
 CREATE INDEX "usage_legs_business_ended_idx" ON "billing"."usage_legs" USING btree ("business_id","ended_at");--> statement-breakpoint
-CREATE INDEX "usage_legs_rating_idx" ON "billing"."usage_legs" USING btree ("rating_status","next_rating_at");--> statement-breakpoint
-INSERT INTO "billing"."price_lists" ("version", "created_at", "created_by", "prices") VALUES (1, 'epoch', 'migration', '{"plan":{"price":"8.99","includedExtensions":5,"includedUsMinutes":250},"extension":"1.99","localNumber":"2.37","tollFreeNumber":"3.40","internationalCalling":"2.50","callRecording":"1.99","usage":{"usPerMinute":"0.02","tollFreeInPerMinute":"0.052","intlMultiplier":"3","intlMinimumPerMinute":"0.05"}}');
+CREATE INDEX "usage_legs_pending_idx" ON "billing"."usage_legs" USING btree ("next_rating_at","id") WHERE "billing"."usage_legs"."rating_status" = 'pending';--> statement-breakpoint
+CREATE INDEX "usage_legs_unbilled_idx" ON "billing"."usage_legs" USING btree ("business_id","ended_at") WHERE "billing"."usage_legs"."rating_status" = 'rated' AND "billing"."usage_legs"."invoice_id" IS NULL;--> statement-breakpoint
+INSERT INTO "billing"."price_lists" ("version", "created_at", "created_by", "prices") VALUES (1, 'epoch', 'migration', '{"plan":{"price":"8.99","includedExtensions":5,"includedUsMinutes":250},"extension":"1.99","localNumber":"2.37","tollFreeNumber":"3.40","internationalCalling":"2.50","callRecording":"1.99","usage":{"usMultiplier":"3.3333","tollFreeInPerMinute":"0.052","intlMultiplier":"3","intlMinimumPerMinute":"0.05"}}');

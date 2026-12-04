@@ -1,5 +1,5 @@
 {
-  "id": "d0caaa82-f3ff-4053-a7e1-a65e09348738",
+  "id": "259983f2-b776-4071-a051-1d8256bc24bf",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -138,50 +138,6 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "telephony.cdr_receipts": {
-      "name": "cdr_receipts",
-      "schema": "telephony",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "source": {
-          "name": "source",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "source_leg_id": {
-          "name": "source_leg_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "payload": {
-          "name": "payload",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "cdr_source_leg_unique": {
-          "name": "cdr_source_leg_unique",
-          "nullsNotDistinct": false,
-          "columns": ["source", "source_leg_id"]
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -627,6 +583,44 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "directory_kamailio_username_idx": {
+          "name": "directory_kamailio_username_idx",
+          "columns": [
+            {
+              "expression": "(\"sip_username\"::varchar(64))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"telephony\".\"sip_directory\".\"enabled\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "directory_kamailio_dial_idx": {
+          "name": "directory_kamailio_dial_idx",
+          "columns": [
+            {
+              "expression": "(\"business_id\"::varchar(36))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(\"number\"::varchar(8))",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"telephony\".\"sip_directory\".\"enabled\"",
           "concurrently": false,
           "method": "btree",
           "with": {}

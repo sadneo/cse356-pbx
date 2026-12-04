@@ -50,6 +50,6 @@ ALTER TABLE "identity"."support_tickets" ADD CONSTRAINT "support_tickets_closed_
 ALTER TABLE "identity"."users" ADD CONSTRAINT "users_business_id_businesses_id_fk" FOREIGN KEY ("business_id") REFERENCES "identity"."businesses"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "operator_sessions_expiry_idx" ON "identity"."operator_sessions" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "sessions_expiry_idx" ON "identity"."sessions" USING btree ("expires_at");--> statement-breakpoint
-CREATE INDEX "support_business_created_idx" ON "identity"."support_tickets" USING btree ("business_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
-CREATE INDEX "support_created_idx" ON "identity"."support_tickets" USING btree ("created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "support_business_created_idx" ON "identity"."support_tickets" USING btree ("business_id","created_at","id");--> statement-breakpoint
+CREATE INDEX "support_created_idx" ON "identity"."support_tickets" USING btree ("created_at","id");--> statement-breakpoint
 CREATE INDEX "users_business_idx" ON "identity"."users" USING btree ("business_id");

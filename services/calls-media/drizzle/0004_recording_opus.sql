@@ -1,5 +1,0 @@
-ALTER TABLE "calls_media"."audio_assets" ADD COLUMN "codec" text DEFAULT 'wav' NOT NULL;--> statement-breakpoint
-ALTER TABLE "calls_media"."audio_assets" ADD COLUMN "transcode_key" text;--> statement-breakpoint
-ALTER TABLE "calls_media"."audio_assets" ADD COLUMN "transcode_started_at" timestamp with time zone;--> statement-breakpoint
-CREATE INDEX "assets_transcode_idx" ON "calls_media"."audio_assets" USING btree ("created_at") WHERE "calls_media"."audio_assets"."kind" = 'recording' AND "calls_media"."audio_assets"."codec" = 'wav' AND "calls_media"."audio_assets"."status" = 'ready' AND "calls_media"."audio_assets"."transcode_key" IS NULL;--> statement-breakpoint
-CREATE INDEX "assets_transcode_lease_idx" ON "calls_media"."audio_assets" USING btree ("transcode_started_at") WHERE "calls_media"."audio_assets"."transcode_key" IS NOT NULL;
