@@ -57,7 +57,7 @@ function Signup() {
           type="info"
           title={
             catalog?.flashSale?.active
-              ? `$0 for the first billing period, then $${catalog.flashSale.regularPrices.plan.price} every 7 days. Register your card during the sale to qualify. Includes ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes.`
+              ? `$${plan.price} for the first billing period, then $${catalog.flashSale.regularPrices.plan.price} every 7 days. Register your card during the sale to qualify. Includes ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes.`
               : `$${plan.price} every 7 days, including ${plan.includedExtensions} extensions and ${plan.includedUsMinutes} shared US minutes. The first invoice is prorated.`
           }
         />

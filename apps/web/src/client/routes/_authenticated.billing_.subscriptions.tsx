@@ -236,7 +236,7 @@ function PurchaseForm({ items }: { items: Subscription[] }) {
                 disabled={!prices}
                 options={products.map((product) => ({
                   value: product,
-                  label: `${productLabels[product]}${prices ? (sale?.active ? ` - $0 this period; then $${renewal![product]} / 7 days` : ` - $${prices[product]} / 7 days`) : ""}${
+                  label: `${productLabels[product]}${prices ? (sale?.active ? ` - $${prices[product]} this period; then $${renewal![product]} / 7 days` : ` - $${prices[product]} / 7 days`) : ""}${
                     product !== "extension" && owned.has(product) ? " (already subscribed)" : ""
                   }`,
                 }))}

@@ -11,6 +11,7 @@ import { cycleService } from "../src/cycles.ts";
 import { invoiceService } from "../src/invoices.ts";
 import { initialPrices } from "../src/catalog.ts";
 import { currentPrices, pricesAt, savePrices } from "../src/prices.ts";
+import { withSale } from "./sale.ts";
 import type { Customer, Gateway, Method, Payment, PaymentInput, Setup } from "../src/gateway.ts";
 
 // Only the external gateway is replaced: transactions, locks, CAS and invoice math use real Postgres.
@@ -676,7 +677,7 @@ test("operator price saves are versioned, checked, and reject stale or concurren
 test("flash sale signup verifies a card without a charge and keeps regular renewal prices", async () => {
   const db = drizzle(sql);
   const live = await currentPrices(db);
-  await savePrices(db, live.version, live.regularPrices, "test", true);
+  await savePrices(db, live.version, withSale(live.regularPrices), "test");
   try {
     now = new Date("2026-11-18T08:30:00Z");
     const setup = await billing.setup(businessId);

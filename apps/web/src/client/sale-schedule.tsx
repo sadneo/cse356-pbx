@@ -1,8 +1,21 @@
 import { useState } from "react";
-import { Button, Card, Flex, Input, Select, Switch, Typography } from "antd";
-import { saleWindowsSchema, type PublicApiOutputs, type SaleWindows } from "@pbx/contracts/api";
+import { Button, Card, Flex, InputNumber, Select, Switch, Typography } from "antd";
+import {
+  saleWindowsSchema,
+  type FlashSaleConfig,
+  type PublicApiOutputs,
+  type SaleWindows,
+} from "@pbx/contracts/api";
 
 type Prices = PublicApiOutputs["operatorBilling"]["prices"]["get"];
+
+const nightly: SaleWindows = [{ days: [1, 2, 3, 4, 5, 6, 7], start: "02:30", end: "08:00" }];
+const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** Half-hour steps; 24:00 is only an end. */
+const times = Array.from({ length: 49 }, (_, step) => {
+  const time = `${String(Math.floor(step / 2)).padStart(2, "0")}:${step % 2 ? "30" : "00"}`;
+  return { value: time, label: time };
+});
 
 export function SaleSchedule({
   prices,
@@ -11,36 +24,50 @@ export function SaleSchedule({
 }: {
   prices: Prices;
   saving: boolean;
-  onSave: (enabled: boolean, windows: SaleWindows) => void;
+  onSave: (flashSale: FlashSaleConfig) => void;
 }) {
-  const [windows, setWindows] = useState(() => structuredClone(prices.flashSale.windows));
-  const [enabled, setEnabled] = useState(prices.flashSale.enabled);
+  const saved = prices.prices.flashSale ?? { enabled: false, multiplier: "0", windows: nightly };
+  const [sale, setSale] = useState(() => structuredClone(saved));
+  const { windows } = sale;
   const parsed = saleWindowsSchema.safeParse(windows);
-  const changed =
-    enabled !== prices.flashSale.enabled ||
-    JSON.stringify(windows) !== JSON.stringify(prices.flashSale.windows);
+  const changed = JSON.stringify(sale) !== JSON.stringify(saved);
+  const setWindows = (next: SaleWindows) => setSale({ ...sale, windows: next });
   const edit = (index: number, update: Partial<SaleWindows[number]>) =>
     setWindows(
       windows.map((window, current) => (current === index ? { ...window, ...update } : window)),
     );
+  const off = Math.round((1 - Number(sale.multiplier)) * 100);
   return (
     <Card title="Scheduled flash sale">
       <Flex vertical gap="middle">
-        <Flex gap="middle" align="center">
+        <Flex gap="middle" align="center" wrap>
           <Switch
             aria-label="Enable scheduled flash sale"
-            checked={enabled}
-            onChange={setEnabled}
+            checked={sale.enabled}
+            onChange={(enabled) => setSale({ ...sale, enabled })}
             disabled={saving}
           />
+          <InputNumber
+            aria-label="Sale discount"
+            min={0}
+            max={100}
+            precision={0}
+            suffix="% off"
+            value={off}
+            disabled={saving}
+            onChange={(value) =>
+              setSale({ ...sale, multiplier: String((100 - (value ?? 0)) / 100) })
+            }
+          />
           <Typography.Text>
-            {prices.flashSale.active ? "SALE ACTIVE: all prices $0" : "Regular prices active"}
+            {prices.flashSale.active ? "Sale prices active" : "Regular prices active"}
           </Typography.Text>
         </Flex>
         <Typography.Paragraph>
-          All times use America/New_York. Purchases are free for their first billing period and
-          renew at their saved regular prices. Free US calls use included minutes first. Split
-          overnight sales at midnight using 24:00 as the first window's end.
+          All times use America/New_York. During a window every price except the prepaid top-up is
+          discounted: purchases pay the sale price for their first billing period and renew at their
+          regular price, and calls starting in the window are rated at sale prices. Split overnight
+          sales at midnight, ending the first window at 24:00.
         </Typography.Paragraph>
         {windows.map((window, index) => (
           <Flex key={index} gap="small" align="center" wrap>
@@ -50,27 +77,24 @@ export function SaleSchedule({
               style={{ minWidth: 260 }}
               value={window.days}
               disabled={saving}
-              options={["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label, day) => ({
-                value: day + 1,
-                label,
-              }))}
-              onChange={(days) => edit(index, { days })}
+              options={days.map((label, day) => ({ value: day + 1, label }))}
+              onChange={(selected) => edit(index, { days: selected })}
             />
-            <Input
+            <Select
               aria-label={`Sale start ${index + 1}`}
-              style={{ width: 90 }}
-              placeholder="HH:mm"
+              style={{ width: 100 }}
               value={window.start}
               disabled={saving}
-              onChange={(event) => edit(index, { start: event.target.value })}
+              options={times.slice(0, -1)}
+              onChange={(start) => edit(index, { start })}
             />
-            <Input
+            <Select
               aria-label={`Sale end ${index + 1}`}
-              style={{ width: 90 }}
-              placeholder="HH:mm"
+              style={{ width: 100 }}
               value={window.end}
               disabled={saving}
-              onChange={(event) => edit(index, { end: event.target.value })}
+              options={times.slice(1)}
+              onChange={(end) => edit(index, { end })}
             />
             <Button
               aria-label={`Remove sale window ${index + 1}`}
@@ -83,18 +107,13 @@ export function SaleSchedule({
         ))}
         {!parsed.success && (
           <Typography.Text type="danger">
-            Use weekdays and HH:mm times with the end later than the start.
+            Each window needs at least one day and an end later than its start.
           </Typography.Text>
         )}
         <Flex gap="small">
           <Button
             disabled={saving || windows.length >= 28}
-            onClick={() =>
-              setWindows([
-                ...windows,
-                { days: [1, 2, 3, 4, 5, 6, 7], start: "03:00", end: "07:00" },
-              ])
-            }
+            onClick={() => setWindows([...windows, ...nightly])}
           >
             Add window
           </Button>
@@ -102,7 +121,7 @@ export function SaleSchedule({
             type="primary"
             loading={saving}
             disabled={!changed || !parsed.success}
-            onClick={() => onSave(enabled, windows)}
+            onClick={() => onSave(sale)}
           >
             Save sale schedule
           </Button>

@@ -1225,6 +1225,36 @@ const editablePrice = z
   .regex(/^\d{1,4}(\.\d{1,4})?$/)
   .describe("US dollars as a decimal string with at most four decimal places.");
 
+export const saleWindowsSchema = z
+  .array(
+    z
+      .object({
+        days: z.array(z.int().min(1).max(7)).min(1).max(7),
+        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+      })
+      .strict()
+      .refine((window) => window.start < window.end, {
+        message: "End must be later than start; split overnight sales into two windows",
+      }),
+  )
+  .max(28);
+export type SaleWindows = z.infer<typeof saleWindowsSchema>;
+
+/** A scheduled sale: inside a window every price except prepaid top-ups is multiplied. */
+export const flashSaleConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    multiplier: editablePrice
+      .refine((value) => Number(value) <= 1, "The multiplier must be at most 1")
+      .describe('Factor applied to sale prices, e.g. "0" for free or "0.5" for half price.'),
+    windows: saleWindowsSchema.describe(
+      "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
+    ),
+  })
+  .strict();
+export type FlashSaleConfig = z.infer<typeof flashSaleConfigSchema>;
+
 /** Every price an operator can set; the newest saved list is live. */
 export const priceListSchema = z
   .object({
@@ -1253,34 +1283,15 @@ export const priceListSchema = z
       .object({ topUpPer10Extensions: editablePrice, topUpBelow: editablePrice })
       .strict()
       .optional(),
+    flashSale: flashSaleConfigSchema.optional(),
   })
   .strict();
 export type PriceList = z.infer<typeof priceListSchema>;
 
-export const saleWindowsSchema = z
-  .array(
-    z
-      .object({
-        days: z.array(z.int().min(1).max(7)).min(1).max(7),
-        start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
-        end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-      })
-      .strict()
-      .refine((window) => window.start < window.end, {
-        message: "End must be later than start; split overnight sales into two windows",
-      }),
-  )
-  .max(28);
-export type SaleWindows = z.infer<typeof saleWindowsSchema>;
-
-const flashSaleSchema = z.object({
-  enabled: z.boolean(),
+const flashSaleSchema = flashSaleConfigSchema.extend({
   active: z.boolean(),
   timezone: z.literal("America/New_York"),
   nextChangeAt: z.iso.datetime().nullable(),
-  windows: saleWindowsSchema.describe(
-    "Weekly sale windows; weekdays are Monday=1 through Sunday=7, in New York time.",
-  ),
 });
 
 export const catalogSchema = baseCatalogSchema.extend({
@@ -1288,7 +1299,7 @@ export const catalogSchema = baseCatalogSchema.extend({
     .extend({ regularPrices: priceListSchema })
     .optional()
     .describe(
-      "Scheduled first-period discount. Purchases renew at regularPrices. Calls starting in a sale window are free.",
+      "Scheduled discount. While active, the catalog's prices are already multiplied: purchases pay them for their first period and renew at regularPrices, and calls starting in a sale window are rated at them.",
     ),
 });
 
@@ -1349,8 +1360,6 @@ export const operatorBillingApi = {
             .object({
               expectedVersion: z.int().min(1),
               prices: priceListSchema,
-              flashSaleEnabled: z.boolean().optional(),
-              flashSaleWindows: saleWindowsSchema.optional(),
             })
             .strict(),
         )

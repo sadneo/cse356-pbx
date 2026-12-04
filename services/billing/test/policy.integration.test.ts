@@ -20,6 +20,7 @@ import { Temporal } from "temporal-polyfill";
 import { revenueForecast } from "../src/forecast.ts";
 import { creditService } from "../src/credit.ts";
 import { currentPrices, savePrices } from "../src/prices.ts";
+import { withSale } from "./sale.ts";
 import { Decimal } from "../src/decimal.ts";
 
 const stripe = stripeFixture();
@@ -95,7 +96,7 @@ test.each([
     const live = await currentPrices(db);
     const saleAt = new Date(Date.now() + 86_400_000);
     saleAt.setUTCHours(9, 0, 0, 0);
-    await savePrices(db, live.version, live.regularPrices, "test", true);
+    await savePrices(db, live.version, withSale(live.regularPrices), "test");
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(saleAt);
     try {
@@ -114,7 +115,7 @@ test.each([
       expect(result.subscription.unitPrice).toBe(subscriptionPrice(live.regularPrices, product));
       if (number)
         await subscriptions.activateNumber(businessId, result.subscription.id, "+18005550999");
-      await savePrices(db, live.version + 1, live.regularPrices, "test", false);
+      await savePrices(db, live.version + 1, live.regularPrices, "test");
       vi.setSystemTime(new Date(result.subscription.periodEnd));
       await cycleService(db, collection).recover();
       const renewed = await subscriptions.get(businessId, result.subscription.id);
@@ -136,7 +137,7 @@ test.each([
 test("sale calls consume included minutes and stay free across the sale's end", async () => {
   const db = drizzle(sql);
   const live = await currentPrices(db);
-  await savePrices(db, live.version, live.regularPrices, "test", true);
+  await savePrices(db, live.version, withSale(live.regularPrices), "test");
   const end = new Date(
     Temporal.Instant.fromEpochMilliseconds(Date.now())
       .toZonedDateTimeISO("America/New_York")
@@ -1696,17 +1697,23 @@ test("editing a sale schedule does not change the price of an earlier call", asy
     .add({ days: 1 })
     .withPlainTime("10:01");
   const days = [at.dayOfWeek];
-  await savePrices(db, live.version, live.regularPrices, "test", true, [
-    { days, start: "10:00", end: "11:00" },
-  ]);
+  await savePrices(
+    db,
+    live.version,
+    withSale(live.regularPrices, [{ days, start: "10:00", end: "11:00" }]),
+    "test",
+  );
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(at.epochMilliseconds));
   try {
     await sql`UPDATE billing.subscription_items SET included_us_minutes = 0 WHERE business_id = ${businessId} AND product = 'plan'`;
     const earlier = await insertUsageLeg(false, 30);
-    await savePrices(db, live.version + 1, live.regularPrices, "test", true, [
-      { days, start: "12:00", end: "13:00" },
-    ]);
+    await savePrices(
+      db,
+      live.version + 1,
+      withSale(live.regularPrices, [{ days, start: "12:00", end: "13:00" }]),
+      "test",
+    );
     await sql`UPDATE billing.price_lists SET created_at = ${at.toInstant().toString()} WHERE version = ${live.version + 2}`;
     await usageService(db).recover();
     expect(

@@ -120,7 +120,7 @@ function BuyNumber() {
               dataIndex: "kind",
               render: (kind: Available["kind"]) =>
                 sale?.active
-                  ? `$0 this period; then $${regularPrice(kind)} / 7 days`
+                  ? `$${price(kind)} this period; then $${regularPrice(kind)} / 7 days`
                   : price(kind)
                     ? `$${price(kind)} / 7 days`
                     : "-",
@@ -135,7 +135,7 @@ function BuyNumber() {
                         title={`Buy ${offer.number}?`}
                         description={
                           sale?.active
-                            ? `$0 through the current billing period, then $${regularPrice(offer.kind)} per 7 days.`
+                            ? `$${price(offer.kind)} per 7 days through the current billing period, prorated, then $${regularPrice(offer.kind)} per 7 days.`
                             : `$${price(offer.kind) ?? "-"} per 7 days. The first charge is prorated to the end of the current billing period and charged to your saved card.`
                         }
                         okText="Buy number"

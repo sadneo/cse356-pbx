@@ -367,12 +367,10 @@ function OperatorPricing() {
           key={live.data.version}
           prices={live.data}
           saving={save.isPending}
-          onSave={(enabled, windows) =>
+          onSave={(flashSale) =>
             save.mutate({
               expectedVersion: live.data.version,
-              prices: live.data.prices,
-              flashSaleEnabled: enabled,
-              flashSaleWindows: windows,
+              prices: { ...live.data.prices, flashSale },
             })
           }
         />

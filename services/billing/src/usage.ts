@@ -207,8 +207,8 @@ export function usageService(db: Database) {
       const grant = balance.planSubscriptionId
         ? balance.includedSeconds
         : (plan?.includedUsMinutes ?? 0) * 60;
-      const freeCall = (await pricesAt(tx, row.startedAt ?? row.answeredAt ?? row.endedAt))
-        .flashSale.active;
+      // A call that starts inside a sale window is rated at that sale's prices.
+      const sale = (await pricesAt(tx, row.startedAt ?? row.answeredAt ?? row.endedAt)).flashSale;
       const priceList = await pricesAt(tx, row.answeredAt ?? row.endedAt);
       const result = rateLeg({
         leg,
@@ -216,7 +216,10 @@ export function usageService(db: Database) {
         includedSecondsRemaining: plan ? Math.max(0, grant - balance.usedSeconds) : 0,
         decks: rateDecks,
         // The price list live when the call was answered, not when it is rated.
-        prices: (freeCall ? salePrices(priceList.regularPrices) : priceList.regularPrices).usage,
+        prices: (sale.active
+          ? salePrices(priceList.regularPrices, sale.multiplier)
+          : priceList.regularPrices
+        ).usage,
         tollFreeInCostPerMinute: tollFreeInCostPerMinute(leg.did),
       });
       if (result.kind === "unrateable") return review(result.reason);

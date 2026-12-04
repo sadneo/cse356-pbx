@@ -1,19 +1,19 @@
 import { Temporal } from "temporal-polyfill";
-import type { PriceList, SaleWindows } from "@pbx/contracts/api";
+import type { FlashSaleConfig, PriceList } from "@pbx/contracts/api";
+import { Decimal } from "./decimal.ts";
 
 export const saleTimezone = "America/New_York" as const;
 
-export const defaultSaleWindows: SaleWindows = [
-  { days: [1, 2, 3, 4, 5, 6, 7], start: "02:30", end: "08:00" },
-];
+const noSale: FlashSaleConfig = { enabled: false, multiplier: "1", windows: [] };
 
-export function flashSale(enabled: boolean, at = new Date(), windows = defaultSaleWindows) {
+/** Whether a price list's sale is active at `at`, and when that next changes. */
+export function flashSale(config: FlashSaleConfig = noSale, at = new Date()) {
+  const { enabled, windows } = config;
   const state = {
-    enabled,
+    ...config,
     active: false,
     timezone: saleTimezone,
     nextChangeAt: null as string | null,
-    windows,
   };
   if (!enabled || windows.length === 0) return state;
   const now = Temporal.Instant.fromEpochMilliseconds(at.getTime()).toZonedDateTimeISO(saleTimezone);
@@ -46,20 +46,23 @@ export function flashSale(enabled: boolean, at = new Date(), windows = defaultSa
   return state;
 }
 
-export function salePrices(prices: PriceList): PriceList {
+/** Every price multiplied by `multiplier`, except the prepaid top-up and the plan's allowances. */
+export function salePrices(prices: PriceList, multiplier: string): PriceList {
+  const sale = (price: string) =>
+    new Decimal(price).times(multiplier).round(4, Decimal.roundHalfUp).toString();
   return {
     ...prices,
-    plan: { ...prices.plan, price: "0" },
-    extension: "0",
-    localNumber: "0",
-    tollFreeNumber: "0",
-    internationalCalling: "0",
-    callRecording: "0",
+    plan: { ...prices.plan, price: sale(prices.plan.price) },
+    extension: sale(prices.extension),
+    localNumber: sale(prices.localNumber),
+    tollFreeNumber: sale(prices.tollFreeNumber),
+    internationalCalling: sale(prices.internationalCalling),
+    callRecording: sale(prices.callRecording),
     usage: {
-      usMultiplier: "0",
-      tollFreeInPerMinute: "0",
-      intlMultiplier: "0",
-      intlMinimumPerMinute: "0",
+      usMultiplier: sale(prices.usage.usMultiplier),
+      tollFreeInPerMinute: sale(prices.usage.tollFreeInPerMinute),
+      intlMultiplier: sale(prices.usage.intlMultiplier),
+      intlMinimumPerMinute: sale(prices.usage.intlMinimumPerMinute),
     },
   };
 }

@@ -210,16 +210,7 @@ const operatorRouter = operatorImplementer.router({
         priceListView(await currentPrices(db)),
       ),
       update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
-        priceListView(
-          await savePrices(
-            db,
-            input.expectedVersion,
-            input.prices,
-            "operator",
-            input.flashSaleEnabled,
-            input.flashSaleWindows,
-          ),
-        ),
+        priceListView(await savePrices(db, input.expectedVersion, input.prices, "operator")),
       ),
     },
     competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),

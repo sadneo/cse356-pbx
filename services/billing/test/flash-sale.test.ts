@@ -1,7 +1,10 @@
 import { expect, test } from "vitest";
 import { flashSale, salePrices } from "../src/flash-sale.ts";
 import { catalogView, initialPrices, rateDecks } from "../src/catalog.ts";
-import { saleWindowsSchema } from "@pbx/contracts/api";
+import { saleWindowsSchema, type SaleWindows } from "@pbx/contracts/api";
+
+const nightly: SaleWindows = [{ days: [1, 2, 3, 4, 5, 6, 7], start: "02:30", end: "08:00" }];
+const on = (windows = nightly, multiplier = "0") => ({ enabled: true, multiplier, windows });
 
 test.each([
   ["2026-11-16T07:29:59.999Z", false],
@@ -18,18 +21,18 @@ test.each([
   ["2026-11-01T07:30:00Z", true],
 ] as const)("New York flash sale at %s is %s", (instant, active) => {
   const at = new Date(instant);
-  const sale = flashSale(true, at);
+  const sale = flashSale(on(), at);
   expect(sale.active).toBe(active);
   expect(Date.parse(sale.nextChangeAt!)).toBeGreaterThan(at.getTime());
-  expect(flashSale(true, new Date(sale.nextChangeAt!)).active).toBe(!active);
+  expect(flashSale(on(), new Date(sale.nextChangeAt!)).active).toBe(!active);
 });
 
 test("disabled schedules never discount purchases and free catalogs retain allowances", () => {
-  expect(flashSale(false, new Date("2026-11-16T08:00:00Z"))).toMatchObject({
+  expect(flashSale({ ...on(), enabled: false }, new Date("2026-11-16T08:00:00Z"))).toMatchObject({
     active: false,
     nextChangeAt: null,
   });
-  const free = salePrices(initialPrices);
+  const free = salePrices(initialPrices, "0");
   expect(free.plan).toEqual({ ...initialPrices.plan, price: "0" });
   const catalog = catalogView(free, rateDecks);
   expect(catalog.phoneNumbers).toEqual({ local: "0", tollFree: "0" });
@@ -45,12 +48,12 @@ test("custom weekdays replace daytime sales and overlapping windows have one end
     { days: [1], start: "10:00", end: "11:00" },
     { days: [1], start: "10:30", end: "12:00" },
   ];
-  expect(flashSale(true, new Date("2026-11-16T15:45:00Z"), windows)).toMatchObject({
+  expect(flashSale(on(windows), new Date("2026-11-16T15:45:00Z"))).toMatchObject({
     active: true,
     nextChangeAt: "2026-11-16T17:00:00.000Z",
   });
-  expect(flashSale(true, new Date("2026-11-16T20:30:00Z"), windows).active).toBe(false);
-  expect(flashSale(true, new Date("2026-11-17T15:45:00Z"), windows)).toMatchObject({
+  expect(flashSale(on(windows), new Date("2026-11-16T20:30:00Z")).active).toBe(false);
+  expect(flashSale(on(windows), new Date("2026-11-17T15:45:00Z"))).toMatchObject({
     active: false,
     nextChangeAt: "2026-11-23T15:00:00.000Z",
   });
@@ -61,7 +64,7 @@ test("adjacent overnight windows stay active through midnight", () => {
     { days: [1], start: "22:00", end: "24:00" },
     { days: [2], start: "00:00", end: "02:00" },
   ];
-  expect(flashSale(true, new Date("2026-11-17T04:00:00Z"), windows)).toMatchObject({
+  expect(flashSale(on(windows), new Date("2026-11-17T04:00:00Z"))).toMatchObject({
     active: true,
     nextChangeAt: "2026-11-17T07:00:00.000Z",
   });
@@ -69,9 +72,9 @@ test("adjacent overnight windows stay active through midnight", () => {
 
 test("empty and continuously active schedules have no false next transition", () => {
   const at = new Date("2026-11-16T12:00:00Z");
-  expect(flashSale(true, at, [])).toMatchObject({ active: false, nextChangeAt: null });
+  expect(flashSale(on([]), at)).toMatchObject({ active: false, nextChangeAt: null });
   expect(
-    flashSale(true, at, [{ days: [1, 2, 3, 4, 5, 6, 7], start: "00:00", end: "24:00" }]),
+    flashSale(on([{ days: [1, 2, 3, 4, 5, 6, 7], start: "00:00", end: "24:00" }]), at),
   ).toMatchObject({ active: true, nextChangeAt: null });
 });
 
@@ -82,4 +85,15 @@ test.each([
   { days: [1], start: "25:00", end: "27:00" },
 ])("invalid weekly windows are rejected: %j", (window) => {
   expect(saleWindowsSchema.safeParse([window]).success).toBe(false);
+});
+
+test("a partial sale multiplies every price but the prepaid top-up", () => {
+  const prepaid = { topUpPer10Extensions: "5.00", topUpBelow: "1.00" };
+  const half = salePrices({ ...initialPrices, prepaid }, "0.5");
+  expect(half).toMatchObject({
+    plan: { price: "4.495", includedExtensions: 5 },
+    extension: "0.995",
+    usage: { usMultiplier: "1.6667", intlMinimumPerMinute: "0.025" },
+    prepaid,
+  });
 });

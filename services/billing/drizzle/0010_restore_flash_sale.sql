@@ -1,2 +1,0 @@
-ALTER TABLE "billing"."price_lists" ADD COLUMN "flash_sale_enabled" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-ALTER TABLE "billing"."price_lists" ADD COLUMN "flash_sale_windows" jsonb DEFAULT '[{"days":[1,2,3,4,5,6,7],"start":"02:30","end":"08:00"}]'::jsonb NOT NULL;

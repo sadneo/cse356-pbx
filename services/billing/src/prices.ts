@@ -1,6 +1,6 @@
 import { desc, eq, lte, sql } from "drizzle-orm";
 import { ORPCError } from "@orpc/server";
-import type { PriceList, SaleWindows } from "@pbx/contracts/api";
+import type { PriceList } from "@pbx/contracts/api";
 import { ourCosts, priceListProblems } from "./catalog.ts";
 import { priceLists, type Database, type Transaction } from "./schema.ts";
 import { flashSale, salePrices } from "./flash-sale.ts";
@@ -36,11 +36,11 @@ export async function pricesByVersion(db: Reader, version: number): Promise<Row>
 }
 
 function effective(row: Row, at: Date) {
-  const sale = flashSale(row.flashSaleEnabled, at, row.flashSaleWindows);
+  const sale = flashSale(row.prices.flashSale, at);
   return {
     ...row,
     regularPrices: row.prices,
-    prices: sale.active ? salePrices(row.prices) : row.prices,
+    prices: sale.active ? salePrices(row.prices, sale.multiplier) : row.prices,
     flashSale: sale,
   };
 }
@@ -60,8 +60,6 @@ export async function savePrices(
   expectedVersion: number,
   prices: PriceList,
   createdBy: string,
-  flashSaleEnabled?: boolean,
-  flashSaleWindows?: SaleWindows,
 ) {
   const problems = priceListProblems(prices);
   if (problems.length) throw new ORPCError("BAD_REQUEST", { message: problems.join("; ") });
@@ -84,8 +82,6 @@ export async function savePrices(
         createdAt: sql`clock_timestamp()`,
         createdBy,
         prices,
-        flashSaleEnabled: flashSaleEnabled ?? live.flashSaleEnabled,
-        flashSaleWindows: flashSaleWindows ?? live.flashSaleWindows,
       })
       .returning();
     return effective(found(row), new Date());
