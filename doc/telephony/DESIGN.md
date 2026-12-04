@@ -118,8 +118,8 @@ Kamailio has sent it (dispatcher algorithm 10, counted until BYE or failure); a 
 requests follow its dialog to the instance that took it. The counts live in each edge node's
 memory, so after an edge takeover they stay high on the old node until `ds_hash_expire`. Kamailio sends FreeSWITCH a call
 only for an incoming DID call, `*98`, an external destination, forward-always, a business with the
-recording add-on, or a busy, offline, or unanswered (20 s) extension. Other extension calls stay
-direct.
+recording add-on, or a busy, offline, or unanswered (20 s) extension on a direct call. Other
+extension calls stay direct.
 
 - **Failover.** An instance that sends no reply within 2 s, or refuses a call before its dialplan
   runs (503 while paused, at `max-sessions`, or overloaded), passes the call to the next active
@@ -143,6 +143,10 @@ direct.
 - **Dialplan.** FreeSWITCH fetches each step from Telephony ([xml.ts](../../services/telephony/src/xml.ts)).
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
   through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
+  FreeSWITCH rings each extension it dials for 20 s and handles busy, offline, and no-answer
+  outcomes itself, marking its legs forwarded so Kamailio never diverts them. The call then keeps
+  its channel and session through any forward, so the caller's record names the extension that
+  finally took it.
   Each extension or voicemail hop appends its extension to `pbx_target_extension_ids` before
   dialing or answering. The call record lists every routed extension, so a forwarded or unanswered
   call is found under each of them, and names the last one when no phone answered.
