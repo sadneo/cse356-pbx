@@ -1,5 +1,5 @@
 {
-  "id": "75064f87-4b7b-45da-98a0-10914dc86875",
+  "id": "ccdc36d1-fe55-4cb0-ae21-304307412187",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -83,7 +83,7 @@
           "typeSchema": "provisioning",
           "primaryKey": false,
           "notNull": true,
-          "default": "'pending_payment'"
+          "default": "'pending'"
         },
         "billing_invoice_id": {
           "name": "billing_invoice_id",
@@ -506,13 +506,12 @@
       "name": "number_order_status",
       "schema": "provisioning",
       "values": [
-        "pending_payment",
+        "pending",
         "submitting",
         "processing",
         "routing",
         "active",
         "provider_failed",
-        "compensated",
         "needs_review"
       ]
     },

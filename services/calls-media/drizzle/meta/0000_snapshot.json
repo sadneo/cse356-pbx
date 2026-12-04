@@ -1,5 +1,5 @@
 {
-  "id": "83af9a95-1f85-46e9-9b2c-d5f99864f727",
+  "id": "642f99a9-c5b9-4893-ac6c-991ba590ef35",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -63,6 +63,25 @@
           "primaryKey": false,
           "notNull": true
         },
+        "codec": {
+          "name": "codec",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'wav'"
+        },
+        "transcode_key": {
+          "name": "transcode_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "transcode_started_at": {
+          "name": "transcode_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by_user_id": {
           "name": "created_by_user_id",
           "type": "uuid",
@@ -103,13 +122,13 @@
             {
               "expression": "created_at",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             },
             {
               "expression": "id",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -136,6 +155,38 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "assets_transcode_idx": {
+          "name": "assets_transcode_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"calls_media\".\"audio_assets\".\"kind\" = 'recording' AND \"calls_media\".\"audio_assets\".\"codec\" = 'wav' AND \"calls_media\".\"audio_assets\".\"status\" = 'ready' AND \"calls_media\".\"audio_assets\".\"transcode_key\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "assets_transcode_lease_idx": {
+          "name": "assets_transcode_lease_idx",
+          "columns": [
+            {
+              "expression": "transcode_started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"calls_media\".\"audio_assets\".\"transcode_key\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -218,6 +269,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "extension_ids": {
+          "name": "extension_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'"
+        },
         "did": {
           "name": "did",
           "type": "text",
@@ -292,13 +350,13 @@
             {
               "expression": "ended_at",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             },
             {
               "expression": "id",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -353,6 +411,21 @@
               "asc": true,
               "nulls": "last",
               "opclass": "gin_trgm_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "legs_extensions_idx": {
+          "name": "legs_extensions_idx",
+          "columns": [
+            {
+              "expression": "extension_ids",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
             }
           ],
           "isUnique": false,
@@ -471,13 +544,13 @@
             {
               "expression": "started_at",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             },
             {
               "expression": "id",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             }
           ],
@@ -504,6 +577,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "recordings_expiry_idx": {
+          "name": "recordings_expiry_idx",
+          "columns": [
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"calls_media\".\"call_recordings\".\"deleted_at\" IS NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -894,13 +983,13 @@
             {
               "expression": "received_at",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             },
             {
               "expression": "id",
               "isExpression": false,
-              "asc": false,
+              "asc": true,
               "nulls": "last"
             }
           ],

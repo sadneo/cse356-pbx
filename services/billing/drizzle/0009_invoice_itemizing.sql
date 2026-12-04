@@ -1,2 +1,0 @@
-ALTER TABLE "billing"."invoices" ADD COLUMN "itemizing" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-ALTER TABLE "billing"."invoices" ADD CONSTRAINT "invoices_itemizing_check" CHECK (NOT "billing"."invoices"."itemizing" OR "billing"."invoices"."kind" = 'renewal');

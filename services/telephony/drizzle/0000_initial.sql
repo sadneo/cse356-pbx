@@ -23,14 +23,6 @@ CREATE TABLE "telephony"."caller_blocklists" (
 	"revision" integer NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "telephony"."cdr_receipts" (
-	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
-	"source" text NOT NULL,
-	"source_leg_id" text NOT NULL,
-	"payload" jsonb NOT NULL,
-	CONSTRAINT "cdr_source_leg_unique" UNIQUE("source","source_leg_id")
-);
---> statement-breakpoint
 CREATE TABLE "telephony"."inbox" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -102,6 +94,8 @@ CREATE INDEX "numbers_e164_idx" ON "telephony"."numbers" USING btree ("e164");--
 CREATE INDEX "outbox_pending_idx" ON "telephony"."outbox" USING btree ("occurred_at","id") WHERE not "telephony"."outbox"."published";--> statement-breakpoint
 CREATE UNIQUE INDEX "directory_business_number_unique" ON "telephony"."sip_directory" USING btree ("business_id","number") WHERE NOT "telephony"."sip_directory"."deleted";--> statement-breakpoint
 CREATE INDEX "directory_business_idx" ON "telephony"."sip_directory" USING btree ("business_id");--> statement-breakpoint
+CREATE INDEX "directory_kamailio_username_idx" ON "telephony"."sip_directory" USING btree (("sip_username"::varchar(64))) WHERE "telephony"."sip_directory"."enabled";--> statement-breakpoint
+CREATE INDEX "directory_kamailio_dial_idx" ON "telephony"."sip_directory" USING btree (("business_id"::varchar(36)),("number"::varchar(8))) WHERE "telephony"."sip_directory"."enabled";--> statement-breakpoint
 -- Kamailio adapters. db_postgres exposes varchar as the string type required by auth_db.
 CREATE VIEW telephony.kamailio_subscriber AS
 SELECT sip_username::varchar(64) AS username, sip_ha1::varchar(64) AS ha1,

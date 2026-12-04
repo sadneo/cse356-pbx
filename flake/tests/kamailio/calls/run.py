@@ -269,6 +269,10 @@ def callee_scenario():
 
   ]]></send>
 """
+            # Kamailio's workers may relay two UDP requests sent back to back in either order, and
+            # the caller's strict scenario aborts if the resume INVITE overtakes the hold's ACK.
+            if cseq == 10:
+                steps += '<pause milliseconds="200"/>'
         steps += '<Reference variables="7"/>'
         before = [node for node in root.getElementsByTagName("recv")
                   if node.getAttribute("request") == "BYE"][0]

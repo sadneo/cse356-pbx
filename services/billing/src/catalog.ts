@@ -11,7 +11,7 @@ import { rateDecks } from "@pbx/contracts/rates";
 
 export { rateDecks };
 
-/** Version 1 of billing.price_lists: seeded by drizzle/0000, converted by 0008. */
+/** Version 1 of billing.price_lists, seeded by drizzle/0000. */
 export const initialPrices: PriceList = {
   plan: { price: "8.99", includedExtensions: 5, includedUsMinutes: 250 },
   extension: "1.99",

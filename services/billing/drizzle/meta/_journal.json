@@ -5,71 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1794710280782,
-      "tag": "0000_initial",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1794893684049,
-      "tag": "0001_dizzy_bloodaxe",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1794977936197,
-      "tag": "0002_mixed_shen",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1795316561632,
-      "tag": "0003_clear_rated_leg_payloads",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1795458711361,
-      "tag": "0004_merge_usage_charges",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1795484842291,
-      "tag": "0005_drop_compensations",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1795491307777,
-      "tag": "0006_drop_flash_sale",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "7",
-      "when": 1795491441281,
-      "tag": "0007_prepaid_usage",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "7",
-      "when": 1795656128835,
-      "tag": "0008_us_multiplier",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "7",
       "when": 1795816653073,
-      "tag": "0009_invoice_itemizing",
+      "tag": "0000_initial",
       "breakpoints": true
     }
   ]

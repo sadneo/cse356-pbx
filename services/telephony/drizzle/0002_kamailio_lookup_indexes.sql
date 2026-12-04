@@ -1,2 +1,0 @@
-CREATE INDEX "directory_kamailio_username_idx" ON "telephony"."sip_directory" USING btree (("sip_username"::varchar(64))) WHERE "telephony"."sip_directory"."enabled";--> statement-breakpoint
-CREATE INDEX "directory_kamailio_dial_idx" ON "telephony"."sip_directory" USING btree (("business_id"::varchar(36)),("number"::varchar(8))) WHERE "telephony"."sip_directory"."enabled";

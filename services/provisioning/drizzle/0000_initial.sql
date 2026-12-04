@@ -1,5 +1,5 @@
 CREATE TYPE "provisioning"."number_kind" AS ENUM('local', 'toll_free');--> statement-breakpoint
-CREATE TYPE "provisioning"."number_order_status" AS ENUM('pending_payment', 'submitting', 'processing', 'routing', 'active', 'provider_failed', 'compensated', 'needs_review');--> statement-breakpoint
+CREATE TYPE "provisioning"."number_order_status" AS ENUM('pending', 'submitting', 'processing', 'routing', 'active', 'provider_failed', 'needs_review');--> statement-breakpoint
 CREATE TYPE "provisioning"."number_status" AS ENUM('active', 'release_scheduled', 'released');--> statement-breakpoint
 CREATE TABLE "provisioning"."inbox" (
 	"id" uuid PRIMARY KEY NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE "provisioning"."number_orders" (
 	"kind" "provisioning"."number_kind" NOT NULL,
 	"sku_id" text NOT NULL,
 	"trunk_id" text NOT NULL,
-	"status" "provisioning"."number_order_status" DEFAULT 'pending_payment' NOT NULL,
+	"status" "provisioning"."number_order_status" DEFAULT 'pending' NOT NULL,
 	"billing_invoice_id" uuid,
 	"coverage_end" timestamp with time zone,
 	"didww_order_id" text,
