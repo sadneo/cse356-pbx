@@ -179,7 +179,12 @@ const router = implementer.router({
 
   catalog: base.catalog.handler(async () => {
     const live = await currentPrices(db);
-    return catalogView(live.prices, rateDecks);
+    return {
+      ...catalogView(live.prices, rateDecks),
+      ...(live.flashSale.enabled
+        ? { flashSale: { ...live.flashSale, regularPrices: live.regularPrices } }
+        : {}),
+    };
   }),
   account: base.account
     .use(authenticated)
@@ -205,7 +210,16 @@ const operatorRouter = operatorImplementer.router({
         priceListView(await currentPrices(db)),
       ),
       update: operator.operatorBilling.prices.update.handler(async ({ input }) =>
-        priceListView(await savePrices(db, input.expectedVersion, input.prices, "operator")),
+        priceListView(
+          await savePrices(
+            db,
+            input.expectedVersion,
+            input.prices,
+            "operator",
+            input.flashSaleEnabled,
+            input.flashSaleWindows,
+          ),
+        ),
       ),
     },
     competitors: operator.operatorBilling.competitors.handler(() => fetchCompetitors()),
