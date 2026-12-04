@@ -24,7 +24,11 @@ function Pricing() {
             <Flex vertical gap="middle" align="start">
               <Flex align="baseline" gap="small">
                 <span className="price">${plan.price}</span>
-                <Typography.Text type="secondary">USD / 7 days</Typography.Text>
+                <Typography.Text type="secondary">
+                  {catalog.data?.flashSale?.active
+                    ? "USD for the first billing period"
+                    : "USD / 7 days"}
+                </Typography.Text>
               </Flex>
               <Typography.Paragraph>
                 {plan.includedExtensions} extensions and {plan.includedUsMinutes} shared US minutes

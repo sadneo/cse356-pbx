@@ -19,6 +19,7 @@ import { orpc, queryClient } from "../api.ts";
 import { ErrorNotice } from "../components.tsx";
 import { OperatorShell, requireOperatorSession } from "../operator.tsx";
 import { RevenueForecast } from "../revenue-forecast.tsx";
+import { SaleSchedule } from "../sale-schedule.tsx";
 
 export const Route = createFileRoute("/operator/pricing")({
   beforeLoad: requireOperatorSession,
@@ -274,10 +275,22 @@ function OperatorPricing() {
           render: (_, item) =>
             cell(
               item,
-              item.ours(live.data.prices),
-              live.data.prices,
-              belowCost(item, live.data.prices, live.data.costs),
+              item.ours(live.data.effectivePrices),
+              live.data.effectivePrices,
+              belowCost(item, live.data.effectivePrices, live.data.costs),
             ),
+        },
+        {
+          title: "Regular price / renewal",
+          key: "regular",
+          render: (_, item) => {
+            const value = item.ours(live.data.prices);
+            return value === null ? (
+              <Typography.Text type="secondary">-</Typography.Text>
+            ) : (
+              item.format(value)
+            );
+          },
         },
         {
           title: "Our cost",
@@ -306,7 +319,7 @@ function OperatorPricing() {
             cell(
               item,
               group.prices && item.theirs ? item.theirs(group.prices) : null,
-              live.data.prices,
+              live.data.effectivePrices,
             ),
         })),
         {
@@ -349,6 +362,21 @@ function OperatorPricing() {
   ].join(" ");
   return (
     <OperatorShell title="Pricing">
+      {live.data && (
+        <SaleSchedule
+          key={live.data.version}
+          prices={live.data}
+          saving={save.isPending}
+          onSave={(enabled, windows) =>
+            save.mutate({
+              expectedVersion: live.data.version,
+              prices: live.data.prices,
+              flashSaleEnabled: enabled,
+              flashSaleWindows: windows,
+            })
+          }
+        />
+      )}
       <RevenueForecast />
       <Typography.Text type="secondary">
         All prices are per 7-day billing period. New prices apply to new purchases and to calls
