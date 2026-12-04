@@ -409,7 +409,11 @@ test("incoming DID calls are accounted as incoming and ring the number's route i
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
   expect(xml).toContain(`data="pbx_callee=${did}"`);
-  expect(actions(xml).at(-1)).toMatch(/^bridge .*sofia\/internal\/101@/);
+  // The first response rings the extension; the transfer after it only diverts a missed call.
+  const steps = actions(xml);
+  const bridge = steps.findIndex((step) => /^bridge .*sofia\/internal\/101@/.test(step));
+  expect(bridge).toBeGreaterThan(-1);
+  expect(steps.slice(0, bridge).some((step) => step.startsWith("transfer "))).toBe(false);
 });
 
 test("business hours route by the business's local clock", () => {
