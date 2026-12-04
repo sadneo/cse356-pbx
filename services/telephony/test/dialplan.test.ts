@@ -398,16 +398,22 @@ test("counts play as callie's number prompts", () => {
   expect(names(100)).toEqual(["1", "hundred"]);
 });
 
-test("incoming DID calls are accounted as incoming and transfer to the number's route", () => {
+test("incoming DID calls are accounted as incoming and ring the number's route in one step", () => {
   const did = "+16315550100";
   const xml = dialplanXml(
     { ...base, context: "public", did, destination: did },
-    { routed: menuId },
+    { extension: { ...extension, forwardAlways: null } },
   );
+  expect(xml).toContain('<context name="public">');
   expect(xml).toContain('expression="^\\+16315550100$"');
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
-  expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
+  expect(xml).toContain(`data="pbx_callee=${did}"`);
+  // The first response rings the extension; the transfer after it only diverts a missed call.
+  const steps = actions(xml);
+  const bridge = steps.findIndex((step) => /^bridge .*sofia\/internal\/101@/.test(step));
+  expect(bridge).toBeGreaterThan(-1);
+  expect(steps.slice(0, bridge).some((step) => step.startsWith("transfer "))).toBe(false);
 });
 
 test("business hours route by the business's local clock", () => {

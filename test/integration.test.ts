@@ -736,7 +736,8 @@ describe("deployed workspace slice", () => {
     ).toMatchObject([{ id: numberId, destination: menuId }]);
     const answered = await eventually(async () => {
       const xml = await dialplan(incoming);
-      expect(xml).toContain(`data="feature_${menuId} XML ${business}"`);
+      // The number's route is resolved in the same request, so the menu answers directly.
+      expect(xml).toContain(`ivr_${menuId}_result XML ${business}`);
       return xml;
     });
     expect(answered).toContain('data="pbx_direction=incoming"');
@@ -768,7 +769,7 @@ describe("deployed workspace slice", () => {
       expect(await dialplan(fromBlocked)).toContain('data="pbx_outcome=blocked"'),
     );
     expect(await dialplan({ ...incoming, "Caller-Caller-ID-Number": "15555550124" })).toContain(
-      `data="feature_${menuId} XML ${business}"`,
+      `ivr_${menuId}_result XML ${business}`,
     );
 
     // Business hours pick a destination by the time of the call in the business's time zone.

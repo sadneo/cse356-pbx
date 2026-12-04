@@ -153,7 +153,8 @@ extension calls stay direct.
 - **Incoming DID calls.** The DID provider sends INVITEs from any address in `KAM_DID_IPS` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
-  transfers to the number's route. A number with no route or owner is rejected. A caller on the
+  answers with the number's route in the same response, so FreeSWITCH makes one dialplan request
+  before ringing. A number with no route or owner is rejected. A caller on the
   business's blocklist is rejected and recorded as `blocked`; caller IDs are normalized to E.164
   with libphonenumber-js.
 - **Destinations** are extension numbers, voicemail boxes (`vm:<number>`), feature ids, or external
