@@ -953,6 +953,14 @@ describe("deployed workspace slice", () => {
       `/var/spool/pbx/voicemail-messages/businessId=${businessId}&amp;mailboxId=${extension.id}&amp;`,
     );
     expect(deposit).toContain("caller=%2B1%20555");
+    // A provider caller ID without "+" is stored in E.164.
+    expect(
+      await dialplan({
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": "vm_101",
+        "Caller-Caller-ID-Number": "16315553325",
+      }),
+    ).toContain("caller=%2B16315553325");
 
     // *98 opens the caller's own mailbox and walks it through the httapi conversation.
     const message = await producerUpload(

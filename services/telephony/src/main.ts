@@ -291,8 +291,9 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     // Until Billing republishes an older account, its schedules use UTC.
     timezone: account?.timezone ?? "UTC",
     caller: encodeURIComponent(
-      (calling?.number ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
+      (calling?.number ?? caller ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
     ),
+    callerE164: caller,
     extension: calling ? { id: calling.id, number: calling.number } : null,
     now: new Date(),
     media: (kind, id) => mediaUrl(origin, businessId, kind, id),

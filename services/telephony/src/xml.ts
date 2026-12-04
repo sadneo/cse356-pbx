@@ -189,6 +189,8 @@ export interface CallContext {
    * FreeSWITCH data and file names.
    */
   caller: string;
+  /** An external caller's number in E.164, or null when it cannot be normalized. */
+  callerE164: string | null;
   /** The authenticated calling extension, on the call's first step. */
   extension: { id: string; number: string } | null;
   now: Date;
@@ -271,7 +273,12 @@ function firstStep(call: CallContext, external: boolean): Action[] {
           action("export", `pbx_extension_id=${call.extension.id}`),
           action("export", `pbx_caller=${call.extension.number}`),
         ]
-      : [action("export", "pbx_caller=${caller_id_number}")]),
+      : [
+          action(
+            "export",
+            call.callerE164 ? `pbx_caller=${call.callerE164}` : "pbx_caller=${caller_id_number}",
+          ),
+        ]),
     // A REFER transfers the other party into the business's dialplan.
     action("export", `force_transfer_context=business_${call.businessId}`),
     action("set", `pbx_callee=${call.destination}`),
