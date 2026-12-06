@@ -140,10 +140,13 @@ points from the history:]
 
 - Splitting into services early let three people build in parallel during the week before go-live,
   but the go-live target was too tight for integration: the API worked a day late.
+- Collaboration was best when we were all working together and communicating more often.
 - Reliability decided whether customers stayed. After the failures of 11-23 to 11-25, the number of
   businesses placing calls fell from 58 to 19 in a day. Fixing the causes brought it back to 54
   by 12-03, but earlier capacity planning would have avoided the loss.
 - Holding no meetings after go-live and relaxing ownership meant one person carried most incident
   work. A rotation or a shared on-call checklist would have spread that load.
+- On-call alerts arrived in a PR way too late into the project's lifetime, to the point where it
+  didn't matter
 - Monitoring arrived a week after go-live. Earlier dashboards would have shown the 11-23 load
   increase before customers did.
