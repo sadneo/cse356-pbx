@@ -6,11 +6,8 @@ voicemail, and call recording. Their desk phones and the browser softphone regis
 edge, and calls to and from the public telephone network go through the course's DID provider and
 PSTN vendors. [The course specification](../requirements/PROJECT.md) defines the required behavior.
 
-This README covers the overview, running the system, design decisions, and a developer guide.
-Two companion documents cover the rest:
-
-- [SCALING.md](SCALING.md): how the system responded to load, with evidence.
-- [TEAM.md](TEAM.md): goals, milestones, and individual contributions.
+[SCALING.md](SCALING.md) covers load handling, and [TEAM.md](TEAM.md) covers the team's goals,
+milestones, and contributions.
 
 ## 1. Project overview
 
@@ -33,10 +30,10 @@ Two companion documents cover the rest:
 | Garage                  | S3-compatible object storage                  | Recordings, voicemail, greetings                                                              |
 | Monitoring              | VictoriaMetrics, Grafana, VictoriaLogs, Homer | Metrics, logs, SIP and RTCP capture                                                           |
 
-Everything runs on seven OpenStack VMs (four with 8 vCPUs, three with 16) as one k3s cluster whose
-nodes are configured with NixOS. [doc/deploy](../deploy/README.md) lists the nodes and their roles.
+Everything runs on seven OpenStack VMs with 16 vCPUs each, as one k3s cluster whose nodes run
+NixOS. [doc/deploy](../deploy/README.md) lists the nodes and their roles.
 
-### How the parts interact
+### Call and data flow
 
 ```mermaid
 flowchart LR
@@ -68,13 +65,13 @@ flowchart LR
 ```
 
 - **Registration and internal calls.** Phones find the edge through the `_sip._udp` and `_sips._tcp`
-  SRV records and register with digest auth. Kamailio checks credentials against a projection of
-  PBX's extensions. A call between two extensions of the same business goes Kamailio -> RTPEngine
-  -> callee; FreeSWITCH is not involved.
+  SRV records and register with digest auth. Kamailio checks credentials against Telephony's copy of
+  PBX's extensions. A call between two extensions of the same business goes from Kamailio through
+  RTPEngine to the callee without FreeSWITCH.
 - **Feature and PSTN calls.** Calls to a DID number, to a ring group or IVR, to voicemail, or out to
   the PSTN go to FreeSWITCH. FreeSWITCH fetches its dialplan from Telephony, which renders it from
-  local projections of PBX, Provisioning, and Billing data, so calls keep working while those
-  services are down. Outbound calls leave through Kamailio to the vendor chosen by destination.
+  local copies of PBX, Provisioning, and Billing data, so calls keep working while those services
+  are down. Outbound calls leave through Kamailio to the vendor chosen by destination.
 - **Accounting.** Kamailio and FreeSWITCH each report the legs they carried. Telephony turns them into
   `call.leg.ended` events; Calls/media builds call history from them, and Billing rates the
   chargeable ones and deducts prepaid credit or adds usage to the next invoice.
@@ -114,7 +111,7 @@ pnpm docker:reset    # stop and delete volumes
 The website is at `http://localhost:5173`. Compose has no SIP edge; real calls need the VM tests or a
 deployed cluster.
 
-### Build, deploy, and operate
+### Deployment
 
 CI builds every image with Nix on each push to `main` and publishes them to GHCR. A release is
 promoted and deployed with:
@@ -141,28 +138,26 @@ See [SCALING.md](SCALING.md).
 
 ## 4. Design decisions
 
-- **Proxy, media, and feature servers are separate (Kamailio + RTPEngine + FreeSWITCH).** Kamailio
-  replicates registrations across nodes with DMQ, RTPEngine converts WebRTC to RTP and transcodes
-  codecs FreeSWITCH handles poorly (G.723.1, G.729, Opus), and media scales separately from call
-  logic. Internal calls skip FreeSWITCH entirely. The layout follows Kazoo's, and FreeSWITCH could be
-  swapped for Asterisk.
-- **One service per domain, each owning its schema.** Each service owns its tables, migrations, and
-  database role; others hold its IDs only as references. The main reason was letting each team
-  member own a service with few merge conflicts. The second was fault isolation: Telephony and
-  Calls/media keep local projections of the data they need, so calls continue while PBX,
-  Provisioning, or Billing are down.
-- **Events through a transactional outbox and inbox on RabbitMQ.** A service writes events in the
-  same transaction as its data, and a publisher sends them at least once
+- **SIP stack.** Kamailio, RTPEngine, and FreeSWITCH run as separate services so each can scale on
+  its own. Kamailio replicates registrations across nodes with DMQ. RTPEngine converts WebRTC to RTP
+  and transcodes codecs that FreeSWITCH handles poorly (G.723.1, G.729, Opus). Internal calls skip
+  FreeSWITCH. The layout follows Kazoo's, and Asterisk could replace FreeSWITCH.
+- **Service boundaries.** Each service owns its tables, migrations, and database role, and other
+  services store its IDs only as references. We split this way mainly so each team member could own
+  a service with few merge conflicts. It also isolates faults: Telephony and Calls/media keep local
+  copies of the data they need, so calls continue while PBX, Provisioning, or Billing are down.
+- **Messaging.** A service writes events to an outbox table in the same transaction as its data,
+  and a publisher sends them over RabbitMQ at least once
   ([messaging.ts](../../packages/runtime/src/messaging.ts)). Consumers deduplicate by event ID or by
   their own unique keys and ignore snapshots older than the revision they hold. High-volume call-leg
   events are published and consumed in batches of up to 100.
-- **Nix, NixOS, and k3s.** Nix builds every image and node configuration reproducibly, so a passing
-  `nix flake check` (including VM tests of real SIP) is strong evidence the same build works in
-  production. k3s gives replicas, scheduling, service discovery, and rolling deploys across nodes,
-  which we wanted from the start for availability and load spreading.
-- **Highly available SIP edge.** Two Kamailio nodes share a virtual IP through keepalived. Both
-  replicate registrations and store dialogs in PostgreSQL, so the surviving node can continue calls
-  the other set up. RTPEngine runs on every node; Kamailio picks one per call by a weighted hash of
+- **Build and orchestration.** Nix builds every image and node configuration reproducibly, so when
+  `nix flake check` passes, including its VM tests of real SIP calls, the same build very likely works
+  in production. k3s provides replicas, scheduling, service discovery, and rolling deploys across
+  nodes, which we wanted from the start for availability and load spreading.
+- **SIP edge availability.** Two Kamailio nodes share a virtual IP through keepalived. Both
+  replicate registrations and store dialogs in PostgreSQL, so either node can continue calls the
+  other set up. RTPEngine runs on every node; Kamailio picks one per call by a weighted hash of
   the Call-ID. FreeSWITCH runs as three instances; each new feature call goes to the one with the
   fewest calls, and an instance being replaced drains its calls first.
 - **Shared SIP realm.** All businesses share one realm with globally unique SIP usernames; short
@@ -177,20 +172,20 @@ See [SCALING.md](SCALING.md).
   faster than our bank balance could cover a week of vendor costs before customers paid.
 - **Payments.** Cards are saved with SetupIntents and charged with idempotent PaymentIntents. Failed
   charges retry with backoff; an account unpaid 24 hours after its period ends is marked past due and
-  outgoing calls are blocked until a new card pays the overdue invoices.
+  outgoing calls stay blocked until a new card pays the overdue invoices.
 - **Storage.** PostgreSQL holds all relational data. Recordings, voicemail, and greetings go to
-  Garage. FreeSWITCH writes them to a local spool first, and an uploader on each node sends them on,
-  so a storage outage delays media instead of losing it. Recordings are stored as Opus and served as
-  WAV, and expire after 7 days.
-- **API and authentication.** The public API is defined once as oRPC contracts in
-  [packages/contracts](../../packages/contracts/src/api.ts), which generate both the server routes
-  and the OpenAPI 3.1 document. Browsers and API clients use the same opaque session, as an HttpOnly
+  Garage. FreeSWITCH writes them to a local spool first and an uploader on each node sends them on,
+  so a storage outage delays media without losing it. Recordings are stored as Opus, served as WAV,
+  and deleted after 7 days.
+- **API and authentication.** The public API is defined as oRPC contracts in
+  [packages/contracts](../../packages/contracts/src/api.ts), which generate the server routes and the
+  OpenAPI 3.1 document. Browsers and API clients use the same opaque session, as an HttpOnly
   cookie or a Bearer token. Services cache successful session and payment-status checks for 10
   seconds.
 
 The [telephony design](../telephony/DESIGN.md) and the
 [billing](../../services/billing/README.md), [provisioning](../../services/provisioning/README.md),
-and [calls/media](../../services/calls-media/README.md) guides go into more detail.
+and [calls/media](../../services/calls-media/README.md) guides have the details.
 
 ## 5. Developer guide
 
@@ -213,8 +208,8 @@ and [calls/media](../../services/calls-media/README.md) guides go into more deta
 
 ### Adding or changing a feature
 
-1. Change the contract in `packages/contracts` first; the server, website, and OpenAPI document all
-   follow from it.
+1. Change the contract in `packages/contracts` first. The server types, website client, and OpenAPI
+   document are generated from it.
 2. Implement it in the owning service. A service never reads another service's tables; use an
    internal RPC or consume its events.
 3. For schema changes, run `pnpm db:generate` and commit the migration. Never edit an applied one.

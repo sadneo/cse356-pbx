@@ -1,10 +1,8 @@
 # Scaling and load handling
 
-The course's simulated customers started calling on 2026-11-15. Over the next two weeks call volume
-grew more than a hundredfold, and nearly every part of the system became the bottleneck at some
-point. This document describes the load, how we found each bottleneck, what we changed, and how the
-parts of the system interact under load. PR numbers refer to this repository's pull requests,
-where the full measurements are recorded.
+The course's simulated customers started calling on 2026-11-15. Daily calls went from about 2,000
+that day to 282,000 on 12-02. Numbers in parentheses such as (#68) are pull requests in this
+repository; each one records the measurements behind the change.
 
 ## The load
 
@@ -41,33 +39,33 @@ xychart-beta
   bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4, 234.7, 76.9, 110.3]
 ```
 
-Two jumps shaped the work: about 5x on 11-23, when the first per-call bottlenecks appeared, and about
-3x in concurrent calls on 11-30 (from roughly 680 to 1,750-2,300 active dialogs), which saturated
-CPU across the cluster. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on
-80 vCPUs, peaking near 70% CPU.
+Daily calls rose about 5x on 11-23, and the event pipeline fell behind first. On 11-30
+concurrent calls tripled, from about 680 to 1,750-2,300 active dialogs, and CPU saturated on every
+node. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on 80 vCPUs at up to
+70% CPU.
 
-The businesses column shows what failures cost. After the outages and high failure rates of
-11-23 to 11-25, the number of businesses placing calls fell from 58 to 19 on 11-26 as customers
-left. Once the fixes below landed, it recovered to 54 by 12-03 and 93 by 12-06, while daily tickets fell to 6-15 on 12-05 and 12-06.
+Customers left over failures. After the outages and high failure rates of 11-23 to 11-25, the
+number of businesses placing calls fell from 58 to 19 on 11-26. It recovered to 54 by 12-03 and 93
+by 12-06, and daily tickets fell to 6 and 15 on 12-05 and 12-06.
 
-## How we found bottlenecks
+## Evidence sources
 
-Support tickets were the first signal. The simulated customers open a ticket about a minute after
-something fails for them, with a category such as "no audio", "voicemail missing", or "call history
-is wrong". A burst of one category told us which path to look at. We then used:
+Simulated customers open a support ticket about a minute after something fails for them, with a
+subject such as "No audio or wrong audio on calls" or "Voicemail missing on the website". A burst of
+tickets with one subject told us which path to investigate, and these sources located the cause:
 
-- **Metrics** (VictoriaMetrics, Grafana): per-node CPU and CPU pressure, pod restarts and OOM kills,
+- Metrics in VictoriaMetrics and Grafana: per-node CPU and CPU pressure, pod restarts and OOM kills,
   Kamailio dialog, transaction, and shared-memory counters, PostgreSQL transaction duration and
   lock waits, RabbitMQ queue depths, database size.
-- **SIP and RTCP capture** (Homer): the full message ladder for a Call-ID, to tell a lost packet from
-  a wrong reply.
-- **Logs** (VictoriaLogs): Kamailio errors, RTPEngine's per-call packet statistics.
-- **Profiling**: `perf` on media and FreeSWITCH nodes; sampling `pg_stat_activity` and diffing
-  `pg_stat_user_tables` for hot queries.
-- **Queue and backlog counts**: unpublished outbox rows, spool directories on FreeSWITCH nodes, the
-  gap between a call's start and its recording or history row appearing.
+- SIP and RTCP captures in Homer, which show every message of a call, so a lost packet can be told
+  apart from a wrong reply.
+- Logs in VictoriaLogs: Kamailio errors and RTPEngine's per-call packet statistics.
+- `perf` profiles of RTPEngine and FreeSWITCH, and samples of `pg_stat_activity` and
+  `pg_stat_user_tables` to find hot queries.
+- Backlog counts: unpublished outbox rows, files in each FreeSWITCH node's spool, and the delay
+  between a call starting and its recording or history row appearing.
 
-## Bottlenecks and changes
+## Bottlenecks and fixes
 
 ### SIP signaling (Kamailio)
 
@@ -83,8 +81,9 @@ is wrong". A burst of one category told us which path to look at. We then used:
 
 ### Media (RTPEngine)
 
-Most simulated phones support only one codec (PCMU, PCMA, G.729, G.723.1, or Opus), so most calls
-between two phones must be transcoded, and transcoding costs CPU per call.
+Most simulated phones support one codec each (PCMU, PCMA, G.729, G.723.1, or Opus), so most calls
+between two phones are transcoded, and every transcoded call costs RTPEngine CPU for its whole
+duration.
 
 | Evidence                                                                                                                            | Change                                                                                                                                            | Effect                                                    |
 | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
@@ -103,8 +102,8 @@ between two phones must be transcoded, and transcoding costs CPU per call.
 
 ### Event pipeline (outbox, RabbitMQ, consumers)
 
-Every call produces several legs, and each leg is an event that Calls/media and Billing consume.
-At 23k legs/hour on 11-23, this path fell behind first.
+Every call produces several legs, and Calls/media and Billing each consume an event per leg. This
+path fell behind first, at 23k legs/hour on 11-23.
 
 | Evidence                                                                                                                                        | Change                                                                                                                            | Effect                                                       |
 | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
@@ -140,37 +139,35 @@ At 23k legs/hour on 11-23, this path fell behind first.
 | Logins rejected with 429: only two argon2 hashes could run at once, with no queue. | Hash up to one per core and queue up to 100 (#62). | Concurrent logins succeed.             |
 | Each request called Identity and Billing for session and payment checks.           | Cache successful checks for 10 s (#41).            | Fewer cross-service calls per request. |
 
-## How the parts affect each other
+## Interactions between components
 
-The components share CPU, disks, the network, and one database, so a slowdown in one moves
-elsewhere:
+The components share CPU, disks, the network, and one database, so a slowdown in one component
+often shows up as a failure in another.
 
-- **Media CPU slows signaling.** Kamailio blocks a worker while it waits for RTPEngine. When
-  transcoding saturated a node, SIP packets queued behind it and phones saw timeouts and
-  retransmissions, which added more SIP load (#78). Separating media from the signaling node and
-  spreading it across nodes fixed both.
-- **Late media creates API load.** When recordings arrived late, the grader paged through every
-  page of recordings looking for new ones. That traffic competed with uploads and event consumers
-  for the same five database connections, which made uploads even later (#107).
-- **Billing's design pushed load to billing time.** Itemizing every call on the invoice is required,
-  so per-call volume turned into long transactions at renewal (#115), large responses (#113), and
-  database growth (#127). Each fix kept the required output and moved the work out of a lock or into
-  pages.
-- **Storage stalls fill disks.** On 11-30, CPU starvation stalled Garage; FreeSWITCH spooled
-  recordings locally (4,100 files, 13 GB on one node), which filled the 32 GB root disks. Kubernetes
-  then evicted FreeSWITCH and the PostgreSQL primary, and every service crash-looped until Postgres
-  failed over. We grew the disks to 64 GB, added two nodes, and later gave Garage enough memory
-  (#121, #129).
-- **Event volume drives database size.** Each leg was written to the outbox, two inboxes, call
-  history, and billing. Batching cut the commit rate, and routing free legs past Billing cut the
-  rows written per leg.
-- **A database failover stalls every service.** On 12-02 a node reboot moved the Postgres primary,
-  and CloudNativePG promoted a replica in about 20 s. Every service kept its pooled connections to
-  the old address and hung until the kernel gave up on them about 15.5 minutes later; their
-  readiness probes kept passing. Calls fell from ~120 legs/min to ~5 for 16 minutes, because
-  Telephony could not authorize calls or accept call records.
-- **Billing stays off the call path.** Telephony authorizes calls from a local projection of
-  Billing's policy, so Billing's outages caused API errors but never dropped calls.
+- **Media and signaling.** Kamailio blocks a worker while it waits for RTPEngine. When transcoding
+  saturated a node, SIP packets queued behind those workers, and phones timed out and retransmitted,
+  which added SIP load (#78). Moving media off the signaling node and across all nodes fixed both.
+- **Recording uploads and the API.** When recordings arrived late, the grader paged through every
+  page of recordings looking for new ones. Those requests used the same five database connections
+  as uploads and event consumers, so uploads fell further behind (#107).
+- **Per-call invoices.** The specification requires every call on the invoice. Per-call volume
+  therefore became long transactions at renewal (#115), large invoice responses (#113), and database
+  growth (#127). Each fix kept the per-call lines and moved the work out of a lock or into pages.
+- **Storage and disks.** On 11-30, CPU starvation stalled Garage, and FreeSWITCH spooled recordings
+  to local disk (4,100 files, 13 GB on one node) until the 32 GB root disks filled. Kubernetes then
+  evicted FreeSWITCH and the PostgreSQL primary, and every service crash-looped until Postgres failed
+  over. We grew the disks to 64 GB, added two nodes, and later gave Garage enough memory (#121,
+  #129).
+- **Event volume and database size.** Each leg was written to the outbox, two inboxes, call
+  history, and billing. Batching cut the number of commits, and routing free legs past Billing cut
+  the rows written per leg.
+- **Database failover.** On 12-02 a node reboot moved the Postgres primary, and CloudNativePG
+  promoted a replica in about 20 s. Every service kept its pooled connections to the old address and
+  hung for about 15.5 minutes until the kernel closed them, while their readiness probes kept
+  passing. Calls fell from about 120 legs/min to 5 for 16 minutes because Telephony could not
+  authorize calls or accept call records.
+- **Billing outages.** Telephony authorizes calls from a local copy of Billing's account policy, so
+  Billing outages caused API errors and never dropped calls.
 
 ## Remaining limits and tradeoffs
 
@@ -178,10 +175,10 @@ elsewhere:
   in the kernel relaying packets, and calls bridged through it are transcoded twice. RTPEngine
   handled ~120 sessions per core. The node running both FreeSWITCH and RTPEngine (cluster-3) was the
   hotspot at 88% busy.
-- **Network loss.** About 0.4-1% of packets between VMs are lost. Retries hide most of it, but a call
-  pinned to a node still depends on that node's path.
-- **Failover.** A node holding the SIP virtual IP that fails loses dialogs set up in the last 5 s,
-  and calls with media on a failed node lose audio.
+- **Network loss.** About 0.4-1% of packets between VMs are lost. Retries cover most of it, but a
+  call's media still depends on the path to the node it was assigned to.
+- **Edge failover.** When the node holding the SIP virtual IP fails, calls set up in the last 5 s
+  are lost, and calls whose media ran through that node lose audio.
 - **Dead database connections.** Services do not detect pooled connections to a failed Postgres
   primary, so a 20 s failover becomes a ~16-minute outage. A query timeout that drops the
   connection, or a readiness check that queries the database with a timeout, would fix it.
@@ -189,7 +186,7 @@ elsewhere:
   FreeSWITCH takes ~100 ms at p50 and up to ~260 ms at p95, mostly in dialplan requests to Telephony.
   #139 answers a DID call with one dialplan request instead of three; its effect is not yet measured.
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
-  arrive, and we have not found the limit.
+  arrive, and we have not found what limits the rate.
 - **Database growth.** After the free-leg change the database still grew ~0.5-0.7 GB/day on busy
   days (12-01 to 12-05), above the ~0.4 GB/day we expected. It reached 8.1 GB on 10 GiB volumes on
   12-06.
