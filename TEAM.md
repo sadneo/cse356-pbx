@@ -5,11 +5,10 @@ Team: Isaac Samsky (`ibsamsky`), Hyeseong Bak (`solidify-d`, commits as `Solidif
 
 ## Goals
 
-[TODO: confirm how and when these were set; the draft assumes the meetings before go-live.] We
-set four goals in our meetings before go-live:
+We set four goals in our meetings before go-live:
 
-1. Every feature in the specification working, bugs allowed, by go-live at 2026-11-13 04:00 ET, so
-   the simulated customers could start using the system early.
+1. Every feature in the specification working, bugs allowed, by go-live (2026-11-13 04:00 ET) or
+   sooner, so the simulated customers could start using the system early.
 2. Several nodes and replicas from the start instead of one server, so load could be spread and a
    node could fail without an outage.
 3. Everything built with Nix and real SIP tested in VMs before deploying, so a passing local check
@@ -20,8 +19,8 @@ set four goals in our meetings before go-live:
 ## Process
 
 We used Discord for planning, design discussion, incident response, and review requests. Before
-go-live we held at least four meetings to research the stack, divide the work, and check progress.
-After go-live we held no meetings and coordinated on Discord as problems came up.
+go-live we held four meetings to research the stack, divide the work, and check progress. After
+go-live we held no meetings and coordinated on Discord as problems came up.
 
 On 2026-11-09 we split the system into services and gave each an owner (table below). Ownership
 guided the first week. After go-live it relaxed, and whoever was available fixed whatever was
@@ -136,18 +135,24 @@ Pull request counts are merged PRs as of 12-07.
 
 ## Reflection
 
-[TODO: each member adds a few sentences on what went well and what they would change. Draft
-points from the history:]
-
+- Kubernetes caused some hiccups initially, but ended up being very useful for scale-out.
+  - Isaac: Automatic bin-packing and scheduling across N homogeneous nodes is really nice. Flannel
+    and CoreDNS were annoying to debug, especially with high packet loss. I don't think I would
+    choose Docker/Ansible for a long-lived cluster ever again.
 - Splitting into services early let three people build in parallel during the week before go-live,
   but the go-live target was too tight for integration: the API worked a day late.
+  - Isaac: I wanted to have a lot of oversight over what tools/stack the team was using, so the MVP
+    came fairly late. We also didn't have much time to iterate between the spec being posted and
+    go-live.
 - Collaboration was best when we were all working together and communicating more often.
 - We lost customers to failures we could have planned for. After the failures of 11-23 to 11-25,
   businesses placing calls fell from 58 to 19 in a day. The count recovered to 54 by 12-03 once the
   causes were fixed, but adding capacity ahead of the load would have kept those customers.
+  - Isaac: Adding more compute than we needed at first probably would have prevented many of our
+    outages, but money was fairly tight until we switched to prepaid billing.
 - Holding no meetings after go-live and relaxing ownership meant one person carried most incident
   work. A rotation or a shared on-call checklist would have spread that load.
-- On-call alerts arrived in a PR way too late into the project's lifetime, to the point where it
-  didn't matter.
+  - Aidan: On-call alerts arrived in a PR way too late into the project's lifetime, to the point
+    where it didn't matter.
 - Monitoring arrived a week after go-live. Earlier dashboards would have shown the 11-23 load
   increase before customers did.
