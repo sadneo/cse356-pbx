@@ -169,7 +169,8 @@ If the cache stops, it removes its iptables rules and lookups go to CoreDNS dire
 ### Monitoring and SIP capture
 
 Grafana is served at `/grafana` on the public host. Its datasources are VictoriaMetrics (metrics)
-and VictoriaLogs, which holds every container's stdout and stderr for 14 days; search logs from
+and VictoriaLogs, which holds every container's stdout and stderr for 3 days (less on busy days, since
+it drops the oldest day past 6 GiB); search logs from
 Grafana's Explore view.
 
 Dashboards are Nix expressions in
