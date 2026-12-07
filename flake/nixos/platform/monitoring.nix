@@ -142,11 +142,14 @@ in
         global.versions.logs = "v1.54.0";
 
         # VictoriaLogs stores every container's stdout and stderr, which vlagent collects from
-        # /var/log/pods on each node.
+        # /var/log/pods on each node. A busy day writes 2.5 GB or more, so the size cap drops the
+        # oldest days before the 10Gi volume fills, which would make VictoriaLogs read-only. The cap
+        # leaves room for the current day, which VictoriaLogs never drops.
         vlsingle = {
           enabled = true;
           spec = {
-            retentionPeriod = "14d";
+            retentionPeriod = "3d";
+            retentionMaxDiskSpaceUsageBytes = "6GiB";
             resources = {
               requests = {
                 cpu = "100m";
