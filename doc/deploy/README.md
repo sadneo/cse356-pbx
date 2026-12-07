@@ -29,7 +29,7 @@ ssh cluster-3 hostname
 
 `cluster-1` has the floating IP; the other nodes use it as a jump host. Node addresses, SSH
 authorized keys, and public hostname are in `flake/nixos/default.nix` and `ssh_config`. The first three
-nodes are k3s servers; `cluster-4` through `cluster-7` are agents. Only `cluster-1` bootstraps etcd and installs the shared
+nodes are k3s servers; `cluster-4` through `cluster-8` are agents. Only `cluster-1` bootstraps etcd and installs the shared
 manifests.
 
 `flake/nixos/platform/` defines the shared platform and is exported as `nixosModules.default`.
