@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { PublicApiOutputs } from "@pbx/contracts/api";
 import { api, orpc } from "../api.ts";
 import { ErrorNotice, Page } from "../components.tsx";
+import { FlashSaleNotice } from "../flash-sale.tsx";
 import { useAppForm, useSubmission } from "../forms.tsx";
 
 export const Route = createFileRoute("/_authenticated/numbers_/buy")({ component: BuyNumber });
@@ -52,6 +53,9 @@ function BuyNumber() {
   const price = (kind: Available["kind"]) =>
     catalog.data &&
     (kind === "local" ? catalog.data.phoneNumbers.local : catalog.data.phoneNumbers.tollFree);
+  const sale = catalog.data?.flashSale;
+  const regularPrice = (kind: Available["kind"]) =>
+    sale && (kind === "local" ? sale.regularPrices.localNumber : sale.regularPrices.tollFreeNumber);
 
   async function buy(offer: Available) {
     setBuying(offer.availableDidId);
@@ -71,6 +75,7 @@ function BuyNumber() {
     <Page>
       <Typography.Title level={2}>Buy a phone number</Typography.Title>
       <Link to="/numbers">Back to phone numbers</Link>
+      <FlashSaleNotice catalog={catalog.data} />
       <form.AppForm>
         <form.Form submit="Search numbers" pending="Searching...">
           <form.AppField name="country">
@@ -113,7 +118,12 @@ function BuyNumber() {
             {
               title: "Price",
               dataIndex: "kind",
-              render: (kind: Available["kind"]) => (price(kind) ? `$${price(kind)} / 7 days` : "-"),
+              render: (kind: Available["kind"]) =>
+                sale?.active
+                  ? `$${price(kind)} this period; then $${regularPrice(kind)} / 7 days`
+                  : price(kind)
+                    ? `$${price(kind)} / 7 days`
+                    : "-",
             },
             ...(admin
               ? [
@@ -123,7 +133,11 @@ function BuyNumber() {
                     render: (_: unknown, offer: Available) => (
                       <Popconfirm
                         title={`Buy ${offer.number}?`}
-                        description={`$${price(offer.kind) ?? "-"} per 7 days. The first charge is prorated to the end of the current billing period and charged to your saved card.`}
+                        description={
+                          sale?.active
+                            ? `$${price(offer.kind)} per 7 days through the current billing period, prorated, then $${regularPrice(offer.kind)} per 7 days.`
+                            : `$${price(offer.kind) ?? "-"} per 7 days. The first charge is prorated to the end of the current billing period and charged to your saved card.`
+                        }
                         okText="Buy number"
                         cancelText="Cancel"
                         onConfirm={() => void buy(offer)}

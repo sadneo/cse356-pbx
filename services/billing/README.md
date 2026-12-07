@@ -93,13 +93,28 @@ Which price applies:
   `ended_at`).
 - Existing subscription items keep their saved renewal unit price.
 
-The operator Pricing page forecasts scheduled gross billing per day for 7, 14, or 28 days starting
-today, grouped by New York date. It uses saved subscription prices and the period-close renewal
-rules, skips canceled products and unfulfilled numbers, and adds known unbilled usage and eligible
-deferred balances when due (balances below the gateway minimum carry forward). It assumes future
-renewals are paid and shows open invoice balances separately. It leaves out future calls, new
-purchases, retries, provider costs, and failed payments, so it estimates neither profit nor
-collections. Each forecast reads one database snapshot and writes nothing.
+A price list can carry a scheduled flash sale (`flashSale`: `enabled`, a `multiplier`, and weekly
+`windows` in New York time; see `src/flash-sale.ts`). Inside a window every price except the prepaid
+top-up is multiplied, so `"0"` makes them free and `"0.5"` halves them. Windows give weekdays
+(Monday=1 through Sunday=7) and `HH:mm` start and end times; 24:00 is allowed as an end, so
+overnight sales are split at midnight. The sale is saved with the rest of the price list, so each
+version keeps the schedule that applied when a call started.
+
+Purchases made during a sale pay the sale price through their first billing period and save the
+regular price for renewal; a zero invoice completes without creating a PaymentIntent. Calls
+starting inside a window use included US minutes first and are rated at sale prices after that.
+Calls without a start time fall back to answer or end time.
+
+The public catalog shows effective prices plus the sale state, next boundary, and regular renewal
+prices. The operator Pricing page shows the schedule editor and effective and regular prices.
+
+It also forecasts scheduled gross billing per day for 7, 14, or 28 days starting today, grouped by
+New York date. The forecast uses saved subscription prices and the period-close renewal rules, skips
+canceled products and unfulfilled numbers, and adds known unbilled usage and eligible deferred
+balances when due (balances below the gateway minimum carry forward). It assumes future renewals are
+paid and shows open invoice balances separately. It leaves out future calls, new purchases,
+retries, provider costs, and failed payments, so it estimates neither profit nor collections. Each
+forecast reads one database snapshot and writes nothing.
 
 ### Operator pricing console
 
@@ -113,8 +128,8 @@ Endpoints are under `/api/v1/operator/billing` (Ingress routes them to Billing a
 
 | Endpoint                            | Purpose                                                         |
 | ----------------------------------- | --------------------------------------------------------------- |
-| `GET /operator/billing/prices`      | Live prices and provider costs                                  |
-| `PUT /operator/billing/prices`      | Save prices; reject stale versions                              |
+| `GET /operator/billing/prices`      | Regular and effective prices, sale state, and provider costs    |
+| `PUT /operator/billing/prices`      | Save prices, including the flash sale; reject stale versions    |
 | `GET /operator/billing/competitors` | Fetch every other group's prices now                            |
 | `GET /operator/billing/forecast`    | Daily scheduled billing; `days` defaults to 14 and accepts 1-28 |
 

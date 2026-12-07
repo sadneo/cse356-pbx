@@ -16,6 +16,7 @@ const base: CallContext = {
   recording: false,
   timezone: "America/New_York",
   caller: "102",
+  callerE164: null,
   extension: null,
   now: new Date("2026-11-13T12:00:00Z"),
   media: (kind, id) => `http://telephony/${kind}/${id}.wav`,
@@ -140,6 +141,16 @@ test.each(["101", "*98"])(
   },
 );
 
+test("an external caller is recorded in E.164 when it can be normalized", () => {
+  const incoming = { ...base, context: "public", did: "+16315550100" };
+  expect(
+    actions(dialplanXml({ ...incoming, callerE164: "+16315553325" }, { extension })),
+  ).toContain("export pbx_caller=+16315553325");
+  expect(actions(dialplanXml(incoming, { extension }))).toContain(
+    "export pbx_caller=${caller_id_number}",
+  );
+});
+
 test("first steps export accounting variables and record only for recording businesses", () => {
   const first = { ...base, context: "public", reason: "bridge" as const };
   const plain = actions(dialplanXml({ ...first, recording: false }, { extension }));
@@ -164,13 +175,35 @@ test("first steps export accounting variables and record only for recording busi
   ).toBe(false);
 });
 
-test("bridged calls ring in FreeSWITCH and divert on the bridge outcome", () => {
-  const xml = actions(dialplanXml({ ...base, context: "public", reason: "bridge" }, { extension }));
-  expect(xml.find((a) => a.startsWith("bridge"))).toContain("sip_h_X-PBX-Forwarded=1");
-  expect(xml.slice(-2)).toEqual([
-    "set pbx_divert=${originate_disposition}",
-    `transfer 101 XML business_${businessId}`,
-  ]);
+test("extensions ring in FreeSWITCH for 20 s and divert on the bridge outcome", () => {
+  const plain = { ...extension, forwardAlways: null };
+  for (const call of [
+    { ...base, context: "public", reason: "bridge" as const },
+    // A menu entry, transfer, or forward to an extension.
+    base,
+    { ...base, forwarded: true },
+  ]) {
+    const xml = actions(dialplanXml(call, { extension: plain }));
+    // Kamailio leaves busy and no-answer to FreeSWITCH, so the call keeps its session.
+    expect(xml.find((a) => a.startsWith("bridge"))).toContain("sip_h_X-PBX-Forwarded=1");
+    expect(xml).toContain("set call_timeout=20");
+    expect(xml).toContain("set continue_on_fail=true");
+    expect(xml.slice(-2)).toEqual([
+      "set pbx_divert=${originate_disposition}",
+      `transfer 101 XML business_${businessId}`,
+    ]);
+  }
+});
+
+test("dialing an extension with forward-always forwards unless the call was already forwarded", () => {
+  expect(actions(dialplanXml(base, { extension })).at(-1)).toBe(
+    `transfer 102 XML business_${businessId}`,
+  );
+  expect(
+    actions(dialplanXml({ ...base, forwarded: true }, { extension })).some((a) =>
+      a.startsWith("bridge"),
+    ),
+  ).toBe(true);
 });
 
 test("extension legs go back through Kamailio with trusted business context", () => {
@@ -213,7 +246,7 @@ test("an extension's external call is outgoing, shows its number, and can be tra
 });
 
 test("an extension with external numbers rings them with its devices, then diverts", () => {
-  const ringing = { ...extension, simultaneousNumbers: ["+12125550199"] };
+  const ringing = { ...extension, forwardAlways: null, simultaneousNumbers: ["+12125550199"] };
   const xml = actions(dialplanXml(base, { extension: ringing }));
   expect(xml.find((a) => a.startsWith("bridge"))).toMatch(
     /sofia\/internal\/101@\$\{pbx_kamailio\},\[pbx_callee=\+12125550199\]sofia\/internal\/\+12125550199@\$\{pbx_kamailio\}$/,
@@ -365,16 +398,22 @@ test("counts play as callie's number prompts", () => {
   expect(names(100)).toEqual(["1", "hundred"]);
 });
 
-test("incoming DID calls are accounted as incoming and transfer to the number's route", () => {
+test("incoming DID calls are accounted as incoming and ring the number's route in one step", () => {
   const did = "+16315550100";
   const xml = dialplanXml(
     { ...base, context: "public", did, destination: did },
-    { routed: menuId },
+    { extension: { ...extension, forwardAlways: null } },
   );
+  expect(xml).toContain('<context name="public">');
   expect(xml).toContain('expression="^\\+16315550100$"');
   expect(xml).toContain('data="pbx_direction=incoming"');
   expect(xml).toContain(`data="pbx_did=${did}"`);
-  expect(xml).toContain(`data="feature_${menuId} XML business_${businessId}"`);
+  expect(xml).toContain(`data="pbx_callee=${did}"`);
+  // The first response rings the extension; the transfer after it only diverts a missed call.
+  const steps = actions(xml);
+  const bridge = steps.findIndex((step) => /^bridge .*sofia\/internal\/101@/.test(step));
+  expect(bridge).toBeGreaterThan(-1);
+  expect(steps.slice(0, bridge).some((step) => step.startsWith("transfer "))).toBe(false);
 });
 
 test("business hours route by the business's local clock", () => {

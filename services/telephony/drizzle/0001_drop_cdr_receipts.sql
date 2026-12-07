@@ -1,1 +1,0 @@
-DROP TABLE "telephony"."cdr_receipts" CASCADE;

@@ -27,6 +27,7 @@ import {
 import {
   type CallContext,
   type DialTarget,
+  dialplanDestination,
   dialplanXml,
   deniedDialplanXml,
   directoryXml,
@@ -199,19 +200,32 @@ const liveNumber = () =>
     or(isNull(numbers.releaseAt), gt(numbers.releaseAt, new Date())),
   );
 
-// The business's current owner of an incoming call's number and that number's route. A route
-// left behind by a previous owner of a resold number does not match the business.
+// The business's current owner of an incoming call's number, that number's route, and the
+// business's billing account and caller blocklist, in one round trip. A route left behind by a
+// previous owner of a resold number does not match the business.
 async function numberRoute(number: string) {
   const [row] = await db
-    .select({ businessId: numbers.businessId, destination: numberRoutes.destination })
+    .select({
+      businessId: numbers.businessId,
+      destination: numberRoutes.destination,
+      account: billingAccounts,
+      blocklist: callerBlocklists.numbers,
+    })
     .from(numbers)
     .innerJoin(
       numberRoutes,
       and(eq(numberRoutes.id, numbers.id), eq(numberRoutes.businessId, numbers.businessId)),
     )
+    .leftJoin(billingAccounts, eq(billingAccounts.businessId, numbers.businessId))
+    .leftJoin(callerBlocklists, eq(callerBlocklists.businessId, numbers.businessId))
     .where(and(eq(numbers.e164, number), liveNumber()));
-  return row?.destination ? { businessId: row.businessId, destination: row.destination } : null;
+  return row?.destination ? { ...row, destination: row.destination } : null;
 }
+
+// Extension numbers, *98, vm_<number>, feature_<id> or ivr_<id> (with an optional _result), and
+// external numbers.
+const destinationPattern =
+  /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?|(\+?\d{9,20}))$/;
 
 // Kamailio sets the X-PBX-* headers on calls it hands over and strips client-supplied ones;
 // FreeSWITCH accepts unauthenticated calls only from Kamailio (the `kamailio` ACL). Calls from the
@@ -223,6 +237,8 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
   const destination = request["Caller-Destination-Number"];
   const incoming =
     isPublic && !request["variable_sip_h_X-PBX-Business"] && e164.safeParse(destination).success;
+  // Calls Kamailio hands over from its own extensions.
+  const handedOver = isPublic && !incoming;
   const route = incoming ? await numberRoute(destination) : null;
   if (incoming && !route) return notFound;
   const businessId =
@@ -236,21 +252,21 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
     ? request["variable_sip_h_X-PBX-Reason"]
     : divert && (divert === "USER_BUSY" ? "busy" : "noanswer");
   if (reason && !(divertReasons as readonly string[]).includes(reason)) return notFound;
-  const match = incoming
-    ? null
-    : /^(?:(\d{1,8})|(\*98)|vm_(\d{1,8})|(feature|ivr)_([0-9a-f-]{36})(?:_result)?|(\+?\d{9,20}))$/.exec(
-        destination,
-      );
+  // An incoming call goes straight to its number's route, as a transfer into the business's
+  // context would, without a second dialplan request.
+  const match = destinationPattern.exec(
+    route ? dialplanDestination(route.destination) : destination,
+  );
   if (
-    (!match && !incoming) ||
+    !match ||
     // Publicly, Kamailio hands over extension numbers, *98, and external numbers its extensions dial.
-    (match && isPublic && !match[1] && !match[2] && !match[6]) ||
-    (isPublic &&
-      match?.[6] &&
+    (handedOver && !match[1] && !match[2] && !match[6]) ||
+    (handedOver &&
+      match[6] &&
       (reason || !uuidPattern.test(request["variable_sip_h_X-PBX-Extension"]))) ||
-    (!isPublic && match?.[2]) ||
-    (match?.[5] && !uuidPattern.test(match[5])) ||
-    (match?.[4] === "feature" && destination.endsWith("_result"))
+    (!handedOver && match[2]) ||
+    (match[5] && !uuidPattern.test(match[5])) ||
+    (match[4] === "feature" && match[0].endsWith("_result"))
   )
     return notFound;
   const extensionBy = async (condition: SQL | undefined) =>
@@ -262,72 +278,42 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
           and(eq(sipDirectory.businessId, businessId), eq(sipDirectory.enabled, true), condition),
         )
     )[0];
-  // Kamailio identifies the authenticated extension on every feature call.
-  const calling =
-    isPublic && uuidPattern.test(request["variable_sip_h_X-PBX-Extension"])
-      ? await extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
-      : undefined;
-  if (isPublic && match?.[6] && !calling) return notFound;
-  const [account] = await db
-    .select()
-    .from(billingAccounts)
-    .where(eq(billingAccounts.businessId, businessId));
+  const [number, voicemailCheck, mailboxNumber, prefix, featureId, external] = match.slice(1);
   const caller = callerE164(request["Caller-Caller-ID-Number"]);
-  const [blocklist] =
-    incoming && caller
-      ? await db.select().from(callerBlocklists).where(eq(callerBlocklists.businessId, businessId))
-      : [];
-  const call: CallContext = {
-    businessId,
-    context,
-    did: incoming ? destination : null,
-    destination,
-    reason: (reason || null) as CallContext["reason"],
-    forwarded: request.variable_pbx_forwarded === "true",
-    digit: request.variable_pbx_digit,
-    tries: request.variable_pbx_ivr_tries,
-    hops: request.variable_pbx_hops,
-    recording: account?.recording ?? false,
-    // Until Billing republishes an older account, its schedules use UTC.
-    timezone: account?.timezone ?? "UTC",
-    caller: encodeURIComponent(
-      (calling?.number ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
-    ),
-    extension: calling ? { id: calling.id, number: calling.number } : null,
-    now: new Date(),
-    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
-  };
-  const [number, voicemailCheck, mailboxNumber, prefix, featureId, external] =
-    match?.slice(1) ?? [];
-  let target: DialTarget | undefined;
-  if (caller && blocklist?.numbers.includes(caller)) {
-    target = { blocked: true };
-  } else if (route) {
-    target = { routed: route.destination };
-  } else if (external) {
-    target = { external };
-  } else if (voicemailCheck) {
-    const owner = await extensionBy(
-      eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
-    );
-    if (owner)
-      target = {
-        voicemail: { mailboxId: owner.id, httapiUrl: `${origin}/internal/freeswitch/voicemail` },
-      };
-  } else if (mailboxNumber) {
-    const owner = await extensionBy(eq(sipDirectory.number, mailboxNumber));
-    if (owner)
-      target = {
-        mailbox: {
-          id: owner.id,
-          number: owner.number,
-          greeting: await hasGreeting(businessId, owner.id),
-        },
-      };
-  } else if (number) {
-    const extension = await extensionBy(eq(sipDirectory.number, number));
-    if (extension) target = { extension };
-  } else if (featureId) {
+  const blocked = Boolean(caller && route?.blocklist?.includes(caller));
+
+  async function resolveTarget(): Promise<DialTarget | undefined> {
+    if (blocked) return { blocked: true };
+    if (external) return { external };
+    if (voicemailCheck) {
+      const owner = await extensionBy(
+        eq(sipDirectory.sipUsername, request["variable_sip_h_X-PBX-Caller"]),
+      );
+      return owner
+        ? {
+            voicemail: {
+              mailboxId: owner.id,
+              httapiUrl: `${origin}/internal/freeswitch/voicemail`,
+            },
+          }
+        : undefined;
+    }
+    if (mailboxNumber) {
+      const owner = await extensionBy(eq(sipDirectory.number, mailboxNumber));
+      return owner
+        ? {
+            mailbox: {
+              id: owner.id,
+              number: owner.number,
+              greeting: await hasGreeting(businessId, owner.id),
+            },
+          }
+        : undefined;
+    }
+    if (number) {
+      const extension = await extensionBy(eq(sipDirectory.number, number));
+      return extension ? { extension } : undefined;
+    }
     const [feature] = await db
       .select()
       .from(callFeatures)
@@ -335,7 +321,7 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
         and(
           eq(callFeatures.businessId, businessId),
           eq(callFeatures.deleted, false),
-          eq(callFeatures.id, featureId),
+          eq(callFeatures.id, featureId!),
         ),
       );
     if (feature?.config.kind === "ring_group" && prefix === "feature") {
@@ -352,10 +338,50 @@ async function dialplan(input: Record<string, unknown>, origin: string): Promise
               ),
             )
         : [];
-      target = { feature, extensionIds: Object.fromEntries(rows.map((r) => [r.number, r.id])) };
-    } else if (feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu"))
-      target = { feature };
+      return { feature, extensionIds: Object.fromEntries(rows.map((r) => [r.number, r.id])) };
+    }
+    return feature && (prefix !== "ivr" || feature.config.kind === "ivr_menu")
+      ? { feature }
+      : undefined;
   }
+
+  // The lookups are independent, so they share one round trip's wait.
+  const [calling, account, target] = await Promise.all([
+    // Kamailio identifies the authenticated extension on every feature call.
+    handedOver && uuidPattern.test(request["variable_sip_h_X-PBX-Extension"])
+      ? extensionBy(eq(sipDirectory.id, request["variable_sip_h_X-PBX-Extension"]))
+      : undefined,
+    route
+      ? route.account
+      : db
+          .select()
+          .from(billingAccounts)
+          .where(eq(billingAccounts.businessId, businessId))
+          .then(([row]) => row),
+    resolveTarget(),
+  ]);
+  if (handedOver && external && !calling) return notFound;
+  const call: CallContext = {
+    businessId,
+    context,
+    did: incoming ? destination : null,
+    destination,
+    reason: (reason || null) as CallContext["reason"],
+    forwarded: request.variable_pbx_forwarded === "true",
+    digit: request.variable_pbx_digit,
+    tries: request.variable_pbx_ivr_tries,
+    hops: request.variable_pbx_hops,
+    recording: account?.recording ?? false,
+    // Until Billing republishes an older account, its schedules use UTC.
+    timezone: account?.timezone ?? "UTC",
+    caller: encodeURIComponent(
+      (calling?.number ?? caller ?? request["Caller-Caller-ID-Number"]).slice(0, 16),
+    ),
+    callerE164: caller,
+    extension: calling ? { id: calling.id, number: calling.number } : null,
+    now: new Date(),
+    media: (kind, id) => mediaUrl(origin, businessId, kind, id),
+  };
   return dialplanXml(call, target);
 }
 

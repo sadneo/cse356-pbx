@@ -276,7 +276,8 @@ const sweepable = or(
     lt(audioAssets.updatedAt, sql`now() - interval '15 minutes'`),
   ),
 );
-export async function sweepAssets(deps: Deps) {
+/** Removes one batch of deleted or abandoned assets; returns how many it removed. */
+export async function sweepAssets(deps: Deps): Promise<number> {
   // Bound each status query so the existing (status, updated_at) index can serve the batch.
   const batches = await Promise.all(
     (["deleted", "pending"] as const).map((status) =>
@@ -299,6 +300,7 @@ export async function sweepAssets(deps: Deps) {
     .flat()
     .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
     .slice(0, 20);
+  let removed = 0;
   for (const { id } of candidates) {
     try {
       await deps.db.transaction(async (tx) => {
@@ -339,11 +341,13 @@ export async function sweepAssets(deps: Deps) {
           return;
         }
         await tx.delete(audioAssets).where(eq(audioAssets.id, id));
+        removed++;
       });
     } catch (error) {
       logger.error({ err: error }, "audio_cleanup_failed");
     }
   }
+  return removed;
 }
 const expiryBatch = 100;
 /** Deletes call recordings 7 days after they start; voicemail stays until a user deletes it. */
@@ -391,7 +395,8 @@ export function startSweep(deps: Deps) {
     running = true;
     try {
       while ((await expireRecordings(deps)) === expiryBatch);
-      await sweepAssets(deps);
+      // A busy day expires thousands of recordings an hour, more than one batch a minute removes.
+      while ((await sweepAssets(deps)) > 0);
     } catch (error) {
       logger.error({ err: error }, "audio_cleanup_failed");
     } finally {

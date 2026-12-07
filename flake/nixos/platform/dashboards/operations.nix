@@ -400,9 +400,9 @@ in
             [
               (stat {
                 title = "Kamailio TCP connections";
-                expr = "max(kamailio_tcp_current_opened_connections) / 1024";
+                expr = "max(kamailio_tcp_current_opened_connections) / 2048";
                 unit = "percentunit";
-                description = "Open SIP TCP and TLS connections against tcp_max_connections (1024, flake/images/kamailio/kamailio.cfg).";
+                description = "Open SIP TCP and TLS connections against tcp_max_connections (2048, flake/images/kamailio/kamailio.cfg).";
                 steps = usage;
               })
               (stat {

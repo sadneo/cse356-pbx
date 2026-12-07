@@ -303,7 +303,7 @@ export class Billing {
       if (existing.length) return;
       const at = Temporal.Instant.from(this.now().toISOString());
       const period = periodContaining(at, row.timezone, at);
-      const priceList = await currentPrices(tx);
+      const priceList = await currentPrices(tx, new Date(at.epochMilliseconds));
       const plan = proratedCents(priceList.prices.plan.price, at, period);
       // No extensions exist before signup is paid, so the top-up is charged once.
       const { prepaid } = priceList.prices;

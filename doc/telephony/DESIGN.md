@@ -77,7 +77,11 @@ resource limits, Secret mounts, and host firewall ports.
   about a third.
 - **Hold/resume.** In-dialog offers use RTPEngine's `static-codecs` flag to preserve the receiving
   endpoint's negotiated codecs and RTP payload numbers. Each endpoint can keep its own codec while
-  RTPEngine transcodes between them.
+  RTPEngine transcodes between them. FreeSWITCH answers a hold itself and plays hold music to the
+  other party. Stock FreeSWITCH sleeps 250 ms before answering each hold and resume, so that a
+  resume never tries to stop music that has not started yet. [A local
+  patch](../../flake/packages/freeswitch-custom/hold-without-sleep.patch) waits only while that
+  music is still starting, so both are answered in tens of milliseconds.
 - **TLS phone media.** Phones on TLS get SDES-SRTP limited to `AES_CM_128_HMAC_SHA1_80`, the suite
   RFC 4568 requires of every endpoint. Some desk phones answer with crypto tag 1 whatever tag their
   chosen suite had, and RTPEngine rejects an answer whose tag mismatches the offer, leaving the call
@@ -114,8 +118,8 @@ Kamailio has sent it (dispatcher algorithm 10, counted until BYE or failure); a 
 requests follow its dialog to the instance that took it. The counts live in each edge node's
 memory, so after an edge takeover they stay high on the old node until `ds_hash_expire`. Kamailio sends FreeSWITCH a call
 only for an incoming DID call, `*98`, an external destination, forward-always, a business with the
-recording add-on, or a busy, offline, or unanswered (20 s) extension. Other extension calls stay
-direct.
+recording add-on, or a busy, offline, or unanswered (20 s) extension on a direct call. Other
+extension calls stay direct.
 
 - **Failover.** An instance that sends no reply within 2 s, or refuses a call before its dialplan
   runs (503 while paused, at `max-sessions`, or overloaded), passes the call to the next active
@@ -139,13 +143,18 @@ direct.
 - **Dialplan.** FreeSWITCH fetches each step from Telephony ([xml.ts](../../services/telephony/src/xml.ts)).
   Call state lives in channel variables, so any Telephony replica can answer. Extension legs return
   through Kamailio (the FreeSWITCH global `pbx_kamailio`). Unknown routes fall back to the static `public` context, which rejects them.
+  FreeSWITCH rings each extension it dials for 20 s and handles busy, offline, and no-answer
+  outcomes itself, marking its legs forwarded so Kamailio never diverts them. The call then keeps
+  its channel and session through any forward, so the caller's record names the extension that
+  finally took it.
   Each extension or voicemail hop appends its extension to `pbx_target_extension_ids` before
   dialing or answering. The call record lists every routed extension, so a forwarded or unanswered
   call is found under each of them, and names the last one when no phone answered.
 - **Incoming DID calls.** The DID provider sends INVITEs from any address in `KAM_DID_IPS` without authentication,
   and Kamailio passes the dialed number as `+<E.164>`. Telephony resolves it from its projection of
   Provisioning's numbers, skipping released numbers and routes left by a previous owner, and
-  transfers to the number's route. A number with no route or owner is rejected. A caller on the
+  answers with the number's route in the same response, so FreeSWITCH makes one dialplan request
+  before ringing. A number with no route or owner is rejected. A caller on the
   business's blocklist is rejected and recorded as `blocked`; caller IDs are normalized to E.164
   with libphonenumber-js.
 - **Destinations** are extension numbers, voicemail boxes (`vm:<number>`), feature ids, or external
@@ -237,8 +246,8 @@ renewed certificate needs an edge restart.
   hold/resume with both callee transports. The Opus cases check signaling rather than decoded audio.
 - [Feature-call VM suite](../../flake/tests/features/default.nix): real SIPp calls through Kamailio,
   FreeSWITCH, RTPEngine, Telephony, Calls/media, and Garage covering forwarding, ring groups, DID
-  routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers, and
-  vendor calls, with an unreachable FreeSWITCH node listed ahead of the live one.
+  routing to an IVR, diversion, voicemail deposit and `*98`, CDR delivery, recording, transfers,
+  vendor calls, and hold/resume timing and hold music through FreeSWITCH, with an unreachable FreeSWITCH node listed ahead of the live one.
 
 ## Remaining work
 

@@ -736,7 +736,8 @@ describe("deployed workspace slice", () => {
     ).toMatchObject([{ id: numberId, destination: menuId }]);
     const answered = await eventually(async () => {
       const xml = await dialplan(incoming);
-      expect(xml).toContain(`data="feature_${menuId} XML ${business}"`);
+      // The number's route is resolved in the same request, so the menu answers directly.
+      expect(xml).toContain(`ivr_${menuId}_result XML ${business}`);
       return xml;
     });
     expect(answered).toContain('data="pbx_direction=incoming"');
@@ -768,7 +769,7 @@ describe("deployed workspace slice", () => {
       expect(await dialplan(fromBlocked)).toContain('data="pbx_outcome=blocked"'),
     );
     expect(await dialplan({ ...incoming, "Caller-Caller-ID-Number": "15555550124" })).toContain(
-      `data="feature_${menuId} XML ${business}"`,
+      `ivr_${menuId}_result XML ${business}`,
     );
 
     // Business hours pick a destination by the time of the call in the business's time zone.
@@ -953,6 +954,14 @@ describe("deployed workspace slice", () => {
       `/var/spool/pbx/voicemail-messages/businessId=${businessId}&amp;mailboxId=${extension.id}&amp;`,
     );
     expect(deposit).toContain("caller=%2B1%20555");
+    // A provider caller ID without "+" is stored in E.164.
+    expect(
+      await dialplan({
+        "Caller-Context": `business_${businessId}`,
+        "Caller-Destination-Number": "vm_101",
+        "Caller-Caller-ID-Number": "16315553325",
+      }),
+    ).toContain("caller=%2B16315553325");
 
     // *98 opens the caller's own mailbox and walks it through the httapi conversation.
     const message = await producerUpload(
@@ -2271,6 +2280,32 @@ describe("deployed workspace slice", () => {
     const projected = await json<PublicApiOutputs["operatorBilling"]["forecast"]>(forecast(token));
     expect(projected.days).toHaveLength(14);
     expect(projected.timezone).toBe("America/New_York");
+    // A half-price sale covering the whole week is active now.
+    const regular = await json<PublicApiOutputs["operatorBilling"]["prices"]["get"]>(call(token));
+    const toggle = await call(token, {
+      expectedVersion: regular.version,
+      prices: {
+        ...original,
+        flashSale: {
+          enabled: true,
+          multiplier: "0.5",
+          windows: [{ days: [1, 2, 3, 4, 5, 6, 7], start: "00:00", end: "24:00" }],
+        },
+      },
+    });
+    expect(toggle.status).toBe(200);
+    const scheduled = (await toggle.json()) as PublicApiOutputs["operatorBilling"]["prices"]["get"];
+    try {
+      expect(scheduled.flashSale).toMatchObject({ enabled: true, active: true });
+      const advertised = await json<PublicApiOutputs["catalog"]>(
+        request("billing", "/api/v1/billing/catalog"),
+      );
+      expect(advertised.flashSale).toMatchObject({ active: true, regularPrices: original });
+      expect(Number(advertised.extension)).toBeCloseTo(Number(original.extension) / 2, 4);
+      expect(advertised.prepaid).toEqual(original.prepaid ?? null);
+    } finally {
+      expect(await status(save(original, scheduled.version))).toBe(200);
+    }
     expect(
       await status(request("identity", "/api/v1/operator/auth/logout", { token, data: {} })),
     ).toBe(200);
