@@ -30,7 +30,7 @@ CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 | 12-04            | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
 | 12-05            |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
 | 12-06            | 110,366 |                    93 |              15 |                 33 / 80 |        8.1 GB |
-| 12-07 (to 10:20) |  97,445 |                   107 |              35 |                78 / 112 |        8.3 GB |
+| 12-07 (to 12:30) | 153,508 |                   108 |             109 |                78 / 128 |        8.3 GB |
 
 ```mermaid
 xychart-beta
@@ -43,11 +43,13 @@ xychart-beta
 Daily calls rose about 5x on 11-23, and the event pipeline fell behind first. On 11-30
 concurrent calls tripled, from about 680 to 1,750-2,300 active dialogs, and CPU saturated on every
 node. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on 80 vCPUs at up to
-70% CPU. On the morning of 12-07 it carried 3,190 concurrent calls on 112 vCPUs, also at 70% CPU.
+70% CPU. On the morning of 12-07 it carried 3,190 concurrent calls on 112 vCPUs, also at 70% CPU, and
+an eighth node brought the cluster to 128 vCPUs.
 
 Customers left over failures. After the outages and high failure rates of 11-23 to 11-25, the
 number of businesses placing calls fell from 58 to 19 on 11-26. It recovered to 54 by 12-03, 93
-by 12-06, and 107 by the morning of 12-07, and daily tickets fell to 6 and 15 on 12-05 and 12-06.
+by 12-06, and 108 on 12-07. Daily tickets fell to 6 and 15 on 12-05 and 12-06, then rose to 109 by
+midday on 12-07, mostly from the shared-memory incident described below.
 
 ## Evidence sources
 
@@ -86,21 +88,22 @@ Most simulated phones support one codec each (PCMU, PCMA, G.729, G.723.1, or Opu
 between two phones are transcoded, and every transcoded call costs RTPEngine CPU for its whole
 duration.
 
-| Evidence                                                                                                                            | Change                                                                                                                                                  | Effect                                                                                     |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| All media went through the one node holding the SIP virtual IP; it sat at ~98% CPU with RTPEngine using ~6 cores for ~960 sessions. | RTPEngine on every node with its own floating IP; Kamailio picks one by a hash of the Call-ID (#86). Added cluster-5 and resized two nodes (#87).       | Cluster CPU went from ~75% to ~30% busy at the same load.                                  |
-| `perf` on four media nodes: Opus encoding 7-15% of RTPEngine CPU at libopus's default complexity 10, for 8 kHz audio.               | Opus complexity 1 (#91).                                                                                                                                | ~37% less CPU in an Opus transcoding benchmark.                                            |
-| Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                                     | Estimated 20-25% less RTPEngine CPU; not yet measured.                                     |
-| 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                                    | 12-01 peak at 62% CPU with headroom.                                                       |
-| 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                                   | cluster-4 fell to 55%.                                                                     |
-| 12-07: a traffic increase expected on Monday 12-07.                                                                                 | Resized cluster-1 to cluster-4 to 16 vCPUs one node at a time, and gave every RTPEngine an equal share (#144). Added cluster-8, an eighth 16-vCPU node. | 128 vCPUs in total. The 12-07 morning peak of 3,190 concurrent calls used 78 of 112 vCPUs. |
+| Evidence                                                                                                                            | Change                                                                                                                                            | Effect                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| All media went through the one node holding the SIP virtual IP; it sat at ~98% CPU with RTPEngine using ~6 cores for ~960 sessions. | RTPEngine on every node with its own floating IP; Kamailio picks one by a hash of the Call-ID (#86). Added cluster-5 and resized two nodes (#87). | Cluster CPU went from ~75% to ~30% busy at the same load.                             |
+| `perf` on four media nodes: Opus encoding 7-15% of RTPEngine CPU at libopus's default complexity 10, for 8 kHz audio.               | Opus complexity 1 (#91).                                                                                                                          | ~37% less CPU in an Opus transcoding benchmark.                                       |
+| Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                               | Estimated 20-25% less RTPEngine CPU; not yet measured.                                |
+| 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                              | 12-01 peak at 62% CPU with headroom.                                                  |
+| 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                             | cluster-4 fell to 55%.                                                                |
+| 12-07: a traffic increase expected on Monday 12-07.                                                                                 | Resized cluster-1 to cluster-4 to 16 vCPUs one node at a time, and gave every RTPEngine an equal share (#144).                                    | 112 vCPUs in total. The 12-07 morning peak of 3,190 concurrent calls used 78 of them. |
 
 ### Feature calls (FreeSWITCH)
 
-| Evidence                                                                                                                      | Change                                                                                                                   | Effect                                          |
-| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
-| One FreeSWITCH process was OOM-killed at 2 GiB and hit its 1,000-session cap. Every deploy dropped all DID and feature calls. | 4 GiB, 1,500 sessions (#86); then three instances on separate nodes, least-loaded selection, draining on rollout (#101). | Capacity tripled; deploys no longer drop calls. |
-| Every dialplan step resolved Telephony through CoreDNS on another node, over a network losing ~1% of packets.                 | NodeLocal DNSCache on every node (#43); immutable media cached for a day (#108).                                         | Fewer dialplan stalls and failed greetings.     |
+| Evidence                                                                                                                      | Change                                                                                                                   | Effect                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| One FreeSWITCH process was OOM-killed at 2 GiB and hit its 1,000-session cap. Every deploy dropped all DID and feature calls. | 4 GiB, 1,500 sessions (#86); then three instances on separate nodes, least-loaded selection, draining on rollout (#101). | Capacity tripled; deploys no longer drop calls.                                                                                           |
+| 12-07: FreeSWITCH nodes at 75-82% CPU as load stepped up each hour; one instance reached its 1,500-session cap.               | Added cluster-8 as an agent, media, and FreeSWITCH node; four FreeSWITCH instances (#145).                               | 128 vCPUs. By 12:00 ET cluster-8 and the nodes without FreeSWITCH peaked at 50-64% CPU, but cluster-2 and cluster-3 still reached 93-94%. |
+| Every dialplan step resolved Telephony through CoreDNS on another node, over a network losing ~1% of packets.                 | NodeLocal DNSCache on every node (#43); immutable media cached for a day (#108).                                         | Fewer dialplan stalls and failed greetings.                                                                                               |
 
 ### Event pipeline (outbox, RabbitMQ, consumers)
 
@@ -168,6 +171,12 @@ often shows up as a failure in another.
   hung for about 15.5 minutes until the kernel closed them, while their readiness probes kept
   passing. Calls fell from about 120 legs/min to 5 for 16 minutes because Telephony could not
   authorize calls or accept call records.
+- **Edge shared memory.** On 12-07 at 11:34 ET, Kamailio's requests to Telephony and Postgres
+  started timing out. TLS work queued behind them and filled Kamailio's 512 MiB of shared memory, so
+  it could not create transactions or reach RTPEngine. Active calls fell from 2,900 to 460 in two
+  minutes, and both Telephony pods ran out of heap at the same time. We doubled shared memory and
+  raised Telephony's memory limit (#147). The Postgres slowdown that started it is not yet explained;
+  its volume is 60-88% busy at all times.
 - **Billing outages.** Telephony authorizes calls from a local copy of Billing's account policy, so
   Billing outages caused API errors and never dropped calls.
 

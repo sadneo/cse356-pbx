@@ -67,7 +67,7 @@ the commits or merged pull requests that finished them.
 | Handle the 5x load increase (event batching, media on every node)        | -                  | 11-23 to 11-27                                                   |
 | Handle the 3x concurrency increase and 11-30 outage                      | -                  | 11-30 to 12-01                                                   |
 | Peak load: connection limits, hold latency, storage capacity             | -                  | 12-02 to 12-04 (#136, #140, #143)                                |
-| All nodes at 16 vCPUs, and an eighth node, before Monday traffic         | 12-07              | 12-07 (#144)                                                     |
+| All nodes at 16 vCPUs, and an eighth node, before Monday traffic         | 12-07              | 12-07 (#144, #145)                                               |
 | Final documentation                                                      | 12-07              | 12-07                                                            |
 
 We missed go-live by about a day. The API was working by 11-14 10:00. Customers arrived later
@@ -85,13 +85,13 @@ Pull request counts are merged PRs as of 12-07.
 - Leadership: Researched Kamailio, FreeSWITCH, and Asterisk and proposed the SIP architecture;
   chose the TypeScript stack (Hono, oRPC, Drizzle, React with TanStack). Led incident response and
   most production fixes after go-live.
-- Major contributions (94 PRs):
+- Major contributions (99 PRs):
   - Nix flake, build tooling, and NixOS/k3s/Colmena deployment (#3), CI and image publishing.
   - Telephony on the cluster (#6); call features through FreeSWITCH: forwarding, ring groups, IVR
     (#17), DID routing (#24), business hours and blocklists (#26), outbound PSTN calls and transfers
     (#31).
   - Replicated, highly available SIP edge (#47, #85), RTPEngine on every node (#86), kernel
-    forwarding (#122), the cluster expansions (#87, #121).
+    forwarding (#122), the cluster expansions (#87, #121, #144, #145).
   - The scaling work in [SCALING.md](SCALING.md): event batching (#68, #69, #71), Kamailio memory
     and connection limits (#60, #72), billing renewals and invoices (#113, #115), recording
     storage (#107, #111), database tuning (#82, #126), free-leg routing (#127), Kamailio's TLS connection
