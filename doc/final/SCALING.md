@@ -6,7 +6,7 @@ repository; each one records the measurements behind the change.
 
 ## The load
 
-Daily figures in US Eastern time. Calls, signups, and tickets come from the production database;
+Daily figures in US Eastern time. Calls, signups, and tickets come from the production database.
 CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 
 | Day   |   Calls | Businesses with calls | Support tickets | Peak busy cores / total | Database size |
@@ -185,7 +185,9 @@ often shows up as a failure in another.
   connection, or a readiness check that queries the database with a timeout, would fix it.
 - **Post-dial delay through FreeSWITCH.** A direct extension call rings in ~15 ms; a call through
   FreeSWITCH takes ~100 ms at p50 and up to ~260 ms at p95, mostly in dialplan requests to Telephony.
-  #139 answers a DID call with one dialplan request instead of three; its effect is not yet measured.
+  #139 answers a DID call with one dialplan request instead of three. At the edge, DID calls from
+  07:00 to 08:00 UTC went from 89 ms p50 / 103 ms p95 on 12-06 to 72 ms / 87 ms on 12-07; the
+  grader's p95 fell from ~200 ms to ~180 ms.
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
   arrive, and we have not found what limits the rate.
 - **Database growth.** After the free-leg change the database still grew ~0.5-0.7 GB/day on busy

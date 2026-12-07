@@ -3,7 +3,7 @@
 A hosted, multi-tenant PBX for small businesses. Businesses sign up on the website, pay by card, buy
 phone numbers, and configure extensions, forwarding, ring groups, IVR menus, business hours,
 voicemail, and call recording. Their desk phones and the browser softphone register with our SIP
-edge, and calls to and from the public telephone network go through the course's DID provider and
+edge. Calls to and from the public telephone network go through the course's DID provider and
 PSTN vendors. [The course specification](../requirements/PROJECT.md) defines the required behavior.
 
 [SCALING.md](SCALING.md) covers load handling, and [TEAM.md](TEAM.md) covers the team's goals,
@@ -108,7 +108,7 @@ pnpm docker:down     # stop
 pnpm docker:reset    # stop and delete volumes
 ```
 
-The website is at `http://localhost:5173`. Compose has no SIP edge; real calls need the VM tests or a
+The website is at `http://localhost:5173`. Compose has no SIP edge. Real calls need the VM tests or a
 deployed cluster.
 
 ### Deployment

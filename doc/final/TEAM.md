@@ -50,9 +50,8 @@ burst of tickets led to an investigation and usually a pull request.
 
 ## Milestones
 
-Go-live was the only milestone with an explicit target date. We reconstructed the others from the
-Git history, and their completion dates are the dates of the commits or merged pull requests that
-finished them.
+Go-live was the only milestone with an explicit target date. The other completion dates come from
+the commits or merged pull requests that finished them.
 
 | Milestone                                                                | Target             | Completed                                                        |
 | ------------------------------------------------------------------------ | ------------------ | ---------------------------------------------------------------- |
@@ -71,8 +70,8 @@ finished them.
 | All nodes at 16 vCPUs before Monday traffic                              | 12-07              | 12-07 (#144)                                                     |
 | Final documentation                                                      | 12-07              | 12-07                                                            |
 
-We missed go-live by about a day: the API was working by 11-14 10:00. Customers arrived later
-still, at 11-15 03:30, because of a bug in the course's API adapter: it kept using an old version
+We missed go-live by about a day. The API was working by 11-14 10:00. Customers arrived later
+still, at 11-15 03:30, because of a bug in the course's API adapter. It kept using an old version
 of our API description instead of the new versions we submitted.
 
 ## Contributions
