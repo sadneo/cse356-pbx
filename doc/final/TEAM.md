@@ -67,7 +67,7 @@ finished them.
 | Handle the 5x load increase (event batching, media on every node)        | -                  | 11-23 to 11-27                                                   |
 | Handle the 3x concurrency increase and 11-30 outage                      | -                  | 11-30 to 12-01                                                   |
 | Peak load: connection limits, hold latency, storage capacity             | -                  | 12-02 to 12-04 (#136, #140, #143)                                |
-| Final documentation                                                      | 12-07              | TODO                                                             |
+| Final documentation                                                      | 12-07              | 12-07                                                            |
 
 We missed go-live by about a day: the API was working by 11-14 10:00. Customers arrived later
 still, at 11-15 03:30, because of a bug in the course's API adapter: it kept using an old version
@@ -75,7 +75,7 @@ of our API description instead of the new versions we submitted.
 
 ## Contributions
 
-Pull request counts are merged PRs as of 12-04.
+Pull request counts are merged PRs as of 12-07.
 
 ### Isaac Samsky
 
@@ -84,7 +84,7 @@ Pull request counts are merged PRs as of 12-04.
 - **Leadership:** Researched Kamailio, FreeSWITCH, and Asterisk and proposed the SIP architecture;
   chose the TypeScript stack (Hono, oRPC, Drizzle, React with TanStack). Led incident response and
   most production fixes after go-live.
-- **Major contributions (93 PRs):**
+- **Major contributions (94 PRs):**
   - Nix flake, build tooling, and NixOS/k3s/Colmena deployment (#3), CI and image publishing.
   - Telephony on the cluster (#6); call features through FreeSWITCH: forwarding, ring groups, IVR
     (#17), DID routing (#24), business hours and blocklists (#26), outbound PSTN calls and transfers
@@ -94,7 +94,7 @@ Pull request counts are merged PRs as of 12-04.
   - The scaling work in [SCALING.md](SCALING.md): event batching (#68, #69, #71), Kamailio memory
     and connection limits (#60, #72), billing renewals and invoices (#113, #115), recording
     storage (#107, #111), database tuning (#82, #126), free-leg routing (#127), Kamailio's TLS connection
-    limit (#140), and Garage capacity (#143).
+    limit (#140), and Garage capacity (#143), and a single dialplan request for DID calls (#139).
   - Hold and resume latency: a FreeSWITCH patch removing a 250 ms sleep (#136).
   - Test infrastructure: VM tests, integration-test speedups, property-based tests (#128).
 
@@ -147,6 +147,6 @@ points from the history:]
 - Holding no meetings after go-live and relaxing ownership meant one person carried most incident
   work. A rotation or a shared on-call checklist would have spread that load.
 - On-call alerts arrived in a PR way too late into the project's lifetime, to the point where it
-  didn't matter
+  didn't matter.
 - Monitoring arrived a week after go-live. Earlier dashboards would have shown the 11-23 load
   increase before customers did.

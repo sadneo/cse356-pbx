@@ -29,13 +29,16 @@ CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 | 12-01 | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
 | 12-02 | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
 | 12-03 | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
+| 12-04 | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
+| 12-05 |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
+| 12-06 | 110,347 |                    93 |              15 |                 33 / 80 |        8.1 GB |
 
 ```mermaid
 xychart-beta
   title "Calls per day (thousands, US Eastern)"
-  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01", "12-02", "12-03"]
+  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01", "12-02", "12-03", "12-04", "12-05", "12-06"]
   y-axis "Calls (k)" 0 --> 300
-  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4]
+  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4, 234.7, 76.9, 110.3]
 ```
 
 Two jumps shaped the work: about 5x on 11-23, when the first per-call bottlenecks appeared, and about
@@ -45,7 +48,7 @@ CPU across the cluster. On 12-02 and 12-03 the cluster carried up to about 2,950
 
 The businesses column shows what failures cost. After the outages and high failure rates of
 11-23 to 11-25, the number of businesses placing calls fell from 58 to 19 on 11-26 as customers
-left. Once the fixes below landed, it recovered to 54 by 12-03 while daily tickets fell to 22.
+left. Once the fixes below landed, it recovered to 54 by 12-03 and 93 by 12-06, while daily tickets fell to 6-15 on 12-05 and 12-06.
 
 ## How we found bottlenecks
 
@@ -122,13 +125,13 @@ At 23k legs/hour on 11-23, this path fell behind first.
 
 ### Media storage (spool, Calls/media, Garage)
 
-| Evidence                                                                                                                                                                                                                                 | Change                                                                                                                  | Effect                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| Recordings arrived 40-45 min late: each FreeSWITCH node uploaded one at a time (~7/min vs ~17/min arriving), and uploads held a database connection for the whole transfer.                                                              | 6 uploads at a time per node; stream before the transaction; pool 20, two replicas (#107).                              | Upload lag cleared.                                      |
-| A week of WAV recordings (~21 GB/day) would outgrow the 150 GB volumes.                                                                                                                                                                  | Store as Opus at ~15% of the size, serve as WAV (#111).                                                                 | Storage fits retention.                                  |
-| 12-01: Garage at 256 MiB could not cache its metadata; its volume hit the ~770 IOPS cap and uploads stopped for ~5 hours.                                                                                                                | 1 GiB request, 4 GiB limit (#129).                                                                                      | Uploads resumed.                                         |
-| Voicemail reached the website ~4.5 h late because it waited behind the recordings backlog.                                                                                                                                               | Each spool route drains independently; retry timeouts (#124, #130).                                                     | Voicemail no longer waits on recordings.                 |
-| 12-02 to 12-04: Garage volumes 95-97% full, and the cloud refused to grow them further. 68k recordings (234 GB as WAV) had never been re-encoded, and the sweeper deleted at most 1,200 expired objects an hour against 2,000+ expiring. | Volumes grown to 200 GiB (#140); Opus at complexity 0, ~55% less CPU per recording; sweep until nothing is left (#143). | Re-encoding catches up on the backlog; not yet measured. |
+| Evidence                                                                                                                                                                                                                                 | Change                                                                                                                                                                         | Effect                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| Recordings arrived 40-45 min late: each FreeSWITCH node uploaded one at a time (~7/min vs ~17/min arriving), and uploads held a database connection for the whole transfer.                                                              | 6 uploads at a time per node; stream before the transaction; pool 20, two replicas (#107).                                                                                     | Upload lag cleared.                           |
+| A week of WAV recordings (~21 GB/day) would outgrow the 150 GB volumes.                                                                                                                                                                  | Store as Opus at ~15% of the size, serve as WAV (#111).                                                                                                                        | Storage fits retention.                       |
+| 12-01: Garage at 256 MiB could not cache its metadata; its volume hit the ~770 IOPS cap and uploads stopped for ~5 hours.                                                                                                                | 1 GiB request, 4 GiB limit (#129).                                                                                                                                             | Uploads resumed.                              |
+| Voicemail reached the website ~4.5 h late because it waited behind the recordings backlog.                                                                                                                                               | Each spool route drains independently; retry timeouts (#124, #130).                                                                                                            | Voicemail no longer waits on recordings.      |
+| 12-02 to 12-04: Garage volumes 95-97% full, and the cloud refused to grow them further. 68k recordings (234 GB as WAV) had never been re-encoded, and the sweeper deleted at most 1,200 expired objects an hour against 2,000+ expiring. | Volumes grown to 200 GiB (#140); Calls/media scaled to 5 replicas to run more encoders; Opus at complexity 0, ~55% less CPU per recording; sweep until nothing is left (#143). | Garage fell from 96-97% to 67% full by 12-07. |
 
 ### API
 
@@ -184,11 +187,12 @@ elsewhere:
   connection, or a readiness check that queries the database with a timeout, would fix it.
 - **Post-dial delay through FreeSWITCH.** A direct extension call rings in ~15 ms; a call through
   FreeSWITCH takes ~100 ms at p50 and up to ~260 ms at p95, mostly in dialplan requests to Telephony.
-  Answering a DID call with one dialplan request instead of three is in review (#139).
+  #139 answers a DID call with one dialplan request instead of three; its effect is not yet measured.
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
   arrive, and we have not found the limit.
-- **Database growth.** After the free-leg change the database still grew ~0.55-0.7 GB/day from 12-01
-  to 12-04, above the ~0.4 GB/day we expected. It reached 7.2 GB on 10 GiB volumes on 12-04.
+- **Database growth.** After the free-leg change the database still grew ~0.5-0.7 GB/day on busy
+  days (12-01 to 12-05), above the ~0.4 GB/day we expected. It reached 8.1 GB on 10 GiB volumes on
+  12-06.
 - **Consistency.** At-least-once events mean call history and charges can lag a call by seconds to
   minutes under load. Kamailio writes dialogs to the database every 5 s instead of synchronously,
   because synchronous writes added ~165 ms to every answer (#85).
