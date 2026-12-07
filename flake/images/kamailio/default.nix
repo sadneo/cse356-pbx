@@ -47,8 +47,10 @@ let
         "/run/kamailio"
         # Shared memory holds transactions, dialogs, registrations, and TLS state, and Kamailio
         # reserves all of it at startup. When it runs out, requests such as BYE are dropped.
+        # Steady use is under 200 MiB at ~3,000 dialogs, but a database stall queues requests and
+        # TLS data here and can fill 512 MiB within a minute.
         "-m"
-        "512"
+        "1024"
         "-M"
         "8"
         "-L"

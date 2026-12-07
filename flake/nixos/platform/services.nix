@@ -80,6 +80,8 @@ let
       ]
     then
       384
+    else if name == "telephony" then
+      512
     else
       256;
   nodeOptions = limitMi: {
