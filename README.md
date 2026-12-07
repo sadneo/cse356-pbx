@@ -17,7 +17,7 @@ milestones, and contributions.
 | ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | SIP edge                | Kamailio 6.1, keepalived                      | Registration, digest auth, routing, direct extension-to-extension calls, PSTN vendor routing  |
 | Media relay             | RTPEngine (one per node)                      | Relays and transcodes RTP; bridges WebRTC (DTLS-SRTP) and SDES-SRTP to plain RTP              |
-| Feature calls           | FreeSWITCH (3 instances)                      | IVR, voicemail, ring groups, forwarding, recording, outbound PSTN bridge                      |
+| Feature calls           | FreeSWITCH (4 instances)                      | IVR, voicemail, ring groups, forwarding, recording, outbound PSTN bridge                      |
 | `apps/web`              | React, TanStack, Ant Design                   | Website, SIP.js softphone, operator console; serves `/openapi.json`                           |
 | `services/identity`     | Node.js, Hono, oRPC                           | Businesses, users, sessions, support tickets                                                  |
 | `services/pbx`          | Node.js                                       | Extensions, call features, number routes, blocklists, SIP credentials                         |
@@ -48,7 +48,7 @@ flowchart LR
   BROWSER -->|"Stripe.js card entry"| STRIPE
   DID -->|incoming INVITE| KAM
   KAM[Kamailio x2<br>shared virtual IP] -->|offer / answer| RTP[RTPEngine<br>every node]
-  KAM -->|feature calls| FS[FreeSWITCH x3]
+  KAM -->|feature calls| FS[FreeSWITCH x4]
   KAM -->|outbound| VEND
   FS -->|dialplan XML, authorization| TEL[Telephony]
   FS -->|spooled CDRs, recordings, voicemail| TEL
@@ -158,7 +158,7 @@ See [SCALING.md](SCALING.md).
 - **SIP edge availability.** Two Kamailio nodes share a virtual IP through keepalived. Both
   replicate registrations and store dialogs in PostgreSQL, so either node can continue calls the
   other set up. RTPEngine runs on every node; Kamailio picks one per call by a hash of
-  the Call-ID. FreeSWITCH runs as three instances; each new feature call goes to the one with the
+  the Call-ID. FreeSWITCH runs as four instances; each new feature call goes to the one with the
   fewest calls, and an instance being replaced drains its calls first.
 - **Shared SIP realm.** All businesses share one realm with globally unique SIP usernames; short
   extension numbers resolve inside the caller's business
