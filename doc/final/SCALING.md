@@ -92,6 +92,7 @@ duration.
 | Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                               | Estimated 20-25% less RTPEngine CPU; not yet measured.    |
 | 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                              | 12-01 peak at 62% CPU with headroom.                      |
 | 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                             | cluster-4 fell to 55%.                                    |
+| 12-07: a traffic increase expected on Monday 12-07.                                                                                 | Resized cluster-1 to cluster-4 to 16 vCPUs one node at a time, and gave every RTPEngine an equal share (#144).                                    | 112 vCPUs in total.                                       |
 
 ### Feature calls (FreeSWITCH)
 
@@ -188,8 +189,8 @@ often shows up as a failure in another.
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
   arrive, and we have not found what limits the rate.
 - **Database growth.** After the free-leg change the database still grew ~0.5-0.7 GB/day on busy
-  days (12-01 to 12-05), above the ~0.4 GB/day we expected. It reached 8.1 GB on 10 GiB volumes on
-  12-06.
+  days (12-01 to 12-05), above the ~0.4 GB/day we expected. At 8.1 GB on 12-06 it was close to its
+  10 GiB volumes, which we grew online to 12 GiB on 12-07 (#144).
 - **Consistency.** At-least-once events mean call history and charges can lag a call by seconds to
   minutes under load. Kamailio writes dialogs to the database every 5 s instead of synchronously,
   because synchronous writes added ~165 ms to every answer (#85).

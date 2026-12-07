@@ -68,6 +68,7 @@ finished them.
 | Handle the 5x load increase (event batching, media on every node)        | -                  | 11-23 to 11-27                                                   |
 | Handle the 3x concurrency increase and 11-30 outage                      | -                  | 11-30 to 12-01                                                   |
 | Peak load: connection limits, hold latency, storage capacity             | -                  | 12-02 to 12-04 (#136, #140, #143)                                |
+| All nodes at 16 vCPUs before Monday traffic                              | 12-07              | 12-07 (#144)                                                     |
 | Final documentation                                                      | 12-07              | 12-07                                                            |
 
 We missed go-live by about a day: the API was working by 11-14 10:00. Customers arrived later
