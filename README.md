@@ -1,114 +1,269 @@
 # CSE 356 Virtual PBX
 
-A multi-tenant PBX built as a pnpm workspace with Hono/oRPC services, a React/TanStack website,
-PostgreSQL, RabbitMQ, and Nix-built images deployed through NixOS/k3s.
+A hosted, multi-tenant PBX for small businesses. Businesses sign up on the website, pay by card, buy
+phone numbers, and configure extensions, forwarding, ring groups, IVR menus, business hours,
+voicemail, and call recording. Their desk phones and the browser softphone register with our SIP
+edge. Calls to and from the public telephone network go through the course's DID provider and
+PSTN vendors. [The course specification](doc/requirements/PROJECT.md) defines the required behavior.
 
-Businesses sign up, pay by card, buy phone numbers, and configure extensions, forwarding, ring
-groups, IVR menus, business hours, voicemail, and call recording. Kamailio and RTPEngine carry
-internal SIP and browser calls; FreeSWITCH runs feature calls and bridges outbound PSTN calls.
-[The course specification](doc/requirements/PROJECT.md) defines the required behavior, and
-[the user flows](doc/user-flows.md) show which services each action touches.
+[SCALING.md](SCALING.md) covers load handling, and [TEAM.md](TEAM.md) covers the team's goals,
+milestones, and contributions.
 
-## Local development
+## 1. Project overview
 
-Enter `nix develop`, copy `.env.example` to `.env`, and fill in the payment gateway keys and DID
-provider key. Reload direnv after editing `.env`.
+### Components
+
+| Component               | Technology                                    | Role                                                                                          |
+| ----------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| SIP edge                | Kamailio 6.1, keepalived                      | Registration, digest auth, routing, direct extension-to-extension calls, PSTN vendor routing  |
+| Media relay             | RTPEngine (one per node)                      | Relays and transcodes RTP; bridges WebRTC (DTLS-SRTP) and SDES-SRTP to plain RTP              |
+| Feature calls           | FreeSWITCH (3 instances)                      | IVR, voicemail, ring groups, forwarding, recording, outbound PSTN bridge                      |
+| `apps/web`              | React, TanStack, Ant Design                   | Website, SIP.js softphone, operator console; serves `/openapi.json`                           |
+| `services/identity`     | Node.js, Hono, oRPC                           | Businesses, users, sessions, support tickets                                                  |
+| `services/pbx`          | Node.js                                       | Extensions, call features, number routes, blocklists, SIP credentials                         |
+| `services/telephony`    | Node.js                                       | Call-time projections, FreeSWITCH XML, call authorization, call-leg accounting, spool uploads |
+| `services/calls-media`  | Node.js                                       | Call history and search, recordings, voicemail, greetings                                     |
+| `services/billing`      | Node.js                                       | Prices, rating, subscriptions, invoices, prepaid credit, Stripe calls                         |
+| `services/provisioning` | Node.js                                       | Number search, purchase, renewal, and release at the DID provider                             |
+| PostgreSQL              | CloudNativePG, 3 instances                    | One database, one schema and role per service; Kamailio's tables                              |
+| RabbitMQ                | RabbitMQ cluster operator                     | Events between services (transactional outbox and inbox)                                      |
+| Garage                  | S3-compatible object storage                  | Recordings, voicemail, greetings                                                              |
+| Monitoring              | VictoriaMetrics, Grafana, VictoriaLogs, Homer | Metrics, logs, SIP and RTCP capture                                                           |
+
+Everything runs on eight OpenStack VMs with 16 vCPUs each, as one k3s cluster whose nodes run
+NixOS. [doc/deploy](doc/deploy/README.md) lists the nodes and their roles.
+
+### Call and data flow
+
+```mermaid
+flowchart LR
+  subgraph Course services
+    DID[DID provider]
+    VEND[US / intl PSTN vendors]
+    STRIPE[Payment gateway]
+  end
+  PHONE[Desk phones<br>UDP / TLS] -->|SIP| KAM
+  BROWSER[Browser] -->|HTTPS| WEB[Website + API gateway]
+  BROWSER -->|SIP over WSS| KAM
+  BROWSER -->|"Stripe.js card entry"| STRIPE
+  DID -->|incoming INVITE| KAM
+  KAM[Kamailio x2<br>shared virtual IP] -->|offer / answer| RTP[RTPEngine<br>every node]
+  KAM -->|feature calls| FS[FreeSWITCH x3]
+  KAM -->|outbound| VEND
+  FS -->|dialplan XML, authorization| TEL[Telephony]
+  FS -->|spooled CDRs, recordings, voicemail| TEL
+  WEB --> ID[Identity] & PBX[PBX] & CM["Calls/media"] & BILL[Billing] & PROV[Provisioning]
+  PBX -.->|"config snapshots"| MQ[(RabbitMQ)]
+  BILL -.->|"account status"| MQ
+  PROV -.->|"number routes"| MQ
+  MQ -.-> TEL
+  TEL -.->|"call.leg.ended"| MQ
+  MQ -.->|"legs"| CM & BILL
+  BILL -->|charges| STRIPE
+  PROV -->|orders, trunks| DID
+  CM --> S3[(Garage)]
+```
+
+- **Registration and internal calls.** Phones find the edge through the `_sip._udp` and `_sips._tcp`
+  SRV records and register with digest auth. Kamailio checks credentials against Telephony's copy of
+  PBX's extensions. A call between two extensions of the same business goes from Kamailio through
+  RTPEngine to the callee without FreeSWITCH.
+- **Feature and PSTN calls.** Calls to a DID number, to a ring group or IVR, to voicemail, or out to
+  the PSTN go to FreeSWITCH. FreeSWITCH fetches its dialplan from Telephony, which renders it from
+  local copies of PBX, Provisioning, and Billing data, so calls keep working while those services
+  are down. Outbound calls leave through Kamailio to the vendor chosen by destination.
+- **Accounting.** Kamailio and FreeSWITCH each report the legs they carried. Telephony turns them into
+  `call.leg.ended` events; Calls/media builds call history from them, and Billing rates the
+  chargeable ones and deducts prepaid credit or adds usage to the next invoice.
+- **Website and API.** The website uses the same public HTTP API as customers' tools, under
+  `/api/v1`. Billing is the only service that calls the payment gateway; card numbers go from the
+  browser to the gateway through Stripe.js and never reach our servers.
+
+[doc/user-flows.md](doc/user-flows.md) traces which services each user action touches.
+
+## 2. Running the system
+
+### Dependencies
+
+- [Nix](https://nixos.org/download) with flakes enabled. `nix develop` (or `direnv allow`) provides
+  Node.js, pnpm, just, colmena, kubectl, and the other tools.
+- Docker or rootless Podman with Compose, for local development and integration tests.
+- KVM on x86_64 Linux for the NixOS VM tests in `nix flake check`.
+- For production: SSH access to the cluster nodes and `gh` authenticated against the repository.
+
+### Configuration
+
+Copy `.env.example` to `.env` and fill in the payment gateway keys and DID provider key, then reload
+direnv. `.env.example` documents each variable. Production secrets are Kubernetes Secrets created
+by `pnpm secrets:generate` (see [First-time secrets](doc/deploy/README.md#first-time-secrets-only));
+they never enter Git or the Nix store.
+
+### Local development
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm docker
+pnpm docker          # start all services with hot reload, plus PostgreSQL, RabbitMQ, Garage
+pnpm docker:logs     # follow logs
+pnpm docker:down     # stop
+pnpm docker:reset    # stop and delete volumes
 ```
 
-Docker Compose runs every service from the checkout with hot reload, plus PostgreSQL, RabbitMQ, and
-Garage. The website is `http://localhost:5173`. `pnpm docker:logs` follows logs, `pnpm docker:down`
-stops the stack, and `pnpm docker:reset` also deletes its volumes. Compose has no SIP edge; calls
-need the VM checks or a deployed cluster.
+The website is at `http://localhost:5173`. Compose has no SIP edge. Real calls need the VM tests or a
+deployed cluster.
+
+### Deployment
+
+CI builds every image with Nix on each push to `main` and publishes them to GHCR. A release is
+promoted and deployed with:
+
+```sh
+just promote <commit-sha>       # pin the release in flake/release.json, then commit it
+just deploy-services '@cluster' # activate every node with Colmena
+```
+
+[doc/deploy/README.md](doc/deploy/README.md) covers node setup, rolling deploys, ingress, DNS,
+monitoring, Garage, SIP activation, and troubleshooting. [doc/staging.md](doc/staging.md) brings up a
+staging cluster, and [doc/ci-runner.md](doc/ci-runner.md) maintains the self-hosted CI runner.
+
+### Cloud assumptions
+
+- OpenStack VMs on the course cloud with floating IPs; the default security group allows all
+  node-to-node traffic. Media nodes each need their own floating IP because RTPEngine advertises it.
+- Cinder volumes for PostgreSQL, RabbitMQ, Garage, and Homer data.
+- The course DID provider, PSTN vendors, and payment gateway, with funded balances.
+
+## 3. Scaling and load handling
+
+See [SCALING.md](SCALING.md).
+
+## 4. Design decisions
+
+- **SIP stack.** Kamailio, RTPEngine, and FreeSWITCH run as separate services so each can scale on
+  its own. Kamailio replicates registrations across nodes with DMQ. RTPEngine converts WebRTC to RTP
+  and transcodes codecs that FreeSWITCH handles poorly (G.723.1, G.729, Opus). Internal calls skip
+  FreeSWITCH. The layout follows Kazoo's, and Asterisk could replace FreeSWITCH.
+- **Service boundaries.** Each service owns its tables, migrations, and database role, and other
+  services store its IDs only as references. We split this way mainly so each team member could own
+  a service with few merge conflicts. It also isolates faults: Telephony and Calls/media keep local
+  copies of the data they need, so calls continue while PBX, Provisioning, or Billing are down.
+- **Messaging.** A service writes events to an outbox table in the same transaction as its data,
+  and a publisher sends them over RabbitMQ at least once
+  ([messaging.ts](packages/runtime/src/messaging.ts)). Consumers deduplicate by event ID or by
+  their own unique keys and ignore snapshots older than the revision they hold. High-volume call-leg
+  events are published and consumed in batches of up to 100.
+- **Build and orchestration.** Nix builds every image and node configuration reproducibly, so when
+  `nix flake check` passes, including its VM tests of real SIP calls, the same build very likely works
+  in production. k3s provides replicas, scheduling, service discovery, and rolling deploys across
+  nodes, which we wanted from the start for availability and load spreading.
+- **SIP edge availability.** Two Kamailio nodes share a virtual IP through keepalived. Both
+  replicate registrations and store dialogs in PostgreSQL, so either node can continue calls the
+  other set up. RTPEngine runs on every node; Kamailio picks one per call by a hash of
+  the Call-ID. FreeSWITCH runs as three instances; each new feature call goes to the one with the
+  fewest calls, and an instance being replaced drains its calls first.
+- **Shared SIP realm.** All businesses share one realm with globally unique SIP usernames; short
+  extension numbers resolve inside the caller's business
+  ([addenda](doc/requirements/AGENTS.md)). PBX stores only the HA1 digest and returns the plaintext
+  SIP password once, when the extension is created. HA1 works as a password, so it stays out of
+  logs, listings, and browser storage, and broker access counts as security-sensitive.
+- **Money.** Billing owns all prices and is the only service that talks to the payment gateway.
+  Amounts are exact decimals (big.js); a lint rule forbids float conversions in billing code. Every
+  external leg, including forwarded, simultaneous-ring, and transferred legs, is authorized and
+  charged separately, in 30/6 increments by longest matching prefix. Usage started as post-paid
+  invoicing, as the specification describes. We added prepaid usage credit when traffic ramped up
+  faster than our bank balance could cover a week of vendor costs before customers paid.
+- **Payments.** Cards are saved with SetupIntents and charged with idempotent PaymentIntents. Failed
+  charges retry with backoff; an account unpaid 24 hours after its period ends is marked past due and
+  outgoing calls stay blocked until a new card pays the overdue invoices.
+- **Storage.** PostgreSQL holds all relational data. Recordings, voicemail, and greetings go to
+  Garage. FreeSWITCH writes them to a local spool first and an uploader on each node sends them on,
+  so a storage outage delays media without losing it. Recordings are stored as Opus, served as WAV,
+  and deleted after 7 days.
+- **API and authentication.** The public API is defined as oRPC contracts in
+  [packages/contracts](packages/contracts/src/api.ts), which generate the server routes and the
+  OpenAPI 3.1 document. Browsers and API clients use the same opaque session, as an HttpOnly
+  cookie or a Bearer token. Services cache successful session and payment-status checks for 10
+  seconds.
+
+The [telephony design](doc/telephony/DESIGN.md) and the
+[billing](services/billing/README.md), [provisioning](services/provisioning/README.md),
+and [calls/media](services/calls-media/README.md) guides have the details.
+
+## 5. Developer guide
+
+### Repository structure
+
+| Path                    | Contents                                                                 |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `apps/web/`             | Website, softphone, operator console, OpenAPI generation                 |
+| `services/<name>/`      | One deployable service each: `src/`, `drizzle/` migrations, `test/`      |
+| `services/catalog.json` | The list of deployable services                                          |
+| `packages/contracts/`   | Public and internal API contracts, event schemas                         |
+| `packages/runtime/`     | Shared HTTP, authentication, database, and messaging helpers             |
+| `flake/images/`         | Container images, including Kamailio, RTPEngine, and FreeSWITCH          |
+| `flake/packages/`       | Patched and custom builds (FreeSWITCH, RTPEngine, Kamailio, Helm charts) |
+| `flake/nixos/`          | Node configurations and the Kubernetes platform (`platform/`)            |
+| `flake/tests/`          | NixOS VM tests: SIP, SIPp scenarios, features, Kamailio, FreeSWITCH      |
+| `test/`                 | Application integration tests                                            |
+| `ci/`, `.github/`       | CI workflow and scripts                                                  |
+| `doc/`                  | Design, deployment, and operations guides                                |
+
+### Adding or changing a feature
+
+1. Change the contract in `packages/contracts` first. The server types, website client, and OpenAPI
+   document are generated from it.
+2. Implement it in the owning service. A service never reads another service's tables; use an
+   internal RPC or consume its events.
+3. For schema changes, run `pnpm db:generate` and commit the migration. Never edit an applied one.
+4. If call handling changes, update Telephony's projection and the FreeSWITCH XML or Kamailio route,
+   and add a VM test under `flake/tests/`.
+5. A new deployable follows [doc/add-service.md](doc/add-service.md).
+
+Nix sees only files tracked by Git, so `git add` new files before `nix flake check`. Dependency
+changes also need the pnpm fetch hash updated.
+
+### Running tests
 
 ```sh
 pnpm lint
 pnpm typecheck
-pnpm test
+pnpm test                               # unit tests (fast-check properties where possible)
 pnpm exec playwright install chromium
-pnpm test:integration
+pnpm test:integration                   # services + browser against disposable containers
 nix fmt
-nix flake check
+nix flake check                         # builds everything, runs NixOS VM tests (KVM, x86_64)
 ```
 
-Unit tests state rules as [fast-check](https://fast-check.dev/) properties where the rule can be
-written independently of the code, such as invariants, a spec's table of values, or a round trip.
-Rules that can only be restated as the code's own formula or branches stay as worked examples.
+Integration tests use fake payment and DID providers and a simulated browser registrar. Real SIP,
+codec, and media coverage comes from the VM tests. Run only one VM test build at a time; several
+in parallel can exhaust memory.
 
-Application integration tests build the deployment artifacts, start disposable PostgreSQL,
-RabbitMQ, and Garage containers through Docker, and exercise HTTP and browser flows against fake
-payment and DID providers. Their browser registrar is simulated; real SIP coverage comes from the VM
-checks in `nix flake check`, which require KVM and run on x86_64.
+### Debugging common problems
 
-## Code map
+| Symptom                         | Where to look                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Calls fail or have no audio     | Homer (`just homer`) for the SIP ladder by Call-ID; RTPEngine "Final packet stats" in VictoriaLogs |
+| Many calls fail at once         | Per-node CPU (`kubectl top nodes`); Kamailio logs for "timeout waiting reply ... from RTPEngine"   |
+| Call history or charges lag     | RabbitMQ queue depths (`calls_media.legs`, `billing.legs`); unpublished `telephony.outbox` rows    |
+| Recordings or voicemail missing | Spool counts on FreeSWITCH nodes; Garage readiness and memory pressure                             |
+| API errors (500/503)            | Pod restarts and OOM kills; long transactions in `cnpg_backends_max_tx_duration_seconds`           |
+| Outbound calls fail             | Vendor balance (402); CoreDNS logs for resolution timeouts                                         |
 
-| Path                     | Responsibility                                                           |
-| ------------------------ | ------------------------------------------------------------------------ |
-| `apps/web/`              | REST-backed website, SIP.js softphone, static hosting, generated OpenAPI |
-| `services/identity/`     | Businesses, users, sessions, support tickets                             |
-| `services/pbx/`          | Extensions, call features, number routes, blocklists, SIP credentials    |
-| `services/telephony/`    | Call-time projections, FreeSWITCH XML, call authorization, accounting    |
-| `services/calls-media/`  | Call history, recordings, voicemail, greetings                           |
-| `services/billing/`      | Prices, rating, subscriptions, invoices, payment collection              |
-| `services/provisioning/` | Phone number search, purchase, renewal, release                          |
-| `packages/contracts/`    | Public/internal contracts and event schemas                              |
-| `packages/runtime/`      | HTTP, authentication, database, messaging helpers                        |
-| `flake/images/`          | Application and SIP/media images                                         |
-| `flake/nixos/`           | Platform manifests, fixed-host SIP placement, cluster inventory          |
-| `test/`, `flake/tests/`  | Application integration and VM/protocol tests                            |
+[doc/deploy/README.md](doc/deploy/README.md#verify-and-troubleshoot) has the commands.
 
-Public APIs live under `/api/v1`; `/openapi.json` is generated from the contracts in
-`packages/contracts/src/api.ts`. Each service has its own guide where one exists:
-[billing](services/billing/README.md) (with [signup payment](services/billing/ONBOARDING.md)),
-[provisioning](services/provisioning/README.md), [calls/media](services/calls-media/README.md),
-and [telephony](doc/telephony/DESIGN.md). Use [the deployment guide](doc/deploy/README.md) for
-release promotion and the existing cluster, and [the service guide](doc/add-service.md) before
-adding a deployable.
+### Known issues and future improvements
 
-The [CI runner guide](doc/ci-runner.md) covers provisioning and maintaining the self-hosted Ubuntu
-runner, and [the staging guide](doc/staging.md) covers bringing up the staging environment.
-
-## Design decisions
-
-- **Service ownership.** Each service owns its schema, migrations, and database role; other
-  services hold its IDs only as references. PBX owns customer configuration and publishes full
-  snapshots, which Telephony and Calls/media project locally so calls keep working while PBX,
-  Provisioning, or Billing are down. Cross-service reads otherwise go through explicit internal RPCs.
-- **Messaging.** `packages/runtime/src/messaging.ts` delivers events through a transactional outbox
-  and inbox over RabbitMQ, at least once. Consumers deduplicate by event ID and ignore snapshots
-  older than the revision they hold, so superseded snapshots can be skipped safely. Replicas
-  consume a queue concurrently, so two snapshots of a new aggregate can insert the same row at
-  once; `consume` retries a transaction that fails with a unique violation, which then takes the
-  `ON CONFLICT` path. Any other handler error exits the process and leaves the event for
-  redelivery.
-- **Tenancy and SIP.** All businesses share one immutable SIP realm with globally unique SIP
-  usernames; short extension numbers resolve inside the caller's business
-  ([addenda](doc/requirements/AGENTS.md)). Phones and browsers use standard SIP digest. PBX returns
-  the plaintext SIP password only when it creates an extension and keeps the HA1. The softphone
-  receives HA1 only for the session user's own enabled extension. HA1 is password-equivalent: keep
-  it out of logs, listings, browser storage, and query caches, and treat broker access (which
-  carries `extension.upserted` snapshots) as security-sensitive.
-- **Sessions.** Browsers and API clients use the same opaque session, as an HttpOnly cookie or a
-  Bearer token. Website logout does not revoke an HA1 the softphone already received. The website
-  clears session-specific query and router caches when authentication changes.
-- **Money.** Billing owns financial policy and is the only service that talks to the payment
-  gateway. Every new external call leg, including forwarded, ringing, and transferred legs, is
-  authorized against Billing's projected policy. Each billable leg is charged separately; a logical
-  call summary never adds A-leg and B-leg charges together.
-
-## Working on the code
-
-- SQL changes need generated (or hand-written) Drizzle migrations checked in. Never edit an
-  applied migration. Kamailio's operational tables use its upstream SQL and table versions instead.
-- Server and browser TypeScript are checked separately; narrow and validate rather than disabling
-  checks.
-- Nix source filters and the release catalog list their members explicitly, and Git-backed flakes
-  see only tracked files: `git add` new files before `nix flake check`. Dependency changes also
-  require updating the pnpm fetch hash.
-- Prefer integration, domain, and protocol tests of observable behavior over configuration-count or
-  implementation-shape assertions.
-- Secrets belong outside Git and the Nix store. Local test success establishes only the behavior
-  those tests exercise; public SIP reachability, failover, and capacity need their own evidence.
+- Calls bridged through FreeSWITCH are transcoded twice (phone codec -> G.711 -> phone codec),
+  because FreeSWITCH legs are restricted to G.711. Passing the phone's codec through would halve
+  that RTPEngine work.
+- FreeSWITCH spends about 60% of its CPU in the kernel relaying media. Keeping it out of the media
+  path for plain bridges would free most of that.
+- The Calls/media process grows about 25 MB/h under load and restarts every 9-10 hours; the cause
+  is not yet found.
+- Services keep pooled connections to a failed Postgres primary until the kernel times them out
+  (~15.5 min), so a 20 s failover stalls calls for ~16 minutes.
+- Calls through FreeSWITCH take ~100-260 ms longer to start ringing than direct calls, mostly in
+  dialplan requests to Telephony.
+- After a storage outage, recordings drain only about twice as fast as they arrive.
+- Billing rates legs one transaction per leg after each batch; rating inside the batch would raise
+  throughput per replica.
+- The services do not log HTTP requests, which makes some API failures hard to attribute.
