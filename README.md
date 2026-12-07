@@ -30,7 +30,7 @@ milestones, and contributions.
 | Garage                  | S3-compatible object storage                  | Recordings, voicemail, greetings                                                              |
 | Monitoring              | VictoriaMetrics, Grafana, VictoriaLogs, Homer | Metrics, logs, SIP and RTCP capture                                                           |
 
-Everything runs on seven OpenStack VMs with 16 vCPUs each, as one k3s cluster whose nodes run
+Everything runs on eight OpenStack VMs with 16 vCPUs each, as one k3s cluster whose nodes run
 NixOS. [doc/deploy](doc/deploy/README.md) lists the nodes and their roles.
 
 ### Call and data flow
@@ -157,7 +157,7 @@ See [SCALING.md](SCALING.md).
   nodes, which we wanted from the start for availability and load spreading.
 - **SIP edge availability.** Two Kamailio nodes share a virtual IP through keepalived. Both
   replicate registrations and store dialogs in PostgreSQL, so either node can continue calls the
-  other set up. RTPEngine runs on every node; Kamailio picks one per call by a weighted hash of
+  other set up. RTPEngine runs on every node; Kamailio picks one per call by a hash of
   the Call-ID. FreeSWITCH runs as three instances; each new feature call goes to the one with the
   fewest calls, and an instance being replaced drains its calls first.
 - **Shared SIP realm.** All businesses share one realm with globally unique SIP usernames; short

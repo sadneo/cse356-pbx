@@ -6,30 +6,31 @@ repository; each one records the measurements behind the change.
 
 ## The load
 
-Daily figures in US Eastern time. Calls, signups, and tickets come from the production database.
+Daily figures in US Eastern time. Calls, businesses, and tickets come from the production database.
 CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 
-| Day   |   Calls | Businesses with calls | Support tickets | Peak busy cores / total | Database size |
-| ----- | ------: | --------------------: | --------------: | ----------------------: | ------------: |
-| 11-15 |   1,917 |                     7 |               4 |                       - |             - |
-| 11-16 |  15,667 |                     4 |              16 |                       - |             - |
-| 11-18 |   4,958 |                    17 |              22 |                       - |             - |
-| 11-20 |   8,540 |                    30 |              13 |                  7 / 16 |        0.5 GB |
-| 11-22 |  23,131 |                    48 |              21 |                  8 / 16 |        0.7 GB |
-| 11-23 | 120,015 |                    51 |             105 |                 12 / 16 |        1.2 GB |
-| 11-24 | 208,352 |                    52 |             121 |                 17 / 24 |        2.1 GB |
-| 11-25 | 172,911 |                    58 |              97 |                 26 / 40 |        1.9 GB |
-| 11-26 | 182,820 |                    19 |              69 |                 32 / 40 |        2.5 GB |
-| 11-27 |  99,760 |                    24 |              47 |                 32 / 40 |        3.1 GB |
-| 11-28 |  26,325 |                    23 |              22 |                 19 / 40 |        3.2 GB |
-| 11-29 | 104,503 |                    28 |              33 |                 26 / 40 |        3.7 GB |
-| 11-30 | 251,481 |                    28 |              98 |                 55 / 72 |        4.7 GB |
-| 12-01 | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
-| 12-02 | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
-| 12-03 | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
-| 12-04 | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
-| 12-05 |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
-| 12-06 | 110,347 |                    93 |              15 |                 33 / 80 |        8.1 GB |
+| Day              |   Calls | Businesses with calls | Support tickets | Peak busy cores / total | Database size |
+| ---------------- | ------: | --------------------: | --------------: | ----------------------: | ------------: |
+| 11-15            |   1,917 |                     7 |               4 |                       - |             - |
+| 11-16            |  15,667 |                     4 |              16 |                       - |             - |
+| 11-18            |   4,958 |                    17 |              22 |                       - |             - |
+| 11-20            |   8,540 |                    30 |              13 |                  7 / 16 |        0.5 GB |
+| 11-22            |  23,131 |                    48 |              21 |                  8 / 16 |        0.7 GB |
+| 11-23            | 120,015 |                    51 |             105 |                 12 / 16 |        1.2 GB |
+| 11-24            | 208,352 |                    52 |             121 |                 17 / 24 |        2.1 GB |
+| 11-25            | 172,911 |                    58 |              97 |                 26 / 40 |        1.9 GB |
+| 11-26            | 182,820 |                    19 |              69 |                 32 / 40 |        2.5 GB |
+| 11-27            |  99,760 |                    24 |              47 |                 32 / 40 |        3.1 GB |
+| 11-28            |  26,325 |                    23 |              22 |                 19 / 40 |        3.2 GB |
+| 11-29            | 104,503 |                    28 |              33 |                 26 / 40 |        3.7 GB |
+| 11-30            | 251,481 |                    28 |              98 |                 55 / 72 |        4.7 GB |
+| 12-01            | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
+| 12-02            | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
+| 12-03            | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
+| 12-04            | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
+| 12-05            |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
+| 12-06            | 110,366 |                    93 |              15 |                 33 / 80 |        8.1 GB |
+| 12-07 (to 10:20) |  97,445 |                   107 |              35 |                78 / 112 |        8.3 GB |
 
 ```mermaid
 xychart-beta
@@ -42,11 +43,11 @@ xychart-beta
 Daily calls rose about 5x on 11-23, and the event pipeline fell behind first. On 11-30
 concurrent calls tripled, from about 680 to 1,750-2,300 active dialogs, and CPU saturated on every
 node. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on 80 vCPUs at up to
-70% CPU.
+70% CPU. On the morning of 12-07 it carried 3,190 concurrent calls on 112 vCPUs, also at 70% CPU.
 
 Customers left over failures. After the outages and high failure rates of 11-23 to 11-25, the
-number of businesses placing calls fell from 58 to 19 on 11-26. It recovered to 54 by 12-03 and 93
-by 12-06, and daily tickets fell to 6 and 15 on 12-05 and 12-06.
+number of businesses placing calls fell from 58 to 19 on 11-26. It recovered to 54 by 12-03, 93
+by 12-06, and 107 by the morning of 12-07, and daily tickets fell to 6 and 15 on 12-05 and 12-06.
 
 ## Evidence sources
 
@@ -85,14 +86,14 @@ Most simulated phones support one codec each (PCMU, PCMA, G.729, G.723.1, or Opu
 between two phones are transcoded, and every transcoded call costs RTPEngine CPU for its whole
 duration.
 
-| Evidence                                                                                                                            | Change                                                                                                                                            | Effect                                                    |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| All media went through the one node holding the SIP virtual IP; it sat at ~98% CPU with RTPEngine using ~6 cores for ~960 sessions. | RTPEngine on every node with its own floating IP; Kamailio picks one by a hash of the Call-ID (#86). Added cluster-5 and resized two nodes (#87). | Cluster CPU went from ~75% to ~30% busy at the same load. |
-| `perf` on four media nodes: Opus encoding 7-15% of RTPEngine CPU at libopus's default complexity 10, for 8 kHz audio.               | Opus complexity 1 (#91).                                                                                                                          | ~37% less CPU in an Opus transcoding benchmark.           |
-| Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                               | Estimated 20-25% less RTPEngine CPU; not yet measured.    |
-| 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                              | 12-01 peak at 62% CPU with headroom.                      |
-| 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                             | cluster-4 fell to 55%.                                    |
-| 12-07: a traffic increase expected on Monday 12-07.                                                                                 | Resized cluster-1 to cluster-4 to 16 vCPUs one node at a time, and gave every RTPEngine an equal share (#144).                                    | 112 vCPUs in total.                                       |
+| Evidence                                                                                                                            | Change                                                                                                                                                  | Effect                                                                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| All media went through the one node holding the SIP virtual IP; it sat at ~98% CPU with RTPEngine using ~6 cores for ~960 sessions. | RTPEngine on every node with its own floating IP; Kamailio picks one by a hash of the Call-ID (#86). Added cluster-5 and resized two nodes (#87).       | Cluster CPU went from ~75% to ~30% busy at the same load.                                  |
+| `perf` on four media nodes: Opus encoding 7-15% of RTPEngine CPU at libopus's default complexity 10, for 8 kHz audio.               | Opus complexity 1 (#91).                                                                                                                                | ~37% less CPU in an Opus transcoding benchmark.                                            |
+| Profile at ~10k packets/s: 42% of RTPEngine CPU in the kernel; 52% of packets on sessions needing no transcoding.                   | Forward untranscoded streams in the kernel with RTPEngine's nftables module (#122).                                                                     | Estimated 20-25% less RTPEngine CPU; not yet measured.                                     |
+| 11-30: 3x concurrent calls; five 8-vCPU nodes pinned at 35-37 of 40 cores.                                                          | Two 16-vCPU nodes; RTPEngine selection weighted by node size (#121).                                                                                    | 12-01 peak at 62% CPU with headroom.                                                       |
+| 12-02: cluster-4, an 8-vCPU node running the standby edge, RTPEngine, and FreeSWITCH, hit 91% CPU with load average 550.            | Moved FreeSWITCH to the 16-vCPU nodes; resized cluster-5 to 16 vCPUs.                                                                                   | cluster-4 fell to 55%.                                                                     |
+| 12-07: a traffic increase expected on Monday 12-07.                                                                                 | Resized cluster-1 to cluster-4 to 16 vCPUs one node at a time, and gave every RTPEngine an equal share (#144). Added cluster-8, an eighth 16-vCPU node. | 128 vCPUs in total. The 12-07 morning peak of 3,190 concurrent calls used 78 of 112 vCPUs. |
 
 ### Feature calls (FreeSWITCH)
 
