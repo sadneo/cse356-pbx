@@ -11,6 +11,7 @@ let
     cluster-5 = "130.245.168.233";
     cluster-6 = "130.245.168.218";
     cluster-7 = "130.245.170.33";
+    cluster-8 = "130.245.170.16";
   };
   mkHive =
     preloadImages:
@@ -160,8 +161,9 @@ let
                 "cluster-5"
                 "cluster-6"
                 "cluster-7"
+                "cluster-8"
               ] (node: nodes.${node}.config.services.k3s.nodeIP);
-              freeswitchReplicas = 3;
+              freeswitchReplicas = 4;
               # Every node relays media. Each public address is an OpenStack floating IP on the
               # node's port, which also carries the "tele" security group.
               # Every node has 16 vCPUs, so each takes an equal share of new calls.
@@ -200,6 +202,10 @@ let
       cluster-7.services.k3s = {
         role = "agent";
         nodeIP = "10.0.2.168";
+      };
+      cluster-8.services.k3s = {
+        role = "agent";
+        nodeIP = "10.0.2.98";
       };
     };
 

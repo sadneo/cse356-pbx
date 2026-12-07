@@ -19,10 +19,13 @@ Host cluster-6
 Host cluster-7
 	HostName 10.0.2.168
 
-Host cluster-2 cluster-3 cluster-4 cluster-5 cluster-6 cluster-7
+Host cluster-8
+	HostName 10.0.2.98
+
+Host cluster-2 cluster-3 cluster-4 cluster-5 cluster-6 cluster-7 cluster-8
 	ProxyJump cluster-1
 
-Host cluster-1 cluster-2 cluster-3 cluster-4 cluster-5 cluster-6 cluster-7
+Host cluster-1 cluster-2 cluster-3 cluster-4 cluster-5 cluster-6 cluster-7 cluster-8
 	User root
 	ServerAliveInterval 15
 	ServerAliveCountMax 3
