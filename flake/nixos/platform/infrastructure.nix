@@ -54,7 +54,7 @@ in
             podAntiAffinityType = "preferred";
           };
           storage = {
-            size = "10Gi";
+            size = "12Gi";
             storageClass = postgresStorageClass;
           };
           resources = {
