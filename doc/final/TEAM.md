@@ -94,7 +94,7 @@ Pull request counts are merged PRs as of 12-07.
   - The scaling work in [SCALING.md](SCALING.md): event batching (#68, #69, #71), Kamailio memory
     and connection limits (#60, #72), billing renewals and invoices (#113, #115), recording
     storage (#107, #111), database tuning (#82, #126), free-leg routing (#127), Kamailio's TLS connection
-    limit (#140), and Garage capacity (#143), and a single dialplan request for DID calls (#139).
+    limit (#140), Garage capacity (#143), and a single dialplan request for DID calls (#139).
   - Hold and resume latency: a FreeSWITCH patch removing a 250 ms sleep (#136).
   - Test infrastructure: VM tests, integration-test speedups, property-based tests (#128).
 
