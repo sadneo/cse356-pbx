@@ -102,13 +102,17 @@ Pull request counts are merged PRs as of 12-07.
 
 - Responsibilities: Billing, number provisioning, database schema.
 - Major contributions (16 PRs):
-  - The first end-to-end prototype (11-04): Kamailio, RTPEngine, and FreeSWITCH images, SIPp tests,
-    a dashboard, Stripe and DIDWW clients.
+  - The first end-to-end demo stack (11-04 to 11-05): a single working prototype of most of the
+    spec, agreed as the team's starting point. Kamailio, RTPEngine, and FreeSWITCH images; call
+    features (forwarding, ring groups, IVR, voicemail); rating and billing; Stripe and DIDWW
+    clients; an operator dashboard; and SIPp end-to-end tests. The later service split rebuilt it as
+    separate services.
   - Billing service: call-leg rating with exact decimals, price list, billing periods, proration
     (#1, #4); recurring payments and paid number provisioning (#12); renewal policy, entitlements,
     and recovery (#19); extension capacity, payment authentication, and retry backoff (#27).
   - Provisioning service with number search (#10).
-  - Website billing and phone-number pages (#22).
+  - Customer dashboard: billing and phone-number pages, call-log search, a WebRTC softphone, and
+    support tickets (#22).
   - OpenAPI descriptions for every field, needed for the grading adapter.
   - Operator flash sales and revenue forecast (#46, #48, restored in #141); concurrent login
     hashing (#62); extension attribution across forwarding and voicemail (#112); external callers
@@ -144,6 +148,13 @@ Pull request counts are merged PRs as of 12-07.
   - Isaac: I wanted to have a lot of oversight over what tools/stack the team was using, so the MVP
     came fairly late. We also didn't have much time to iterate between the spec being posted and
     go-live.
+- One person built the whole demo as a monolith, which made both the move to microservices and
+  sharing the code with the team harder than splitting the work would have been.
+  - Hyeseong: Reworking the monolith demo into separate services was complex, and because I had
+    built all of it alone, getting the rest of the team to fully understand that code took real
+    effort. Next time, even under time pressure, I think dividing the parts across people from the
+    demo stage would be better for both speed and the result than having one person own the whole
+    demo.
 - Collaboration was best when we were all working together and communicating more often.
 - We lost customers to failures we could have planned for. After the failures of 11-23 to 11-25,
   businesses placing calls fell from 58 to 19 in a day. The count recovered to 54 by 12-03 once the
