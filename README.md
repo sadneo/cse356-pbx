@@ -261,8 +261,10 @@ in parallel can exhaust memory.
   is not yet found.
 - Services keep pooled connections to a failed Postgres primary until the kernel times them out
   (~15.5 min), so a 20 s failover stalls calls for ~16 minutes.
-- Calls through FreeSWITCH take ~100-260 ms longer to start ringing than direct calls, mostly in
+- Calls through FreeSWITCH start ringing ~60-90 ms later than direct calls at p50, mostly in
   dialplan requests to Telephony.
+- The Postgres volume is 60-88% busy at all times. The 12-07 database slowdown that exhausted
+  Kamailio's shared memory and dropped most active calls is not explained.
 - After a storage outage, recordings drain only about twice as fast as they arrive.
 - Billing rates legs one transaction per leg after each batch; rating inside the batch would raise
   throughput per replica.

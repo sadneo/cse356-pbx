@@ -1,7 +1,7 @@
 # Scaling and load handling
 
 The course's simulated customers started calling on 2026-11-15. Daily calls went from about 2,000
-that day to 282,000 on 12-02. Numbers in parentheses such as (#68) are pull requests in this
+that day to 327,000 on 12-07. Numbers in parentheses such as (#68) are pull requests in this
 repository; each one records the measurements behind the change.
 
 ## The load
@@ -9,47 +9,46 @@ repository; each one records the measurements behind the change.
 Daily figures in US Eastern time. Calls, businesses, and tickets come from the production database.
 CPU comes from VictoriaMetrics, which keeps 14 days and was installed on 11-20.
 
-| Day              |   Calls | Businesses with calls | Support tickets | Peak busy cores / total | Database size |
-| ---------------- | ------: | --------------------: | --------------: | ----------------------: | ------------: |
-| 11-15            |   1,917 |                     7 |               4 |                       - |             - |
-| 11-16            |  15,667 |                     4 |              16 |                       - |             - |
-| 11-18            |   4,958 |                    17 |              22 |                       - |             - |
-| 11-20            |   8,540 |                    30 |              13 |                  7 / 16 |        0.5 GB |
-| 11-22            |  23,131 |                    48 |              21 |                  8 / 16 |        0.7 GB |
-| 11-23            | 120,015 |                    51 |             105 |                 12 / 16 |        1.2 GB |
-| 11-24            | 208,352 |                    52 |             121 |                 17 / 24 |        2.1 GB |
-| 11-25            | 172,911 |                    58 |              97 |                 26 / 40 |        1.9 GB |
-| 11-26            | 182,820 |                    19 |              69 |                 32 / 40 |        2.5 GB |
-| 11-27            |  99,760 |                    24 |              47 |                 32 / 40 |        3.1 GB |
-| 11-28            |  26,325 |                    23 |              22 |                 19 / 40 |        3.2 GB |
-| 11-29            | 104,503 |                    28 |              33 |                 26 / 40 |        3.7 GB |
-| 11-30            | 251,481 |                    28 |              98 |                 55 / 72 |        4.7 GB |
-| 12-01            | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
-| 12-02            | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
-| 12-03            | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
-| 12-04            | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
-| 12-05            |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
-| 12-06            | 110,366 |                    93 |              15 |                 33 / 80 |        8.1 GB |
-| 12-07 (to 12:30) | 153,508 |                   108 |             109 |                78 / 128 |        8.3 GB |
+| Day   |   Calls | Businesses with calls | Support tickets | Peak busy cores / total | Database size |
+| ----- | ------: | --------------------: | --------------: | ----------------------: | ------------: |
+| 11-15 |   1,917 |                     7 |               4 |                       - |             - |
+| 11-16 |  15,667 |                     4 |              16 |                       - |             - |
+| 11-18 |   4,958 |                    17 |              22 |                       - |             - |
+| 11-20 |   8,540 |                    30 |              13 |                  7 / 16 |        0.5 GB |
+| 11-22 |  23,131 |                    48 |              21 |                  8 / 16 |        0.7 GB |
+| 11-23 | 120,015 |                    51 |             105 |                 12 / 16 |        1.2 GB |
+| 11-24 | 208,352 |                    52 |             121 |                 17 / 24 |        2.1 GB |
+| 11-25 | 172,911 |                    58 |              97 |                 26 / 40 |        1.9 GB |
+| 11-26 | 182,820 |                    19 |              69 |                 32 / 40 |        2.5 GB |
+| 11-27 |  99,760 |                    24 |              47 |                 32 / 40 |        3.1 GB |
+| 11-28 |  26,325 |                    23 |              22 |                 19 / 40 |        3.2 GB |
+| 11-29 | 104,503 |                    28 |              33 |                 26 / 40 |        3.7 GB |
+| 11-30 | 251,481 |                    28 |              98 |                 55 / 72 |        4.7 GB |
+| 12-01 | 255,628 |                    35 |              63 |                 52 / 72 |        5.5 GB |
+| 12-02 | 282,392 |                    52 |              47 |                 56 / 80 |        6.2 GB |
+| 12-03 | 282,399 |                    54 |              22 |                 58 / 80 |        6.8 GB |
+| 12-04 | 234,719 |                    76 |              49 |                 53 / 80 |        7.3 GB |
+| 12-05 |  76,932 |                    65 |               6 |                 28 / 80 |        7.9 GB |
+| 12-06 | 110,366 |                    93 |              15 |                 33 / 80 |        8.1 GB |
+| 12-07 | 327,236 |                   112 |             148 |                83 / 128 |        8.7 GB |
 
 ```mermaid
 xychart-beta
   title "Calls per day (thousands, US Eastern)"
-  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01", "12-02", "12-03", "12-04", "12-05", "12-06"]
-  y-axis "Calls (k)" 0 --> 300
-  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4, 234.7, 76.9, 110.3]
+  x-axis ["11-15", "11-16", "11-17", "11-18", "11-19", "11-20", "11-21", "11-22", "11-23", "11-24", "11-25", "11-26", "11-27", "11-28", "11-29", "11-30", "12-01", "12-02", "12-03", "12-04", "12-05", "12-06", "12-07"]
+  y-axis "Calls (k)" 0 --> 350
+  bar [1.9, 15.7, 10.0, 5.0, 6.1, 8.5, 14.3, 23.1, 120.0, 208.4, 172.9, 182.8, 99.8, 26.3, 104.5, 251.5, 255.6, 282.4, 282.4, 234.7, 76.9, 110.3, 327.2]
 ```
 
 Daily calls rose about 5x on 11-23, and the event pipeline fell behind first. On 11-30
 concurrent calls tripled, from about 680 to 1,750-2,300 active dialogs, and CPU saturated on every
-node. On 12-02 and 12-03 the cluster carried up to about 2,950 concurrent calls on 80 vCPUs at up to
-70% CPU. On the morning of 12-07 it carried 3,190 concurrent calls on 112 vCPUs, also at 70% CPU, and
-an eighth node brought the cluster to 128 vCPUs.
+node. On 12-07, the busiest day, the cluster carried up to 3,190 concurrent calls with at most 83 of
+its 128 vCPUs busy.
 
 Customers left over failures. After the outages and high failure rates of 11-23 to 11-25, the
-number of businesses placing calls fell from 58 to 19 on 11-26. It recovered to 54 by 12-03, 93
-by 12-06, and 108 on 12-07. Daily tickets fell to 6 and 15 on 12-05 and 12-06, then rose to 109 by
-midday on 12-07, mostly from the shared-memory incident described below.
+number of businesses placing calls fell from 58 to 19 on 11-26, then recovered to 112 by 12-07.
+Daily tickets fell to 6 on 12-05. Of the 148 on 12-07, 79 came between 10:00 and 13:00 ET, while
+cluster-8 was being added and during the shared-memory incident described below.
 
 ## Evidence sources
 
@@ -99,11 +98,11 @@ duration.
 
 ### Feature calls (FreeSWITCH)
 
-| Evidence                                                                                                                      | Change                                                                                                                   | Effect                                                                                                                                    |
-| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| One FreeSWITCH process was OOM-killed at 2 GiB and hit its 1,000-session cap. Every deploy dropped all DID and feature calls. | 4 GiB, 1,500 sessions (#86); then three instances on separate nodes, least-loaded selection, draining on rollout (#101). | Capacity tripled; deploys no longer drop calls.                                                                                           |
-| 12-07: FreeSWITCH nodes at 75-82% CPU as load stepped up each hour; one instance reached its 1,500-session cap.               | Added cluster-8 as an agent, media, and FreeSWITCH node; four FreeSWITCH instances (#145).                               | 128 vCPUs. By 12:00 ET cluster-8 and the nodes without FreeSWITCH peaked at 50-64% CPU, but cluster-2 and cluster-3 still reached 93-94%. |
-| Every dialplan step resolved Telephony through CoreDNS on another node, over a network losing ~1% of packets.                 | NodeLocal DNSCache on every node (#43); immutable media cached for a day (#108).                                         | Fewer dialplan stalls and failed greetings.                                                                                               |
+| Evidence                                                                                                                      | Change                                                                                                                   | Effect                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| One FreeSWITCH process was OOM-killed at 2 GiB and hit its 1,000-session cap. Every deploy dropped all DID and feature calls. | 4 GiB, 1,500 sessions (#86); then three instances on separate nodes, least-loaded selection, draining on rollout (#101). | Capacity tripled; deploys no longer drop calls.                                                                                    |
+| 12-07: FreeSWITCH nodes at 75-82% CPU as load stepped up each hour; one instance reached its 1,500-session cap.               | Added cluster-8 as an agent, media, and FreeSWITCH node; four FreeSWITCH instances (#145).                               | 128 vCPUs. Through the 12-07 afternoon cluster-4 and cluster-8 peaked at 66-78% CPU, but cluster-2 and cluster-3 stayed at 85-94%. |
+| Every dialplan step resolved Telephony through CoreDNS on another node, over a network losing ~1% of packets.                 | NodeLocal DNSCache on every node (#43); immutable media cached for a day (#108).                                         | Fewer dialplan stalls and failed greetings.                                                                                        |
 
 ### Event pipeline (outbox, RabbitMQ, consumers)
 
@@ -175,17 +174,18 @@ often shows up as a failure in another.
   started timing out. TLS work queued behind them and filled Kamailio's 512 MiB of shared memory, so
   it could not create transactions or reach RTPEngine. Active calls fell from 2,900 to 460 in two
   minutes, and both Telephony pods ran out of heap at the same time. We doubled shared memory and
-  raised Telephony's memory limit (#147). The Postgres slowdown that started it is not yet explained;
+  raised Telephony's memory limit (#147), and the edge carried 2,800-3,000 concurrent calls for the
+  rest of the afternoon without a repeat. The Postgres slowdown that started it is not explained;
   its volume is 60-88% busy at all times.
 - **Billing outages.** Telephony authorizes calls from a local copy of Billing's account policy, so
   Billing outages caused API errors and never dropped calls.
 
 ## Remaining limits and tradeoffs
 
-- **CPU efficiency.** On 12-01 FreeSWITCH handled ~110-130 calls per core, spending ~60% of its CPU
-  in the kernel relaying packets, and calls bridged through it are transcoded twice. RTPEngine
-  handled ~120 sessions per core. The node running both FreeSWITCH and RTPEngine (cluster-3) was the
-  hotspot at 88% busy.
+- **CPU efficiency.** FreeSWITCH handles ~110-130 calls per core, spending ~60% of its CPU in the
+  kernel relaying packets, and calls bridged through it are transcoded twice. RTPEngine handles
+  ~120 sessions per core. At the 12-07 peak, cluster-2 and cluster-3, which run FreeSWITCH,
+  RTPEngine, and a Garage replica, reached 85-94% CPU while the other nodes stayed at 50-78%.
 - **Network loss.** About 0.4-1% of packets between VMs are lost. Retries cover most of it, but a
   call's media still depends on the path to the node it was assigned to.
 - **Edge failover.** When the node holding the SIP virtual IP fails, calls set up in the last 5 s
@@ -195,14 +195,14 @@ often shows up as a failure in another.
   connection, or a readiness check that queries the database with a timeout, would fix it.
 - **Post-dial delay through FreeSWITCH.** A direct extension call rings in ~15 ms; a call through
   FreeSWITCH takes ~100 ms at p50 and up to ~260 ms at p95, mostly in dialplan requests to Telephony.
-  #139 answers a DID call with one dialplan request instead of three. At the edge, DID calls from
-  07:00 to 08:00 UTC went from 89 ms p50 / 103 ms p95 on 12-06 to 72 ms / 87 ms on 12-07; the
-  grader's p95 fell from ~200 ms to ~180 ms.
+  #139 answers a DID call with one dialplan request instead of three, which cut post-dial delay
+  for DID calls at the edge from 89 to 72 ms at p50 and from 103 to 87 ms at p95 (same hour, 12-06
+  and 12-07). The grader's p95 fell from ~200 ms to ~180 ms.
 - **Recording backlog.** After a storage outage, recordings drain only about twice as fast as they
   arrive, and we have not found what limits the rate.
-- **Database growth.** After the free-leg change the database still grew ~0.5-0.7 GB/day on busy
-  days (12-01 to 12-05), above the ~0.4 GB/day we expected. At 8.1 GB on 12-06 it was close to its
-  10 GiB volumes, which we grew online to 12 GiB on 12-07 (#144).
+- **Database growth.** After the free-leg change the database still grows ~0.5-0.7 GB on a busy day,
+  above the ~0.4 GB we expected. It reached 8.7 GB on 12-07, on volumes grown online from 10 to
+  12 GiB (#144).
 - **Consistency.** At-least-once events mean call history and charges can lag a call by seconds to
   minutes under load. Kamailio writes dialogs to the database every 5 s instead of synchronously,
   because synchronous writes added ~165 ms to every answer (#85).

@@ -84,7 +84,7 @@ Pull request counts are merged PRs as of 12-07.
 - Leadership: Researched Kamailio, FreeSWITCH, and Asterisk and proposed the SIP architecture;
   chose the TypeScript stack (Hono, oRPC, Drizzle, React with TanStack). Led incident response and
   most production fixes after go-live.
-- Major contributions (99 PRs):
+- Major contributions (100 PRs):
   - Nix flake, build tooling, and NixOS/k3s/Colmena deployment (#3), CI and image publishing.
   - Telephony on the cluster (#6); call features through FreeSWITCH: forwarding, ring groups, IVR
     (#17), DID routing (#24), business hours and blocklists (#26), outbound PSTN calls and transfers
