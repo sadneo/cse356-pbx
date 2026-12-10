@@ -127,6 +127,9 @@ export const invoices = billing.table(
     index("invoices_open_idx")
       .on(table.createdAt)
       .where(sql`${table.status} = 'open'`),
+    index("invoices_itemizing_idx")
+      .on(table.id)
+      .where(sql`${table.itemizing}`),
     check("invoices_period_check", sql`${table.periodEnd} > ${table.periodStart}`),
     check("invoices_total_check", sql`${table.totalCents} >= 0`),
     check("invoices_itemizing_check", sql`NOT ${table.itemizing} OR ${table.kind} = 'renewal'`),
